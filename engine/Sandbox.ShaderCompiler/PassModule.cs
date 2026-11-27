@@ -468,6 +468,9 @@ public sealed partial class PassModule
 		return true;
 	}
 
+	/// <summary>Lines the last preprocessing of each program (<c>PROGRAM</c>'s value) made: the next one's starting size.</summary>
+	readonly int[] lineCounts = new int[11];
+
 	/// <summary>Modules preprocessed for some values, by any module: for tests that check a read was kept.</summary>
 	internal static int Preprocesses;
 
@@ -480,12 +483,15 @@ public sealed partial class PassModule
 		List<string> made;
 		using ( SlangCompiler.Zone( CompilePhase.Preprocess ) )
 		{
+			// Sized as this program's last lines were: a module's own lines are a few of its includes'
+			var program = all.TryGetValue( "PROGRAM", out var p ) && (uint)p < (uint)lineCounts.Length ? p : 0;
 			made = PassPreprocessor.ActiveLines( Path, Text, all, ( from, name ) =>
 			{
 				var found = Include( from, name );
 				if ( found is { } f ) read.Add( (f.Path, PassCache.FileHash( f.Path )) );
 				return found;
-			} );
+			}, lineCounts[program] + 64 );
+			lineCounts[program] = made.Count;
 		}
 
 		return lines[key] = new Preprocessed( made, read );
@@ -777,11 +783,11 @@ internal static partial class PassPreprocessor
 	/// <summary>An include's path and text, given the including file and the name it includes; null when it isn't found.</summary>
 	public delegate (string Path, string Text)? Includer( string from, string name );
 
-	public static List<string> ActiveLines( string path, string text, IReadOnlyDictionary<string, int> values, Includer include = null )
+	public static List<string> ActiveLines( string path, string text, IReadOnlyDictionary<string, int> values, Includer include = null, int capacity = 0 )
 	{
 		var defines = new Dictionary<string, string>( StringComparer.Ordinal );
 		foreach ( var (name, value) in values ) defines[name] = value.ToString( CultureInfo.InvariantCulture );
-		var lines = new List<string>( Split( text ).Length );
+		var lines = new List<string>( Math.Max( capacity, Split( text ).Length ) );
 		Process( path, text, defines, include, lines, 0 );
 		return lines;
 	}
