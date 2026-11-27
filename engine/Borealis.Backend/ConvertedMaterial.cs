@@ -177,15 +177,25 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 
 	static readonly Dictionary<string, (PassModule Module, Dictionary<string, bool> Attributes)> declaredAttributes = new( StringComparer.OrdinalIgnoreCase );
 
+	/// <summary>
+	/// The <c>F_</c> names a module's text and every include it can follow name (<see cref="PassModule.BindingNames"/>), ignoring
+	/// case: a feature value it doesn't name can't change what it reads, so materials that differ only in those share a read.
+	/// </summary>
+	static readonly System.Runtime.CompilerServices.ConditionalWeakTable<PassModule, HashSet<string>> namedFeatures = new();
+
+	static HashSet<string> NamedFeatures( PassModule module ) => namedFeatures.GetValue( module, static m =>
+		new HashSet<string>( m.BindingNames().Where( n => n.StartsWith( "F_", StringComparison.OrdinalIgnoreCase ) ), StringComparer.OrdinalIgnoreCase ) );
+
 	static Dictionary<string, bool> DeclaredAttributes( string path, IReadOnlyDictionary<string, int> ints )
 	{
+		var module = ModuleOf( path );
+		var named = module is null ? null : NamedFeatures( module );
 		var features = new SortedDictionary<string, int>( StringComparer.OrdinalIgnoreCase );
 		foreach ( var (name, value) in ints ?? new Dictionary<string, int>() )
 		{
-			if ( name.StartsWith( "F_", StringComparison.OrdinalIgnoreCase ) ) features[name] = value;
+			if ( name.StartsWith( "F_", StringComparison.OrdinalIgnoreCase ) && (named is null || named.Contains( name )) ) features[name] = value;
 		}
 
-		var module = ModuleOf( path );
 		var key = path + "|" + string.Join( ",", features.Select( f => $"{f.Key}={f.Value}" ) );
 		lock ( declaredAttributes )
 		{

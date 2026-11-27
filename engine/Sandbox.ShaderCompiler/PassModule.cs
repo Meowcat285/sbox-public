@@ -299,13 +299,15 @@ public sealed partial class PassModule
 			foreach ( Match m in AttributeName().Matches( text ) ) found.Add( m.Groups["name"].Value );
 			// Every identifier of the module and its includes, most of them many times: a string only for each new one
 			foreach ( var m in Identifier().EnumerateMatches( text ) ) bySpan.Add( text.AsSpan( m.Index, m.Length ) );
-			foreach ( Match m in IncludeName().Matches( text ) )
+			// Every include the preprocessor can follow, read as it reads them, whatever the combos
+			foreach ( var name in PassPreprocessor.IncludeNames( text ) )
 			{
-				if ( Include( from, m.Groups["name"].Value ) is { } include && seen.Add( include.Path ) ) Scan( include.Path, include.Text );
+				if ( Include( from, name ) is { } include && seen.Add( include.Path ) ) Scan( include.Path, include.Text );
 			}
 		}
 
 		Scan( Path, Text );
+		scannedIncludes = seen;
 		foreach ( var list in combos.Values ) found.UnionWith( list.Select( c => c.Name ) );
 		found.UnionWith( Features.Select( f => f.Name ) );
 		return bindingNames = found;
@@ -317,8 +319,10 @@ public sealed partial class PassModule
 	[GeneratedRegex( @"\b[A-Za-z_]\w+" )]
 	private static partial Regex Identifier();
 
-	[GeneratedRegex( @"^[ \t]*#[ \t]*include[ \t]*""(?<name>[^""]+)""", RegexOptions.Multiline )]
-	private static partial Regex IncludeName();
+	HashSet<string> scannedIncludes;
+
+	/// <summary>The includes <see cref="BindingNames"/> read, by path; null before it has (or when the offline compile's record says them).</summary>
+	internal IReadOnlyCollection<string> ScannedIncludes => scannedIncludes;
 
 	static readonly Dictionary<string, (DateTime Time, long Length, string Text)> includes = new( StringComparer.OrdinalIgnoreCase );
 
@@ -668,6 +672,14 @@ public sealed partial class PassModule
 		return Lines( all );
 	}
 
+	/// <summary>The includes a stage's compile with these values reads, by path: for tests that check <see cref="ScannedIncludes"/> holds them.</summary>
+	internal IEnumerable<string> IncludesRead( StageKind stage, IReadOnlyDictionary<string, int> values )
+	{
+		var all = ProgramValues( stage );
+		foreach ( var (name, value) in values ) all[name] = value;
+		return Preprocess( all ).Includes.Select( i => i.Path );
+	}
+
 	[GeneratedRegex( @"\[\s*shader\s*\(\s*""vertex""\s*\)\s*\]" )]
 	private static partial Regex VertexEntry();
 
@@ -797,14 +809,44 @@ internal static partial class PassPreprocessor
 					break;
 				case "include" when active && include is not null:
 					{
-						// "name" or <name> (^["<]([^">]+)[">])
-						if ( rest.Length < 3 || rest[0] is not ('"' or '<') ) break;
-						var end = rest[1..].IndexOfAny( '"', '>' );
-						if ( end > 0 && include( path, rest.Slice( 1, end ).ToString() ) is { } found ) Process( found.Path, found.Text, defines, include, lines, depth + 1 );
+						if ( IncludeName( rest ) is { } name && include( path, name ) is { } found ) Process( found.Path, found.Text, defines, include, lines, depth + 1 );
 						break;
 					}
 			}
 		}
+	}
+
+	/// <summary>An <c>#include</c>'s name, from what follows the word: <c>"name"</c> or <c>&lt;name&gt;</c> (<c>^["&lt;]([^"&gt;]+)["&gt;]</c>).</summary>
+	static string IncludeName( ReadOnlySpan<char> rest )
+	{
+		if ( rest.Length < 3 || rest[0] is not ('"' or '<') ) return null;
+		var end = rest[1..].IndexOfAny( '"', '>' );
+		return end > 0 ? rest.Slice( 1, end ).ToString() : null;
+	}
+
+	/// <summary>
+	/// The names of every <c>#include</c> in a text, active or not, read line by line as <see cref="ActiveLines"/> reads them:
+	/// the includes it can follow with any values are among these.
+	/// </summary>
+	public static IEnumerable<string> IncludeNames( string text )
+	{
+		var all = Split( text );
+		for ( int i = 0; i < all.Length; i++ )
+		{
+			var line = all[i];
+			while ( line.EndsWith( '\\' ) && i + 1 < all.Length ) line = line[..^1] + all[++i];
+			if ( Included( line ) is { } name ) yield return name;
+		}
+	}
+
+	static string Included( string line )
+	{
+		var trimmed = line.AsSpan().TrimStart();
+		if ( trimmed.IsEmpty || trimmed[0] != '#' ) return null;
+		var directive = trimmed[1..].TrimStart();
+		var length = 0;
+		while ( length < directive.Length && char.IsLetter( directive[length] ) ) length++;
+		return Directive( directive[..length] ) == "include" ? IncludeName( StripComment( directive[length..] ).Trim() ) : null;
 	}
 
 	static readonly string[] Entries = ["MainVs", "MainPs", "MainCs", "MainTs", "MainMs"];
