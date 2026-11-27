@@ -932,12 +932,22 @@ public sealed unsafe partial class Device : IDisposable
 	}
 
 	/// <summary>
-	/// Wait for the GPU, then free everything: resources still alive, swap chains, the device and instance.
+	/// Wait for the GPU, then free everything: resources still alive, swap chains, the device and instance. Workers holding a
+	/// lease (<see cref="TryLease"/>) are waited for first; when one still holds it after <see cref="WorkerWaitMilliseconds"/>,
+	/// this returns and the last <see cref="EndLease"/> frees everything instead.
 	/// </summary>
 	public void Dispose()
 	{
 		if ( disposed ) return;
 		disposed = true;
+
+		// Workers holding a lease (TryLease) finish first; one still running after the wait tears the device down itself as
+		// it lets go, so nothing it calls finds the device gone
+		if ( CloseLeases() ) Teardown();
+	}
+
+	void Teardown()
+	{
 		StopWatch();
 
 		// Upload pages being made ahead finish first: they allocate on this device
@@ -968,6 +978,7 @@ public sealed unsafe partial class Device : IDisposable
 		Counters?.Close();
 		Vk.vkDestroyDevice( Vk.Device, null );
 		DestroyInstance();
+		tornDown = true;
 	}
 
 	void DestroyInstance()

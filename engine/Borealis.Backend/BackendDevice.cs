@@ -619,6 +619,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	public BackendDevice( Device gpu, ContentFiles content = null )
 	{
 		Gpu = gpu;
+		workItems = new WorkerLifetime( gpu, "backend work item" );
 		SurfacePassBindings = !HasSwitch( "-no-pass-bindings" );
 		Content = content ?? ContentFiles.FindGame();
 		CheckRecords( Content );
@@ -1514,9 +1515,10 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			QueueWorkItem();
 			lightmapReads[folder] = System.Threading.Tasks.Task.Run( () =>
 			{
+				var admitted = false;
 				try
 				{
-					if ( !StartWorkItem( "lightmaps" ) ) return null;
+					if ( !(admitted = StartWorkItem( "lightmaps" )) ) return null;
 
 					// The world file too, kept for where they're made: parsing it took 100 ms of the first frame after a load
 					var world = Borealis.Source2.World.WorldFile.Load( Content, $"{folder}/world.vwrld" );
@@ -1530,7 +1532,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 				}
 				finally
 				{
-					EndWorkItem();
+					EndWorkItem( admitted );
 				}
 			} );
 		}
@@ -3471,46 +3473,29 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	readonly HashSet<object> visibilityMaking = new( ReferenceEqualityComparer.Instance );
 
 	// Items queued on workers that make this device's resources (views' visibility and ids targets, content reads and a
-	// map's lightmaps, which make images ahead): Dispose waits for every one, and once it has begun they make nothing. One
-	// that made a resource after the device went crashed the process. Monitor.Wait gives the lock up while it waits
-	readonly object workItemsLock = new();
-	int workItems;
-	volatile bool disposing;
+	// map's lightmaps, which make images ahead): Dispose waits for every one, and once it has begun they make nothing; one
+	// still running after the wait holds the device until it ends (WorkerLifetime). One that made a resource after the
+	// device went crashed the process
+	readonly WorkerLifetime workItems;
+
+	/// <summary>The work items' shutdown lifetime, for tests.</summary>
+	internal WorkerLifetime WorkItems => workItems;
 
 	/// <summary>For tests: called on the worker as each item <see cref="Dispose"/> waits for starts, with what it makes.</summary>
 	internal Action<string> WorkItemStarting { get; set; }
 
 	// Counted when queued, so Dispose waits for those not started yet too
-	void QueueWorkItem()
-	{
-		lock ( workItemsLock ) workItems++;
-	}
+	void QueueWorkItem() => workItems.Queue();
 
-	// At the start of a queued item: whether it may go on making resources (the device isn't going)
+	// At the start of a queued item: whether it may go on making resources (the device isn't going), with a lease on the
+	// device until EndWorkItem
 	bool StartWorkItem( string what )
 	{
 		WorkItemStarting?.Invoke( what );
-		return !disposing;
+		return workItems.Start( queued: true );
 	}
 
-	void EndWorkItem()
-	{
-		lock ( workItemsLock )
-		{
-			if ( --workItems == 0 ) Monitor.PulseAll( workItemsLock );
-		}
-	}
-
-	// Items still running, bounded so one stuck can't hold up the shutdown for good
-	void WaitForWorkItems()
-	{
-		disposing = true;
-		lock ( workItemsLock )
-		{
-			var until = Environment.TickCount64 + 10_000;
-			while ( workItems > 0 && Environment.TickCount64 < until ) Monitor.Wait( workItemsLock, 100 );
-		}
-	}
+	void EndWorkItem( bool started ) => workItems.End( started );
 
 	/// <summary>
 	/// A view's visibility resources, made the first time and remade when its depth target changes size; null while they're
@@ -3585,9 +3570,10 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// </summary>
 	void MakeVisibility( object view, TextureInfo depth )
 	{
+		var admitted = false;
 		try
 		{
-			if ( !StartWorkItem( "visibility" ) ) return;
+			if ( !(admitted = StartWorkItem( "visibility" )) ) return;
 			using var zone = Zones.VisibilityMake.Start();
 			var compacted = CompactedIndicesFor( depth );
 			var (mask, stamps) = (VisibilityMask(), VisibilityStamps());
@@ -3633,7 +3619,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		finally
 		{
 			lock ( visibilityViews ) visibilityMaking.Remove( view );
-			EndWorkItem();
+			EndWorkItem( admitted );
 		}
 	}
 
@@ -3726,9 +3712,10 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	// a worker for the next frame to put in place
 	void MakeIdsTargets( VisibilityView state, bool ahead )
 	{
+		var admitted = false;
 		try
 		{
-			if ( ahead && !StartWorkItem( "ids" ) ) return;
+			if ( ahead && !(admitted = StartWorkItem( "ids" )) ) return;
 			using var zone = Zones.VisibilityMake.Start();
 			int width, height, samples;
 			lock ( visibilityViews )
@@ -3766,7 +3753,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			if ( ahead )
 			{
 				lock ( visibilityViews ) idsMaking.Remove( state );
-				EndWorkItem();
+				EndWorkItem( admitted );
 			}
 		}
 	}
@@ -4265,44 +4252,59 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// </summary>
 	public void Dispose()
 	{
-		// What workers are making on this device (views' visibility and ids targets, reads' images) is finished first
-		WaitForWorkItems();
+		// What workers are making on this device (views' visibility and ids targets, reads' images) is finished first. One
+		// still running after the wait holds the device until it ends: what such an item may use (the views' visibility
+		// resources, read images, the meshlet store a view's prepass buffers follow) is left to the device's teardown, which
+		// frees every resource still alive once the last worker lets go, rather than destroyed under it
+		var settled = workItems.Close();
 
 		// Builds read on workers make their images there, and a worker makes the load's variants: both finished first;
 		// as do model, texture and lightmap reads, LOD and meshlet builds, finished before the device can go
 		StopLoadPipelines();
 		streamer?.Finish();
-		while ( Volatile.Read( ref readsPending ) > 0 ) System.Threading.Thread.Sleep( 1 );
-		System.Threading.Tasks.Task<Borealis.Source2.World.WorldFile>[] lightmapTasks;
-		lock ( mapLightmaps ) lightmapTasks = [.. lightmapReads.Values];
-		foreach ( var task in lightmapTasks ) ((IAsyncResult)task).AsyncWaitHandle.WaitOne();
+		if ( settled )
+		{
+			while ( Volatile.Read( ref readsPending ) > 0 ) System.Threading.Thread.Sleep( 1 );
+			System.Threading.Tasks.Task<Borealis.Source2.World.WorldFile>[] lightmapTasks;
+			lock ( mapLightmaps ) lightmapTasks = [.. lightmapReads.Values];
+			foreach ( var task in lightmapTasks ) ((IAsyncResult)task).AsyncWaitHandle.WaitOne();
+		}
+
 		Gpu.WaitIdle();
-		foreach ( var (_, ahead) in readTextures ) ReleaseAhead( ahead );
-		readTextures.Clear();
-		readAheadBytes = 0;
-		readMaterials.Clear();
+		if ( settled )
+		{
+			foreach ( var (_, ahead) in readTextures ) ReleaseAhead( ahead );
+			readTextures.Clear();
+			readAheadBytes = 0;
+			readMaterials.Clear();
+		}
+
 		Poll();
 		// Surface compilation uses the material cache's shared descriptor layouts.
 		surfaces?.Dispose();
 		materialCache?.Dispose();
 		ResidentCulls.Dispose( Gpu );
-		meshletStore?.Dispose();
+		if ( settled ) meshletStore?.Dispose();
+		else meshletStore?.Workers.Close();
 		lodStore?.Dispose();
 		cullStats?.Dispose();
 		if ( lodFade.IsValid ) Gpu.Destroy( lodFade );
 		gpuDrivenTables?.Dispose();
-		lock ( visibilityViews )
+		if ( settled )
 		{
-			foreach ( var buffer in visibilityBuffers ) Gpu.Destroy( buffer );
-			foreach ( var texture in visibilityTextures ) Gpu.Destroy( texture );
-			if ( shadowMeshletBuffers is { } shadow )
+			lock ( visibilityViews )
 			{
-				foreach ( var buffer in (BufferHandle[])[shadow.Compacted, shadow.Compacted16, shadow.Jobs, shadow.Stamps] ) Gpu.Destroy( buffer );
-				shadowMeshletBuffers = null;
-			}
+				foreach ( var buffer in visibilityBuffers ) Gpu.Destroy( buffer );
+				foreach ( var texture in visibilityTextures ) Gpu.Destroy( texture );
+				if ( shadowMeshletBuffers is { } shadow )
+				{
+					foreach ( var buffer in (BufferHandle[])[shadow.Compacted, shadow.Compacted16, shadow.Jobs, shadow.Stamps] ) Gpu.Destroy( buffer );
+					shadowMeshletBuffers = null;
+				}
 
-			visibilityBuffers.Clear();
-			visibilityTextures.Clear();
+				visibilityBuffers.Clear();
+				visibilityTextures.Clear();
+			}
 		}
 
 		lock ( pipelines )

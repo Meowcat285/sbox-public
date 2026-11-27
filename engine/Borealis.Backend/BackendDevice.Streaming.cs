@@ -47,7 +47,7 @@ public sealed partial class BackendDevice
 		var max = ReadAheadMaxBytes;
 		if ( max <= 0 || ReadAheadBytes < max ) return;
 		var start = Stopwatch.GetTimestamp();
-		while ( ReadAheadBytes >= max && !disposing && Stopwatch.GetElapsedTime( start ).TotalMilliseconds < ReadAheadWaitMs ) Thread.Sleep( 1 );
+		while ( ReadAheadBytes >= max && !workItems.IsClosed && Stopwatch.GetElapsedTime( start ).TotalMilliseconds < ReadAheadWaitMs ) Thread.Sleep( 1 );
 	}
 
 	// A texture read ahead joins readTextures (sign 1) or leaves it (-1), under loadedTextures' lock
@@ -545,16 +545,17 @@ public sealed partial class BackendDevice
 		QueueWorkItem();
 		return Read( () =>
 		{
+			var admitted = false;
 			try
 			{
-				if ( !StartWorkItem( "read" ) ) return null;
+				if ( !(admitted = StartWorkItem( "read" )) ) return null;
 				using var zone = Zones.ModelRead.Start();
 				return save() is { } data ? ReadModelAhead( data, save ) : null;
 			}
 			finally
 			{
 				Interlocked.Decrement( ref readsPending );
-				EndWorkItem();
+				EndWorkItem( admitted );
 			}
 		} );
 	}
@@ -662,16 +663,17 @@ public sealed partial class BackendDevice
 		QueueWorkItem();
 		return Read( () =>
 		{
+			var admitted = false;
 			try
 			{
-				if ( !StartWorkItem( "read" ) ) return false;
+				if ( !(admitted = StartWorkItem( "read" )) ) return false;
 				ReadTextureAhead( path );
 				return true;
 			}
 			finally
 			{
 				Interlocked.Decrement( ref readsPending );
-				EndWorkItem();
+				EndWorkItem( admitted );
 			}
 		} );
 	}
@@ -691,16 +693,17 @@ public sealed partial class BackendDevice
 		QueueWorkItem();
 		return Read( () =>
 		{
+			var admitted = false;
 			try
 			{
-				if ( !StartWorkItem( "read" ) ) return null;
+				if ( !(admitted = StartWorkItem( "read" )) ) return null;
 				using var zone = Zones.ModelRead.Start();
 				return ReadModelAhead( path );
 			}
 			finally
 			{
 				Interlocked.Decrement( ref readsPending );
-				EndWorkItem();
+				EndWorkItem( admitted );
 			}
 		} );
 	}
@@ -756,7 +759,7 @@ public sealed partial class BackendDevice
 	void ReadTextureAhead( string path, bool tail = false )
 	{
 		// Nothing more once the device is going (Dispose waits for the read this is part of)
-		if ( disposing || string.IsNullOrEmpty( path ) ) return;
+		if ( workItems.IsClosed || string.IsNullOrEmpty( path ) ) return;
 		lock ( loadedTextures )
 		{
 			if ( loadedTextures.ContainsKey( path ) || readTextures.ContainsKey( path ) ) return;

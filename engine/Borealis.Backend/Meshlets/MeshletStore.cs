@@ -138,11 +138,13 @@ internal sealed class MeshletStore : IDisposable
 	readonly TaskScheduler workers;
 	readonly Action<object> build;
 
-	// Builds in flight, so Dispose waits for them before destroying what they write to: a build still making its staging
-	// buffer as the device went crashed the GPU tests' host (2026-11-25). Monitor.Wait gives the lock up while it waits
-	readonly object flight = new();
-	int building;
-	volatile bool disposed;
+	// The builds' shutdown lifetime: Dispose admits no more and drops those queued, and one running holds the device until
+	// it ends, even past Dispose's wait. A build still making its staging buffer as the device went crashed the GPU tests'
+	// host (2026-11-25)
+	readonly WorkerLifetime lifetime;
+
+	// Set as Dispose takes the last built ranges (under the gate): a build that ends after frees its staging itself
+	bool drained;
 	readonly List<BufferHandle> pages = new();
 
 	// Records of ranges forgotten with their geometry page (page index, first, count), sorted and never adjacent: taken before
@@ -205,22 +207,24 @@ internal sealed class MeshletStore : IDisposable
 		this.gpu = gpu;
 		Config = config;
 		workers = new ConcurrentExclusiveSchedulerPair( TaskScheduler.Default, Math.Max( threads, 1 ) ).ConcurrentScheduler;
+		lifetime = new WorkerLifetime( gpu, "meshlet build" );
 		build = entry =>
 		{
+			var started = lifetime.Start();
 			try
 			{
-				if ( !disposed ) BuildOn( (Entry)entry );
+				if ( started ) BuildOn( (Entry)entry );
 			}
 			finally
 			{
-				lock ( flight )
-				{
-					if ( --building == 0 ) Monitor.PulseAll( flight );
-				}
+				lifetime.End( started );
 			}
 		};
 		GrowRuns( 1 << 16 );
 	}
+
+	/// <summary>The builds' shutdown lifetime, for tests.</summary>
+	internal WorkerLifetime Workers => lifetime;
 
 	/// <summary>The run table's bindless slot, for the culls.</summary>
 	public int RunSlot
@@ -297,8 +301,7 @@ internal sealed class MeshletStore : IDisposable
 			}
 
 			Requested++;
-			lock ( flight ) building++;
-			Task.Factory.StartNew( build, entry, CancellationToken.None, TaskCreationOptions.DenyChildAttach, workers );
+			Task.Factory.StartNew( build, entry, lifetime.Cancellation, TaskCreationOptions.DenyChildAttach, workers );
 		}
 	}
 
@@ -436,15 +439,43 @@ internal sealed class MeshletStore : IDisposable
 				entry.Set.DropIndices();
 			}
 
-			built.Enqueue( entry );
+			Finish( entry );
 		}
 		catch ( Exception e )
 		{
 			Console.Error.WriteLine( $"Meshlets: building a range failed: {e.Message}" );
 			entry.Set = null;
-			built.Enqueue( entry );
+			Finish( entry );
 		}
 	}
+
+	/// <summary>
+	/// On the build worker: a built range for the next frame's upload, or once the store has gone (<see cref="Dispose"/>)
+	/// its staging freed here; the device is alive while the worker's lease is held.
+	/// </summary>
+	void Finish( Entry entry )
+	{
+		lock ( gate )
+		{
+			if ( !drained )
+			{
+				built.Enqueue( entry );
+				return;
+			}
+		}
+
+		if ( entry.Staging.IsValid )
+		{
+			gpu.Destroy( entry.Staging );
+			Interlocked.Increment( ref StagingFreedLate );
+		}
+
+		entry.Staging = default;
+		entry.Set?.DropIndices();
+	}
+
+	/// <summary>Staging buffers builds that ended after <see cref="Dispose"/> freed themselves, for tests.</summary>
+	internal int StagingFreedLate;
 
 	/// <summary>
 	/// A range's cooked meshlets (<see cref="Borealis.Source2.Models.MeshIndexBuffer.Meshlets"/>), when they were cut with
@@ -1044,18 +1075,18 @@ internal sealed class MeshletStore : IDisposable
 
 	public void Dispose()
 	{
-		// Builds not started yet do nothing; running ones finish first (bounded, so a build stuck on the device can't hold up
-		// the shutdown for good)
-		disposed = true;
-		lock ( flight )
+		// Builds not started yet never run; running ones finish first. The wait is bounded, so a build stuck on the device
+		// can't hold up the shutdown for good: one still running holds the device until it ends and frees its own staging
+		// (Finish), and builds touch nothing else of the store's on the device
+		lifetime.Close();
+		lock ( gate )
 		{
-			var until = Environment.TickCount64 + 10_000;
-			while ( building > 0 && Environment.TickCount64 < until ) Monitor.Wait( flight, 100 );
-		}
-
-		while ( built.TryDequeue( out var entry ) )
-		{
-			if ( entry.Staging.IsValid ) gpu.Destroy( entry.Staging );
+			drained = true;
+			while ( built.TryDequeue( out var entry ) )
+			{
+				if ( entry.Staging.IsValid ) gpu.Destroy( entry.Staging );
+				entry.Staging = default;
+			}
 		}
 
 		foreach ( var p in pages )
