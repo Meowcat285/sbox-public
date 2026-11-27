@@ -868,6 +868,31 @@ public sealed partial class RenderSystem : IDisposable
 	GpuTexture frameBufferCopy, otherFrameBufferCopy;
 	bool frameBufferCopyNew;
 
+	// This system's frames, and the last that read the frame buffer copy
+	ulong preparedFrames, frameBufferCopyRead;
+
+	/// <summary>
+	/// This system's frames its frame buffer copies stay made with nothing reading them; then they're freed, and made again
+	/// when a frame next reads one. A camera whose map was unloaded kept two 1280x720 copies (20 MiB) its glass had read.
+	/// </summary>
+	internal const ulong IdleFrameBufferCopyFrames = 600;
+
+	/// <summary>Times the frame buffer copies were freed after no frame read them for <see cref="IdleFrameBufferCopyFrames"/>, for tests.</summary>
+	internal int FrameBufferCopiesIdled { get; private set; }
+
+	// A frame that reads no copy: none, and those kept freed once idle
+	GpuTexture NoFrameBufferCopy()
+	{
+		if ( frameBufferCopy is null && otherFrameBufferCopy is null || preparedFrames - frameBufferCopyRead < IdleFrameBufferCopyFrames ) return null;
+
+		// The device retains resources used by in-flight frames.
+		frameBufferCopy?.Dispose();
+		otherFrameBufferCopy?.Dispose();
+		frameBufferCopy = otherFrameBufferCopy = null;
+		FrameBufferCopiesIdled++;
+		return null;
+	}
+
 	/// <summary>
 	/// Persistent mipmapped RGBA16F copy (<c>FindOrCreateFrameBufferScratchTexture</c>).
 	/// Created on the main thread, cleared: the depth-aware mask reads the previous frame's second mip, so a new copy's first
@@ -879,6 +904,7 @@ public sealed partial class RenderSystem : IDisposable
 	{
 		var width = (int)viewport.Width;
 		var height = (int)viewport.Height;
+		frameBufferCopyRead = preparedFrames;
 		if ( frameBufferCopy is { } existing && existing.Width == width && existing.Height == height ) return existing;
 		(frameBufferCopy, otherFrameBufferCopy) = (otherFrameBufferCopy, frameBufferCopy);
 		if ( frameBufferCopy is { } other && other.Width == width && other.Height == height ) return other;
@@ -983,7 +1009,8 @@ public sealed partial class RenderSystem : IDisposable
 		using ( Zones.ShadowPrepare.Start() ) shadows.PreparePasses( transforms );
 
 		// Here on the main thread: the translucent layer's parts copy into it on their workers
-		frame.FrameBufferCopy = ReadsFrameBuffer( MeshRenderFeature.FrameBufferCopyingLists ) ? FrameBufferCopy( view.Viewport ) : null;
+		preparedFrames++;
+		frame.FrameBufferCopy = ReadsFrameBuffer( MeshRenderFeature.FrameBufferCopyingLists ) ? FrameBufferCopy( view.Viewport ) : NoFrameBufferCopy();
 
 		// A 3D skybox's glass reads the copy where it is (it doesn't refract there), so the copy need only be made there; a
 		// new copy is made whole, so what's around that is a frame's and not the cleared texture's

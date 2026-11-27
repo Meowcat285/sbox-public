@@ -136,6 +136,34 @@ public class EffectsTests
 		Assert.AreSame( other, system.FrameBufferCopy( new Rect( 0, 0, 640, 360 ) ) );
 	}
 
+	/// <summary>
+	/// A renderer's frame buffer copies go once no frame has read one for a while (a camera whose map's glass was unloaded
+	/// kept two 1280x720 copies), and one is made again when a frame next reads it.
+	/// </summary>
+	[TestMethod]
+	public void IdleFrameBufferCopiesAreFreed()
+	{
+		var world = new RenderWorld();
+		var custom = new TestCustom( new Vector3( 40, 0, 0 ) ) { WantsFrameBufferCopy = true };
+		world.Add( custom );
+		var view = LookingDownX();
+		using var system = new RenderSystem();
+		CollectAndPrepare( system, world, view );
+		var first = system.FrameBufferCopy( view.Viewport );
+
+		custom.WantsFrameBufferCopy = false;
+		for ( ulong i = 0; i < RenderSystem.IdleFrameBufferCopyFrames - 1; i++ ) CollectAndPrepare( system, world, view );
+		Assert.AreEqual( 0, system.FrameBufferCopiesIdled, "kept for a while" );
+
+		CollectAndPrepare( system, world, view );
+		Assert.AreEqual( 1, system.FrameBufferCopiesIdled, "then freed" );
+
+		custom.WantsFrameBufferCopy = true;
+		CollectAndPrepare( system, world, view );
+		Assert.AreNotSame( first, system.FrameBufferCopy( view.Viewport ), "made again when a frame reads it" );
+		Assert.AreEqual( 1, system.FrameBufferCopiesIdled );
+	}
+
 	[TestMethod]
 	public void DecalsBinInSortOrder()
 	{
