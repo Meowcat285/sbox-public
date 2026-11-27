@@ -344,10 +344,18 @@ public sealed class ModelMesh
 		};
 	}
 
-	static int Offset( ReadOnlySpan<byte> block, int field ) => field + BinaryPrimitives.ReadInt32LittleEndian( block[field..] );
+	/// <summary>A relative offset at <paramref name="field"/>, from the start of the block; one outside the block is corrupt.</summary>
+	static int Offset( ReadOnlySpan<byte> block, int field )
+	{
+		if ( field < 0 || field + 4L > block.Length ) throw new InvalidDataException( $"Mesh offset at {field} runs past its block" );
+		var at = field + (long)BinaryPrimitives.ReadInt32LittleEndian( block[field..] );
+		if ( at < 0 || at > block.Length ) throw new InvalidDataException( $"Mesh offset {at} at {field} is outside its block" );
+		return (int)at;
+	}
 
 	static int Count( ReadOnlySpan<byte> block, int field )
 	{
+		if ( field + 4 > block.Length ) throw new InvalidDataException( $"Mesh buffer block of {block.Length} bytes is too short" );
 		var count = BinaryPrimitives.ReadUInt32LittleEndian( block[field..] );
 		if ( count > 64 ) throw new InvalidDataException( $"{count} buffers in a mesh" );
 		return (int)count;
@@ -359,14 +367,17 @@ public sealed class ModelMesh
 	/// </summary>
 	static (int Count, int Stride, VertexField[] Fields, byte[] Data) Buffer( ReadOnlySpan<byte> block, int at, string name, bool index = false )
 	{
+		if ( at < 0 || at + 24L > block.Length ) throw new InvalidDataException( $"Mesh {name} has a buffer at {at}, past its block" );
 		var count = BinaryPrimitives.ReadInt32LittleEndian( block[at..] );
 		var stride = BinaryPrimitives.ReadInt32LittleEndian( block[(at + 4)..] );
 		var fieldStart = Offset( block, at + 8 );
 		var fieldCount = Count( block, at + 12 );
 		var dataStart = Offset( block, at + 16 );
-		var dataSize = (int)BinaryPrimitives.ReadUInt32LittleEndian( block[(at + 20)..] );
+		var dataSize = BinaryPrimitives.ReadUInt32LittleEndian( block[(at + 20)..] );
 		// An empty buffer (an empty run-time mesh's, 0 x 0) is a valid one with nothing in it
 		if ( count < 0 || stride < 0 || (count > 0 && stride == 0) || (long)count * stride > int.MaxValue ) throw new InvalidDataException( $"Mesh {name} has a buffer of {count} x {stride} bytes" );
+		if ( fieldStart < 0 || fieldStart + fieldCount * 56L > block.Length || dataStart < 0 || dataStart + (long)dataSize > block.Length )
+			throw new InvalidDataException( $"Mesh {name} has a buffer whose fields or data run past its block" );
 
 		var fields = new VertexField[fieldCount];
 		for ( int f = 0; f < fieldCount; f++ )
@@ -384,10 +395,10 @@ public sealed class ModelMesh
 				BinaryPrimitives.ReadInt32LittleEndian( field[52..] ) );
 		}
 
-		var source = block.Slice( dataStart, dataSize );
+		var source = block.Slice( dataStart, (int)dataSize );
 		var size = count * stride;
 		byte[] data;
-		if ( dataSize >= size ) data = source[..size].ToArray();
+		if ( source.Length >= size ) data = source[..size].ToArray();
 		else if ( index ) data = Meshopt.DecodeIndexBuffer( source, count, stride );
 		else data = Meshopt.DecodeVertexBuffer( source, count, stride );
 

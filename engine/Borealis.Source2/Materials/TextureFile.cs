@@ -235,6 +235,7 @@ public sealed class TextureFile
 		var inFile = false;
 		if ( header.Png )
 		{
+			if ( header.HeaderBytes > data.Length ) throw new InvalidDataException( $"Texture's PNG starts at {header.HeaderBytes}, past {data.Length}" );
 			var (width, height, rgba) = Png.Decode( data[header.HeaderBytes..] );
 			if ( width != header.Width || height != header.Height ) throw new InvalidDataException( $"Texture's PNG is {width}x{height}, not {header.Width}x{header.Height}" );
 			mipData[0] = rgba;
@@ -385,7 +386,8 @@ public sealed class TextureFile
 
 		public Header( ReadOnlySpan<byte> data )
 		{
-			var (headerBytes, offset, _) = ResourceFile.FindBlock( data, "DATA"u8 );
+			var (headerBytes, offset, dataSize) = ResourceFile.FindBlock( data, "DATA"u8 );
+			if ( dataSize < 40 ) throw new InvalidDataException( $"Texture header of {dataSize} bytes" );
 			HeaderBytes = headerBytes;
 			var header = data[offset..];
 			var flags = BinaryPrimitives.ReadUInt16LittleEndian( header[2..] );
@@ -398,6 +400,7 @@ public sealed class TextureFile
 			var extraStart = offset + 32;
 			var extraOffset = BinaryPrimitives.ReadInt32LittleEndian( header[32..] );
 			var extraCount = BinaryPrimitives.ReadInt32LittleEndian( header[36..] );
+			if ( extraCount < 0 || extraCount > data.Length / 12 ) throw new InvalidDataException( $"Texture has {extraCount} extra data entries" );
 
 			Cube = (flags & FlagCube) != 0;
 			Array = (flags & FlagArray) != 0;
@@ -414,14 +417,16 @@ public sealed class TextureFile
 			Compression = 0;
 			for ( int i = 0; i < extraCount; i++ )
 			{
-				var entry = extraStart + extraOffset + i * 12;
+				var entry = Within( data, (long)extraStart + extraOffset + i * 12L, 12 );
 				var type = BinaryPrimitives.ReadInt32LittleEndian( data[entry..] );
 				if ( type != 4 ) continue;
 
-				var start = entry + 4 + BinaryPrimitives.ReadInt32LittleEndian( data[(entry + 4)..] );
+				var start = Within( data, entry + 4L + BinaryPrimitives.ReadInt32LittleEndian( data[(entry + 4)..] ), 12 );
 				Compression = BinaryPrimitives.ReadInt32LittleEndian( data[start..] );
-				var sizesStart = start + 4 + BinaryPrimitives.ReadInt32LittleEndian( data[(start + 4)..] );
-				compressedSizes = data.Slice( sizesStart, BinaryPrimitives.ReadInt32LittleEndian( data[(start + 8)..] ) * 4 );
+				var sizeCount = BinaryPrimitives.ReadInt32LittleEndian( data[(start + 8)..] );
+				if ( sizeCount < 0 ) throw new InvalidDataException( $"Texture lists {sizeCount} compressed mip sizes" );
+				var sizesStart = Within( data, start + 4L + BinaryPrimitives.ReadInt32LittleEndian( data[(start + 4)..] ), sizeCount * 4L );
+				compressedSizes = data.Slice( sizesStart, sizeCount * 4 );
 			}
 
 			TailTop = Mips - 1;
@@ -435,11 +440,21 @@ public sealed class TextureFile
 			}
 		}
 
+		/// <summary>Where <paramref name="length"/> bytes at <paramref name="at"/> start, when they're all in the data.</summary>
+		static int Within( ReadOnlySpan<byte> data, long at, long length )
+		{
+			if ( at < 0 || at + length > data.Length ) throw new InvalidDataException( $"Texture header field of {length} bytes at {at} runs past {data.Length}" );
+			return (int)at;
+		}
+
 		/// <summary>A mip's bytes in the file: its compressed size where they're listed, else its decoded size.</summary>
 		public int Stored( int mip )
 		{
 			if ( GpuFormat == Format.Unknown || Png ) return 0;
-			return mip * 4 < compressedSizes.Length ? (int)BinaryPrimitives.ReadUInt32LittleEndian( compressedSizes[(mip * 4)..] ) : Size( mip );
+			if ( mip * 4 >= compressedSizes.Length ) return Size( mip );
+			var stored = BinaryPrimitives.ReadUInt32LittleEndian( compressedSizes[(mip * 4)..] );
+			if ( stored > int.MaxValue ) throw new InvalidDataException( $"Mip {mip} of {stored} bytes" );
+			return (int)stored;
 		}
 
 		/// <summary>A mip's decoded bytes, every slice.</summary>
@@ -448,7 +463,9 @@ public sealed class TextureFile
 			var w = Math.Max( Width >> mip, 1 );
 			var h = Math.Max( Height >> mip, 1 );
 			var d = Volume ? Math.Max( Depth >> mip, 1 ) : 1;
-			return GpuFormat.RowPitch( w ) * GpuFormat.Rows( h ) * d * Slices;
+			var bytes = (long)GpuFormat.RowPitch( w ) * GpuFormat.Rows( h ) * d * Slices;
+			if ( bytes > int.MaxValue ) throw new InvalidDataException( $"Mip {mip} of {w}x{h}x{d}, {Slices} slices, is {bytes} bytes" );
+			return (int)bytes;
 		}
 	}
 

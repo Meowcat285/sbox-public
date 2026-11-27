@@ -17,7 +17,8 @@ public static class Zstd
 
 	/// <summary>
 	/// Decompress every frame in <paramref name="source"/> into <paramref name="destination"/>, which must be large
-	/// enough. Returns the bytes written.
+	/// enough. Returns the bytes written. The data is untrusted (a package's): the decoder reads it through bounds-checked
+	/// spans, and a frame that reads or writes past their ends throws <see cref="InvalidDataException"/>.
 	/// </summary>
 	public static int Decompress( ReadOnlySpan<byte> source, Span<byte> destination, ZstdDictionary dictionary = null )
 	{
@@ -42,6 +43,10 @@ public static class Zstd
 				source = source[used..];
 			}
 		}
+		catch ( Exception e ) when ( e is IndexOutOfRangeException or ArgumentException or OverflowException )
+		{
+			throw new InvalidDataException( $"Zstandard data is corrupt: {e.Message}", e );
+		}
 		finally
 		{
 			lock ( spareWorkspaces ) spareWorkspaces.Push( workspace );
@@ -65,6 +70,7 @@ public static class Zstd
 	/// </summary>
 	public static byte[] Decompress( ReadOnlySpan<byte> source, int size, ZstdDictionary dictionary = null )
 	{
+		if ( size < 0 ) throw new InvalidDataException( $"Zstandard data of {size} bytes" );
 		var output = new byte[size];
 		var written = Decompress( source, output, dictionary );
 		if ( written != size ) throw new InvalidDataException( $"Zstandard data held {written} bytes, expected {size}" );

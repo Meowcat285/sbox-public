@@ -24,24 +24,46 @@ public sealed class ResourceFile
 	ResourceFile( byte[] data )
 	{
 		Data = data;
+		var header = ReadHeader( data );
+		HeaderSize = header.HeaderSize;
+		ResourceVersion = header.Version;
+
+		for ( int i = 0; i < header.Count; i++ )
+		{
+			var (entry, offset, size) = ReadEntry( data, header.Table, i );
+			blocks.TryAdd( Encoding.ASCII.GetString( data, entry, 4 ), (offset, size) );
+		}
+	}
+
+	/// <summary>
+	/// The header's size, the resource version, and where the block table starts and how many entries it has, each checked
+	/// against the bytes: packages are untrusted, so a negative or overflowing field is rejected here rather than read past.
+	/// </summary>
+	static (int HeaderSize, int Version, int Table, int Count) ReadHeader( ReadOnlySpan<byte> data )
+	{
 		if ( data.Length < 16 ) throw new InvalidDataException( "Too small to be a resource" );
 
-		HeaderSize = (int)BinaryPrimitives.ReadUInt32LittleEndian( data );
-		var headerVersion = BinaryPrimitives.ReadUInt16LittleEndian( data.AsSpan( 4 ) );
+		var headerSize = BinaryPrimitives.ReadUInt32LittleEndian( data );
+		if ( headerSize > int.MaxValue ) throw new InvalidDataException( $"Resource header size {headerSize} is out of range" );
+		var headerVersion = BinaryPrimitives.ReadUInt16LittleEndian( data[4..] );
 		if ( headerVersion != 12 ) throw new InvalidDataException( $"Resource header version {headerVersion}, expected 12" );
-		ResourceVersion = BinaryPrimitives.ReadUInt16LittleEndian( data.AsSpan( 6 ) );
+		var version = BinaryPrimitives.ReadUInt16LittleEndian( data[6..] );
 
-		var entry = 8 + BinaryPrimitives.ReadInt32LittleEndian( data.AsSpan( 8 ) );
-		var count = BinaryPrimitives.ReadInt32LittleEndian( data.AsSpan( 12 ) );
-		for ( int i = 0; i < count; i++, entry += 12 )
-		{
-			if ( entry + 12 > data.Length ) throw new InvalidDataException( "Resource block table runs off the end" );
-			var name = Encoding.ASCII.GetString( data, entry, 4 );
-			var offset = entry + 4 + BinaryPrimitives.ReadInt32LittleEndian( data.AsSpan( entry + 4 ) );
-			var size = BinaryPrimitives.ReadInt32LittleEndian( data.AsSpan( entry + 8 ) );
-			if ( offset < 0 || (long)offset + size > data.Length ) throw new InvalidDataException( $"Resource block {name} runs off the end" );
-			blocks.TryAdd( name, (offset, size) );
-		}
+		var table = 8L + BinaryPrimitives.ReadInt32LittleEndian( data[8..] );
+		var count = BinaryPrimitives.ReadInt32LittleEndian( data[12..] );
+		if ( count < 0 ) throw new InvalidDataException( $"Resource has {count} blocks" );
+		if ( count > 0 && (table < 0 || table + count * 12L > data.Length) ) throw new InvalidDataException( "Resource block table runs off the end" );
+		return ((int)headerSize, version, (int)Math.Max( table, 0 ), count);
+	}
+
+	/// <summary>Block table entry <paramref name="index"/>: where it is, and where its block starts and how long it is, checked.</summary>
+	static (int Entry, int Offset, int Size) ReadEntry( ReadOnlySpan<byte> data, int table, int index )
+	{
+		var entry = table + index * 12;
+		var offset = entry + 4L + BinaryPrimitives.ReadInt32LittleEndian( data[(entry + 4)..] );
+		var size = BinaryPrimitives.ReadInt32LittleEndian( data[(entry + 8)..] );
+		if ( size < 0 || offset < 0 || offset + size > data.Length ) throw new InvalidDataException( $"Resource block {index} runs off the end" );
+		return (entry, (int)offset, size);
 	}
 
 	/// <summary>Read a resource from its bytes.</summary>
@@ -54,20 +76,11 @@ public sealed class ResourceFile
 	/// </summary>
 	public static (int HeaderSize, int Offset, int Size) FindBlock( ReadOnlySpan<byte> data, ReadOnlySpan<byte> block )
 	{
-		if ( data.Length < 16 ) throw new InvalidDataException( "Too small to be a resource" );
-		var headerSize = (int)BinaryPrimitives.ReadUInt32LittleEndian( data );
-		var headerVersion = BinaryPrimitives.ReadUInt16LittleEndian( data[4..] );
-		if ( headerVersion != 12 ) throw new InvalidDataException( $"Resource header version {headerVersion}, expected 12" );
-
-		var entry = 8 + BinaryPrimitives.ReadInt32LittleEndian( data[8..] );
-		var count = BinaryPrimitives.ReadInt32LittleEndian( data[12..] );
-		for ( int i = 0; i < count; i++, entry += 12 )
+		var header = ReadHeader( data );
+		for ( int i = 0; i < header.Count; i++ )
 		{
-			if ( entry < 0 || entry + 12 > data.Length ) throw new InvalidDataException( "Resource block table runs off the end" );
-			var offset = entry + 4 + BinaryPrimitives.ReadInt32LittleEndian( data[(entry + 4)..] );
-			var size = BinaryPrimitives.ReadInt32LittleEndian( data[(entry + 8)..] );
-			if ( offset < 0 || (long)offset + size > data.Length ) throw new InvalidDataException( "Resource block runs off the end" );
-			if ( data.Slice( entry, 4 ).SequenceEqual( block ) ) return (headerSize, offset, size);
+			var (entry, offset, size) = ReadEntry( data, header.Table, i );
+			if ( data.Slice( entry, 4 ).SequenceEqual( block ) ) return (header.HeaderSize, offset, size);
 		}
 
 		throw new InvalidDataException( $"Resource has no {Encoding.ASCII.GetString( block )} block" );

@@ -7,19 +7,44 @@ namespace Borealis.Source2.Resources;
 /// <summary>
 /// Reads the little-endian, field-by-field layout <c>CUtlBuffer</c> writes.
 /// </summary>
-internal sealed class ByteReader( byte[] data, int position = 0, int end = -1 )
+/// <remarks>
+/// Its data is untrusted (a package's): every read, seek and count is checked against the end without overflowing, and what
+/// runs past it throws <see cref="InvalidDataException"/>.
+/// </remarks>
+internal sealed class ByteReader
 {
-	readonly int end = end < 0 ? data.Length : end;
+	readonly int end;
+	int position;
 
-	public byte[] Data { get; } = data;
-	public int Position { get; set; } = position;
-	public int Remaining => end - Position;
+	public ByteReader( byte[] data, int position = 0, int end = -1 )
+	{
+		ArgumentNullException.ThrowIfNull( data );
+		this.end = end == -1 ? data.Length : end;
+		if ( this.end < 0 || this.end > data.Length ) throw new InvalidDataException( $"Range ending at {end} is outside {data.Length} bytes" );
+		Data = data;
+		Position = position;
+	}
+
+	public byte[] Data { get; }
+
+	/// <summary>Where the next read starts; anywhere from the start to the end.</summary>
+	public int Position
+	{
+		get => position;
+		set
+		{
+			if ( value < 0 || value > end ) throw new InvalidDataException( $"Position {value} is outside 0..{end}" );
+			position = value;
+		}
+	}
+
+	public int Remaining => end - position;
 
 	ReadOnlySpan<byte> Take( int count )
 	{
-		if ( count < 0 || Position + count > end ) throw new InvalidDataException( $"Read of {count} bytes at {Position} runs past {end}" );
-		var span = Data.AsSpan( Position, count );
-		Position += count;
+		if ( count < 0 || count > end - position ) throw new InvalidDataException( $"Read of {count} bytes at {position} runs past {end}" );
+		var span = Data.AsSpan( position, count );
+		position += count;
 		return span;
 	}
 
@@ -56,10 +81,10 @@ internal sealed class ByteReader( byte[] data, int position = 0, int end = -1 )
 	/// <summary>A null-terminated string.</summary>
 	public string Terminated()
 	{
-		var length = Data.AsSpan( Position, end - Position ).IndexOf( (byte)0 );
-		if ( length < 0 ) throw new InvalidDataException( $"Unterminated string at {Position}" );
-		var value = Encoding.UTF8.GetString( Data, Position, length );
-		Position += length + 1;
+		var length = Data.AsSpan( position, end - position ).IndexOf( (byte)0 );
+		if ( length < 0 ) throw new InvalidDataException( $"Unterminated string at {position}" );
+		var value = Encoding.UTF8.GetString( Data, position, length );
+		position += length + 1;
 		return value;
 	}
 
@@ -67,6 +92,9 @@ internal sealed class ByteReader( byte[] data, int position = 0, int end = -1 )
 	public int CompactCount()
 	{
 		var value = UShort();
-		return value == 0xFFFF ? (int)UInt() : value;
+		if ( value != 0xFFFF ) return value;
+		var wide = UInt();
+		if ( wide > int.MaxValue ) throw new InvalidDataException( $"Count {wide} at {position - 4} is out of range" );
+		return (int)wide;
 	}
 }
