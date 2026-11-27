@@ -400,6 +400,49 @@ public class CascadeCacheTests
 	}
 
 	/// <summary>
+	/// A system's cascade targets go once no sun has drawn into them for a while (a camera whose map was unloaded kept four
+	/// 2048x2048 maps), and are made again when a sun next casts.
+	/// </summary>
+	[TestMethod]
+	public void IdleCascadeTargetsAreFreed()
+	{
+		var sun = SunWorld();
+		Box( sun, new Vector3( 300, 0, 0 ), isStatic: true );
+		var dark = new RenderWorld();
+		dark.Lighting.SunColor = Color.Black;
+		var view = LookingDownX();
+		using var target = ViewTarget.Create( new Vector2Int( 64, 64 ) );
+		using var system = new RenderSystem();
+
+		void Frame( RenderWorld world )
+		{
+			RenderHost.Current.NextFrame();
+			system.Render( world, view, target );
+		}
+
+		static ShadowMap[] Cascades( RenderSystem system ) => system.ShadowMaps.Passes.ToArray().Where( p => p.View.Name.StartsWith( "CSM Cascade" ) ).Select( p => p.TargetMap ).Distinct().ToArray();
+
+		Frame( sun );
+		var maps = Cascades( system );
+		Assert.IsTrue( maps.Length > 1, "the sun draws its cascades" );
+
+		for ( ulong i = 0; i < ShadowSystem.IdleTargetFrames - 1; i++ ) Frame( dark );
+		Assert.AreEqual( 0, Cascades( system ).Length, "a world without a sun draws none" );
+		Assert.AreEqual( 0, system.ShadowMaps.TargetsIdled, "kept for a while" );
+		Assert.IsFalse( maps.Any( m => m.IsDisposed ) );
+
+		Frame( dark );
+		Frame( dark );
+		Assert.AreEqual( maps.Length, system.ShadowMaps.TargetsIdled, "then freed" );
+		Assert.IsTrue( maps.All( m => m.IsDisposed ) );
+
+		Frame( sun );
+		var again = Cascades( system );
+		Assert.AreEqual( maps.Length, again.Length, "made again when the sun casts" );
+		Assert.IsFalse( again.Any( m => m.IsDisposed || maps.Contains( m ) ) );
+	}
+
+	/// <summary>
 	/// Systems that share their cascade targets (a cube capture's faces) draw into the same maps, and one never keeps a cascade
 	/// that another drew over since it last drew it.
 	/// </summary>

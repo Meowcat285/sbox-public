@@ -323,6 +323,12 @@ internal sealed class ShadowMap : IDisposable
 	/// </summary>
 	public ulong Version { get; set; }
 
+	/// <summary>
+	/// The frame a sun's cascade or extra sun last asked for it as its target: the host's (<see cref="RenderHost.FrameCount"/>)
+	/// for a shared set's, the system's own for its own.
+	/// </summary>
+	public ulong UsedFrame { get; set; }
+
 	public GpuTexture Texture => texture ??= RenderHost.Current.Device.CreateTexture( TextureDesc.Target( Resolution, Resolution, Format ) with { Cube = IsCube },
 		IsCube ? "Shadow Cube" : $"ShadowPool_{Resolution}" );
 

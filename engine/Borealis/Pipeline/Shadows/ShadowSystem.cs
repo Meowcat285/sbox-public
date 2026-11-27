@@ -665,12 +665,16 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 	/// <summary>
 	/// Reuse one persistent target per cascade: the shared set's (<see cref="Shared"/>) when this system may draw into it.
 	/// </summary>
-	public ShadowMap GetCascadeTarget( int cascade, int resolution ) => KeepTarget( ref (SharedNow()?.Cascades ?? cascadeTargets)[cascade], resolution );
+	public ShadowMap GetCascadeTarget( int cascade, int resolution ) => SharedNow() is { } shared
+		? KeepTarget( ref shared.Cascades[cascade], resolution, RenderHost.Current?.FrameCount ?? 0 )
+		: KeepTarget( ref cascadeTargets[cascade], resolution, setups );
 
 	/// <summary>
 	/// Reuse one persistent target per extra sun: the shared set's (<see cref="Shared"/>) when this system may draw into it.
 	/// </summary>
-	public ShadowMap GetExtraSunTarget( int sun, int resolution ) => KeepTarget( ref (SharedNow()?.ExtraSuns ?? extraSunTargets)[sun], resolution );
+	public ShadowMap GetExtraSunTarget( int sun, int resolution ) => SharedNow() is { } shared
+		? KeepTarget( ref shared.ExtraSuns[sun], resolution, RenderHost.Current?.FrameCount ?? 0 )
+		: KeepTarget( ref extraSunTargets[sun], resolution, setups );
 
 	/// <summary>
 	/// Sun cascade and extra sun targets this system draws into in turn with others (a cube capture's six faces, each a system of
@@ -690,14 +694,53 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 		return shared;
 	}
 
-	static ShadowMap KeepTarget( ref ShadowMap target, int resolution )
+	static ShadowMap KeepTarget( ref ShadowMap target, int resolution, ulong frame )
 	{
 		if ( target is null || target.Resolution != resolution )
 		{
 			target?.Dispose();
 			target = new ShadowMap( resolution, false, TextureFormat.D32 );
 		}
+
+		target.UsedFrame = frame;
 		return target;
+	}
+
+	/// <summary>
+	/// Frames a sun's cascade or extra sun target stays made with no sun drawing into it; then it's freed, and made again when
+	/// one next does. A camera whose map was unloaded kept its four 2048x2048 cascades (64 MiB) while it lived. A system's own
+	/// targets count its own frames, so one drawn now and then (a capture's) keeps them; a shared set's count the host's.
+	/// </summary>
+	internal const ulong IdleTargetFrames = 600;
+
+	/// <summary>Sun targets freed after no sun drew into them for <see cref="IdleTargetFrames"/>, for tests.</summary>
+	internal int TargetsIdled { get; private set; }
+
+	// This system's frames (Setup)
+	ulong setups;
+
+	// Before the frame's maps are made: this frame's suns asked for theirs while preparing, so an idle one isn't this frame's
+	void FreeIdleTargets()
+	{
+		setups++;
+		FreeIdle( cascadeTargets, setups );
+		FreeIdle( extraSunTargets, setups );
+		if ( Shared is { } shared && RenderHost.Current is { } host )
+		{
+			FreeIdle( shared.Cascades, host.FrameCount );
+			FreeIdle( shared.ExtraSuns, host.FrameCount );
+		}
+	}
+
+	void FreeIdle( ShadowMap[] targets, ulong frame )
+	{
+		for ( int i = 0; i < targets.Length; i++ )
+		{
+			if ( targets[i] is not { } target || frame - target.UsedFrame < IdleTargetFrames ) continue;
+			target.Dispose();
+			targets[i] = null;
+			TargetsIdled++;
+		}
 	}
 
 	/// <summary>
@@ -705,6 +748,7 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 	/// </summary>
 	public void Setup( GpuContext context, GpuTexture contactShadowMask = null )
 	{
+		FreeIdleTargets();
 		mapper.ResolveTextureIndices();
 
 		// Assign the contact mask after CPU-only Prepare fills sun constants.
