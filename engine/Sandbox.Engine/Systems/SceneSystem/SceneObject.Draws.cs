@@ -319,7 +319,8 @@ public partial class SceneObject
 				fastPath = material.native.GetBoolAttributeOrDefault( ShadowFastPathName, false ) && !_flagsWithOverrides && !translucent && !alphaTest;
 			}
 
-			var lightmapped = (flags & LightmapFlag) != 0;
+			// Every draw of an object lit from a bake reads its lightmaps (SetLightmap), as the object's attributes reach them all
+			var lightmapped = (flags & LightmapFlag) != 0 || Lightmap is not null;
 			var drawn = whole ?? IndexOverride( model, material ) ?? ListOverride( material ) ?? material;
 			into.Add( new SceneObjectDraw( draw.Mesh, draw.DrawCall, drawn, (draw.MeshGroupMask & mask) != 0, translucent, fastPath, lightmapped ) );
 		}

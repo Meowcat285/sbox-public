@@ -1,5 +1,6 @@
 using Sandbox.Rendering;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace Sandbox.Rendering.Bridge;
@@ -507,6 +508,32 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 		lock ( heldTextures ) return heldTextures.Add( path ) ? gpu.HoldTexture( path ) : gpu.HeldTexture( path );
 	}
 
+	// The lightmap attributes made for each bake (SceneObject.Lightmap), shared by every object lit from it; they go with it
+	readonly ConditionalWeakTable<LightmapTextures, ShaderParameters> bakedLightmaps = new();
+
+	/// <summary>
+	/// The lightmap attributes of the bake <paramref name="sceneObject"/> is lit from (<see cref="SceneObject.SetLightmap"/>),
+	/// made once a bake (<c>BakedLightingConstantBuffer_t</c> over its textures' indices, <see cref="Borealis.Backend.BackendDevice.BakedLightmapParameters"/>),
+	/// or null: for none, or while a saved bake's textures load (the object is written again once they have).
+	/// </summary>
+	ShaderParameters BakedLightmapFor( SceneObject sceneObject )
+	{
+		if ( sceneObject.Lightmap is not { } lightmap || MirrorContent.Gpu is not { } gpu ) return null;
+		if ( bakedLightmaps.TryGetValue( lightmap, out var made ) ) return made;
+
+		const SceneObjectChange Waits = SceneObjectChange.Settings;
+		var indices = TextureFor( lightmap.Indices, sceneObject, Waits );
+		var strengths = TextureFor( lightmap.Strengths, sceneObject, Waits );
+		var irradiance = TextureFor( lightmap.Irradiance, sceneObject, Waits );
+		var direction = TextureFor( lightmap.Direction, sceneObject, Waits );
+		if ( indices is null || strengths is null || irradiance is null || direction is null || TexturesWaiting( sceneObject ) ) return null;
+
+		// Lightmap coordinates are in luxels
+		made = gpu.BakedLightmapParameters( [indices, strengths, irradiance, direction], new System.Numerics.Vector2( 1.0f / Math.Max( 1, lightmap.Irradiance.Width ), 1.0f / Math.Max( 1, lightmap.Irradiance.Height ) ) );
+		bakedLightmaps.AddOrUpdate( lightmap, made );
+		return made;
+	}
+
 	/// <summary>
 	/// A probe volume's placement and selection data; create attributes once (<c>CLightBinner2::GetLightProbeVolumeData</c>).
 	/// </summary>
@@ -630,6 +657,10 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 				meshChanged = true;
 			}
 		}
+
+		// Lit from a bake: its lightmap attributes, shared with everything lit from the same bake
+		if ( (change & (Draws | SceneObjectChange.Settings)) != 0 )
+			mesh.LightmapAttributes = BakedLightmapFor( sceneObject );
 
 		if ( (change & SceneObjectChange.Tint) != 0 )
 			mesh.Tint = sceneObject.ColorTint;
@@ -826,6 +857,14 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 	/// </summary>
 	void ApplyAggregate( SceneObject sceneObject, AggregateObject aggregate, SceneObjectChange change )
 	{
+		// Lit from a bake (AggregateRenderer.Lightmapped): every draw reads its lightmaps, or none does
+		if ( (change & (SceneObjectChange.Model | SceneObjectChange.Settings)) != 0 )
+		{
+			var lightmap = BakedLightmapFor( sceneObject );
+			aggregate.Lightmapped = lightmap is not null;
+			aggregate.LightmapAttributes = lightmap;
+		}
+
 		if ( (change & SceneObjectChange.Visibility) != 0 )
 			aggregate.Visible = sceneObject.RenderingEnabled;
 

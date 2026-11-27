@@ -1503,6 +1503,34 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		return attributes;
 	}
 
+	/// <summary>
+	/// Lightmap attributes over a bake's textures (<c>SceneObject.SetLightmap</c>: indices, strengths, irradiance, direction, in
+	/// that order), as native's <c>SetSceneObjectLightmapAttributes</c> binds them: each texture's bindless index through a 2D
+	/// array view (the lightmap shaders read a map's arrays; a bake's are plain 2D), <paramref name="uvScale"/> (one over the
+	/// lightmap's size: the mesh's lightmap coordinates are in luxels) in <c>BakedLightingConstantBuffer_t</c>, the textures
+	/// themselves, so a draw reading them has them ready, and the lightmap combo.
+	/// </summary>
+	public ShaderParameters BakedLightmapParameters( ReadOnlySpan<GpuTexture> textures, System.Numerics.Vector2 uvScale )
+	{
+		var constants = new LightmapConstants { UvScale = new Vector4( uvScale.X, uvScale.Y, 0, 0 ) };
+		var attributes = CreateParameters();
+		for ( int i = 0; i < textures.Length && i < BakedLightmapNames.Length; i++ )
+		{
+			attributes.Set( BakedLightmapNames[i], textures[i] );
+			constants.Indices[i] = textures[i].ViewIndex( false, TextureViewDimension.Texture2DArray );
+		}
+
+		attributes.SetData( "BakedLightingConstantBuffer_t", constants );
+		attributes.Set( "UsesBakedLightmaps", true );
+		attributes.Set( "UsesBakedLightingFromProbe", false );
+		attributes.SetCombo( "D_BAKED_LIGHTING_FROM_PROBE", 0 );
+		attributes.SetCombo( "D_BAKED_LIGHTING_FROM_LIGHTMAP", 1 );
+		return attributes;
+	}
+
+	// What a bake's textures are bound as beside their indices: names no shader declares, so they only keep them ready
+	static readonly StringToken[] BakedLightmapNames = [new( "BakedLightmapIndices" ), new( "BakedLightmapStrengths" ), new( "BakedLightmapIrradiance" ), new( "BakedLightmapDirection" )];
+
 	readonly Dictionary<string, ShaderParameters> mapLightmaps = new( StringComparer.OrdinalIgnoreCase );
 	readonly Dictionary<string, System.Threading.Tasks.Task<Borealis.Source2.World.WorldFile>> lightmapReads = new( StringComparer.OrdinalIgnoreCase );
 

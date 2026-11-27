@@ -221,7 +221,8 @@ public partial class SceneObject
 			if ( native.GetBoolAttributeOrDefault( ForwardLayerOnlyName, false ) ) controlled |= ObjectFlags.ForwardLayerOnly;
 			if ( native.GetBoolAttributeOrDefault( NoZPrepassName, false ) ) controlled |= ObjectFlags.NoZPrepass;
 			if ( native.GetBoolAttributeOrDefault( DoNotCastShadowsName, false ) ) notCastingShadows++;
-			if ( (drawFlags & BakedLightingFlags) == 0 && native.GetBoolAttributeOrDefault( NeedsLightProbeName, false ) && native.GetBoolAttributeOrDefault( UsesBakedLightingFromProbeName, true ) )
+			// Lightmapped through its own lightmap (SetLightmap), its draws aren't lit from a probe volume
+			if ( (drawFlags & BakedLightingFlags) == 0 && Lightmap is null && native.GetBoolAttributeOrDefault( NeedsLightProbeName, false ) && native.GetBoolAttributeOrDefault( UsesBakedLightingFromProbeName, true ) )
 				controlled |= ObjectFlags.NeedsLightProbe;
 			if ( native.GetIntAttributeOrDefault( OverlayName, 0 ) != 0 ) overlay = true;
 		}

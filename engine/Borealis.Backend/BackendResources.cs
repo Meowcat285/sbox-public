@@ -74,7 +74,27 @@ internal sealed class BackendTexture : GpuTexture
 	public override int BindlessIndex => disposed ? device.MissingTextureViewIndex( false ) : Math.Max( device.Gpu.BindlessIndex( Handle ), 0 );
 	public override Vector4 SheetData => default;
 
-	public override int ViewIndex( bool srgb, TextureViewDimension dimension ) => BindlessIndex + (srgb ? 1 : 0);
+	public override int ViewIndex( bool srgb, TextureViewDimension dimension )
+	{
+		// A plain 2D texture read as an array (a baked lightmap) needs a view of that shape: a descriptor of another shape in
+		// its slot is an invalid read
+		if ( dimension == TextureViewDimension.Texture2DArray && !disposed && Dimension == TextureDimension.Texture2D && Samples == 1 && !IsArray ) return ArrayViewIndex();
+		return BindlessIndex + (srgb ? 1 : 0);
+	}
+
+	// A one-layer 2D array view of its image, made the first time it's asked for and made again over a new image by the device
+	// (Device.Replace, relocation), so its slot stays
+	TextureViewHandle arrayView;
+	readonly Lock arrayViewLock = new();
+
+	int ArrayViewIndex()
+	{
+		lock ( arrayViewLock )
+		{
+			if ( !arrayView.IsValid ) arrayView = device.Gpu.CreateView( Handle, new TextureViewInfo { Dimension = TextureDimension.Texture2DArray, LayerCount = 1 }, bindless: true );
+			return Math.Max( device.Gpu.BindlessIndex( arrayView ), 0 );
+		}
+	}
 
 	public override void KeepResident() { }
 
@@ -84,6 +104,7 @@ internal sealed class BackendTexture : GpuTexture
 		disposed = true;
 		Interlocked.Increment( ref device.TexturesDisposed );
 		BackendContext.ForgetMipViews( this, device.Gpu );
+		if ( arrayView.IsValid ) device.Gpu.Destroy( arrayView );
 		device.Gpu.Destroy( Handle );
 	}
 

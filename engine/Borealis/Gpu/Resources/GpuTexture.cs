@@ -99,6 +99,12 @@ public enum TextureViewDimension
 
 	/// <summary>A 2D view.</summary>
 	Texture2D,
+
+	/// <summary>
+	/// A 2D array view: an array's own, or a one-layer array view of a 2D texture, linear (a baked lightmap, which shaders read
+	/// as an array as they read a map's).
+	/// </summary>
+	Texture2DArray,
 }
 
 /// <summary>

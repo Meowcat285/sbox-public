@@ -172,6 +172,13 @@ public sealed partial class SurfaceShaders : IDisposable
 	/// </summary>
 	internal static bool IsCoreSurface( string shader ) => !string.IsNullOrEmpty( shader ) && DefaultSurfaces.ContainsKey( ShaderKey( shader ) );
 
+	/// <summary>
+	/// Whether a lightmapped draw of <paramref name="shader"/>'s materials reads its lightmaps: a core surface, each compiled
+	/// with lightmapped passes (<c>ForwardLightmapped</c>), but skin and the eyes, whose <c>.shader</c>s had no
+	/// <c>D_BAKED_LIGHTING_FROM_LIGHTMAP</c> combo: a bake lights models of theirs from its probes.
+	/// </summary>
+	internal static bool ReadsLightmaps( string shader ) => !string.IsNullOrEmpty( shader ) && ShaderKey( shader ) is var key && DefaultSurfaces.ContainsKey( key ) && key is not ("skin" or "eyeball" or "citizen_eye");
+
 	/// <summary>The surface standing in for <paramref name="shader"/>, or null.</summary>
 	internal string ConversionFor( string shader )
 	{
