@@ -8,16 +8,13 @@ namespace Sandbox;
 
 public sealed partial class BakedLightmap : ISceneCompile
 {
-	// GPULight, lightbinner_standard.h
-	const int GpuLightSize = 156;
-
-	// Packing a light as the binner does and dispatching the bake shader aren't on Borealis yet, so a bake throws as it starts
-	static bool BakesHere => false;
+	// BinnedLight (sbox/classes/binned_light.slangh), as the light binner uploads it
+	static int GpuLightSize => System.Runtime.CompilerServices.Unsafe.SizeOf<Borealis.Features.LightBinnerFeature.GpuLight>();
 
 	// How far from a triangle a bilinear tap on it reaches. Charts are padded by more
 	const float Reach = 1.42f;
 
-	// Luxel in lightmap_bake_cs.shader
+	// Luxel in lightmap_bake_cs.slang
 	[StructLayout( LayoutKind.Explicit, Size = 64 )]
 	struct Luxel
 	{
@@ -36,7 +33,7 @@ public sealed partial class BakedLightmap : ISceneCompile
 	// Tangent is the material's, with the side its bitangent is on
 	readonly record struct BakeVertex( Vector3 Position, Vector3 Normal, Vector4 Tangent, Vector2 Uv );
 
-	// Surface in lightmap_bake_cs.shader
+	// Surface in lightmap_bake_cs.slang
 	readonly record struct BakeSurface( Vector4 Albedo, Vector4 Emission );
 
 	// A traced triangle: its surface, and its corners in the lightmap with Uv0.x below 0 if it isn't in it
@@ -200,7 +197,6 @@ public sealed partial class BakedLightmap : ISceneCompile
 	internal async Task Bake( Func<string, byte[], string> write, CancellationToken ct = default, IProgressSection progress = null )
 	{
 		if ( running is not null ) throw new InvalidOperationException( "A lightmap bake is already running." );
-		if ( !BakesHere ) throw new NotSupportedException( "Lightmap baking doesn't run on Borealis yet." );
 
 		var timer = System.Diagnostics.Stopwatch.StartNew();
 
@@ -691,14 +687,13 @@ public sealed partial class BakedLightmap : ISceneCompile
 	/// Upload the lights as the renderer packs them, with the lightmap channel each one writes to. Returns how many
 	/// had to share a channel with a light they overlap.
 	/// </summary>
-	static unsafe int PackLights( Light[] lights, GpuBuffer lightBuffer, GpuBuffer<BakeLight> bakeLightBuffer )
+	static int PackLights( Light[] lights, GpuBuffer lightBuffer, GpuBuffer<BakeLight> bakeLightBuffer )
 	{
-		var packed = new byte[lights.Length * GpuLightSize];
+		var packed = new Borealis.Features.LightBinnerFeature.GpuLight[lights.Length];
 		var bakeLights = new BakeLight[lights.Length];
 		var channels = new int[lights.Length];
 		var crowded = 0;
 
-		fixed ( byte* data = packed )
 		{
 			for ( int i = 0; i < lights.Length; i++ )
 			{
@@ -716,11 +711,13 @@ public sealed partial class BakedLightmap : ISceneCompile
 				var colour = lights[i].SceneObject.LightColor;
 				var fog = lights[i].FogMode == Light.FogInfluence.Disabled ? Vector3.Zero : new Vector3( colour.r, colour.g, colour.b ) * lights[i].FogStrength / (4 * MathF.PI);
 
+				// As the light binner packs it, so the bake reads what the renderer lights with
+				LightPacking.Pack( lights[i].SceneObject, out packed[i], out _, out _ );
 				bakeLights[i] = new BakeLight { ToSun = -lights[i].WorldRotation.Forward, Channel = (uint)channels[i], Fog = fog, SunSize = MaxSunSize * (1.0f - Math.Clamp( lights[i].ShadowHardness, 0.0f, 1.0f )), NoShadows = lights[i].Shadows ? 0u : 1u };
 			}
 		}
 
-		lightBuffer.SetData<byte>( packed );
+		lightBuffer.SetData<byte>( MemoryMarshal.AsBytes( packed.AsSpan() ) );
 		bakeLightBuffer.SetData( bakeLights.AsSpan() );
 		return crowded;
 	}
