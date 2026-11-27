@@ -192,6 +192,16 @@ public sealed partial class BackendDevice
 	/// <summary>Streamed textures' bytes now and at the mips they want, and builds in flight; null when nothing streams.</summary>
 	public (long Resident, long Wanted, int Building)? StreamingStats => streamer is { } s ? (s.ResidentBytes, s.WantedBytes, s.BuildsInFlight) : null;
 
+	/// <summary>
+	/// An ask for <paramref name="size"/> texels of one texture (the engine's <c>Texture.MarkUsed</c>), as a draw of its
+	/// material asks; nothing for a texture that doesn't stream. Any thread.
+	/// </summary>
+	internal void AskTexture( GpuTexture texture, int size )
+	{
+		if ( streamer is not { } s || texture is not BackendTexture { Stream: { } stream } ) return;
+		stream.Asks.Ask( s, size );
+	}
+
 	/// <summary>A draw's texture size (<c>TextureSizes</c>) for its material's streamed textures, from any recording thread.</summary>
 	internal void AskTextures( GpuMaterial material, int size )
 	{

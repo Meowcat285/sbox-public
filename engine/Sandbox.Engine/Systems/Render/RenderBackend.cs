@@ -77,6 +77,12 @@ internal abstract class RenderBackend
 	public virtual void Release( object resource ) { }
 
 	/// <summary>
+	/// A texture is drawn this frame at <paramref name="requiredMipSize"/> texels (<see cref="Texture.MarkUsed"/>): a device
+	/// that streams textures keeps the mips that cover it. Any thread.
+	/// </summary>
+	public virtual void MarkUsed( Texture texture, int requiredMipSize ) { }
+
+	/// <summary>
 	/// Read a rectangle of one mip and slice of a texture, as this device holds it, into <paramref name="data"/> as
 	/// <paramref name="format"/> at <paramref name="destination"/>, rows <paramref name="stride"/> bytes apart (0 packs
 	/// them). Waits for the GPU. False when it can't.

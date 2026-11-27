@@ -562,4 +562,48 @@ public class BorealisGpuTexturesTest
 
 		Assert.AreEqual( 0, borealis.ValidationErrors );
 	}
+
+	/// <summary>
+	/// <see cref="Texture.MarkUsed"/> on a material's texture (a bindless pipeline's) asks the streamer for the mips that
+	/// cover the size, as a draw of the material asks: the size was dropped and only the frame kept.
+	/// </summary>
+	[TestMethod]
+	public void MarkUsedAsksTheStreamerForTheSize()
+	{
+		RequireVulkan();
+		using var borealis = BorealisGpuRenderBackend.Create( validation: true );
+		borealis.Services.StreamTextures = true;
+		var previous = RenderBackend.Default;
+		var host = Borealis.RenderHost.Current;
+		RenderBackend.SetDefault( borealis );
+		Borealis.RenderHost.Current = new DeviceHost( borealis.Services );
+		try
+		{
+			Texture texture = null;
+			Borealis.Backend.StreamedTexture stream = null;
+			foreach ( var path in new[] { "materials/dev/dev_measuregeneric01.vmat", "materials/dev/dev_grating.vmat", "materials/dev/dev_hotspot_layout01.vmat", "materials/dev/dev_measurewall_112.vmat" } )
+			{
+				var material = Material.Load( path );
+				texture = material?.GetTexture( "g_tColor" );
+				if ( texture is null ) continue;
+				_ = borealis.TextureIndex( texture );
+				stream = (borealis.Services.LoadedMaterialTexture( material.ResourcePath, "g_tColor" ) as Borealis.Backend.BackendTexture)?.Stream;
+				if ( stream is not null ) break;
+			}
+
+			if ( stream is null ) Assert.Inconclusive( "No core material whose colour texture streams" );
+
+			var size = stream.MaxSide / 2;
+			texture.MarkUsed( size );
+			borealis.Services.Streamer.Update();
+			Assert.AreEqual( stream.TopFor( size ), stream.Asked, "the size reached the streamer" );
+		}
+		finally
+		{
+			Borealis.RenderHost.Current = host;
+			RenderBackend.SetDefault( previous );
+		}
+
+		Assert.AreEqual( 0, borealis.ValidationErrors );
+	}
 }

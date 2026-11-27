@@ -505,6 +505,32 @@ public class TextureStreamingTests : GpuTest
 		Device.WaitIdle();
 	}
 
+	/// <summary>
+	/// One texture asked for on its own (the engine's <c>Texture.MarkUsed</c> with a size) grows to the mip that covers the
+	/// size and no finer, as a draw of its material asking for that size would.
+	/// </summary>
+	[TestMethod]
+	public void TextureAskedAloneGrowsToTheMipCoveringTheSize()
+	{
+		var path = StreamingTextures( 1 )[0];
+		using var backend = new BackendDevice( Device ) { StreamTextures = true };
+		var texture = (BackendTexture)backend.MaterialTextureFile( path );
+		var stream = texture.Stream;
+		var size = stream.MaxSide / 2;
+		var wanted = stream.TopFor( size );
+		Assert.IsTrue( wanted < stream.TailTop, "the size needs more than the tail" );
+
+		for ( int frame = 0; frame < 200 && stream.ResidentTop > wanted; frame++ )
+		{
+			backend.AskTexture( texture, size );
+			backend.BeginFrame();
+			Thread.Sleep( 5 );
+		}
+
+		Assert.AreEqual( wanted, stream.ResidentTop );
+		Device.WaitIdle();
+	}
+
 	/// <summary>A draw asking for a size wants the coarsest mip at least that large, and its tail for nothing.</summary>
 	[TestMethod]
 	public void AskedSizeWantsTheCoarsestMipThatCoversIt()

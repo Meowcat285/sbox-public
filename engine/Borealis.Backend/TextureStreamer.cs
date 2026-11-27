@@ -67,6 +67,19 @@ internal sealed class StreamedTexture
 	/// <summary>Gone from its streamer: its texture was disposed.</summary>
 	internal bool Forgotten;
 
+	/// <summary>Asks for this texture alone (the engine's <c>Texture.MarkUsed</c>), made the first time one comes.</summary>
+	public MaterialAsks Asks
+	{
+		get
+		{
+			if ( Volatile.Read( ref asks ) is { } made ) return made;
+			Interlocked.CompareExchange( ref asks, new MaterialAsks { Textures = [this] }, null );
+			return asks;
+		}
+	}
+
+	MaterialAsks asks;
+
 	/// <summary>The streamer's frame it was last asked for in.</summary>
 	public uint LastAsked { get; set; }
 

@@ -1154,6 +1154,16 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		_ => AddressMode.Wrap,
 	};
 
+	/// <summary>
+	/// A game's ask for a texture's detail (<see cref="Texture.MarkUsed"/>), as a draw of its material asks: only a material's
+	/// textures stream here, and the streamer keeps the mips that cover the size. Files the engine loads are read whole.
+	/// </summary>
+	public override void MarkUsed( Texture texture, int requiredMipSize )
+	{
+		if ( texture is null || !Texture.MaterialOrigins.TryGetValue( texture, out _ ) ) return;
+		if ( MaterialTextureOf( texture ) is { } backing ) services.AskTexture( backing, requiredMipSize );
+	}
+
 	public override void Release( object resource )
 	{
 		// While the render thread draws a frame, what it draws with stays until it's done: released at the main thread's next

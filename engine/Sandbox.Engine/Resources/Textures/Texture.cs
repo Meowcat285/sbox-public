@@ -499,11 +499,25 @@ public partial class Texture : Resource, IDisposable
 	/// <summary>Used by the device drawing (when it isn't Source 2's, which keeps its own count) this frame.</summary>
 	internal void UsedOnDevice() => _deviceUsedFrame = Application.FrameCount;
 
+	int _markedUsedMipSize;
+
 	/// <summary>
-	/// Records the current frame as the texture's last use, including when sampling it through a bindless index.
+	/// Tells texture streaming this texture is being used.
+	/// This is usually automatic, but useful for bindless pipelines.
 	/// </summary>
-	/// <param name="requiredMipSize">Retained for source compatibility; it does not request residency.</param>
-	public void MarkUsed( int requiredMipSize = 0 ) => _markedUsedFrame = Application.FrameCount;
+	/// <param name="requiredMipSize">The size in texels the texture is drawn at: streaming keeps the mips that cover it resident.</param>
+	public void MarkUsed( int requiredMipSize = 0 )
+	{
+		// Streaming only needs one touch per texture per frame, skip repeat calls
+		// unless they're asking for more detail than we already reported.
+		if ( _markedUsedFrame == Application.FrameCount && requiredMipSize <= _markedUsedMipSize )
+			return;
+
+		_markedUsedFrame = Application.FrameCount;
+		_markedUsedMipSize = requiredMipSize;
+
+		RenderBackend.Default.MarkUsed( this, requiredMipSize );
+	}
 
 	internal bool IsRenderTarget => Desc.m_nFlags.Contains( RuntimeTextureSpecificationFlags.TSPEC_RENDER_TARGET );
 
