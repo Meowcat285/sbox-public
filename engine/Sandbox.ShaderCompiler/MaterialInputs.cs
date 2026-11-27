@@ -198,11 +198,47 @@ public sealed partial class MaterialInputs
 		foreach ( var stage in Stages( module, IsSurface( module ) ) )
 		{
 			var values = StageValues( module, stage, features );
-			var text = StageText( module, stage, values );
-			ReadAttributes( text, values, Conditions( module, values ), attributes, expressionAttributes, ref representative );
+			// The stage's code is read in a rented buffer: only the declarations it finds are made strings
+			var code = StageCode( module, stage, values, out var length );
+			try
+			{
+				var conditions = Conditions( module, values );
+				foreach ( var found in AttributeDeclaration().EnumerateMatches( code.AsSpan( 0, length ) ) )
+					ReadAttribute( AttributeDeclaration().Match( new string( code, found.Index, found.Length ) ), values, conditions, attributes, expressionAttributes, ref representative );
+			}
+			finally
+			{
+				System.Buffers.ArrayPool<char>.Shared.Return( code );
+			}
 		}
 
 		return attributes;
+	}
+
+	/// <summary>
+	/// <see cref="StageText"/> in a buffer rented from <see cref="System.Buffers.ArrayPool{T}.Shared"/> (its first
+	/// <paramref name="length"/> characters), which the caller returns.
+	/// </summary>
+	static char[] StageCode( PassModule module, StageKind stage, Dictionary<string, int> values, out int length )
+	{
+		var code = RentCode( module.CompiledLines( stage, values ), out length );
+		for ( int pass = 0; pass < 4; pass++ )
+		{
+			var added = false;
+			foreach ( var found in StaticComboLine().EnumerateMatches( code.AsSpan( 0, length ) ) )
+			{
+				var combo = StaticComboLine().Match( new string( code, found.Index, found.Length ) );
+				if ( values.ContainsKey( combo.Groups["name"].Value ) ) continue;
+				values[combo.Groups["name"].Value] = values.GetValueOrDefault( combo.Groups["feature"].Value );
+				added = true;
+			}
+
+			if ( !added ) break;
+			System.Buffers.ArrayPool<char>.Shared.Return( code );
+			code = RentCode( module.CompiledLines( stage, values ), out length );
+		}
+
+		return code;
 	}
 
 	/// <summary>
@@ -274,33 +310,36 @@ public sealed partial class MaterialInputs
 	/// </summary>
 	static void ReadAttributes( string text, Dictionary<string, int> values, Dictionary<string, string> conditions, List<(string, string, float[])> attributes, HashSet<string> expressionAttributes, ref string representative )
 	{
-		foreach ( Match m in AttributeDeclaration().Matches( text ) )
-		{
-			var name = m.Groups["name"].Value;
-			var value = m.Groups["value"].Value.Trim();
-			if ( m.Groups["kind"].Value == "Texture" && name == "RepresentativeTexture" ) representative ??= value;
-			if ( attributes.Exists( a => a.Item1 == name ) ) continue;
-			// A literal, or an expression of the features (F_RENDER_BACKFACES ? true : false); one that reads a variable isn't kept
-			// A feature or combo the material doesn't set is 0, as vfx reads it, not a name
-			var known = new Dictionary<string, int>( values, StringComparer.Ordinal );
-			foreach ( Match feature in FeatureName().Matches( value ) ) known.TryAdd( feature.Value, 0 );
-			var evaluated = PassPreprocessor.Evaluate( value, known ) ?? value;
-			float[] parsed = evaluated.ToLowerInvariant() switch
-			{
-				"true" => [1],
-				"false" => [0],
-				_ => float.TryParse( evaluated, NumberStyles.Float, CultureInfo.InvariantCulture, out var number ) ? [number] : null,
-			};
+		foreach ( Match m in AttributeDeclaration().Matches( text ) ) ReadAttribute( m, values, conditions, attributes, expressionAttributes, ref representative );
+	}
 
-			// A bool of the block's own defines (S_GLASS_QUALITY != GLASS_CHEAP), when it names nothing else (an include's
-			// NEEDS_LIGHT_PROBE is defined where this can't see)
-			var named = Identifier().Matches( value ).Select( i => i.Value ).Where( i => i is not "true" and not "false" );
-			if ( m.Groups["kind"].Value == "Bool" && named.All( i => conditions.ContainsKey( i ) || FeatureName().IsMatch( i ) ) && PassPreprocessor.Holds( value, conditions ) is bool holds )
-				parsed = [holds ? 1 : 0];
-			if ( parsed is not null ) attributes.Add( (name, m.Groups["kind"].Value, parsed) );
-			// One of the material's features stays an expression in vfx; one of static combos is evaluated per combo
-			if ( parsed is not null && MaterialFeatureName().IsMatch( value ) ) expressionAttributes.Add( name );
-		}
+	/// <summary>One declaration of <see cref="ReadAttributes(string, Dictionary{string, int}, Dictionary{string, string}, List{ValueTuple{string, string, float[]}}, HashSet{string}, ref string)"/>.</summary>
+	static void ReadAttribute( Match m, Dictionary<string, int> values, Dictionary<string, string> conditions, List<(string, string, float[])> attributes, HashSet<string> expressionAttributes, ref string representative )
+	{
+		var name = m.Groups["name"].Value;
+		var value = m.Groups["value"].Value.Trim();
+		if ( m.Groups["kind"].Value == "Texture" && name == "RepresentativeTexture" ) representative ??= value;
+		if ( attributes.Exists( a => a.Item1 == name ) ) return;
+		// A literal, or an expression of the features (F_RENDER_BACKFACES ? true : false); one that reads a variable isn't kept
+		// A feature or combo the material doesn't set is 0, as vfx reads it, not a name
+		var known = new Dictionary<string, int>( values, StringComparer.Ordinal );
+		foreach ( Match feature in FeatureName().Matches( value ) ) known.TryAdd( feature.Value, 0 );
+		var evaluated = PassPreprocessor.Evaluate( value, known ) ?? value;
+		float[] parsed = evaluated.ToLowerInvariant() switch
+		{
+			"true" => [1],
+			"false" => [0],
+			_ => float.TryParse( evaluated, NumberStyles.Float, CultureInfo.InvariantCulture, out var number ) ? [number] : null,
+		};
+
+		// A bool of the block's own defines (S_GLASS_QUALITY != GLASS_CHEAP), when it names nothing else (an include's
+		// NEEDS_LIGHT_PROBE is defined where this can't see)
+		var named = Identifier().Matches( value ).Select( i => i.Value ).Where( i => i is not "true" and not "false" );
+		if ( m.Groups["kind"].Value == "Bool" && named.All( i => conditions.ContainsKey( i ) || FeatureName().IsMatch( i ) ) && PassPreprocessor.Holds( value, conditions ) is bool holds )
+			parsed = [holds ? 1 : 0];
+		if ( parsed is not null ) attributes.Add( (name, m.Groups["kind"].Value, parsed) );
+		// One of the material's features stays an expression in vfx; one of static combos is evaluated per combo
+		if ( parsed is not null && MaterialFeatureName().IsMatch( value ) ) expressionAttributes.Add( name );
 	}
 
 	/// <summary>
@@ -354,31 +393,36 @@ public sealed partial class MaterialInputs
 	/// </summary>
 	internal static string Code( IReadOnlyList<string> lines )
 	{
-		var length = Math.Max( 0, lines.Count - 1 );
-		foreach ( var line in lines ) length += line.Length;
-		if ( length == 0 ) return "";
-
-		var rented = System.Buffers.ArrayPool<char>.Shared.Rent( length );
+		var rented = RentCode( lines, out var length );
 		try
 		{
-			var text = rented.AsSpan( 0, length );
-			var at = 0;
-			for ( int i = 0; i < lines.Count; i++ )
-			{
-				if ( i > 0 ) text[at++] = '\n';
-				lines[i].CopyTo( text[at..] );
-				at += lines[i].Length;
-			}
-
-			// In place: neither pass writes past where it reads
-			length = WithoutBlockComments( text );
-			length = WithoutLineComments( text[..length] );
-			return new string( text[..length] );
+			return length == 0 ? "" : new string( rented, 0, length );
 		}
 		finally
 		{
 			System.Buffers.ArrayPool<char>.Shared.Return( rented );
 		}
+	}
+
+	/// <summary><see cref="Code"/> in a buffer rented from <see cref="System.Buffers.ArrayPool{T}.Shared"/> (its first <paramref name="length"/> characters), which the caller returns.</summary>
+	static char[] RentCode( IReadOnlyList<string> lines, out int length )
+	{
+		length = Math.Max( 0, lines.Count - 1 );
+		foreach ( var line in lines ) length += line.Length;
+		var rented = System.Buffers.ArrayPool<char>.Shared.Rent( length );
+		var text = rented.AsSpan( 0, length );
+		var at = 0;
+		for ( int i = 0; i < lines.Count; i++ )
+		{
+			if ( i > 0 ) text[at++] = '\n';
+			lines[i].CopyTo( text[at..] );
+			at += lines[i].Length;
+		}
+
+		// In place: neither pass writes past where it reads
+		length = WithoutBlockComments( text );
+		length = WithoutLineComments( text[..length] );
+		return rented;
 	}
 
 	/// <summary>Each <c>/*</c> up to the first <c>*/</c> after it made a space, as <c>/\*.*?\*/</c> replaces them; an unclosed one stays.</summary>
