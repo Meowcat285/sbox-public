@@ -510,6 +510,13 @@ internal sealed class ManagedRenderAttributes
 	}
 
 	public object Get( StringToken k ) => Reading.Values.TryGetValue( k.Value, out var entry ) ? entry.Value : null;
+	/// <summary>Remove a combo, so it reads as unset rather than as a value.</summary>
+	public void RemoveCombo( StringToken k )
+	{
+		var store = Writing();
+		if ( store.Combos.Remove( k.Value ) ) store.RemovedAt = ++store.Version;
+	}
+
 	public int? GetCombo( StringToken k ) => Reading.Combos.TryGetValue( k.Value, out var entry ) ? entry.Value : null;
 
 	public float[] GetFloats( StringToken k ) => Get( k ) as float[];

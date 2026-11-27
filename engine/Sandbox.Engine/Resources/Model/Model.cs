@@ -94,6 +94,8 @@ public sealed partial class Model : Resource
 		// Native gave every scene object of it new mesh instances: their managed draws and flags follow
 		SceneObject.ModelReloaded( this );
 
+		Rendering.LightmapGeometry.Forget( this );
+
 		IToolsDll.Current?.RunEvent( "model.reload", this );
 
 		foreach ( var scene in Scene.AllIncludingUnlisted )

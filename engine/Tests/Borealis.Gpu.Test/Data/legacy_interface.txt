@@ -696,6 +696,56 @@ struct Bindless{
 #define GetBindlessRWTexture2DArray( nIndex ) g_bindless_RWTexture2DArray[ nIndex ]
 #endif
 #endif
+== sbox/classes/binned_light.slangh
+#ifndef BINNEDLIGHT_HLSL
+#define BINNEDLIGHT_HLSL
+enum LightType{
+  LightTypePoint=1,LightTypeDirectional=2,LightTypeSpot=3,LightTypeRect=4
+};
+enum LightFlags{
+  Visible=0x1,DiffuseEnabled=0x2,SpecularEnabled=0x4,TransmissiveEnabled=0x8,LightCookieEnabled=0x40,IndexedLight=0x100,NoFogShadows=0x200,ExtraSun=0x400
+};
+enum LightShape{
+  LightShapeSphere=0,LightShapeCapsule=1,LightShapeRectangle=2
+};
+struct BinnedLight{
+  uint Type;
+  LightShape Shape;
+  uint Flags;
+  float4x4 LightToWorld;
+  float3 Color;
+  float LinearFalloff;
+  float QuadraticFalloff;
+  float FalloffBias;
+  float Radius;
+  float RadiusSquared;
+  float2 ShapeSize;
+  float4 SpotLightInnerOuterConeCosines;
+  float FogIntensity;
+  uint ShadowMapIndex;
+  uint LightCookieTextureIndex;
+  uint ShadowMaskTextureIndex;
+  uint LightModulatorOffset;
+  uint LightModulatorCount;
+  float3 GetPosition(){...}
+  float3 GetDirection(){...}
+  float3 GetDirectionUp(){...}
+  bool IsSpotLight(){...}
+  bool IsDiffuseEnabled(){...}
+  bool IsSpecularEnabled(){...}
+  bool IsTransmissiveEnabled(){...}
+  bool HasDynamicShadows(){...}
+  bool HasLightCookie(){...}
+  bool HasFogShadows(){...}
+  bool IsIndexedLight(){...}
+  bool IsExtraSun(){...}
+  #ifdef BINDLESS_H
+  Texture2D GetLightCookieTexture(){...}
+  float4 SampleLightCookie(float2 uv,float level=0.0f){...}
+  #endif
+  float2 GetCookieUV(float3 vPositionWs){...}
+};
+#endif
 == sbox/classes/cluster_culling.slangh
 #ifndef COMMON_CLASSES_CLUSTER_CULLING_HLSL
 #define COMMON_CLASSES_CLUSTER_CULLING_HLSL
@@ -1700,58 +1750,15 @@ ExtraShaderData_t GetExtraPerInstanceShaderData(uint nTransformIndexID){...}
 #include "sbox/classes/bindless.slangh"
 #include "sbox/math.slangh"
 #include "sbox/samplers.slangh"
+#include "sbox/classes/binned_light.slangh"
 enum EnvMapFlags{
   ProjectionBox,ProjectionSphere,ProjectionNoParallax
-};
-enum LightType{
-  LightTypePoint=1,LightTypeDirectional=2,LightTypeSpot=3,LightTypeRect=4
-};
-enum LightFlags{
-  Visible=0x1,DiffuseEnabled=0x2,SpecularEnabled=0x4,TransmissiveEnabled=0x8,LightCookieEnabled=0x40,IndexedLight=0x100,NoFogShadows=0x200,ExtraSun=0x400
-};
-enum LightShape{
-  LightShapeSphere=0,LightShapeCapsule=1,LightShapeRectangle=2
 };
 #include "sbox/view_environment.slangh"
 #define NumDynamicLights NumLights.x
 #define NumBakedIndexedLights NumLights.y
 #define NumEnvironmentMaps NumLights.z
 #define NumDecals NumLights.w
-struct BinnedLight{
-  uint Type;
-  LightShape Shape;
-  uint Flags;
-  float4x4 LightToWorld;
-  float3 Color;
-  float LinearFalloff;
-  float QuadraticFalloff;
-  float FalloffBias;
-  float Radius;
-  float RadiusSquared;
-  float2 ShapeSize;
-  float4 SpotLightInnerOuterConeCosines;
-  float FogIntensity;
-  uint ShadowMapIndex;
-  uint LightCookieTextureIndex;
-  uint ShadowMaskTextureIndex;
-  uint LightModulatorOffset;
-  uint LightModulatorCount;
-  float3 GetPosition(){...}
-  float3 GetDirection(){...}
-  float3 GetDirectionUp(){...}
-  bool IsSpotLight(){...}
-  bool IsDiffuseEnabled(){...}
-  bool IsSpecularEnabled(){...}
-  bool IsTransmissiveEnabled(){...}
-  bool HasDynamicShadows(){...}
-  bool HasLightCookie(){...}
-  bool HasFogShadows(){...}
-  bool IsIndexedLight(){...}
-  bool IsExtraSun(){...}
-  Texture2D GetLightCookieTexture(){...}
-  float4 SampleLightCookie(float2 uv,float level=0.0f){...}
-  float2 GetCookieUV(float3 vPositionWs){...}
-};
 struct BinnedEnvMap{
   float4x3 WorldToLocal;
   float4 BoxMins;

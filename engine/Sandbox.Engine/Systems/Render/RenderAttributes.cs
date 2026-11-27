@@ -61,6 +61,9 @@ public partial class RenderAttributes
 		if ( attributes.IsValid ) deleteNative( attributes, name );
 	}
 
+	/// <summary>Remove a combo from the managed set.</summary>
+	internal void DeleteCombo( StringToken name ) => ManagedValues?.RemoveCombo( name );
+
 	~RenderAttributes()
 	{
 		TryFree();

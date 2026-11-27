@@ -376,6 +376,8 @@ Mode( Default );
 		vIncomingLightAndDensity.a = vVolumeContribution.a;
 
 		// Special path for Directional light - let's change this back please 🥺
+		// A baked fog texture already holds the sun's light
+		#if ( !D_ENABLE_BAKED_FOG_TEXTURE )
 		if( g_DirectionalLightCascadeCount > 0 && g_DirectionalLightColor.w > 0.0f )
 		{
 			float flDirFogScale = g_DirectionalLightColor.w;
@@ -400,6 +402,7 @@ Mode( Default );
 				}
 			}
 		}
+		#endif
 
 		// Lights from the froxel's cluster, one per wave
 		ClusterRange lightRange = Cluster::Query( ClusterItemType_Light, vClusterUv, flJitteredDepth );
