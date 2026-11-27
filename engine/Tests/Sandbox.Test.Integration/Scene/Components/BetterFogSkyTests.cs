@@ -84,8 +84,7 @@ public class BetterFogSkyTests
 			Assert.IsNull( fog.GetSettings( camera ).SkyTexture );
 			first.RenderingEnabled = true;
 			Assert.AreEqual( Color.Red, fog.GetSettings( camera ).Color );
-			// Native-created tools/map skies bypass the managed constructor but still carry a material.
-			var replacement = NativeEngine.CSceneSystem.CreateSkyBox( first.Material.native, scene.SceneWorld );
+			var replacement = new SceneSkyBox( scene.SceneWorld, first.Material );
 			replacement.SkyTint = Color.Green;
 			replacement.Tags.Add( "skybox" );
 			first.Delete();

@@ -3,10 +3,7 @@
 
 native accessor g_pSceneSystem as NativeEngine.CSceneSystem
 {
-    void DeleteSceneObject( CSceneObject pObj );
     void DeleteSceneObjectAtFrameEnd( CSceneObject pObj );
-
-    CSceneSkyBoxObject CreateSkyBox( IMaterial skyMaterial, ISceneWorld world );
 
     ISceneWorld CreateWorld( string debugName );
     void DestroyWorld( ISceneWorld world );

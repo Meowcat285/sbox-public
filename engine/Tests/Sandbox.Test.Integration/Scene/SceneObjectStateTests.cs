@@ -184,39 +184,6 @@ public class SceneObjectStateTests
 	}
 
 	/// <summary>
-	/// An object native code made (a tool's sky, Hammer's helpers) keeps its native object: its tags are read from it once, and
-	/// tag and visibility changes still reach it.
-	/// </summary>
-	[TestMethod]
-	public void NativeMadeObjectsKeepTheirTagsAndVisibilityInStep()
-	{
-		var world = new SceneWorld();
-		try
-		{
-			var so = NativeEngine.CSceneSystem.CreateSkyBox( Material.Load( "materials/skybox/skybox_day_01.vmat" ).native, world );
-			so.native.AddTag( StringToken.FindOrCreate( "world" ) );
-			Assert.IsTrue( so.Tags.Has( "world" ) );
-
-			so.Tags.Add( "a" );
-			so.Tags.Add( "b" );
-			so.Tags.Add( "a" );
-			so.Tags.Remove( "world" );
-			CollectionAssert.AreEqual( new[] { StringToken.FindOrCreate( "a" ), StringToken.FindOrCreate( "b" ) }, so.TagTokens.ToArray() );
-
-			var native = Enumerable.Range( 0, so.native.GetTagCount() ).Select( so.native.GetTagAt ).ToArray();
-			CollectionAssert.AreEqual( so.TagTokens.ToArray(), native, "native's object gets every tag change" );
-
-			so.RenderingEnabled = false;
-			Assert.IsFalse( so.RenderingEnabled );
-			Assert.IsFalse( so.native.IsRenderingEnabled(), "and visibility" );
-		}
-		finally
-		{
-			world.Delete();
-		}
-	}
-
-	/// <summary>
 	/// An object managed code makes has no native object and opens no handle scope (one left open was taken by the next native
 	/// object made instead, and logged), while a scope that no native object takes is still logged.
 	/// </summary>

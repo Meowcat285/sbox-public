@@ -7,8 +7,7 @@ namespace SceneTests;
 public class SceneSkyTests
 {
 	/// <summary>
-	/// A sky's settings are kept in managed code: one native code made starts with its material and native's defaults, and
-	/// changes stay managed (nothing native draws it).
+	/// A sky's settings are kept in managed code: it starts with its material and native's defaults, and changes stay managed.
 	/// </summary>
 	[TestMethod]
 	public void SettingsAreManaged()
@@ -17,9 +16,8 @@ public class SceneSkyTests
 		try
 		{
 			var material = Material.Load( "materials/skybox/skybox_day_01.vmat" );
-			var sky = NativeEngine.CSceneSystem.CreateSkyBox( material.native, world );
-			var nativeSky = (NativeEngine.CSceneSkyBoxObject)sky.native;
-			Assert.AreSame( material, sky.Material, "a sky native code made starts with its material" );
+			var sky = new SceneSkyBox( world, material );
+			Assert.AreSame( material, sky.Material, "a sky starts with its material" );
 			Assert.AreEqual( SceneSkyBox.FogType.Distance, sky.FogParams.FogType, "and native's defaults" );
 			Assert.AreEqual( -25.0f, sky.FogParams.FogMinStart );
 
@@ -32,7 +30,6 @@ public class SceneSkyTests
 			Assert.AreSame( replacement, sky.Material );
 			Assert.AreEqual( Color.Red, sky.SkyTint );
 			Assert.AreEqual( fog, sky.FogParams );
-			Assert.AreSame( material, Material.FromNative( nativeSky.GetMaterial() ), "native's sky isn't written" );
 
 			sky.SkyMaterial = material;
 			sky.SkyTint = Color.Blue;
@@ -65,7 +62,7 @@ public class SceneSkyTests
 			var material = Material.Load( "materials/skybox/skybox_day_01.vmat" );
 			var first = new SceneSkyBox( world, material );
 			var middle = new SceneSkyBox( world, material );
-			var last = NativeEngine.CSceneSystem.CreateSkyBox( material.native, world );
+			var last = new SceneSkyBox( world, material );
 			first.Tags.Add( "first" );
 			last.Tags.Add( "last" );
 			using var camera = new SceneCamera();
