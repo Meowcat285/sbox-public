@@ -64,6 +64,9 @@ internal sealed partial class WorldRender
 		public CachedModel Model;
 		public int Hash;
 		public RenderMesh.DrawState[] States;
+
+		/// <summary>The held materials its states draw with (<see cref="WorldMaterial"/>), held by it until it's dropped.</summary>
+		public string[] Materials;
 	}
 
 	readonly Dictionary<Model, CachedModel> models = new();
@@ -72,6 +75,9 @@ internal sealed partial class WorldRender
 	readonly Dictionary<RenderMesh, CachedMesh> held = new( ReferenceEqualityComparer.Instance );
 	readonly List<CachedMesh> idle = new();
 	readonly List<RenderMesh.DrawState> drawStates = new();
+
+	// The held materials the draw states being read resolved (VariantFor)
+	readonly List<string> resolved = new();
 	readonly List<SceneObjectDraw> objectDraws = new();
 	int variantCount;
 	ulong nextSweep;
@@ -137,9 +143,21 @@ internal sealed partial class WorldRender
 	{
 		if ( model?.Mesh is not { } mesh ) return null;
 
-		// Worked out in managed code for an object managed code made; read from native for one native code made (a map's)
-		if ( sceneObject.ResolvesDraws ) SceneNative.ReadManagedDraws( sceneObject, objectDraws, drawStates, MaterialResolver );
-		else SceneNative.ReadSceneObjectDraws( sceneObject, drawStates, MaterialResolver );
+		// Worked out in managed code for an object managed code made; read from native for one native code made (a map's).
+		// The held materials it resolves are noted, for a variant made of them to hold
+		resolved.Clear();
+		var outer = resolvingMaterials;
+		resolvingMaterials = resolved;
+		try
+		{
+			if ( sceneObject.ResolvesDraws ) SceneNative.ReadManagedDraws( sceneObject, objectDraws, drawStates, MaterialResolver );
+			else SceneNative.ReadSceneObjectDraws( sceneObject, drawStates, MaterialResolver );
+		}
+		finally
+		{
+			resolvingMaterials = outer;
+		}
+
 		if ( drawStates.Count == 0 ) return mesh;
 
 		// Compare hash matches against scratch data; allocate only for new variants.
@@ -156,7 +174,8 @@ internal sealed partial class WorldRender
 		}
 
 		var kept = states.ToArray();
-		var variant = new CachedVariant { Model = model, Hash = hash, States = kept, Mesh = mesh.WithDraws( kept ) };
+		var variant = new CachedVariant { Model = model, Hash = hash, States = kept, Mesh = mesh.WithDraws( kept ), Materials = resolved.Count > 0 ? [.. resolved] : null };
+		CountMaterials( variant.Materials, 1 );
 		candidates.Add( variant );
 		variantCount++;
 
@@ -203,6 +222,7 @@ internal sealed partial class WorldRender
 	/// </summary>
 	void SweepCaches( ulong frame )
 	{
+		SweepMaterials();
 		if ( idle.Count == 0 || frame < nextSweep ) return;
 		nextSweep = frame + SweepFrames;
 
@@ -246,6 +266,7 @@ internal sealed partial class WorldRender
 				candidates.Remove( variant );
 				if ( candidates.Count == 0 ) variant.Model.Variants.Remove( variant.Hash );
 				variantCount--;
+				CountMaterials( variant.Materials, -1 );
 				if ( !variant.Model.Dropped && --variant.Model.Users == 0 ) Idle( variant.Model );
 				break;
 
@@ -264,6 +285,7 @@ internal sealed partial class WorldRender
 					{
 						variant.Dropped = true;
 						variantCount--;
+						CountMaterials( variant.Materials, -1 );
 						if ( variant.Mesh == model.Mesh ) continue;
 						held.Remove( variant.Mesh );
 					}

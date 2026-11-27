@@ -157,7 +157,7 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 		{
 			lock ( heldMaterials )
 			{
-				foreach ( var path in heldMaterials ) held.ReleaseModelMaterial( path );
+				foreach ( var (path, _) in heldMaterials ) held.ReleaseModelMaterial( path );
 				heldMaterials.Clear();
 			}
 
@@ -204,6 +204,12 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 	/// </summary>
 	public void Prepare()
 	{
+		if ( lastPrepared != Application.FrameCount )
+		{
+			lastPrepared = Application.FrameCount;
+			preparedFrames++;
+		}
+
 		PrepareFrame();
 		using ( Borealis.Zones.WorldLighting.Start() ) UpdateLighting();
 	}
@@ -367,9 +373,77 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 		if ( uncaptured.Remove( probe, out var texture ) ) MirrorContent.StopWaitingForCube( texture, probe );
 	}
 
-	// The file materials and textures this world's sky and fog drew with (WorldMaterial, WorldTexture), held while it lives
-	readonly HashSet<string> heldMaterials = new( StringComparer.OrdinalIgnoreCase );
+	// The file textures this world's fog and objects drew with (WorldTexture, TextureFor), held while it lives
 	readonly HashSet<string> heldTextures = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>
+	/// A file material the world holds on the device (BackendDevice.ModelMaterial): its sky's and fog's, asked
+	/// for each frame, and its objects' draws', held by the variants made with it (<see cref="CachedVariant.Materials"/>). Let go
+	/// once no variant holds it and nothing has asked for it for <see cref="IdleFrames"/> of the world's frames
+	/// (<see cref="SweepMaterials"/>): an unloaded map's 64 MiB sky stayed while its scene's world lived.
+	/// </summary>
+	sealed class HeldMaterial
+	{
+		public int Variants;
+		public ulong AskedFrame;
+	}
+
+	readonly Dictionary<string, HeldMaterial> heldMaterials = new( StringComparer.OrdinalIgnoreCase );
+
+	// Frames this world was prepared in: what held materials' idleness counts, so a world drawn now and then (a capture's)
+	// keeps them between its frames
+	ulong preparedFrames, lastPrepared, nextMaterialSweep;
+
+	// The held materials' paths a variant being made resolved (VariantFor), on the thread making it
+	[ThreadStatic] static List<string> resolvingMaterials;
+
+	// Under the held materials' lock: the device's material for a path the world holds, held the first time
+	GpuMaterial HoldMaterial( Borealis.Backend.BackendDevice gpu, string path )
+	{
+		resolvingMaterials?.Add( path );
+		if ( heldMaterials.TryGetValue( path, out var entry ) )
+		{
+			entry.AskedFrame = preparedFrames;
+			return gpu.HeldMaterial( path );
+		}
+
+		heldMaterials[path] = new HeldMaterial { AskedFrame = preparedFrames };
+		return gpu.ModelMaterial( path );
+	}
+
+	/// <summary>A variant's materials are held by it (<see cref="CachedVariant.Materials"/>) or no longer are.</summary>
+	void CountMaterials( string[] paths, int by )
+	{
+		if ( paths is null ) return;
+		lock ( heldMaterials )
+		{
+			foreach ( var path in paths )
+			{
+				if ( !heldMaterials.TryGetValue( path, out var entry ) ) continue;
+				entry.Variants += by;
+				entry.AskedFrame = preparedFrames;
+			}
+		}
+	}
+
+	/// <summary>
+	/// Let go of the held materials no variant holds that nothing asked for in <see cref="IdleFrames"/> of the world's
+	/// frames: the device frees one nothing else holds, and its textures. Every <see cref="SweepFrames"/>.
+	/// </summary>
+	void SweepMaterials()
+	{
+		if ( preparedFrames < nextMaterialSweep || MirrorContent.Gpu is not { } gpu ) return;
+		nextMaterialSweep = preparedFrames + SweepFrames;
+		lock ( heldMaterials )
+		{
+			foreach ( var (path, entry) in heldMaterials )
+			{
+				if ( entry.Variants > 0 || preparedFrames - entry.AskedFrame < IdleFrames ) continue;
+				heldMaterials.Remove( path );
+				gpu.ReleaseModelMaterial( path );
+			}
+		}
+	}
 
 	/// <summary><see cref="WorldMaterial"/>, made once, for what takes a material lookup (objects' draws).</summary>
 	public Func<Material, GpuMaterial> MaterialResolver => materialResolver ??= WorldMaterial;
@@ -380,13 +454,14 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 	Func<Texture, GpuTexture> textureResolver;
 
 	/// <summary>
-	/// A material this world draws with (its sky's), as <see cref="MirrorContent.Material"/> has it, but a file's held by the
-	/// world rather than kept for good: it goes with the world unless something else holds it.
+	/// A material this world draws with (its sky's, its objects' draws'), as <see cref="MirrorContent.Material"/> has it, but a
+	/// file's held by the world rather than kept for good: it goes once the world stops using it (<see cref="SweepMaterials"/>)
+	/// or with the world, unless something else holds it.
 	/// </summary>
 	public GpuMaterial WorldMaterial( Material material )
 	{
 		if ( MirrorContent.Gpu is not { } gpu || material?.FilePath is not { Length: > 0 } path || material.ChangedInCode ) return MirrorContent.Material( material );
-		lock ( heldMaterials ) return heldMaterials.Add( path ) ? gpu.ModelMaterial( path ) : gpu.HeldMaterial( path );
+		lock ( heldMaterials ) return HoldMaterial( gpu, path );
 	}
 
 	GpuTexture ISceneWorldRender.Texture( Texture texture ) => WorldTexture( texture );
@@ -410,7 +485,7 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 		if ( MirrorContent.Gpu is { } device && texture is not null && string.IsNullOrEmpty( texture.ResourcePath ) && Sandbox.Texture.MaterialOrigins.TryGetValue( texture, out var origin ) && origin is Sandbox.Texture.MaterialOrigin o )
 		{
 			GpuMaterial material;
-			lock ( heldMaterials ) material = heldMaterials.Add( o.Material ) ? device.ModelMaterial( o.Material ) : device.HeldMaterial( o.Material );
+			lock ( heldMaterials ) material = HoldMaterial( device, o.Material );
 			return device.MaterialTexture( material, o.Parameter );
 		}
 
