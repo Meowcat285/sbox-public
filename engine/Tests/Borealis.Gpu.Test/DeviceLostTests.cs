@@ -72,6 +72,61 @@ public class DeviceLostTests : GpuTest
 	}
 
 	/// <summary>
+	/// A wait that runs past <see cref="Device.HangSeconds"/> while the driver only says it timed out takes the device as
+	/// lost, but what was submitted may still be running: its command lists aren't recycled and what was destroyed isn't freed
+	/// until the GPU is seen to finish it. Here a graphics submission waits for a compute value nothing has signalled yet; once
+	/// the host signals it, the GPU finishes and the next frames free what it used.
+	/// </summary>
+	[TestMethod]
+	[Timeout( 60_000 )]
+	public unsafe void AHostTimeoutKeepsWhatIsInFlight()
+	{
+		var compute = Device.QueueFor( QueueType.Compute );
+		if ( compute == Device.QueueFor( QueueType.Graphics ) ) Assert.Inconclusive( "No separate compute queue" );
+
+		// A compute value taken as sent, which only the host will signal
+		ulong never;
+		lock ( compute.SubmitLock )
+		{
+			never = compute.Next();
+			System.Threading.Volatile.Write( ref compute.Flushed, never );
+		}
+
+		Device.HangSeconds = 1;
+		var buffer = Device.CreateBuffer( new BufferInfo { Size = 256, Usage = BufferUsage.Storage, Name = "Used by the stalled list" } );
+		var list = Device.BeginCommandList( QueueType.Graphics, "Stalled" );
+		list.FillBuffer( buffer, 1 );
+		var stalled = Device.Submit( list, [new SyncPoint( QueueType.Compute, never )] );
+		var freed = false;
+		Device.Destroy( buffer );
+		Device.Defer( () => freed = true );
+
+		// Round to the stalled list's slot: its wait times out
+		for ( int i = 0; i < Device.FramesInFlight; i++ ) Device.BeginFrame();
+		Assert.IsTrue( Device.IsLost );
+		Assert.IsTrue( Device.IsHung );
+		Assert.IsFalse( Device.IsComplete( stalled ) );
+		Assert.IsFalse( Device.IsComplete( Device.LastSubmitted( QueueType.Graphics ) ) );
+		for ( int i = 0; i < Device.FramesInFlight * 2; i++ ) Device.BeginFrame();
+		Assert.IsFalse( freed, "what the stalled list uses is kept while it may still run" );
+
+		// The GPU gets there after all
+		var info = new Borealis.Gpu.Vulkan.VkSemaphoreSignalInfo { sType = Borealis.Gpu.Vulkan.VkStructureType.SemaphoreSignalInfo, semaphore = compute.Timeline, value = never };
+		Assert.AreEqual( 0, (int)Device.Vk.vkSignalSemaphore( Device.Vk.Device, &info ) );
+		var start = System.Diagnostics.Stopwatch.GetTimestamp();
+		while ( !Device.IsComplete( stalled ) && System.Diagnostics.Stopwatch.GetElapsedTime( start ).TotalSeconds < 10 ) System.Threading.Thread.Sleep( 10 );
+		Assert.IsTrue( Device.IsComplete( stalled ) );
+
+		for ( int i = 0; i < Device.FramesInFlight; i++ ) Device.BeginFrame();
+		Assert.IsTrue( freed, "freed once the GPU is seen to finish" );
+		Assert.IsTrue( Device.IsHung );
+
+		// Recycling a pending list or freeing a buffer in use would be reported by validation
+		var errors = TakeValidationErrors();
+		CollectionAssert.AreEqual( new[] { "Borealis.Gpu.DeviceLost" }, errors, string.Join( ", ", errors ) );
+	}
+
+	/// <summary>
 	/// A watching wait (<see cref="Device.TryWait"/>) that the driver says the device is lost to returns as done, with the
 	/// device taken as lost, rather than throwing on the watcher's own thread and ending the process before the frame's loss
 	/// handling runs.

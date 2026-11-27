@@ -312,10 +312,20 @@ public sealed unsafe class SwapChain : IDisposable
 	}
 
 	/// <summary>
+	/// The images may still be in use on a device taken as lost on a host timeout (<see cref="Device.IsHung"/>): waiting for
+	/// the GPU returns at once there, so nothing that would free them may run.
+	/// </summary>
+	void ThrowIfHung( string call )
+	{
+		if ( device.IsHung ) throw new GpuException( call, VkResult.ErrorDeviceLost );
+	}
+
+	/// <summary>
 	/// Make the images a new size: after the window resizes. Waits for the GPU.
 	/// </summary>
 	public void Resize( int width, int height )
 	{
+		ThrowIfHung( "Resize" );
 		FinishPresent();
 		device.WaitIdle();
 		Release();

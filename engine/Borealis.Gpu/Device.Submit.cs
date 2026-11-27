@@ -53,7 +53,10 @@ internal sealed unsafe class DeviceQueue : IDisposable
 		device.SetName( VkObjectType.Semaphore, semaphore, $"{type} timeline" );
 	}
 
-	/// <summary>The value the GPU has reached; everything submitted once the device is lost.</summary>
+	/// <summary>
+	/// The value the GPU has reached; everything submitted once the driver says the device is lost. A device taken as lost on
+	/// a host timeout alone (<see cref="Device.IsHung"/>) still reads the timeline: its GPU may yet be running what was submitted.
+	/// </summary>
 	public ulong Completed
 	{
 		get
@@ -61,10 +64,17 @@ internal sealed unsafe class DeviceQueue : IDisposable
 			if ( Volatile.Read( ref completed ) >= Submitted ) return completed;
 
 			// Nothing more will finish on a lost device: what was submitted counts as done, so its resources can be freed
-			if ( device.IsLost ) return Submitted;
+			if ( device.IsLost && !device.IsHung ) return Submitted;
 
 			ulong value;
-			device.Check( vk.vkGetSemaphoreCounterValue( vk.Device, Timeline, &value ), "vkGetSemaphoreCounterValue" );
+			var result = vk.vkGetSemaphoreCounterValue( vk.Device, Timeline, &value );
+			if ( result != VkResult.Success && device.IsHung )
+			{
+				if ( device.DriverSaysLost( result, "vkGetSemaphoreCounterValue" ) ) return Submitted;
+				return Volatile.Read( ref completed );
+			}
+
+			device.Check( result, "vkGetSemaphoreCounterValue" );
 
 			// Past anything submitted: the driver signalled everything pending because the device is lost, before any call
 			// returned VK_ERROR_DEVICE_LOST. Nothing may be submitted after it (a signal below the timeline's value is invalid)
@@ -376,13 +386,16 @@ public sealed unsafe partial class Device
 		doing.Dispose();
 		doing = Enter( "BeginFrame: recycle" );
 
-		// Lists another thread began in this frame since it switched stay; those of the frame that last used the slot go
+		// Lists another thread began in this frame since it switched stay; those of the frame that last used the slot go. On a
+		// device taken as lost on a host timeout the waits above returned without the GPU getting there: its lists stay until
+		// it's seen to (or the device is disposed), as the GPU may still be running them
+		var slotDone = !IsHung || (graphicsQueue.HasReached( frame.Graphics ) && computeQueue.HasReached( frame.Compute ));
 		var recycle = recycling;
 		lock ( frame.Lists )
 		{
 			for ( int i = 0; i < frame.Lists.Count; i++ )
 			{
-				if ( frame.Lists[i].Frame == FrameNumber ) continue;
+				if ( frame.Lists[i].Frame == FrameNumber || !slotDone ) continue;
 
 				// Submitted after its frame closed (a DeferUploads scope or the engine's uploads spanning frames) and not done:
 				// the wait above doesn't cover it, and its command buffer may still be running or waiting in the queue's next

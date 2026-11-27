@@ -16,10 +16,29 @@ public sealed partial class Device
 
 	/// <summary>
 	/// Whether the device is lost: a queue call returned <c>VK_ERROR_DEVICE_LOST</c>, or the GPU stopped reaching what was
-	/// waited for (<see cref="HangSeconds"/>). Nothing submitted finishes after it; waits return at once and submissions
+	/// waited for (<see cref="HangSeconds"/>, which keeps what's in flight until the GPU is seen to finish it). Nothing submitted finishes after it; waits return at once and submissions
 	/// throw a <see cref="GpuException"/> whose <see cref="GpuException.IsDeviceLost"/> is set.
 	/// </summary>
 	public bool IsLost => Volatile.Read( ref lost ) != 0;
+
+	/// <summary>
+	/// Whether the device was taken as lost on the host's word alone: a wait or an acquire ran past <see cref="HangSeconds"/>
+	/// while the driver only said it timed out. Nothing more is submitted, as for any loss, but what was submitted may still be
+	/// running: its command lists and destroyed resources are kept until the GPU reaches them or the device is disposed.
+	/// </summary>
+	internal bool IsHung => IsLost && !driverLost;
+
+	/// <summary>
+	/// After a timeline query failed with <paramref name="result"/> while the device is already lost: true when the driver
+	/// says it's lost (everything submitted is done then), false for anything else.
+	/// </summary>
+	internal bool DriverSaysLost( VkResult result, string call )
+	{
+		if ( result != VkResult.ErrorDeviceLost ) return false;
+		lostReturned = true;
+		MarkLost( $"{call} returned VK_ERROR_DEVICE_LOST", byDriver: true );
+		return true;
+	}
 
 	/// <summary>
 	/// What the device said when it was lost, taken at that moment: the call that saw it, the driver's fault report and the
