@@ -412,7 +412,7 @@ internal sealed class MeshletStore : IDisposable
 					else
 					{
 						var positions = positionArray;
-						set = MeshletBuilder.Build( indices, v => positions[v - s.VertexBase - (int)min], s.VertexBase, Config );
+						set = MeshletBuilder.Build( indices, v => positions[v - s.VertexBase - (int)min], s.VertexBase, Config, pooled: true );
 						if ( key is not null && set is not null ) WriteCached( key, set );
 					}
 				}

@@ -10,9 +10,11 @@ internal static unsafe class MeshletBuilder
 {
 	/// <summary>
 	/// The meshlets of <paramref name="indices"/> (index values as stored, vertex <c>baseVertex + index</c> at
-	/// <paramref name="position"/>), or null when the range is empty or the library isn't there.
+	/// <paramref name="position"/>), or null when the range is empty or the library isn't there. <paramref name="pooled"/>
+	/// puts the set's indices in a <see cref="ScratchPool{T}"/> array (<see cref="MeshletSet.Pooled"/>), for a store that
+	/// drops them once they're staged.
 	/// </summary>
-	public static MeshletSet Build( ReadOnlySpan<uint> indices, Func<int, V3> position, int baseVertex, MeshletConfig config )
+	public static MeshletSet Build( ReadOnlySpan<uint> indices, Func<int, V3> position, int baseVertex, MeshletConfig config, bool pooled = false )
 	{
 		// meshoptimizer is built without its asserts: what it would assert is checked here
 		if ( config.MaxVertices is < 3 or > 256 || config.MaxTriangles is < 4 or > 252 || config.MaxTriangles % 4 != 0 )
@@ -53,7 +55,7 @@ internal static unsafe class MeshletBuilder
 				built = (int)MeshOptimizer.BuildMeshlets( m, mv, mt, ix, (nuint)count, (float*)p, (nuint)vertexCount, 12, (nuint)config.MaxVertices, (nuint)config.MaxTriangles, 0 );
 
 			// Each meshlet's triangles, corners in their order, and the box of its vertices
-			var ordered = new uint[count];
+			var ordered = pooled ? ScratchPool<uint>.Rent( count ) : new uint[count];
 			var records = new MeshletRecord[built];
 			var next = 0;
 			for ( int i = 0; i < built; i++ )
@@ -74,7 +76,9 @@ internal static unsafe class MeshletBuilder
 			}
 
 			// Every triangle in exactly one meshlet, or the range keeps its order and draws whole
-			return next * 3 == count && count == indices.Length ? new MeshletSet( ordered, records ) : null;
+			if ( next * 3 == count && count == indices.Length ) return pooled ? MeshletSet.Pooled( ordered, count, records ) : new MeshletSet( ordered, records );
+			if ( pooled ) ScratchPool<uint>.Return( ordered );
+			return null;
 		}
 		finally
 		{
