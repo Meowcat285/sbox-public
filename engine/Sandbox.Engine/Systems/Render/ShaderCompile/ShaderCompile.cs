@@ -66,6 +66,12 @@ public static class ShaderCompile
 		}
 
 		public List<Program> Programs { get; set; } = new List<Program>();
+
+		/// <summary>
+		/// The file was Slang (a Slang <c>.shader</c>, a <c>.slang</c> module or a header), which vfx doesn't compile: nothing was
+		/// written. Slang shaders compile through their own route (the editor's project compile, build-shaders' <c>-slang</c>).
+		/// </summary>
+		internal bool Slang { get; init; }
 	}
 
 
@@ -93,6 +99,10 @@ public static class ShaderCompile
 	/// </summary>
 	internal static async Task<Results> Compile( string absoluteFilePath, string relativeFilePath, ShaderCompileOptions compileOptions, CancellationToken token )
 	{
+		// Only a VFX .shader is vfx's (Sandbox.ShaderCompiler.ShaderFormat, told by content): a Slang one has its own compile
+		if ( Sandbox.ShaderCompiler.ShaderFormat.Classify( absoluteFilePath ) is Sandbox.ShaderCompiler.ShaderFileKind.Slang or Sandbox.ShaderCompiler.ShaderFileKind.SlangModule or Sandbox.ShaderCompiler.ShaderFileKind.SlangHeader )
+			return new Results { Success = true, Skipped = true, Slang = true };
+
 		var shader = new ShaderSource();
 		shader.AbsolutePath = absoluteFilePath;
 		shader.RelativePath = relativeFilePath;

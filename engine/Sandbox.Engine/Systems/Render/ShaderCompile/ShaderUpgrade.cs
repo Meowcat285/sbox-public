@@ -58,6 +58,10 @@ internal static class ShaderUpgrade
 		if ( !TryRead( stream, 0, header ) )
 			return State.Unreadable;
 
+		// A Slang compile (SLGC, from a Slang .shader) isn't vfx's: Borealis.Gpu reads it, and it's never recompiled here
+		if ( Sandbox.ShaderCompiler.ShaderFormat.IsSlangCompiled( header ) )
+			return State.Current;
+
 		if ( BinaryPrimitives.ReadUInt16LittleEndian( header[4..] ) != RESOURCE_FILE_HEADER_VERSION )
 			return State.Unreadable;
 

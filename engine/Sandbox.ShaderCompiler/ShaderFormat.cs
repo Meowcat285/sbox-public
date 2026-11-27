@@ -11,9 +11,21 @@ namespace Sandbox.ShaderCompiler;
 public static class ShaderFormat
 {
 	/// <summary>
-	/// Whether <paramref name="text"/> is a VFX source: it has a top-level <c>MODES</c>, <c>VS</c>, <c>PS</c> or <c>CS</c>
-	/// block (a block name at brace depth zero, outside comments and strings, followed by <c>{</c>). No Slang file can start
-	/// a statement with one of those names and a brace.
+	/// The names of vfx's top-level blocks (src/vfx's parser): a line starting with one of these and a brace, at brace depth
+	/// zero, makes a <c>.shader</c> a VFX source.
+	/// </summary>
+	public static readonly IReadOnlySet<string> VfxBlocks = new HashSet<string>( StringComparer.Ordinal )
+	{
+		"HEADER", "MODES", "FEATURES", "COMMON", "VS", "PS", "GS", "HS", "DS", "CS", "RTX", "PS_RTX", "PS_RENDER_STATE",
+	};
+
+	static readonly HashSet<string>.AlternateLookup<ReadOnlySpan<char>> vfxBlockLookup = ((HashSet<string>)VfxBlocks).GetAlternateLookup<ReadOnlySpan<char>>();
+
+	/// <summary>
+	/// Whether <paramref name="text"/> is a VFX source: it has a top-level vfx block (<see cref="VfxBlocks"/>: <c>HEADER</c>,
+	/// <c>MODES</c>, <c>FEATURES</c>, <c>COMMON</c>, <c>VS</c>, <c>PS</c>, <c>CS</c>...), a block name starting a line at
+	/// brace depth zero, outside comments and strings, followed by <c>{</c>. No Slang file can start a statement with one of
+	/// those names and a brace, so anything else (a Slang shader, or blank text) isn't one.
 	/// </summary>
 	public static bool IsVfxSource( string text )
 	{
@@ -50,7 +62,7 @@ public static class ShaderFormat
 				var end = i;
 				while ( end < text.Length && IsWord( text[end] ) ) end++;
 				var word = text.AsSpan( i, end - i );
-				if ( word is "MODES" or "VS" or "PS" or "CS" && StartsLine( text, i ) )
+				if ( vfxBlockLookup.Contains( word ) && StartsLine( text, i ) )
 				{
 					var after = end;
 					while ( after < text.Length && char.IsWhiteSpace( text[after] ) ) after++;
@@ -78,18 +90,48 @@ public static class ShaderFormat
 		return true;
 	}
 
-	/// <summary>Whether the file at <paramref name="path"/> is a VFX source (<see cref="IsVfxSource"/>); false when it can't be read.</summary>
+	// Each file's answer while it's unchanged (same size and write time): the asset system and every lookup ask about the
+	// same files over and over
+	static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (long Length, DateTime Written, bool Vfx)> vfxFiles = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>
+	/// Whether the file at <paramref name="path"/> is a VFX source (<see cref="IsVfxSource"/>); false when it can't be read.
+	/// Read once while it's unchanged.
+	/// </summary>
 	public static bool IsVfxSourceFile( string path )
 	{
 		try
 		{
-			return File.Exists( path ) && IsVfxSource( File.ReadAllText( path ) );
+			var info = new FileInfo( path );
+			if ( !info.Exists ) return false;
+			var (length, written) = (info.Length, info.LastWriteTimeUtc);
+			if ( vfxFiles.TryGetValue( path, out var known ) && known.Length == length && known.Written == written ) return known.Vfx;
+			var vfx = IsVfxSource( File.ReadAllText( path ) );
+			vfxFiles[path] = (length, written, vfx);
+			return vfx;
 		}
-		catch ( Exception e ) when ( e is IOException or UnauthorizedAccessException )
+		catch ( Exception e ) when ( e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException )
 		{
 			return false;
 		}
 	}
+
+	/// <summary>
+	/// What a shader file is, by its extension and, for a <c>.shader</c>, its content: the one rule every route asks
+	/// (docs/reference/shaders.md, "File kinds").
+	/// </summary>
+	public static ShaderFileKind Classify( string path )
+	{
+		if ( string.IsNullOrEmpty( path ) ) return ShaderFileKind.None;
+		if ( path.EndsWith( ".shader", StringComparison.OrdinalIgnoreCase ) )
+			return !File.Exists( path ) ? ShaderFileKind.None : IsVfxSourceFile( path ) ? ShaderFileKind.Vfx : ShaderFileKind.Slang;
+		if ( path.EndsWith( ".slang", StringComparison.OrdinalIgnoreCase ) ) return ShaderFileKind.SlangModule;
+		if ( path.EndsWith( ".slangh", StringComparison.OrdinalIgnoreCase ) ) return ShaderFileKind.SlangHeader;
+		return ShaderFileKind.None;
+	}
+
+	/// <summary>What <paramref name="text"/>, a <c>.shader</c>'s content, is: <see cref="ShaderFileKind.Vfx"/> or <see cref="ShaderFileKind.Slang"/>.</summary>
+	public static ShaderFileKind ClassifyShaderText( string text ) => IsVfxSource( text ) ? ShaderFileKind.Vfx : ShaderFileKind.Slang;
 
 	/// <summary>
 	/// Whether a content folder is the engine's own (<c>game/core</c>, with the engine's pass headers): its shaders are all
@@ -180,4 +222,23 @@ public static class ShaderFormat
 		var shader = Path.ChangeExtension( name, ".shader" );
 		return IsSlangSourceFile( shader ) ? shader : null;
 	}
+}
+
+/// <summary>What a shader file is (<see cref="ShaderFormat.Classify"/>).</summary>
+public enum ShaderFileKind
+{
+	/// <summary>Not a shader file, or a <c>.shader</c> that isn't there.</summary>
+	None,
+
+	/// <summary>A <c>.shader</c> with top-level vfx blocks: the legacy format, compiled by vfx into a resource <c>.shader_c</c>.</summary>
+	Vfx,
+
+	/// <summary>Any other <c>.shader</c>: a Slang shader (a surface, raw material module, pass or standalone module), compiled into an <c>SLGC</c> <c>.shader_c</c>.</summary>
+	Slang,
+
+	/// <summary>A <c>.slang</c>: a module other Slang files <c>import</c>, compiled only through what imports it.</summary>
+	SlangModule,
+
+	/// <summary>A <c>.slangh</c>: a header for <c>#include</c>.</summary>
+	SlangHeader,
 }

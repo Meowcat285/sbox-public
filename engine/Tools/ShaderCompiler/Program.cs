@@ -128,6 +128,9 @@ public static partial class Program
 				if ( underWd.Contains( "\\templates\\" ) ) continue;
 				if ( underWd.Contains( "\\." ) ) continue;
 
+				// A Slang .shader (told by content: Sandbox.ShaderCompiler.ShaderFormat) is -slang's, never vfx's
+				if ( Sandbox.ShaderCompiler.ShaderFormat.Classify( s ) != Sandbox.ShaderCompiler.ShaderFileKind.Vfx ) continue;
+
 				var p = new ProcessList( relative, s );
 				compileList.Add( p );
 			}

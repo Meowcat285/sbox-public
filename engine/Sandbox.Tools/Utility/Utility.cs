@@ -957,6 +957,13 @@ public static partial class EditorUtility
 		ShaderUpgrade.WarnIfLegacy( path, localPath );
 		var result = await ShaderCompile.Compile( path, localPath, options, token );
 
+		// A Slang .shader compiles with the project's Slang, into its SLGC .shader_c: never handed over as vfx's
+		if ( result.Slang )
+		{
+			GameSlangShaders.Changed( localPath );
+			return result;
+		}
+
 		if ( result.Success )
 		{
 			// A device of its own (Borealis.Gpu) keeps what it loaded until it's given the new file
