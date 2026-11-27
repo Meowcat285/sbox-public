@@ -76,6 +76,11 @@ public class GpuBuffer : IDisposable
 	internal IDisposable Resource { get; private set; }
 
 	/// <summary>
+	/// The device that made it, which every write goes to whichever host is current.
+	/// </summary>
+	internal GpuDevice Device { get; }
+
+	/// <summary>
 	/// Create a buffer of <paramref name="elementCount"/> elements of <paramref name="elementSize"/> bytes.
 	/// </summary>
 	public GpuBuffer( int elementCount, int elementSize, UsageFlags usage = UsageFlags.Structured, string name = null )
@@ -86,12 +91,14 @@ public class GpuBuffer : IDisposable
 		ElementCount = elementCount;
 		ElementSize = elementSize;
 		Usage = usage;
-		Resource = RenderHost.Current.Device.CreateBuffer( elementCount, elementSize, usage, name );
+		Device = RenderHost.Current.Device;
+		Resource = Device.CreateBuffer( elementCount, elementSize, usage, name );
 	}
 
 	/// <summary>A buffer the renderer made and keeps itself, wrapped so draws can bind it by attribute; disposing it frees it.</summary>
-	internal GpuBuffer( IDisposable resource, int elementCount, int elementSize )
+	internal GpuBuffer( GpuDevice device, IDisposable resource, int elementCount, int elementSize )
 	{
+		Device = device;
 		ElementCount = elementCount;
 		ElementSize = elementSize;
 		Usage = UsageFlags.Structured;
@@ -104,7 +111,7 @@ public class GpuBuffer : IDisposable
 	public void SetData<T>( ReadOnlySpan<T> data ) where T : unmanaged
 	{
 		ObjectDisposedException.ThrowIf( Resource is null, this );
-		RenderHost.Current.Device.SetData( this, MemoryMarshal.AsBytes( data ) );
+		Device.SetData( this, MemoryMarshal.AsBytes( data ) );
 	}
 
 	/// <summary>

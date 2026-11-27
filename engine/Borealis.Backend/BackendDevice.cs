@@ -1377,7 +1377,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	{
 		var size = Math.Max( (long)elementCount * elementSize, 16 );
 #pragma warning disable CA2000 // Returned, and disposing it frees nothing
-		return new GpuBuffer( new BackendBuffer( this, handle, size, name, owned: false ), Math.Max( elementCount, 1 ), Math.Max( elementSize, 1 ) );
+		return new GpuBuffer( this, new BackendBuffer( this, handle, size, name, owned: false ), Math.Max( elementCount, 1 ), Math.Max( elementSize, 1 ) );
 #pragma warning restore CA2000
 	}
 
@@ -1397,7 +1397,11 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	}
 
 	/// <inheritdoc/>
-	public override void SetData( GpuBuffer buffer, ReadOnlySpan<byte> data ) => Gpu.WriteBuffer( ((BackendBuffer)buffer.Resource).Handle, data );
+	public override void SetData( GpuBuffer buffer, ReadOnlySpan<byte> data ) => Gpu.WriteBuffer( Own( (BackendBuffer)buffer.Resource ).Handle, data );
+
+	/// <summary><paramref name="buffer"/>, if this device made it; another device's handle would name one of this device's buffers.</summary>
+	internal BackendBuffer Own( BackendBuffer buffer )
+		=> buffer.Device == this ? buffer : throw new ArgumentException( $"Buffer {buffer.Name} belongs to another device", nameof( buffer ) );
 
 	/// <inheritdoc/>
 	public override ShaderParameters CreateParameters() => new BackendParameters();
@@ -3305,7 +3309,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 
 			// Freed with the view's other buffers (visibilityBuffers), not through the wrapper
 #pragma warning disable CA2000
-			state.MeshletStampsAttribute = new GpuBuffer( new BackendBuffer( this, stamps, stampBytes, "Borealis meshlet stamps" ), (int)(stampBytes / 4), 4 );
+			state.MeshletStampsAttribute = new GpuBuffer( this, new BackendBuffer( this, stamps, stampBytes, "Borealis meshlet stamps" ), (int)(stampBytes / 4), 4 );
 #pragma warning restore CA2000
 			visibilityBuffers.Add( buffer );
 			var cleared = ClearMadeAfterClear( state, compacted: false, prepass: buffer );

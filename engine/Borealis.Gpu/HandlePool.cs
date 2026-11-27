@@ -1,25 +1,41 @@
+using System.Threading;
 namespace Borealis.Gpu;
 
 /// <summary>
 /// Device-owned records named by an index and a generation. Records live in fixed pages that never move, so a
 /// reference to one stays good while other threads add more. Index 0 is never used, so a default handle names nothing.
+/// A generation's top byte is the pool's tag, different for each pool made, so a handle from another pool (another
+/// device's) names nothing here rather than whichever record has its index.
 /// </summary>
 internal sealed class HandlePool<T> where T : struct
 {
 	const int PageBits = 10;
 	const int PageSize = 1 << PageBits;
 	const int MaxPages = 4096;
+	const int TagShift = 24;
+	const uint CountMask = (1u << TagShift) - 1;
+
+	static int lastTag;
 
 	readonly T[][] pages = new T[MaxPages][];
 	readonly uint[][] generations = new uint[MaxPages][];
 	readonly Stack<uint> free = new();
 	readonly string kind;
+	readonly uint tag;
 	uint next = 1;
 	int live;
 
 	public HandlePool( string kind )
 	{
 		this.kind = kind;
+		tag = (uint)(Interlocked.Increment( ref lastTag ) % 255 + 1) << TagShift;
+	}
+
+	// The generation after this one, keeping the pool's tag
+	uint Next( uint generation )
+	{
+		var count = (generation + 1) & CountMask;
+		return tag | (count == 0 ? 1 : count);
 	}
 
 	/// <summary>How many records are alive.</summary>
@@ -41,8 +57,7 @@ internal sealed class HandlePool<T> where T : struct
 
 			var slot = (int)(index & (PageSize - 1));
 			pages[page][slot] = record;
-			var generation = generations[page][slot] + 1;
-			if ( generation == 0 ) generation = 1;
+			var generation = Next( generations[page][slot] );
 			generations[page][slot] = generation;
 			live++;
 			return (index, generation);
@@ -57,7 +72,9 @@ internal sealed class HandlePool<T> where T : struct
 		var page = (int)(index >> PageBits);
 		var slot = (int)(index & (PageSize - 1));
 		if ( generation == 0 || page >= MaxPages || generations[page] is not { } gens || gens[slot] != generation )
-			throw new ArgumentException( generation == 0 ? $"No {kind} (a default handle)" : $"{kind} {index} was destroyed or never existed" );
+			throw new ArgumentException( generation == 0 ? $"No {kind} (a default handle)"
+				: (generation & ~CountMask) != tag ? $"{kind} {index} belongs to another device"
+				: $"{kind} {index} was destroyed or never existed" );
 
 		return ref pages[page][slot];
 	}
@@ -83,8 +100,7 @@ internal sealed class HandlePool<T> where T : struct
 
 			var page = (int)(index >> PageBits);
 			var slot = (int)(index & (PageSize - 1));
-			generations[page][slot]++;
-			if ( generations[page][slot] == 0 ) generations[page][slot] = 1;
+			generations[page][slot] = Next( generations[page][slot] );
 
 			free.Push( index );
 			live--;

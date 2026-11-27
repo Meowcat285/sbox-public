@@ -97,6 +97,7 @@ internal sealed class BackendTexture : GpuTexture
 internal sealed class BackendBuffer( BackendDevice device, BufferHandle handle, long size, string name, bool owned = true ) : IDisposable
 {
 	public BufferHandle Handle { get; } = handle;
+	public BackendDevice Device { get; } = device;
 	public long Size { get; } = size;
 	public string Name { get; } = name;
 	bool disposed;
@@ -105,13 +106,13 @@ internal sealed class BackendBuffer( BackendDevice device, BufferHandle handle, 
 	/// Whether it can still be bound: not disposed, and for a borrowed one, its owner hasn't destroyed it (an engine buffer a
 	/// game disposed while an object's attributes still name it). Draws bind the default buffer otherwise.
 	/// </summary>
-	public bool Live => !disposed && device.Gpu.IsAlive( Handle );
+	public bool Live => !disposed && Device.Gpu.IsAlive( Handle );
 
 	public void Dispose()
 	{
 		if ( disposed || !owned ) return;
 		disposed = true;
-		device.Gpu.Destroy( Handle );
+		Device.Gpu.Destroy( Handle );
 	}
 
 	public override string ToString() => Name;
