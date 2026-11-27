@@ -18,7 +18,7 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 {
 	static readonly string[] Prefixes = ["g_t", "g_fl", "g_f", "g_v", "g_n", "g_b", ""];
 
-	ConvertedMaterial( string shader, Sandbox.ShaderCompiler.MaterialLayout layout ) : base( shader, layout.Size, MaterialClassWriter.Hash( layout ), layout.States() )
+	ConvertedMaterial( string shader, Sandbox.ShaderCompiler.MaterialLayout layout ) : base( shader, layout.Size, Described( layout ).Hash, Described( layout ).States )
 	{
 		this.layout = layout;
 
@@ -161,6 +161,15 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 		if ( TwoSided != twoSided ) TwoSided = twoSided;
 	}
 
+	/// <summary>
+	/// A layout's hash and render state fields, made once per layout: every material of a compiled surface shares its layout,
+	/// and each made them again (the hash from a string per field).
+	/// </summary>
+	static (uint Hash, SurfaceStateLayout States) Described( Sandbox.ShaderCompiler.MaterialLayout layout ) =>
+		described.GetValue( layout, static l => new Tuple<uint, SurfaceStateLayout>( MaterialClassWriter.Hash( l ), l.States() ) ).ToValueTuple();
+
+	static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Sandbox.ShaderCompiler.MaterialLayout, Tuple<uint, SurfaceStateLayout>> described = new();
+
 	Dictionary<string, bool> moduleAttributes;
 
 	/// <summary>
@@ -233,7 +242,8 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 	/// </summary>
 	static bool Numbered( MaterialField field, string variable )
 	{
-		var stem = "g_t" + field.Name;
+		// g_t + the name, the first of its names
+		var stem = Names( field )[0];
 		if ( variable.Length <= stem.Length || !variable.StartsWith( stem, StringComparison.OrdinalIgnoreCase ) ) return false;
 		for ( int i = stem.Length; i < variable.Length; i++ )
 		{
@@ -381,13 +391,21 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 	{
 		if ( field.ShaderNames is { } names ) return ShaderIndex( names, file.Shader ) is var index and >= 0 ? [index] : null;
 		if ( field.Source is { } source ) return file.Value( source );
-		foreach ( var prefix in Prefixes )
+		foreach ( var name in Names( field ) )
 		{
-			if ( file.Value( prefix + field.Name ) is { } value ) return value;
+			if ( file.Value( name ) is { } value ) return value;
 		}
 
 		return null;
 	}
+
+	/// <summary>
+	/// The variables a field is filled from, by <see cref="Prefixes"/> (<c>g_tColor</c>, <c>g_flColor</c>, ...), made once per
+	/// field: every material of a surface looks each of its fields up by them.
+	/// </summary>
+	static string[] Names( MaterialField field ) => fieldNames.GetValue( field, static f => Array.ConvertAll( Prefixes, p => p + f.Name ) );
+
+	static readonly System.Runtime.CompilerServices.ConditionalWeakTable<MaterialField, string[]> fieldNames = new();
 
 	/// <summary>Where a material's <c>.shader</c> (<c>shaders/generic.shader</c>) is in a <c>[Source( "Shader: ..." )]</c> list; -1 when it isn't.</summary>
 	static int ShaderIndex( IReadOnlyList<string> names, string shader )
@@ -405,9 +423,9 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 	static string Lookup( MaterialField field, IReadOnlyDictionary<string, string> textures )
 	{
 		if ( field.Source is { } source ) return textures.TryGetValue( source, out var named ) ? named : null;
-		foreach ( var prefix in Prefixes )
+		foreach ( var name in Names( field ) )
 		{
-			if ( textures.TryGetValue( prefix + field.Name, out var texture ) ) return texture;
+			if ( textures.TryGetValue( name, out var texture ) ) return texture;
 		}
 
 		// A numbered variant of it (g_tColor2), where the material's shader declared that one
