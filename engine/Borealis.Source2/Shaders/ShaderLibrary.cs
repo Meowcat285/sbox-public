@@ -242,16 +242,23 @@ public sealed class ShaderLibrary : IDisposable
 		return module;
 	}
 
-	readonly Dictionary<string, bool> engineRoots = new( StringComparer.OrdinalIgnoreCase );
+	readonly HashSet<string> engineRoots = new( StringComparer.OrdinalIgnoreCase );
 
-	/// <summary>Whether a root is the engine's own content folder (<c>game/core</c>): the one with the engine's pass headers.</summary>
+	/// <summary>
+	/// Whether a root is the engine's own content folder (<c>game/core</c>): the one with the engine's pass headers. Only a
+	/// root found to be one is kept: any other is looked at again, so one whose headers arrive later (a hotload, a mount
+	/// filling in) counts from then on.
+	/// </summary>
 	bool IsEngineRoot( string root )
 	{
 		lock ( engineRoots )
 		{
-			if ( !engineRoots.TryGetValue( root, out var engine ) ) engineRoots[root] = engine = File.Exists( Path.Combine( root, "shaders", "sbox", "pass.slangh" ) );
-			return engine;
+			if ( engineRoots.Contains( root ) ) return true;
 		}
+
+		if ( !File.Exists( Path.Combine( root, "shaders", "sbox", "pass.slangh" ) ) ) return false;
+		lock ( engineRoots ) engineRoots.Add( root );
+		return true;
 	}
 
 	/// <summary>

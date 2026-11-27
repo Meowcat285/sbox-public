@@ -364,6 +364,38 @@ public class ShaderDrawTests : GpuTest
 	}
 
 	/// <summary>
+	/// A root looked at before the engine's pass headers are in it (a mount filling in, a hotload) counts as the engine's
+	/// once they are: a later shader's VFX leftover there no longer hides its module.
+	/// </summary>
+	[TestMethod]
+	public void EngineContentIsSeenOnceItsHeadersArrive()
+	{
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-lateengine-{Guid.NewGuid():N}" );
+		var shaders = System.IO.Path.Combine( folder, "shaders" );
+		System.IO.Directory.CreateDirectory( System.IO.Path.Combine( shaders, "sbox" ) );
+		try
+		{
+			foreach ( var name in new[] { "late_engine_a", "late_engine_b" } )
+			{
+				System.IO.File.WriteAllBytes( System.IO.Path.Combine( shaders, name + ".shader_c" ), ShaderFileTests.Files.Read( "shaders/unlit.shader" ) );
+				System.IO.File.WriteAllText( System.IO.Path.Combine( shaders, name + ".slang" ), "import sbox.surface;\n" );
+				System.IO.File.WriteAllText( System.IO.Path.Combine( shaders, name + ".shader" ), "MODES\n{\n\tDefault();\n}\nPS\n{\n}\n" );
+			}
+
+			using var backend = new Borealis.Backend.BackendDevice( Device );
+			backend.Content.Add( folder );
+			Assert.IsNotNull( backend.Shaders.Load( "shaders/late_engine_a.shader" ), "before the headers the VFX source wins" );
+
+			System.IO.File.WriteAllText( System.IO.Path.Combine( shaders, "sbox", "pass.slangh" ), "// the engine's pass header\n" );
+			Assert.IsNull( backend.Shaders.Load( "shaders/late_engine_b.shader" ), "the same root, now the engine's: its leftover doesn't load" );
+		}
+		finally
+		{
+			System.IO.Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
 	/// A shader that's a surface alone (standard: a Slang file, no .shader, no compiled file) loads as nothing, so nothing is
 	/// kept and every material of it loads it again: that mustn't ask every mounted file system for a compiled file, which
 	/// would be a leftover anyway.
