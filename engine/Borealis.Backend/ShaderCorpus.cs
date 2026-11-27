@@ -26,9 +26,13 @@ public static class ShaderCorpus
 	/// Compile the corpus of the game folder <paramref name="game"/> and the corpus folders <paramref name="folders"/>, write
 	/// every result to <paramref name="results"/> (TSV), and compare with the baseline at <paramref name="baseline"/>; with
 	/// <paramref name="update"/>, write the results as the new baseline (keeping its entries for folders not given here).
-	/// Returns the number of breaks: shaders the baseline has as <c>ok</c> that don't compile now.
+	/// Returns the number of breaks: shaders the baseline has as <c>ok</c> that don't compile now, baseline entries of the
+	/// core shaders, the lab's surfaces or a folder given here that aren't in the corpus now, and a package inventory that
+	/// isn't there where one is expected. Packages are expected when folders are given (each must exist and hold shaders) or
+	/// with <paramref name="requirePackages"/>, which also fails without folders, without a package <c>.shader_c</c> among
+	/// them or without package entries in the baseline to compare with.
 	/// </summary>
-	public static int Run( string game, IReadOnlyList<string> folders, string results, string baseline, bool update, Action<string> log )
+	public static int Run( string game, IReadOnlyList<string> folders, string results, string baseline, bool update, Action<string> log, bool requirePackages = false )
 	{
 		var clock = System.Diagnostics.Stopwatch.StartNew();
 		game = Path.GetFullPath( game );
@@ -38,6 +42,7 @@ public static class ShaderCorpus
 		SlangCompiler.CompileThreads = Environment.ProcessorCount;
 
 		var (slang, packages) = Collect( game, folders, log );
+		var inventory = Inventory( folders, slang, packages, requirePackages );
 		var extracted = Path.Combine( work, "extracted" );
 
 		var found = new ConcurrentBag<Result>();
@@ -66,12 +71,20 @@ public static class ShaderCorpus
 		var added = now.Where( r => !before.ContainsKey( r.Id ) ).ToList();
 		var gone = before.Keys.Where( id => !current.ContainsKey( id ) ).ToList();
 
+		// A baseline entry this run should have found and didn't: a core shader or lab surface, or a file of a folder given here
+		var given = folders.Select( f => Path.GetFileName( Path.TrimEndingDirectorySeparator( Path.GetFullPath( f ) ) ) ).ToHashSet( StringComparer.Ordinal );
+		var lost = gone.Where( id => id.StartsWith( "core/", StringComparison.Ordinal ) || id.StartsWith( "lab/", StringComparison.Ordinal ) || given.Contains( FolderOf( id ) ) ).ToList();
+		if ( requirePackages && !before.Keys.Any( id => id.StartsWith( "package/", StringComparison.Ordinal ) ) )
+			inventory.Add( "the baseline has no package entries to compare with: run shader-corpus --update on this runner and commit the baseline" );
+
 		foreach ( var r in breaks ) log?.Invoke( $"BREAK {r.Id}: compiled before, now {r.Status}: {r.Detail}" );
 		foreach ( var r in fixedNow ) log?.Invoke( $"now compiles: {r.Id} (was {before[r.Id]})" );
+		foreach ( var problem in inventory ) log?.Invoke( $"MISSING {problem}" );
+		foreach ( var id in lost ) log?.Invoke( $"BREAK {id}: in the baseline, not in the corpus now (if it was removed, run shader-corpus --update)" );
 		foreach ( var r in added.Where( r => r.Status != "ok" && r.Status != "skip" ) ) log?.Invoke( $"new in the corpus, {r.Status}: {r.Id}: {r.Detail}" );
 		var counts = string.Join( ", ", now.GroupBy( r => r.Status ).OrderBy( g => g.Key, StringComparer.Ordinal ).Select( g => $"{g.Count()} {g.Key}" ) );
 		var kinds = string.Join( ", ", now.GroupBy( r => r.Id[..r.Id.IndexOf( '/' )] ).Select( g => $"{g.Key} {g.Count( r => r.Status == "ok" )}/{g.Count( r => r.Status != "skip" )}" ) );
-		log?.Invoke( $"Shader corpus: {now.Count} shaders ({counts}; compiling by kind {kinds}); {breaks.Count} breaks, {fixedNow.Count} fixed, {added.Count} new, {gone.Count} not here, against {(before.Count == 0 ? "no baseline" : $"{before.Count} in the baseline")}, in {clock.Elapsed.TotalSeconds:F0} s" );
+		log?.Invoke( $"Shader corpus: {now.Count} shaders ({counts}; compiling by kind {kinds}); {breaks.Count} breaks, {fixedNow.Count} fixed, {added.Count} new, {gone.Count} not here, against {(before.Count == 0 ? "no baseline" : $"{before.Count} in the baseline")}, in {clock.Elapsed.TotalSeconds:F0} s{(inventory.Count > 0 ? $"; {inventory.Count} missing" : "")}" );
 
 		if ( update )
 		{
@@ -85,7 +98,36 @@ public static class ShaderCorpus
 			return 0;
 		}
 
-		return breaks.Count;
+		return breaks.Count + lost.Count + inventory.Count;
+	}
+
+	/// <summary>
+	/// What's missing from the corpus folders where packages are expected: a folder that isn't there or holds no shaders,
+	/// and, with <paramref name="requirePackages"/>, no folders at all or no package <c>.shader_c</c> among them.
+	/// </summary>
+	internal static List<string> Inventory( IReadOnlyList<string> folders, List<(string Id, string Path)> slang, List<(string Id, string Path, string Root)> packages, bool requirePackages )
+	{
+		var problems = new List<string>();
+		if ( requirePackages && folders.Count == 0 ) problems.Add( "no corpus folders (--corpus or SBOX_SHADER_CORPUS), and packages are required" );
+		foreach ( var folder in folders.Select( Path.GetFullPath ) )
+		{
+			var name = Path.GetFileName( Path.TrimEndingDirectorySeparator( folder ) );
+			if ( !Directory.Exists( folder ) ) problems.Add( $"corpus folder {folder} isn't there" );
+			else if ( !slang.Any( s => FolderOf( s.Id ) == name && s.Id.StartsWith( "slang/", StringComparison.Ordinal ) ) && !packages.Any( p => FolderOf( p.Id ) == name ) )
+				problems.Add( $"corpus folder {folder} holds no Slang shader or package .shader_c" );
+		}
+
+		if ( requirePackages && folders.Count > 0 && packages.Count == 0 ) problems.Add( "no package .shader_c in the corpus folders, and packages are required" );
+		return problems;
+	}
+
+	/// <summary>The corpus folder's name in a <c>slang/</c> or <c>package/</c> id; empty for the core shaders and lab surfaces.</summary>
+	static string FolderOf( string id )
+	{
+		if ( !id.StartsWith( "slang/", StringComparison.Ordinal ) && !id.StartsWith( "package/", StringComparison.Ordinal ) ) return "";
+		var rest = id[(id.IndexOf( '/' ) + 1)..];
+		var slash = rest.IndexOf( '/' );
+		return slash < 0 ? rest : rest[..slash];
 	}
 
 	/// <summary>

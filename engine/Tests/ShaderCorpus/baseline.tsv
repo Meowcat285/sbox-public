@@ -1,5 +1,4 @@
 # The shader corpus's last accepted results (SboxBuild shader-corpus --update): id, then ok, fail, refused, skip or error
-core/ColorGrading.slang	ok
 core/Debug/screen_texture.slang	ok
 core/Hud/line.slang	ok
 core/atmosphere_sky.slang	ok
@@ -67,17 +66,12 @@ core/particle_lighting_cs.slang	ok
 core/postprocess/ObjectHighlight/ObjectHighlight.slang	ok
 core/postprocess/cmaa2.slang	ok
 core/postprocess/cmaa2_cs.slang	ok
-core/postprocess/postprocess_bloom.slang	ok
 core/postprocess/postprocess_bloom_cs.slang	ok
 core/postprocess/postprocess_standard_dof.slang	ok
 core/postprocess/postprocess_standard_dof_cs.slang	ok
 core/postprocess/postprocess_standard_p1.slang	ok
 core/postprocess/pp_blur.slang	ok
-core/postprocess/pp_chromaticaberration.slang	ok
-core/postprocess/pp_color.slang	ok
-core/postprocess/pp_filmgrain.slang	ok
-core/postprocess/pp_pixelate.slang	ok
-core/postprocess/pp_sharpen.slang	ok
+core/postprocess/pp_uber.slang	ok
 core/postprocess/pp_vignette.slang	ok
 core/reactive_mask_debug.slang	ok
 core/reactive_mask_generate.slang	ok
@@ -106,7 +100,6 @@ core/terrain_surface.slang	ok
 core/terrain_surface_layers.slang	skip
 core/text_gpufont_cs.slang	ok
 core/tonemap_query.slang	ok
-core/tonemapping/tonemapping.slang	ok
 core/tools_2d_generic.slang	ok
 core/tools_generic.slang	ok
 core/tools_light_probe.slang	ok

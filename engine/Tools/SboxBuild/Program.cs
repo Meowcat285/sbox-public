@@ -196,13 +196,17 @@ internal class Program
 		var pullRequestOption = new Option<bool>( "--pull-request",
 			description: "On a pull request, run only when it changes the shader library or compiler",
 			getDefaultValue: () => false );
+		var requirePackagesOption = new Option<bool>( "--require-packages",
+			description: "Fail without a package inventory: no corpus folders, no package .shader_c in them, or no package entries in the baseline. Default: SBOX_SHADER_CORPUS_REQUIRED=1",
+			getDefaultValue: () => Environment.GetEnvironmentVariable( "SBOX_SHADER_CORPUS_REQUIRED" ) == "1" );
 		cmd.AddOption( corpusOption );
 		cmd.AddOption( updateOption );
 		cmd.AddOption( pullRequestOption );
-		cmd.SetHandler( ( string[] corpus, bool update, bool pullRequest ) =>
+		cmd.AddOption( requirePackagesOption );
+		cmd.SetHandler( ( string[] corpus, bool update, bool pullRequest, bool requirePackages ) =>
 		{
-			Environment.ExitCode = (int)new ShaderCorpus( corpus, update, pullRequest ).Run();
-		}, corpusOption, updateOption, pullRequestOption );
+			Environment.ExitCode = (int)new ShaderCorpus( corpus, update, pullRequest, requirePackages ).Run();
+		}, corpusOption, updateOption, pullRequestOption, requirePackagesOption );
 		rootCommand.Add( cmd );
 	}
 
