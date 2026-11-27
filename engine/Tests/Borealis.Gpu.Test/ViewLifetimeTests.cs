@@ -69,6 +69,37 @@ public class ViewLifetimeTests : GpuTest
 	}
 
 	/// <summary>
+	/// A view its frames still clear (the depth prepass does each frame) but no GPU-driven call asks for (its map was unloaded
+	/// under the camera) goes idle as one that stopped drawing does: Construct's main view kept ~130 MiB of prepass and
+	/// compaction buffers at the menu.
+	/// </summary>
+	[TestMethod]
+	public void AViewClearedButNotDrawnIsIdle()
+	{
+		using var backend = new BackendDevice( Device );
+		backend.BeginFrame();
+		var view = new object();
+		var state = backend.VisibilityFor( view, TextureInfo.RenderTarget( 64, 32, Format.D32Float ) );
+		var buffers = Device.Buffers.Count;
+
+		for ( int i = 0; i <= BackendDevice.IdleVisibilityFrames + 60; i++ )
+		{
+			backend.BeginFrame();
+			state.ClearedFrame = backend.GpuDrivenFrame;
+		}
+
+		Assert.AreEqual( 1, backend.VisibilityViewsIdled );
+		Assert.IsFalse( state.Ready );
+		Assert.IsTrue( Device.Buffers.Count < buffers, "its buffers were freed" );
+		Assert.IsNull( backend.ExistingVisibility( view ), "its frames stop clearing it" );
+
+		var again = backend.VisibilityFor( view, TextureInfo.RenderTarget( 64, 32, Format.D32Float ) );
+		Assert.IsTrue( again.Ready && again.Mask.IsValid, "made again when a call draws with it" );
+		Device.WaitIdle();
+		GC.KeepAlive( view );
+	}
+
+	/// <summary>
 	/// A view's ids targets are made only once a prepass call asks for them, before the view's next frame (so every call of a
 	/// frame decides the same), at the view's size, and freed once no prepass has drawn ids for a while while the rest of its
 	/// set stays: a view whose forward pass compacts but whose prepass draws no ids held 5.9 MB of targets at 1280x800.
@@ -96,11 +127,12 @@ public class ViewLifetimeTests : GpuTest
 		Assert.AreEqual( (64, 32), (Device.InfoOf( state.Ids ).Width, Device.InfoOf( state.Ids ).Height) );
 		Assert.AreEqual( textures + 2, Device.Textures.Count );
 
-		// The view kept clearing (its forward pass), no prepass drawing ids: the targets go, the rest stays
+		// The view kept clearing and its forward pass kept compacting, no prepass drawing ids: the targets go, the rest stays
 		for ( int i = 0; i <= BackendDevice.IdleVisibilityFrames + 60; i++ )
 		{
 			backend.BeginFrame();
 			state.ClearedFrame = backend.GpuDrivenFrame;
+			backend.VisibilityFor( view, TextureInfo.RenderTarget( 64, 32, Format.D32Float ) );
 		}
 
 		Assert.AreEqual( 1, backend.VisibilityIdsIdled );

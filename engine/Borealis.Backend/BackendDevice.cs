@@ -3016,6 +3016,12 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		/// <summary>The frame (<see cref="GpuDrivenFrame"/>) its mask was last cleared in, before any call drew ids into it.</summary>
 		public uint ClearedFrame;
 
+		/// <summary>
+		/// The frame (<see cref="GpuDrivenFrame"/>) a GPU-driven call of the view last asked for it (<see cref="VisibilityFor"/>).
+		/// A view still cleared each frame with no such call (a map unloaded under its camera) goes idle by it.
+		/// </summary>
+		public uint UsedFrame;
+
 		/// <summary>Whether its buffers and targets are made, which <see cref="VisibilityFor"/> sets last, under its lock.</summary>
 		public volatile bool Ready;
 
@@ -3354,7 +3360,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 
 	/// <summary>
 	/// Free the visibility resources of views unused for <see cref="IdleVisibilityFrames"/> (a capture's faces between
-	/// captures, a camera that stopped drawing): they're made again if the view draws again.
+	/// captures, a camera that stopped drawing, a camera whose map was unloaded): they're made again if the view draws again.
 	/// </summary>
 	void FreeIdleVisibility()
 	{
@@ -3371,7 +3377,8 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 				}
 
 				if ( !state.Ready ) continue;
-				if ( GpuDrivenFrame - state.ClearedFrame >= IdleVisibilityFrames )
+				// Unused by any call, though its frames may still clear it (the depth prepass does each frame)
+				if ( GpuDrivenFrame - state.ClearedFrame >= IdleVisibilityFrames || GpuDrivenFrame - state.UsedFrame >= IdleVisibilityFrames )
 				{
 					FreeVisibility( state );
 					VisibilityViewsIdled++;
@@ -3419,7 +3426,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		state.CompactedCapacity = state.PrepassCapacity = 0;
 		state.KeptCapacity = 0;
 		state.StampsCleared = state.MeshletStampsCleared = false;
-		state.ClearedFrame = 0;
+		state.ClearedFrame = state.UsedFrame = 0;
 	}
 
 	void FreeRetiredVisibility()
@@ -3496,7 +3503,11 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	{
 		// Made already, for a depth target of this size: found without a lock, as every GPU-driven call of the view asks. One
 		// made before its ids were resolved (object motion asked for since) takes the lock once more for its calls' table
-		if ( visibilityViews.TryGetValue( view, out var made ) && made.Ready && (depth.Width == 0 || made.Width == depth.Width && made.Height == depth.Height && made.Samples == depth.Samples) && (made.IdsCalls.IsValid || !ResolvingIds) ) return made;
+		if ( visibilityViews.TryGetValue( view, out var made ) && made.Ready && (depth.Width == 0 || made.Width == depth.Width && made.Height == depth.Height && made.Samples == depth.Samples) && (made.IdsCalls.IsValid || !ResolvingIds) )
+		{
+			made.UsedFrame = GpuDrivenFrame;
+			return made;
+		}
 
 		if ( MakeVisibilityAhead && AsyncModels && depth.Width != 0 && (made is null || !made.Ready) )
 		{
@@ -3545,6 +3556,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 				(state.Width, state.Height, state.Samples) = (depth.Width, depth.Height, depth.Samples);
 			}
 
+			state.UsedFrame = GpuDrivenFrame;
 			state.Ready = true;
 			return state;
 		}
@@ -3590,6 +3602,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 				visibilityBuffers.Add( buffer );
 				state.CompactedCapacity = compacted;
 				(state.Width, state.Height, state.Samples) = (depth.Width, depth.Height, depth.Samples);
+				state.UsedFrame = GpuDrivenFrame;
 				state.Ready = true;
 			}
 
