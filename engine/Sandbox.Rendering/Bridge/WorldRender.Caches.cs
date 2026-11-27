@@ -345,6 +345,9 @@ internal sealed partial class WorldRender
 	{
 		if ( MirrorContent.Gpu is not { AsyncModels: true } gpu || texture is null ) return MirrorContent.Texture( texture );
 
+		// A texture made at run time (a mount's probe atlases) has its name for a path, with no file behind it
+		if ( texture.MadeAtRunTime ) return MirrorContent.Texture( texture );
+
 		// A material's texture (the sky's cube an envmap reflects): the material's files read on a worker first, then as
 		// before. Made where asked, a map's sky loaded again after it was let go took ~380 ms of the frame the map loaded in
 		if ( string.IsNullOrEmpty( texture.ResourcePath ) )
