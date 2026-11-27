@@ -1,4 +1,5 @@
 using System.IO;
+using System.Threading;
 
 namespace Sandbox.ShaderCompiler;
 
@@ -113,27 +114,112 @@ public sealed class SlangOutput
 	/// <summary>The compiled file of the source at <paramref name="source"/>.</summary>
 	public static string PathOf( string source ) => source + Suffix;
 
-	static readonly Dictionary<string, (DateTime Time, long Length, SlangOutput Output)> loaded = new( StringComparer.OrdinalIgnoreCase );
+	/// <summary>A compiled file read (<see cref="At"/>): what it was read as, and when it was last asked for.</summary>
+	sealed class Held
+	{
+		public DateTime Time;
+		public long Length;
+		public SlangOutput Output;
+		public long Used;
+	}
 
-	/// <summary>The compiled file at <paramref name="path"/>, read once (again when it changed); null when there's none or it can't be read.</summary>
+	static readonly Dictionary<string, Held> loaded = new( StringComparer.OrdinalIgnoreCase );
+	static long heldBytes, uses;
+
+	/// <summary>
+	/// The bytes of compiled files kept read in memory at most (<see cref="At"/>): past it the files asked for least recently
+	/// are let go and read again when next asked for, so visiting games with their own shaders doesn't grow the process for
+	/// good. What was read from them (compiled shaders) is copied out, so letting a file go never takes it from a user.
+	/// </summary>
+	internal static long Budget { get; set; } = 32L << 20;
+
+	/// <summary>The bytes of compiled files kept read now, for tests and reports.</summary>
+	internal static long HeldBytes
+	{
+		get
+		{
+			lock ( loaded ) return heldBytes;
+		}
+	}
+
+	/// <summary>Let go of every compiled file read, for tests.</summary>
+	internal static void Release()
+	{
+		lock ( loaded )
+		{
+			loaded.Clear();
+			heldBytes = 0;
+		}
+	}
+
+	/// <summary>Tries at reading a compiled file another process may be writing or holding open, and the pause before each retry.</summary>
+	const int ReadTries = 3, RetryMilliseconds = 25;
+
+	/// <summary>
+	/// The compiled file at <paramref name="path"/>, read once (again when it changed or after <see cref="Budget"/> let it go);
+	/// null when there's none or it can't be read. A read that fails (the file held open or being replaced) is tried again a
+	/// few times and never remembered, so the next ask reads it afresh.
+	/// </summary>
 	public static SlangOutput At( string path )
 	{
 		var info = new FileInfo( path );
 		if ( !info.Exists ) return null;
 		lock ( loaded )
 		{
-			if ( loaded.TryGetValue( path, out var known ) && known.Time == info.LastWriteTimeUtc && known.Length == info.Length ) return known.Output;
-			SlangOutput output = null;
+			if ( loaded.TryGetValue( path, out var known ) && known.Time == info.LastWriteTimeUtc && known.Length == info.Length )
+			{
+				known.Used = ++uses;
+				return known.Output;
+			}
+		}
+
+		byte[] bytes = null;
+		for ( int attempt = 1; bytes is null; attempt++ )
+		{
 			try
 			{
-				output = new SlangOutput( File.ReadAllBytes( path ) );
+				info.Refresh();
+				var time = info.LastWriteTimeUtc;
+				bytes = File.ReadAllBytes( path );
+				info = new FileInfo( path );
+				if ( !info.Exists || info.LastWriteTimeUtc != time || info.Length != bytes.Length ) bytes = null;
 			}
 			catch ( Exception e ) when ( e is IOException or UnauthorizedAccessException )
 			{
+				if ( e is FileNotFoundException or DirectoryNotFoundException ) return null;
 			}
 
-			loaded[path] = (info.LastWriteTimeUtc, info.Length, output);
-			return output;
+			if ( bytes is not null ) break;
+			if ( attempt == ReadTries ) return null;
+			Thread.Sleep( RetryMilliseconds * attempt );
+		}
+
+		var output = new SlangOutput( bytes );
+		lock ( loaded )
+		{
+			if ( loaded.Remove( path, out var old ) ) heldBytes -= old.Output.data.Length;
+			loaded[path] = new Held { Time = info.LastWriteTimeUtc, Length = info.Length, Output = output, Used = ++uses };
+			heldBytes += bytes.Length;
+			Trim( path );
+		}
+
+		return output;
+	}
+
+	/// <summary>Let go of the files asked for least recently until what's held is within <see cref="Budget"/>, keeping <paramref name="keep"/>. Under <see cref="loaded"/>'s lock.</summary>
+	static void Trim( string keep )
+	{
+		while ( heldBytes > Budget && loaded.Count > 1 )
+		{
+			string oldest = null;
+			var used = long.MaxValue;
+			foreach ( var (name, held) in loaded )
+			{
+				if ( held.Used < used && !string.Equals( name, keep, StringComparison.OrdinalIgnoreCase ) ) (oldest, used) = (name, held.Used);
+			}
+
+			loaded.Remove( oldest, out var gone );
+			heldBytes -= gone.Output.data.Length;
 		}
 	}
 
@@ -234,6 +320,7 @@ public sealed class SlangOutput
 				w.Write( name );
 				w.Write( source );
 			}
+
 		}
 
 		File.Move( temporary, path, overwrite: true );
