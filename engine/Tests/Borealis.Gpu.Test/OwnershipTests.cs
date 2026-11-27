@@ -115,7 +115,7 @@ public class OwnershipTests : GpuTest
 			secondSystem = new RenderSystem();
 			secondTarget = ViewTarget.Create( new Vector2Int( size, size ), 1, TextureFormat.RGBA8888, TextureFormat.D32FS8, "Second" );
 
-			RenderView View( Color clear ) => new() { Name = "Owned", FieldOfView = 60, ClearColor = clear, Viewport = new Rect( 0, 0, size, size ), ZNear = 1, ZFar = 1000 };
+			static RenderView View( Color clear ) => new() { Name = "Owned", FieldOfView = 60, ClearColor = clear, Viewport = new Rect( 0, 0, size, size ), ZNear = 1, ZFar = 1000 };
 			for ( int frame = 0; frame < 3; frame++ )
 			{
 				Device.BeginFrame();
