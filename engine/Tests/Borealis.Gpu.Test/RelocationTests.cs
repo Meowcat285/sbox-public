@@ -88,6 +88,46 @@ public class RelocationTests : GpuTest
 		CollectionAssert.AreEqual( Array.Empty<string>(), TakeValidationErrors() );
 	}
 
+	/// <summary>
+	/// Writes either side of a move stay in order, as native's compaction copy was made to keep them (it waits for earlier
+	/// uploads, and later writes wait for it): an upload submitted just before the move is what the move copies, and one
+	/// recorded after it lands in the new memory over the copy, not under it.
+	/// </summary>
+	[TestMethod]
+	public void WritesEitherSideOfAMoveStayInOrder()
+	{
+		var (kept, block, rest) = SparseBlock();
+		var before = new byte[Size];
+		for ( int i = 0; i < before.Length; i++ ) before[i] = (byte)(i * 7 + 3);
+
+		// Uploaded on a list that's submitted but not waited for
+		var upload = Device.BeginCommandList( QueueType.Graphics, "Upload before the move" );
+		upload.UpdateBuffer( kept, before );
+		upload.Barrier( PipelineStage.Transfer, MemoryAccess.TransferWrite, PipelineStage.AllCommands, MemoryAccess.MemoryRead );
+		Device.Submit( upload );
+
+		Device.Allocator.Drain( block );
+		Device.BeginFrame();
+		Assert.AreEqual( 1, Device.RelocatedBuffers, "it moved" );
+		Assert.AreNotSame( block, Device.Get( kept ).Memory.Block );
+
+		// Half of it written again straight after the move, on the next list
+		var after = new byte[Size / 2];
+		Array.Fill( after, (byte)0xA5 );
+		var write = Device.BeginCommandList( QueueType.Graphics, "Upload after the move" );
+		write.UpdateBuffer( kept, after );
+		write.Barrier( PipelineStage.Transfer, MemoryAccess.TransferWrite, PipelineStage.AllCommands, MemoryAccess.MemoryRead );
+		Device.Submit( write );
+
+		var expected = (byte[])before.Clone();
+		after.CopyTo( expected, 0 );
+		CollectionAssert.AreEqual( expected, Contents( kept ), "the earlier upload was copied, and the later one is over it" );
+
+		Device.Destroy( kept );
+		foreach ( var buffer in rest ) Device.Destroy( buffer );
+		CollectionAssert.AreEqual( Array.Empty<string>(), TakeValidationErrors() );
+	}
+
 	/// <summary>A block whose contents have no room in the others is left as it is, without waiting for the GPU.</summary>
 	[TestMethod]
 	public void BlocksWithoutRoomAreLeftWithoutWaiting()
