@@ -748,22 +748,6 @@ public sealed partial class PassModule
 		return Preprocess( all ).Includes.Select( i => i.Path );
 	}
 
-	/// <summary>The includes a stage's compile with these values reads, by path: for tests that check <see cref="ScannedIncludes"/> holds them.</summary>
-	internal IEnumerable<string> IncludesRead( StageKind stage, IReadOnlyDictionary<string, int> values )
-	{
-		var all = ProgramValues( stage );
-		foreach ( var (name, value) in values ) all[name] = value;
-		return Preprocess( all ).Includes.Select( i => i.Path );
-	}
-
-	/// <summary>The includes a stage's compile with these values reads, by path: for tests that check <see cref="ScannedIncludes"/> holds them.</summary>
-	internal IEnumerable<string> IncludesRead( StageKind stage, IReadOnlyDictionary<string, int> values )
-	{
-		var all = ProgramValues( stage );
-		foreach ( var (name, value) in values ) all[name] = value;
-		return Preprocess( all ).Includes.Select( i => i.Path );
-	}
-
 	[GeneratedRegex( @"\[\s*shader\s*\(\s*""vertex""\s*\)\s*\]" )]
 	private static partial Regex VertexEntry();
 
