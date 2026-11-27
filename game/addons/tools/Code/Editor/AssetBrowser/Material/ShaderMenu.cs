@@ -18,15 +18,15 @@ internal static class ShaderMenu
 	}
 
 	/// <summary>
-	/// Write the shader again as Slang beside it (a surface, or a standalone module), asking first when there's one there
-	/// already. The .shader stays as it is.
+	/// Write the shader again as Slang in its place (a surface, or a standalone module), its VFX source kept beside it as
+	/// <c>name.shader.legacy</c>; asking first when an earlier upgrade's kept source is there.
 	/// </summary>
 	private static void UpgradeToSlang( string source )
 	{
-		var target = System.IO.Path.ChangeExtension( source, ".slang" );
-		if ( System.IO.File.Exists( target ) )
+		var kept = ShaderUpgrade.LegacyPath( source );
+		if ( System.IO.File.Exists( kept ) )
 		{
-			Dialog.AskConfirm( () => _ = Upgrade( source, true ), $"{System.IO.Path.GetFileName( target )} is there already. Replace it with a new upgrade of {System.IO.Path.GetFileName( source )}?", "Upgrade to Slang", "Replace" );
+			Dialog.AskConfirm( () => _ = Upgrade( source, true ), $"{System.IO.Path.GetFileName( kept )} is there already, from an earlier upgrade. Replace it with {System.IO.Path.GetFileName( source )}'s source?", "Upgrade to Slang", "Replace" );
 			return;
 		}
 
@@ -35,6 +35,7 @@ internal static class ShaderMenu
 
 	private static async Task Upgrade( string source, bool overwrite )
 	{
+		var legacy = await System.IO.File.ReadAllTextAsync( source );
 		var result = await ShaderUpgrade.UpgradeAsync( source, overwrite );
 		var notes = result.Notes.Count > 0 ? "\n\nNot converted to a surface:\n" + string.Join( "\n", result.Notes.Select( x => $"- {x}" ) ) : "";
 		var errors = result.Errors is null ? "" : $"\n\n{result.Errors}";
@@ -46,10 +47,10 @@ internal static class ShaderMenu
 				Log.Info( result.Message );
 				if ( result.Errors is not null ) Log.Warning( result.Errors );
 
-				// A surface beside the .shader it came from: both drawn, each with its defaults
-				var (before, after) = result.Kind == ShaderUpgrade.UpgradeKind.Surface ? await CompareMaterials( source, result.Path ) : (null, null);
+				// The surface and the VFX shader it came from: both drawn, each with its defaults
+				var (before, after) = result.Kind == ShaderUpgrade.UpgradeKind.Surface ? await CompareMaterials( legacy, result.Path ) : (null, null);
 				new ShaderUpgradeDialog( result.Message + notes + errors, result.Errors is null,
-					before, System.IO.Path.GetFileName( source ), after, System.IO.Path.GetFileName( result.Path ) ).Show();
+					before, System.IO.Path.GetFileName( ShaderUpgrade.LegacyPath( source ) ), after, System.IO.Path.GetFileName( result.Path ) ).Show();
 
 				var asset = AssetSystem.RegisterFile( result.Path );
 				MainAssetBrowser.Instance?.Local.UpdateAssetList();
@@ -64,21 +65,18 @@ internal static class ShaderMenu
 	}
 
 	/// <summary>
-	/// A material of the <c>.shader</c> and one of the surface made from it, each with its defaults; nulls when either can't
-	/// be made. The surface is compiled from its text, as an anonymous shader: the material system finds the <c>.shader</c>
-	/// first by the name the two share.
+	/// A material of the VFX shader and one of the surface made from it, each with its defaults; nulls when either can't be
+	/// made. Both are compiled from their text, as anonymous shaders: the two had the same name.
 	/// </summary>
-	private static async Task<(Material Before, Material After)> CompareMaterials( string shaderPath, string slangPath )
+	private static async Task<(Material Before, Material After)> CompareMaterials( string legacySource, string slangPath )
 	{
 		try
 		{
-			var name = AssetSystem.FindByPath( shaderPath )?.Path;
-			if ( string.IsNullOrEmpty( name ) ) return (null, null);
-
+			var vfx = await Shader.CompileAsync( legacySource );
 			var surface = await Shader.CompileAsync( await System.IO.File.ReadAllTextAsync( slangPath ) );
-			if ( surface is null ) return (null, null);
+			if ( vfx is null || surface is null ) return (null, null);
 
-			var before = Material.Create( "shader_upgrade_before", name );
+			var before = Material.Create( "shader_upgrade_before", vfx );
 			var after = Material.Create( "shader_upgrade_after", surface );
 			return before is null || after is null ? (null, null) : (before, after);
 		}

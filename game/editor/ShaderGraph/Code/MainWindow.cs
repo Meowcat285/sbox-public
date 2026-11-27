@@ -138,7 +138,7 @@ public class MainWindow : DockWindow
 		}
 		else
 		{
-			var path = System.IO.Path.ChangeExtension( _asset.AbsolutePath, ".slang" );
+			var path = System.IO.Path.ChangeExtension( _asset.AbsolutePath, ".shader" );
 			var asset = AssetSystem.FindByPath( path );
 			asset?.OpenInEditor();
 		}
@@ -197,10 +197,10 @@ public class MainWindow : DockWindow
 			return;
 		}
 
-		// The preview's Slang file, named for what it holds: a change is a new module, so nothing compiled earlier is drawn
+		// The preview's Slang shader, named for what it holds: a change is a new shader, so nothing compiled earlier is drawn
 		// for it, and the previous one goes
 		var previewName = PreviewName( _generatedCode );
-		var resourcePath = $".source2/temp/shadergraph/{previewName}.slang";
+		var resourcePath = $".source2/temp/shadergraph/{previewName}.shader";
 
 		FileSystem.Root.CreateDirectory( ".source2/temp/shadergraph" );
 		FileSystem.Root.WriteAllText( resourcePath, _generatedCode );
@@ -317,7 +317,7 @@ public class MainWindow : DockWindow
 		{
 			Log.Info( $"Compile finished in {_timeSinceCompile}" );
 
-			// Named as a .shader (under the temporary folder the game reads): the material system finds the .slang in its place
+			// The .shader under the temporary folder the game reads: Slang by its content, so the material system draws it as a module
 			var shaderPath = $"shadergraph/{System.IO.Path.GetFileNameWithoutExtension( _previewPath )}.shader";
 
 			_preview.Material = Material.Create( $"{System.IO.Path.GetFileNameWithoutExtension( _previewPath )}_generated", shaderPath );
@@ -499,27 +499,47 @@ public class MainWindow : DockWindow
 	}
 
 	/// <summary>
-	/// Remove the VFX shader an earlier save of the graph wrote, and its compiled file: only one this editor generated (its
-	/// template's lines), never a shader written by hand.
+	/// Whether the graph's Slang can be written to <paramref name="shaderPath"/>, the <c>.shader</c> beside it: when there's
+	/// none, it's Slang (the graph's own from an earlier save), or it's a VFX shader an earlier save of the graph generated
+	/// (its template's lines), which goes with its compiled file. A VFX shader written by hand is never written over.
 	/// </summary>
-	private static void RemoveGeneratedVfx( string shaderPath )
+	private static bool ClaimShaderPath( string shaderPath )
 	{
 		if ( !System.IO.File.Exists( shaderPath ) )
-			return;
+			return true;
 
 		var text = System.IO.File.ReadAllText( shaderPath );
-		var generated = ShaderUpgrade.IsLegacySource( text ) && text.Contains( "#include \"procedural.hlsl\"" ) && text.Contains( "#define S_UV2 1" )
+		if ( !ShaderUpgrade.IsLegacySource( text ) )
+			return true;
+
+		var generated = text.Contains( "#include \"procedural.hlsl\"" ) && text.Contains( "#define S_UV2 1" )
 			&& text.Contains( "PixelInput MainVs( VertexInput v )" ) && text.Contains( "float4 MainPs( PixelInput i ) : SV_Target0" );
 		if ( !generated )
 		{
-			Log.Warning( $"ShaderGraph: {System.IO.Path.GetFileName( shaderPath )} is beside the graph and isn't one it generated: materials draw with it instead of the graph's .slang until it's moved away" );
-			return;
+			Log.Warning( $"ShaderGraph: {System.IO.Path.GetFileName( shaderPath )} is beside the graph and is a VFX shader it didn't generate: the graph's Slang isn't written over it. Move it away and save again" );
+			return false;
 		}
 
 		AssetSystem.FindByPath( shaderPath )?.Delete();
 		if ( System.IO.File.Exists( shaderPath ) ) System.IO.File.Delete( shaderPath );
 		if ( System.IO.File.Exists( shaderPath + "_c" ) ) System.IO.File.Delete( shaderPath + "_c" );
-		Log.Info( $"ShaderGraph: the graph is Slang now; removed the VFX shader it generated before ({System.IO.Path.GetFileName( shaderPath )})" );
+		Log.Info( $"ShaderGraph: the graph is Slang now; replaced the VFX shader it generated before ({System.IO.Path.GetFileName( shaderPath )})" );
+		return true;
+	}
+
+	/// <summary>
+	/// Remove the <c>.slang</c> an earlier save of the graph wrote beside it, before Slang shaders were <c>.shader</c> files,
+	/// with its compile: only one the graph generated (its procedural include), never a module written by hand.
+	/// </summary>
+	private static void RemoveGeneratedSlang( string slangPath )
+	{
+		if ( !System.IO.File.Exists( slangPath ) || !System.IO.File.ReadAllText( slangPath ).Contains( "#include \"sbox/procedural.slangh\"" ) )
+			return;
+
+		AssetSystem.FindByPath( slangPath )?.Delete();
+		if ( System.IO.File.Exists( slangPath ) ) System.IO.File.Delete( slangPath );
+		if ( System.IO.File.Exists( slangPath + "_c" ) ) System.IO.File.Delete( slangPath + "_c" );
+		Log.Info( $"ShaderGraph: the graph's shader is {System.IO.Path.GetFileNameWithoutExtension( slangPath )}.shader now; removed the .slang an earlier save wrote" );
 	}
 
 	private string GenerateShaderCode()
@@ -1082,20 +1102,21 @@ public class MainWindow : DockWindow
 		}
 		else
 		{
-			// The graph's Slang beside it: a surface, or a standalone module for post-processing. The surface's struct is named
-			// like an identifier whatever the file is called (SurfaceName); the shader compiler imports a file whose name isn't one by its path
-			var slangPath = System.IO.Path.ChangeExtension( savePath, ".slang" );
+			// The graph's Slang shader beside it, name.shader: a surface, or a standalone module for post-processing. The surface's
+			// struct is named like an identifier whatever the file is called (SurfaceName)
+			var shaderPath = System.IO.Path.ChangeExtension( savePath, ".shader" );
 
 			var code = GenerateShaderCode();
 			if ( string.IsNullOrWhiteSpace( code ) )
 				return false;
 
-			// Write generated shader to file
-			System.IO.File.WriteAllText( slangPath, code );
+			// The VFX shader the graph wrote before it emitted Slang is replaced; one written by hand is left alone
+			if ( !ClaimShaderPath( shaderPath ) )
+				return false;
 
-			// The VFX shader the graph wrote before it emitted Slang: a .shader beside the .slang would still be the one
-			// materials draw with (the material system prefers it), so the graph's own goes, with what it compiled to
-			RemoveGeneratedVfx( System.IO.Path.ChangeExtension( savePath, ".shader" ) );
+			// Write generated shader to file
+			System.IO.File.WriteAllText( shaderPath, code );
+			RemoveGeneratedSlang( System.IO.Path.ChangeExtension( savePath, ".slang" ) );
 		}
 
 		AddToRecentFiles( savePath );

@@ -134,11 +134,11 @@ public class ShaderGraphTest
 		var gameDir = Directory.GetCurrentDirectory();
 		var shadersDir = Path.Combine( gameDir, "core", "shaders" );
 		Directory.CreateDirectory( shadersDir );
-		var shaderPath = Path.Combine( shadersDir, "ShaderGraph.slang" );
+		var shaderPath = Path.Combine( shadersDir, "ShaderGraph.shader" );
 		File.Delete( shaderPath );
 
 		// A graph whose name isn't an identifier saves under that name, its struct named as one
-		var namedPath = Path.Combine( shadersDir, "Shader Graph-2.slang" );
+		var namedPath = Path.Combine( shadersDir, "Shader Graph-2.shader" );
 		File.Delete( namedPath );
 
 		try

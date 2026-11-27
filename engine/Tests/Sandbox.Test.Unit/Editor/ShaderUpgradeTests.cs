@@ -82,8 +82,8 @@ public class ShaderUpgradeTests
 
 			Assert.AreEqual( ShaderUpgrade.UpgradeKind.Refused, result.Kind );
 			StringAssert.Contains( result.Message, "ExpandPrimitives" );
-			Assert.IsFalse( File.Exists( Path.ChangeExtension( shader, ".slang" ) ) );
-			Assert.IsTrue( File.Exists( shader ), "the .shader is never deleted" );
+			Assert.IsFalse( File.Exists( ShaderUpgrade.LegacyPath( shader ) ) );
+			Assert.IsTrue( ShaderUpgrade.IsLegacy( shader ), "the .shader is left as it was" );
 		}
 		finally
 		{
@@ -103,15 +103,16 @@ public class ShaderUpgradeTests
 
 			var vfxShader = Path.Combine( folder, "plain.shader" );
 			File.WriteAllText( vfxShader, Vfx );
-			File.WriteAllText( Path.Combine( folder, "plain.slang" ), Module );
+			File.WriteAllText( ShaderUpgrade.LegacyPath( vfxShader ), "kept from an earlier upgrade" );
 			var result = await ShaderUpgrade.UpgradeAsync( vfxShader );
-			Assert.AreEqual( ShaderUpgrade.UpgradeKind.Failed, result.Kind, "an existing .slang isn't replaced unless asked" );
-			Assert.AreEqual( Module, File.ReadAllText( Path.Combine( folder, "plain.slang" ) ) );
+			Assert.AreEqual( ShaderUpgrade.UpgradeKind.Failed, result.Kind, "an earlier upgrade's kept source isn't replaced unless asked" );
+			Assert.AreEqual( "kept from an earlier upgrade", File.ReadAllText( ShaderUpgrade.LegacyPath( vfxShader ) ) );
 			Assert.AreEqual( Vfx, File.ReadAllText( vfxShader ) );
 
 			Assert.IsTrue( ShaderUpgrade.IsLegacy( vfxShader ) );
 			Assert.IsFalse( ShaderUpgrade.IsLegacy( slangShader ) );
-			Assert.IsFalse( ShaderUpgrade.IsLegacy( Path.Combine( folder, "plain.slang" ) ) );
+			Assert.IsFalse( ShaderUpgrade.IsLegacy( ShaderUpgrade.LegacyPath( vfxShader ) ), "the kept source isn't a shader" );
+			Assert.IsFalse( ShaderUpgrade.IsLegacy( Path.Combine( folder, "layers.slang" ) ) );
 		}
 		finally
 		{

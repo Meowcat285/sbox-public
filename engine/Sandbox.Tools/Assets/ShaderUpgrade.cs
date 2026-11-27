@@ -10,8 +10,9 @@ namespace Editor;
 /// written the <c>common/pixel.hlsl</c> way becomes a surface (<see cref="ShaderConverter"/>) when it converts with nothing
 /// left over and compiles; any other, or one that doesn't, becomes a standalone module (<see cref="PassConverter"/>), which
 /// is compiled so its errors show where it was written. A shader with a geometry stage is refused: it's rewritten by hand
-/// with <c>ExpandPrimitives</c> in its vertex stage. The <c>.shader</c> is never deleted or changed: the Slang file goes
-/// beside it, and the <c>.shader</c> keeps drawing its materials until it's moved away.
+/// with <c>ExpandPrimitives</c> in its vertex stage. Slang shaders are <c>.shader</c> files too, so the upgrade takes the
+/// shader's place (its materials draw it under the same name) and the VFX source is kept beside it as
+/// <c>name.shader.legacy</c>, which nothing compiles: renaming it back undoes the upgrade.
 /// </summary>
 public static partial class ShaderUpgrade
 {
@@ -24,7 +25,7 @@ public static partial class ShaderUpgrade
 		Module,
 		/// <summary>Not upgraded: a geometry or tessellation stage, which only a hand rewrite takes.</summary>
 		Refused,
-		/// <summary>Not upgraded: not a VFX shader, or the Slang file is there already.</summary>
+		/// <summary>Not upgraded: not a VFX shader, or the VFX source kept by an earlier upgrade is there already.</summary>
 		Failed,
 	}
 
@@ -38,33 +39,17 @@ public static partial class ShaderUpgrade
 	public const string ExpandPrimitivesHelp = "Rewrite the geometry stage in the vertex stage with ExpandPrimitives: docs/reference/borealis-pass-modules.md, \"Shaders with a geometry stage\"; "
 		+ "the engine's shaders ported that way are core/shaders/gizmo/gizmo_line.slang, core/shaders/tools_wireframe.slang and core/shaders/postprocess/ObjectHighlight/ObjectHighlight.slang";
 
-	// A VFX shader's top-level blocks: no Slang file starts a line with one of these followed by a brace
-	[GeneratedRegex( @"^[ \t]*(MODES|HEADER|FEATURES|COMMON|VS|PS|GS|CS)[ \t]*(\r?\n[ \t]*)?\{", RegexOptions.Multiline )]
-	private static partial Regex VfxBlock();
+	/// <summary>Where an upgrade keeps the VFX source it replaced: <c>name.shader.legacy</c>, which nothing compiles.</summary>
+	public static string LegacyPath( string shaderPath ) => shaderPath + ".legacy";
 
 	[GeneratedRegex( @"^[ \t]*(GS|HS|DS)[ \t]*(\r?\n[ \t]*)?\{", RegexOptions.Multiline )]
 	private static partial Regex GeometryBlock();
 
-	/// <summary>Whether a shader's text is VFX's (the legacy format): top-level <c>MODES</c>, <c>VS</c>, <c>PS</c>, ... blocks.</summary>
-	public static bool IsLegacySource( string text ) => text is not null && VfxBlock().IsMatch( text );
+	/// <summary>Whether a shader's text is VFX's (the legacy format): top-level <c>HEADER</c>, <c>MODES</c>, <c>VS</c>, <c>PS</c>, ... blocks (<see cref="ShaderFormat.IsVfxSource"/>).</summary>
+	public static bool IsLegacySource( string text ) => ShaderFormat.IsVfxSource( text );
 
-	/// <summary>Whether the file is a VFX <c>.shader</c> (by its content, not its name); false when it can't be read.</summary>
-	public static bool IsLegacy( string path )
-	{
-		if ( string.IsNullOrEmpty( path ) || !path.EndsWith( ".shader", StringComparison.OrdinalIgnoreCase ) ) return false;
-		try
-		{
-			return File.Exists( path ) && IsLegacySource( File.ReadAllText( path ) );
-		}
-		catch ( IOException )
-		{
-			return false;
-		}
-		catch ( UnauthorizedAccessException )
-		{
-			return false;
-		}
-	}
+	/// <summary>Whether the file is a VFX <c>.shader</c> (by its content, not its name: <see cref="ShaderFormat.Classify"/>); false when it can't be read.</summary>
+	public static bool IsLegacy( string path ) => ShaderFormat.Classify( path ) == ShaderFileKind.Vfx;
 
 	static readonly HashSet<string> warned = new( StringComparer.OrdinalIgnoreCase );
 
@@ -86,22 +71,28 @@ public static partial class ShaderUpgrade
 	}
 
 	/// <summary>
-	/// Upgrade the <c>.shader</c> at <paramref name="shaderPath"/>: write its surface or standalone module beside it, as
-	/// <c>name.slang</c>, and compile it. An existing <c>name.slang</c> is kept unless <paramref name="overwrite"/>.
+	/// Upgrade the <c>.shader</c> at <paramref name="shaderPath"/>: keep its VFX source as <c>name.shader.legacy</c>
+	/// (<see cref="LegacyPath"/>), write its surface or standalone module in its place, and compile it. A kept source from an
+	/// earlier upgrade is there to undo that one, so it's only replaced when <paramref name="overwrite"/>.
 	/// </summary>
 	public static async Task<UpgradeResult> UpgradeAsync( string shaderPath, bool overwrite = false )
 	{
 		var text = File.ReadAllText( shaderPath );
 		if ( !IsLegacySource( text ) )
-			return new UpgradeResult( UpgradeKind.Failed, null, [], null, $"{Path.GetFileName( shaderPath )} isn't a VFX shader: it has no MODES, VS or PS blocks" );
+			return new UpgradeResult( UpgradeKind.Failed, null, [], null, $"{Path.GetFileName( shaderPath )} isn't a VFX shader: it has no HEADER, MODES, VS or PS blocks" );
 
 		if ( GeometryBlock().IsMatch( text ) )
 			return new UpgradeResult( UpgradeKind.Refused, null, [], null, $"{Path.GetFileName( shaderPath )} has a geometry or tessellation stage, which Slang shaders don't have. {ExpandPrimitivesHelp}" );
 
 		var name = Path.GetFileNameWithoutExtension( shaderPath );
-		var target = Path.ChangeExtension( shaderPath, ".slang" );
-		if ( File.Exists( target ) && !overwrite )
-			return new UpgradeResult( UpgradeKind.Failed, target, [], null, $"{Path.GetFileName( target )} is there already: upgrading again would replace it" );
+		var target = shaderPath;
+		var legacy = LegacyPath( shaderPath );
+		if ( File.Exists( legacy ) && !overwrite )
+			return new UpgradeResult( UpgradeKind.Failed, legacy, [], null, $"{Path.GetFileName( legacy )} is there already, from an earlier upgrade: upgrading again would replace it" );
+
+		// The VFX source, kept where nothing compiles it, before the Slang takes its place
+		await File.WriteAllTextAsync( legacy, text );
+		var kept = $"The VFX source is kept as {Path.GetFileName( legacy )}: rename it back over {Path.GetFileName( shaderPath )} to undo this.";
 
 		var lineEnding = text.Contains( "\r\n", StringComparison.Ordinal ) ? "\r\n" : "\n";
 		var folders = SearchFolders( shaderPath );
@@ -116,7 +107,7 @@ public static partial class ShaderUpgrade
 			await File.WriteAllTextAsync( target, conversion.Source.Replace( "\r\n", "\n" ).Replace( "\n", lineEnding ) );
 			var surfaceErrors = await CompileSurfaceAsync( target, folders );
 			if ( surfaceErrors is null )
-				return new UpgradeResult( UpgradeKind.Surface, target, notes, null, $"Upgraded to a surface: {Path.GetFileName( target )}. Compare its picture with the .shader's; the .shader draws its materials until you move it away." );
+				return new UpgradeResult( UpgradeKind.Surface, target, notes, null, $"Upgraded to a surface: {Path.GetFileName( target )} is Slang now, and its materials draw it. Compare its picture with the VFX shader's. {kept}" );
 
 			notes = [$"the surface didn't compile, so it's a standalone module instead: {FirstLine( surfaceErrors )}"];
 		}
@@ -126,8 +117,8 @@ public static partial class ShaderUpgrade
 		await File.WriteAllTextAsync( target, module.Replace( "\r\n", "\n" ).Replace( "\n", lineEnding ) );
 		var errors = CompileModule( target, folders );
 		var message = errors is null
-			? $"Upgraded to a standalone module: {Path.GetFileName( target )}. The .shader draws its materials until you move it away."
-			: $"Upgraded to a standalone module: {Path.GetFileName( target )}, which doesn't compile yet: {FirstLine( errors )}";
+			? $"Upgraded to a standalone module: {Path.GetFileName( target )} is Slang now, and its materials draw it. {kept}"
+			: $"Upgraded to a standalone module: {Path.GetFileName( target )}, which doesn't compile yet: {FirstLine( errors )}. {kept}";
 
 		return new UpgradeResult( UpgradeKind.Module, target, notes, errors, message );
 	}
