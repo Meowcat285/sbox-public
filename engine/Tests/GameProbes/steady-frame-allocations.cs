@@ -4,7 +4,7 @@
 // camera's view through a command list (DrawView into a target with depth, as a security camera's screen is drawn) and
 // runs a command list callback (AddAction) every frame.
 //
-// A probe for the game's MCP C# runner (sbox -borealisgpu -mcp, then `sbox-cli --call run_csharp '{"path":...}'`), run
+// A probe for the game's MCP C# runner (sbox -mcp, then `sbox-cli --call run_csharp '{"path":...}'`), run
 // once a map is loaded with a scene camera: on matt-sbox, `STEPS="workshop-linux.cs probe-construct.cs
 // steady-frame-allocations.cs" ~/matt/game.sh <tag>` with this file in ~/matt/probes. Env STEADY_SETTLE (seconds to let the
 // views warm up first, default 20), STEADY_FRAMES (frames measured, default 1000) and STEADY_PLAIN=1 (the scene's camera
