@@ -669,6 +669,42 @@ public class TextureStreamingTests : GpuTest
 		Device.WaitIdle();
 	}
 	/// <summary>
+	/// Kept images destroyed since they were kept are forgotten while a block drains, shortening the list the pass is going
+	/// through: the pass stops at its new end. It went past it, out of range, every frame a lightmap bake made and freed
+	/// textures while blocks drained.
+	/// </summary>
+	[TestMethod]
+	public void DestroyedKeptImagesAreForgottenWhileBlocksDrain()
+	{
+		using var backend = new BackendDevice( Device ) { StreamTextures = true };
+		backend.BeginFrame();
+		var images = new TextureHandle[3];
+		for ( int i = 0; i < images.Length; i++ )
+		{
+			images[i] = Device.CreateTexture( new TextureInfo { Width = 64, Height = 64, Format = Format.RGBA8Unorm, Usage = TextureUsage.Sampled | TextureUsage.CopyDestination, Name = $"Kept {i}", Content = true } );
+			backend.Streamer.Keep( images[i] );
+		}
+
+		backend.BeginFrame();
+		Device.Destroy( images[0] );
+		Device.Destroy( images[1] );
+		var block = Device.Get( images[2] ).Memory.Block;
+		Device.Allocator.Drain( block );
+		try
+		{
+			// Enough passes to reach the kept images past whatever else the streamer keeps
+			for ( int frame = 0; frame < 200; frame++ ) backend.BeginFrame();
+		}
+		finally
+		{
+			Device.Allocator.Undrain( block );
+		}
+
+		Device.Destroy( images[2] );
+		Device.WaitIdle();
+	}
+
+	/// <summary>
 	/// A big whole texture read ahead (<see cref="BackendDevice.LoadTextureAsync"/>, as a map's lightmaps are) has its mips
 	/// staged in an upload buffer by the worker that read it, so the frame that makes it only records copies; the texture
 	/// holds the file's mips. Before, the frame copied them into upload memory, and a mip over an upload page took an upload

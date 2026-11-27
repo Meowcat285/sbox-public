@@ -490,7 +490,9 @@ internal sealed class TextureStreamer
 			var index = moveAt++;
 			if ( index >= textures.Count + kept.Count )
 			{
-				moved += MoveImage( gpu, index - textures.Count - kept.Count );
+				// A destroyed image forgotten this pass shortened the list: the pass ends with it
+				var image = index - textures.Count - kept.Count;
+				if ( image < keptImages.Count ) moved += MoveImage( gpu, image );
 				continue;
 			}
 
