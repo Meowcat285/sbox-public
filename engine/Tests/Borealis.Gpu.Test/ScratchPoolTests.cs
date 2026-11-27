@@ -53,4 +53,56 @@ public class ScratchPoolTests
 			ScratchPools.Clear();
 		}
 	}
+
+	/// <summary>
+	/// A meshlet set's pooled indices go back once however often, and from however many threads, they're dropped: given back
+	/// twice, the pool would hand the same array to two builders.
+	/// </summary>
+	[TestMethod]
+	public void PooledIndicesGoBackOnce()
+	{
+		ScratchPools.Clear();
+		try
+		{
+			var set = Borealis.Backend.Meshlets.MeshletSet.Pooled( ScratchPool<uint>.Rent( 1000 ), 1000, [] );
+			set.DropIndices();
+			set.DropIndices();
+			Assert.AreEqual( 4096L, ScratchPools.KeptBytes, "dropped twice, given back once" );
+			Assert.IsNull( set.Indices );
+			var first = ScratchPool<uint>.Rent( 1000 );
+			Assert.AreNotSame( first, ScratchPool<uint>.Rent( 1000 ), "two rents, two arrays" );
+			ScratchPools.Clear();
+
+			// Dropped by several threads at once: four threads drop each round's set together, the test thread checks between
+			const int threads = 4, rounds = 2000;
+			var sets = new Borealis.Backend.Meshlets.MeshletSet[rounds];
+			for ( int round = 0; round < rounds; round++ ) sets[round] = Borealis.Backend.Meshlets.MeshletSet.Pooled( new uint[1024], 1000, [] );
+			using var go = new System.Threading.Barrier( threads + 1 );
+			var droppers = Enumerable.Range( 0, threads ).Select( _ => new System.Threading.Thread( () =>
+			{
+				for ( int round = 0; round < rounds; round++ )
+				{
+					go.SignalAndWait();
+					sets[round].DropIndices();
+					go.SignalAndWait();
+				}
+			} ) ).ToArray();
+			foreach ( var thread in droppers ) thread.Start();
+			var twice = 0;
+			for ( int round = 0; round < rounds; round++ )
+			{
+				go.SignalAndWait();
+				go.SignalAndWait();
+				if ( ScratchPools.KeptBytes != 4096L ) twice++;
+				ScratchPools.Clear();
+			}
+
+			foreach ( var thread in droppers ) thread.Join();
+			Assert.AreEqual( 0, twice, $"of {rounds} sets dropped by {threads} threads at once, {twice} went back more than once" );
+		}
+		finally
+		{
+			ScratchPools.Clear();
+		}
+	}
 }

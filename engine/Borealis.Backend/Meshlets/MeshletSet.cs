@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace Borealis.Backend.Meshlets;
 
@@ -38,7 +39,9 @@ internal sealed class MeshletSet
 	/// The array the indices are in: exactly them, or for one read from the cache a <see cref="ScratchPool{T}"/> array that
 	/// may be longer, given back by <see cref="DropIndices"/>. Null once dropped.
 	/// </summary>
-	public uint[] Indices { get; private set; }
+	public uint[] Indices => indices;
+
+	uint[] indices;
 
 	/// <summary>How many indices: <see cref="Indices"/>' length unless it's pooled.</summary>
 	public int IndexCount { get; private init; }
@@ -51,7 +54,7 @@ internal sealed class MeshletSet
 	/// <summary>A set of exactly these indices.</summary>
 	public MeshletSet( uint[] indices, MeshletRecord[] meshlets )
 	{
-		Indices = indices;
+		this.indices = indices;
 		IndexCount = indices.Length;
 		Meshlets = meshlets;
 	}
@@ -61,12 +64,12 @@ internal sealed class MeshletSet
 
 	/// <summary>
 	/// Let the indices go once they're staged (only <see cref="IndexCount"/> and the records are read after): a pooled
-	/// array goes back for the next range's read.
+	/// array goes back for the next range's read, once however often (and from whichever threads) it's called: given back
+	/// twice, two builders would later share it.
 	/// </summary>
 	public void DropIndices()
 	{
-		if ( pooled && Indices is { } indices ) ScratchPool<uint>.Return( indices );
-		Indices = null;
+		if ( Interlocked.Exchange( ref indices, null ) is { } dropped && pooled ) ScratchPool<uint>.Return( dropped );
 	}
 	public MeshletRecord[] Meshlets { get; }
 
