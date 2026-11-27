@@ -7,7 +7,7 @@ namespace Editor;
 
 /// <summary>
 /// The native tools' scene views (toolscene: ModelDoc, the material editor's preview, the animgraph editor's preview, asset
-/// previews and native thumbnails) drawn on Borealis.Gpu with <c>-borealisgpu</c>. A native view hands its frame over
+/// previews and native thumbnails) drawn on Borealis.Gpu. A native view hands its frame over
 /// (<c>CToolScene::RenderManaged</c>, <see cref="Request"/>): its worlds, camera and size, and the native window to present
 /// in or the pixels to read back into. Native made those worlds and their objects, and every one has a managed twin, so
 /// the views draw them as any other world. Native changes them behind managed code's back, so their objects report

@@ -1,7 +1,7 @@
 namespace BorealisTests;
 
 /// <summary>
-/// An attribute set kept in managed code (a renderer's under -borealisgpu) gives back what was set on it, of every type its
+/// An attribute set kept in managed code (a renderer's) gives back what was set on it, of every type its
 /// getters read: a game reading a vector back gets the vector, not the default.
 /// </summary>
 [TestClass]

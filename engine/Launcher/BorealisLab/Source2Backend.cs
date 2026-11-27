@@ -77,7 +77,7 @@ internal sealed class Source2Backend
 		Phase( "SourceEnginePreInit" );
 
 		if ( windows ) WindowInput.Initialize();
-		Graphics.Initialize();
+		Graphics.Initialize( draw: false );
 		Phase( "Graphics" );
 
 		if ( !EngineGlobal.SourceEnginePanelAppInit( appSystem, sceneModules ) )

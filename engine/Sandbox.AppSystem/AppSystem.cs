@@ -62,8 +62,8 @@ public class AppSystem
 	}
 
 	/// <summary>
-	/// Native's rendering pipeline gets its layers from Sandbox.Rendering, which also renders cameras through Borealis on a
-	/// Borealis.Gpu device (<c>-borealisgpu</c>). It references the engine, so it's registered with it here.
+	/// Sandbox.Rendering renders cameras through Borealis on the process's Borealis.Gpu device. It references the engine, so
+	/// it's registered with it here.
 	/// </summary>
 	protected static void InstallRenderers()
 	{
@@ -380,19 +380,6 @@ public class AppSystem
 
 		EngineFileSystem.Shutdown();
 		Application.Shutdown();
-	}
-
-	/// <summary>
-	/// Draw on Borealis.Gpu (<c>-borealisgpu</c>) whatever the command line says: the game and the editor do, and there is
-	/// no switch back to Source 2's renderer. Adds the switch to the command line native and managed code read, so call it
-	/// before anything starts.
-	/// </summary>
-	protected static void DrawOnBorealisGpu()
-	{
-		if ( Utility.CommandLine.HasSwitch( "-borealisgpu" ) ) return;
-
-		Utility.CommandLine.CommandLineString = (Utility.CommandLine.CommandLineString ?? System.Environment.CommandLine) + " -borealisgpu";
-		Utility.CommandLine.Parse();
 	}
 
 	protected void InitGame( AppSystemCreateInfo createInfo, string commandLine = null )

@@ -10,7 +10,7 @@ public partial class Model
 	static readonly ConditionalWeakTable<Model, ModelFile> fileGeometry = new();
 
 	/// <summary>
-	/// On Borealis.Gpu (<c>-borealisgpu</c>) Source 2's render system is the empty one: a file model's buffers are only
+	/// On Borealis.Gpu Source 2's render system is the empty one: a file model's buffers are only
 	/// descriptions there, with nothing to read back. Its geometry comes from its compiled file instead, as Borealis.Gpu
 	/// draws it. Null with Source 2's device, for a model made in code (its buffers keep their contents) or one with no file.
 	/// </summary>

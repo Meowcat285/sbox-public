@@ -1,14 +1,14 @@
 namespace Sandbox.Rendering;
 
 /// <summary>
-/// Borealis's switches and its frame counters. A process drawing on Borealis.Gpu (<c>-borealisgpu</c>) renders every scene
+/// Borealis's switches and its frame counters. A process drawing on Borealis.Gpu renders every scene
 /// through Borealis (<see cref="SceneRenderer"/>); any other renders none.
 /// See docs/reference/borealis.md, <i>The GameObject bridge</i>, and docs/reference/borealis-render-paths.md.
 /// </summary>
 internal static partial class ManagedSceneRendering
 {
 	/// <summary>
-	/// Whether Borealis renders this process's scenes: it draws on a Borealis.Gpu device (<c>-borealisgpu</c>).
+	/// Whether Borealis renders this process's scenes: it draws on a Borealis.Gpu device.
 	/// </summary>
 	public static bool Enabled => RenderBackend.Default is BorealisGpuRenderBackend;
 

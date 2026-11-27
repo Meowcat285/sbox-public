@@ -1,7 +1,7 @@
 namespace Sandbox.Rendering;
 
 /// <summary>
-/// What a <see cref="SceneWorld"/> draws as on Borealis (<c>-borealisgpu</c>): the render world its objects' render objects are
+/// What a <see cref="SceneWorld"/> draws as on Borealis: the render world its objects' render objects are
 /// in (<see cref="SceneObject.OwnsRenderObject"/>), its lighting, and the device resources they draw with, held while the world
 /// lives. A change made on the main thread outside a render goes straight into the object's render object; the rest wait for
 /// the next frame the world prepares.

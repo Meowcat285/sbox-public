@@ -88,7 +88,7 @@ internal partial class SurfaceWindow : IDisposable, IPanelWindow
 	internal SdlWindow Window { get; set; }
 	SceneCamera _camera;
 
-	// With -borealisgpu: the swap chain and target the window presents on Borealis.Gpu, in place of Source 2's swap chain
+	// The swap chain and target the window presents on Borealis.Gpu
 	// and the camera drawing into it (which then only holds the background settings)
 	BorealisGpuWindow _borealis;
 	SceneWorld _world;

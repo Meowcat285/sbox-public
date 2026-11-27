@@ -4,8 +4,8 @@ using Sandbox.Rendering;
 namespace Sandbox.Rendering.Bridge;
 
 /// <summary>
-/// Borealis behind the engine's scene renderer seam (<see cref="ISceneRenderer"/>) in a process drawing on Borealis.Gpu
-/// (<c>-borealisgpu</c>): one world renderer per scene world and a render system per camera view. Registered at startup
+/// Borealis behind the engine's scene renderer seam (<see cref="ISceneRenderer"/>) in a process drawing on Borealis.Gpu:
+/// one world renderer per scene world and a render system per camera view. Registered at startup
 /// (<see cref="EngineHooks"/>). A camera's frame on the device is in <c>SceneBridge.Gpu.cs</c>.
 /// </summary>
 internal sealed partial class SceneBridge : ISceneRenderer

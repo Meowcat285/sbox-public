@@ -3,7 +3,7 @@ using Borealis.Backend;
 namespace Sandbox.Rendering.Bridge;
 
 /// <summary>
-/// Cube captures on Borealis.Gpu (<c>-borealisgpu</c>): environment map probes, realtime and baked.
+/// Cube captures on Borealis.Gpu: environment map probes, realtime and baked.
 /// </summary>
 internal sealed partial class SceneBridge
 {

@@ -31,9 +31,6 @@ public class PanelAppSystem : AppSystem
 	{
 		bootTimer = Stopwatch.StartNew();
 
-		// Panels and scene panels draw on Borealis.Gpu, Source 2 on its empty device
-		DrawOnBorealisGpu();
-
 		base.Init();
 		Phase( "Interop" );
 
@@ -67,7 +64,7 @@ public class PanelAppSystem : AppSystem
 		WindowInput.Initialize();
 		Phase( "Window input" );
 
-		Graphics.Initialize();
+		Graphics.Initialize( draw: true );
 		Phase( "Graphics init" );
 
 		if ( !NativeEngine.EngineGlobal.SourceEnginePanelAppInit( _appSystem, DrawsScenes ) )

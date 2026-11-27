@@ -67,7 +67,7 @@ public static class SystemInfo
 		TotalMemory = memory;
 	}
 
-	// Set when the process draws on a Borealis.Gpu device (-borealisgpu): Source 2's render system is then the empty one, so
+	// Set when the process draws on a Borealis.Gpu device: Source 2's render system is then the empty one, so
 	// its adapter ("Empty Driver") isn't the GPU that draws, and games that pick settings by GPU must see the real one
 	static bool _borealisGpu;
 

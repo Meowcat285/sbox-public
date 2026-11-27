@@ -102,7 +102,7 @@ public static partial class PerformanceStats
 		PerformanceStats.FrameTime = frameTimer.Elapsed.TotalSeconds;
 		frameTimer.Restart();
 
-		// On Borealis.Gpu (-borealisgpu) Source 2's device draws nothing: the game window times its frames itself
+		// On Borealis.Gpu Source 2's device draws nothing: the game window times its frames itself
 		if ( RenderBackend.Default is BorealisGpuRenderBackend { GpuBusyMs: { } busy } borealisGpu )
 		{
 			// The GPU's busy time in a recent frame, every window's and block's work added up, as native's

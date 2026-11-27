@@ -26,7 +26,7 @@ public class TestInit
 }
 
 /// <summary>
-/// Borealis's default host with no device, as s&amp;box's is without <c>-borealisgpu</c>.
+/// Borealis's default host with no device, as s&amp;box's is in a process that doesn't draw.
 /// </summary>
 internal sealed class UnitTestRenderHost : Borealis.RenderHost
 {

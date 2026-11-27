@@ -8,7 +8,7 @@ namespace Sandbox.Rendering;
 internal sealed class SboxRenderHost : RenderHost
 {
 	/// <summary>
-	/// The process's Borealis.Gpu device under <c>-borealisgpu</c>: its renderer services, which the engine's drawing on that
+	/// The process's Borealis.Gpu device: its renderer services, which the engine's drawing on that
 	/// device shares. Null in a process drawing on Source 2's, where nothing renders through Borealis.
 	/// </summary>
 	public override GpuDevice Device => RenderBackend.Default is BorealisGpuRenderBackend backend ? backend.Services : null;

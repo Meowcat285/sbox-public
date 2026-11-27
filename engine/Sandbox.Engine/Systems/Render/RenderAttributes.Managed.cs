@@ -19,7 +19,7 @@ public partial class RenderAttributes
 
 	/// <summary>
 	/// A managed copy of a native set's values, kept when the process draws on a backend that lowers attributes itself
-	/// (<see cref="KeepManagedCopy"/>): a scene object's under <c>-borealisgpu</c>, which a custom object merges into the
+	/// (<see cref="KeepManagedCopy"/>): a scene object's, which a custom object merges into the
 	/// attributes it draws with and a model's draws read as its object attributes. Null otherwise, and always for a set that is <see cref="Managed"/>.
 	/// </summary>
 	internal ManagedRenderAttributes Shadow { get; private set; }

@@ -19,20 +19,26 @@ public static partial class Graphics
 	public static bool IsAvailable { get; private set; }
 
 	/// <summary>
-	/// Whether the process draws on a Borealis.Gpu device of its own (<c>-borealisgpu</c>, which the game and the editor add
-	/// themselves: <c>AppSystem.DrawOnBorealisGpu</c>).
+	/// Unit tests that render (<c>SBOX_TEST_GRAPHICS=1</c>): set by the test app system before startup, so the process draws
+	/// on a Borealis.Gpu device as the game does. Other tests stay headless.
 	/// </summary>
-	internal static bool BorealisGpuRequested => Sandbox.Utility.CommandLine.HasSwitch( "-borealisgpu" );
+	internal static bool DrawsInTests { get; set; }
 
-	internal static void Initialize()
+	/// <summary>
+	/// Whether this process draws: everything but a dedicated server, a headless (console) app and a unit test that hasn't
+	/// opted in (<see cref="DrawsInTests"/>). Read once <see cref="Application"/> is initialized.
+	/// </summary>
+	internal static bool ProcessDraws => !Application.IsDedicatedServer && !Application.IsHeadless && (!Application.IsUnitTest || DrawsInTests);
+
+	/// <summary>
+	/// Start the process's renderer: with <paramref name="draw"/>, a Borealis.Gpu device of its own, which everything draws on;
+	/// without, none (<see cref="HeadlessRenderBackend"/>: buffers keep their bytes and textures read back from their files).
+	/// Source 2's render device is always the empty one, which only describes resources.
+	/// </summary>
+	internal static void Initialize( bool draw )
 	{
-		// With -borealisgpu the process renders even on Source 2's empty render device: Borealis.Gpu draws
-		var borealisGpu = BorealisGpuRequested;
-		// Source 2's device only describes resources: what draws is Borealis.Gpu, or nothing (HeadlessRenderBackend, the default:
-		// buffers keep their bytes and textures read back from their files)
-		IsAvailable = borealisGpu;
+		IsAvailable = draw;
 
-		// -borealisgpu: the process draws on a Borealis.Gpu device of its own (docs/reference/borealis-gpu-path.md, stage 2)
 		if ( IsAvailable && RenderBackend.Default is HeadlessRenderBackend )
 		{
 			var validation = Sandbox.Utility.CommandLine.HasSwitch( "-borealisgpu-validation" );
@@ -49,7 +55,7 @@ public static partial class Graphics
 			// (only read after a loss), and the layer reports every one
 			var markers = !Sandbox.Utility.CommandLine.HasSwitch( "-borealisgpu-nomarkers" ) && !syncValidation;
 			var passMarkers = markers && Sandbox.Utility.CommandLine.HasSwitch( "-borealisgpu-passmarkers" );
-			// The device's pipeline cache in game/.source2/borealispipelines, apart from native's, unless -borealisgpu-nopipelinecache.
+			// The device's pipeline cache in game/.source2/borealispipelines, unless -borealisgpu-nopipelinecache.
 			// A project's editor keeps its own: the driver holds the whole loaded cache in memory, and one shared by every project
 			// opened grew to a GiB, the prewarmed draws of the others' with it
 			var pipelineCache = Sandbox.Utility.CommandLine.HasSwitch( "-borealisgpu-nopipelinecache" ) ? null : System.IO.Path.Combine( EngineFileSystem.Root.GetFullPath( "/" ), ".source2", "borealispipelines" );
@@ -82,7 +88,7 @@ public static partial class Graphics
 			Cmaa2Renderer.Initialize();
 	}
 
-	// The process's Borealis.Gpu device, with -borealisgpu
+	// The process's Borealis.Gpu device; null in a process that doesn't draw
 	static BorealisGpuRenderBackend _borealisGpu;
 
 	/// <summary>The compiled content the process's Borealis.Gpu device reads, or null without one.</summary>

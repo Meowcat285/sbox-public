@@ -18,10 +18,6 @@ public class StandaloneAppSystem : AppSystem
 		Application.IsStandalone = true;
 		Application.AppId = Standalone.Manifest.AppId;
 
-		// An exported game draws on Borealis.Gpu, as the game does; a headless one draws nothing
-		if ( !Utility.CommandLine.HasSwitch( "-headless" ) )
-			DrawOnBorealisGpu();
-
 		CreateGame();
 
 		var createInfo = new AppSystemCreateInfo()

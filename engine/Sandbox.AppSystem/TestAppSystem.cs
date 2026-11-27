@@ -46,10 +46,10 @@ public class TestAppSystem : AppSystem
 		{
 			case "1":
 				// Draws wait for their shaders and models load at once, so what a test renders is all there the first time
-				DrawOnBorealisGpu();
+				Graphics.DrawsInTests = true;
 				Utility.CommandLine.CommandLineString = (Utility.CommandLine.CommandLineString ?? Environment.CommandLine) + " -wait-for-shaders -borealisgpu-syncload";
 				Utility.CommandLine.Parse();
-				InitGame( createInfo, "-borealisgpu -wait-for-shaders -borealisgpu-syncload -noassert -novr " + arguments );
+				InitGame( createInfo, "-wait-for-shaders -borealisgpu-syncload -noassert -novr " + arguments );
 				break;
 			default:
 				InitGame( createInfo, "" );

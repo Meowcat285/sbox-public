@@ -166,7 +166,7 @@ internal static class Bootstrap
 
 			initializeWindow?.Invoke();
 			InitServices();
-			Graphics.Initialize();
+			Graphics.Initialize( Graphics.ProcessDraws );
 			GameWindow.Current?.UpdateStartupProgress( 0.16f, "Loading the engine" );
 
 

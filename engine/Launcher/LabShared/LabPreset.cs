@@ -42,7 +42,7 @@ internal record LabPreset
 
 	/// <summary>
 	/// The point lights circle. When they're still, their shadow maps are cached and only re-render a few
-	/// at a time (<c>r.shadows.updates</c>), in both renderers.
+	/// at a time (<c>r.shadows.updates</c>).
 	/// </summary>
 	public bool Orbit { get; init; } = true;
 

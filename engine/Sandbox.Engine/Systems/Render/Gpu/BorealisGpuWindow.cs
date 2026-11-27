@@ -5,7 +5,7 @@ using System.Threading;
 namespace Sandbox;
 
 /// <summary>
-/// An SDL window presenting on the process's Borealis.Gpu device (<c>-borealisgpu</c>): a swap chain on the window, and a
+/// An SDL window presenting on the process's Borealis.Gpu device: a swap chain on the window, and a
 /// render target the window's frame is drawn into before it's copied into the image presented. The frame is drawn with
 /// <see cref="Graphics"/> in a block of its own on the device, as a texture painter's is, so nothing of it runs on
 /// Source 2's device.

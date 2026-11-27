@@ -53,7 +53,7 @@ public class BorealisGpuTexturesTest
 	/// <summary>
 	/// A texture updated before the device has a copy of it (a game's screen painted once, then first drawn) gets its copy
 	/// then, from the pixels it was made with, with the update over them: the engine forgets those pixels once it's
-	/// updated, and under -borealisgpu Source 2's copy has nothing to read back.
+	/// updated, and Source 2's empty device has nothing to read back.
 	/// </summary>
 	[TestMethod]
 	public void UpdatesBeforeTheCopyIsMadeAreKept()
@@ -393,7 +393,7 @@ public class BorealisGpuTexturesTest
 	}
 
 	/// <summary>
-	/// Without Source 2's device (the game under -borealisgpu), a GPU buffer is the process's device's alone: no Source 2
+	/// Without Source 2's device (Source 2's is the empty one), a GPU buffer is the process's device's alone: no Source 2
 	/// buffer is made, it reads back from the device, and it's valid until disposed.
 	/// </summary>
 	[TestMethod]
@@ -519,7 +519,7 @@ public class BorealisGpuTexturesTest
 		RequireVulkan();
 		using var borealis = BorealisGpuRenderBackend.Create( validation: true );
 
-		// The process's device, as under -borealisgpu: shaders made now keep their attributes for it
+		// The process's device, as in the game: shaders made now keep their attributes for it
 		var previous = RenderBackend.Default;
 		RenderBackend.SetDefault( borealis );
 		try

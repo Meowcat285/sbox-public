@@ -6,7 +6,7 @@ using System.Runtime.InteropServices;
 namespace Sandbox.Rendering.Bridge;
 
 /// <summary>
-/// A <see cref="SceneWorld"/> as Borealis draws it (<c>-borealisgpu</c>), its <see cref="SceneWorld.Render"/>: the render world
+/// A <see cref="SceneWorld"/> as Borealis draws it, its <see cref="SceneWorld.Render"/>: the render world
 /// its objects write their render objects into, the model meshes, materials and textures they draw with, and its lighting.
 /// What can't be written as it changes (made on another thread or during a render, objects made since) waits for the next
 /// frame (<see cref="PrepareFrame"/>). Object attributes are read when a view draws the object, as their values change in place.

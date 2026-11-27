@@ -8,7 +8,7 @@ public class GraphicsAvailabilityTest
 	[TestMethod]
 	public void AvailabilityMatchesInitializedRenderer()
 	{
-		// Borealis.Gpu drawing over Source 2's empty device (-borealisgpu)
+		// Borealis.Gpu drawing over Source 2's empty device
 		Assert.AreEqual( RenderBackend.Default is BorealisGpuRenderBackend, Graphics.IsAvailable );
 	}
 

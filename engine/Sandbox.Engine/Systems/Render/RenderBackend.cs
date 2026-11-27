@@ -13,7 +13,7 @@ namespace Sandbox;
 internal abstract class RenderBackend
 {
 	/// <summary>
-	/// The process's device: a Borealis.Gpu device's with <c>-borealisgpu</c> (<see cref="Graphics.Initialize"/>), else none
+	/// The process's device: a Borealis.Gpu device's (<see cref="Graphics.Initialize"/>), or none in a process that doesn't draw
 	/// (<see cref="HeadlessRenderBackend"/>).
 	/// </summary>
 	public static RenderBackend Default { get; private set; } = HeadlessRenderBackend.Instance;

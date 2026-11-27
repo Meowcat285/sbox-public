@@ -2,7 +2,7 @@ namespace BorealisTests;
 
 /// <summary>
 /// A managed attribute set filled again (<see cref="ManagedRenderAttributes.BeginRefill"/>, a custom object's set in its run
-/// under -borealisgpu): filled with the same as before it keeps its version, so what a backend lowered from it stays good;
+/// each frame): filled with the same as before it keeps its version, so what a backend lowered from it stays good;
 /// whatever isn't set again is gone before anything reads it, as if the set had been cleared first.
 /// </summary>
 [TestClass]

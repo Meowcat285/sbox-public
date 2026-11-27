@@ -183,7 +183,7 @@ public class DevToolsTimelineTest
 	}
 
 	/// <summary>
-	/// A pass's kind comes from its name, both renderers' names, and a name that says nothing is its parent's kind.
+	/// A pass's kind comes from its name, the old pass names included, and a name that says nothing is its parent's kind.
 	/// </summary>
 	[TestMethod]
 	public void PassKindsByName()

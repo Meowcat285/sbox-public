@@ -104,7 +104,7 @@ internal readonly record struct ActiveSceneView( SceneCamera Camera, Transform T
 	float ZFar, Vector2 Size, bool Orthographic, Matrix? Projection, bool Capture );
 
 /// <summary>
-/// Which <see cref="ISceneRenderer"/> renders scenes: Borealis in a process drawing on Borealis.Gpu (<c>-borealisgpu</c>),
+/// Which <see cref="ISceneRenderer"/> renders scenes: Borealis in a process drawing on Borealis.Gpu,
 /// <see cref="None"/> in any other (a server, a headless test, a content worker), which renders nothing.
 /// </summary>
 internal static class SceneRenderer

@@ -3,7 +3,7 @@ using Sandbox.Rendering;
 namespace Sandbox.Rendering.Bridge;
 
 /// <summary>
-/// A camera's frame on Borealis.Gpu (<c>-borealisgpu</c>): into a game window, an engine texture, or as a child of another.
+/// A camera's frame on Borealis.Gpu: into a game window, an engine texture, or as a child of another.
 /// </summary>
 internal sealed partial class SceneBridge
 {

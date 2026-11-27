@@ -1448,7 +1448,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 
 	/// <summary>
 	/// The most multisampling up to <paramref name="wanted"/> this device's colour targets take, as Source 2's
-	/// <c>GetBestMultisampleType</c> answers for its own device: under -borealisgpu Source 2's is the empty render system, which
+	/// <c>GetBestMultisampleType</c> answers for its own device: Source 2's is the empty render system, which
 	/// has none, so the game window's cameras would render without the multisampling the settings ask for.
 	/// </summary>
 	internal NativeEngine.RenderMultisampleType BestMultisampleType( NativeEngine.RenderMultisampleType wanted ) => BestMultisampleType( wanted, gpu.Capabilities.ColorSampleCounts );
@@ -1910,7 +1910,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	/// copy is in another format than the data, the layers are outside it, or the update is of part of a 3D texture's
 	/// slices. A texture with no copy here yet gets one now, made as it would be when first drawn, so the bytes aren't
 	/// lost: the engine forgets the pixels a texture was made with once it's updated, and Source 2's copy under
-	/// -borealisgpu has nothing to read back.
+	/// Source 2's empty render system has nothing to read back.
 	/// </summary>
 	public override bool Update( Texture texture, ReadOnlySpan<byte> data, int x, int y, int z, int width, int height, int depth )
 	{

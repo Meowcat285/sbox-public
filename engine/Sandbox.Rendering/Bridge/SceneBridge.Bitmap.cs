@@ -1,7 +1,7 @@
 namespace Sandbox.Rendering.Bridge;
 
 /// <summary>
-/// Renders to bitmaps on Borealis.Gpu (<c>-borealisgpu</c>): thumbnails, icons, map previews, game code's
+/// Renders to bitmaps on Borealis.Gpu: thumbnails, icons, map previews, game code's
 /// <c>SceneUtility.RenderGameObjectToBitmap</c>.
 /// </summary>
 internal sealed partial class SceneBridge

@@ -48,7 +48,7 @@ internal static class SceneNative
 	/// <summary>
 	/// Whether a draw blends: as native's flags say, or as its material on Borealis reads its shader. A material made at run
 	/// time from a shader (Rubble's glass, <c>Material.Create</c> of a shader that defines <c>S_TRANSLUCENT</c>) has no
-	/// compiled attributes, and under -borealisgpu Source 2's empty render system never loads the shader that exports its
+	/// compiled attributes, and Source 2's empty render system never loads the shader that exports its
 	/// <c>translucent</c> attribute, so native's flags call it opaque.
 	/// </summary>
 	static bool Blends( bool native, GpuMaterial material ) => native || material is { IsTranslucent: true };

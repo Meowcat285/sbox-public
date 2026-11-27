@@ -5,7 +5,7 @@ namespace BorealisTests;
 
 /// <summary>
 /// A file model's vertices and indices read from its compiled file, as <see cref="Model.GetVertices"/> and
-/// <see cref="Model.GetIndices"/> return them under -borealisgpu (Source 2's empty render system has nothing to read back):
+/// <see cref="Model.GetIndices"/> return them (Source 2's empty render system has nothing to read back):
 /// LOD 0's buffers in turn, decoded the way native reads its buffers back.
 /// </summary>
 [TestClass]

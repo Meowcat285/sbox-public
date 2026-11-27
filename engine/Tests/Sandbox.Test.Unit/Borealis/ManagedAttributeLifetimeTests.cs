@@ -1,7 +1,7 @@
 namespace BorealisTests;
 
 /// <summary>
-/// An attribute set kept in managed code (a renderer's under -borealisgpu) holds the textures set on it only while they're
+/// An attribute set kept in managed code (a renderer's) holds the textures set on it only while they're
 /// set: once cleared (a disposed camera's, a command list reset), none of them is kept alive by it, as a native set releases
 /// its handles.
 /// </summary>

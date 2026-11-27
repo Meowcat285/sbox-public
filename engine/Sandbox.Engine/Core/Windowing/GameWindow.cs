@@ -21,10 +21,10 @@ internal sealed partial class GameWindow : IDisposable
 	bool attached;
 	VideoMode startupVideoMode;
 
-	// With -borealisgpu: the window's swap chain on Borealis.Gpu, in place of Source 2's (docs/reference/borealis-gpu-path.md, stage 5)
+	// The window's swap chain on Borealis.Gpu (docs/reference/borealis-gpu-path.md)
 	BorealisGpuWindow borealis;
 
-	/// <summary>The window's swap chain on Borealis.Gpu (<c>-borealisgpu</c>); null on Source 2's device.</summary>
+	/// <summary>The window's swap chain on Borealis.Gpu; null in a process that doesn't draw.</summary>
 	internal BorealisGpuWindow Borealis => borealis;
 
 	internal IntPtr Handle => window.Handle;
@@ -244,7 +244,7 @@ internal sealed partial class GameWindow : IDisposable
 	}
 
 	/// <summary>
-	/// Let go of the engine texture the window's frames are drawn into (with <c>-borealisgpu</c>), at shutdown once no frame
+	/// Let go of the engine texture the window's frames are drawn into, at shutdown once no frame
 	/// will be drawn, before the engine's leak check: the window itself goes later. A frame drawn after makes it again.
 	/// </summary>
 	public void ReleaseFrameTarget() => borealis?.ReleaseTarget();

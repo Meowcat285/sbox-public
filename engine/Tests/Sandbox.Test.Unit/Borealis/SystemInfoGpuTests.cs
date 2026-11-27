@@ -4,7 +4,7 @@ using Sandbox.Engine;
 namespace BorealisTests;
 
 /// <summary>
-/// On Borealis.Gpu (-borealisgpu) Source 2's render system is the empty one: <see cref="SystemInfo"/> reports the
+/// On Borealis.Gpu Source 2's render system is the empty one: <see cref="SystemInfo"/> reports the
 /// Borealis.Gpu device, as games pick settings by GPU (Mow the Lawn turns volumetric fog off on AMD).
 /// </summary>
 [TestClass]

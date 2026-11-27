@@ -3,7 +3,7 @@ using NativeEngine;
 namespace BorealisTests;
 
 /// <summary>
-/// On Borealis.Gpu (-borealisgpu) the multisampling the game window and the settings get is what the Borealis.Gpu device
+/// On Borealis.Gpu the multisampling the game window and the settings get is what the Borealis.Gpu device
 /// supports (<see cref="BorealisGpuRenderBackend.BestMultisampleType(RenderMultisampleType, int)"/>), not what Source 2's
 /// empty render system says (none): a game whose settings ask for 4x renders with 4x, as on native.
 /// </summary>

@@ -23,7 +23,7 @@ public sealed class ContentWorkerAppSystem : ToolAppSystem
 	protected override void PreInit()
 	{
 		ThreadPool.SetMinThreads( Environment.ProcessorCount, Environment.ProcessorCount );
-		Graphics.Initialize();
+		Graphics.Initialize( draw: false );
 		SyncContext.Init();
 
 		// Compilers write numbers into outputs, on the threads jobs run on too

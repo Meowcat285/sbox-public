@@ -3,7 +3,7 @@ using Sandbox;
 namespace RenderTests;
 
 /// <summary>
-/// A native attribute set keeping a managed copy (a scene object's under <c>-borealisgpu</c>) merges into a managed set, as a
+/// A native attribute set keeping a managed copy (a scene object's) merges into a managed set, as a
 /// custom object's <c>Attributes.MergeTo( Graphics.Attributes )</c> does on a backend that lowers attributes itself.
 /// </summary>
 [TestClass]
