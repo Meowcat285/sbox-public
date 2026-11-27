@@ -1,21 +1,21 @@
 using Borealis.Source2.Compression;
-using Borealis.Source2.Models;
 using Borealis.Source2.Resources;
 using System.Buffers.Binary;
 using System.IO;
-using System.Numerics;
 using System.Runtime.InteropServices;
+using NumericVector3 = System.Numerics.Vector3;
 
-namespace Borealis.Source2.World;
+namespace Sandbox;
 
 /// <summary>
 /// A compiled map's visibility (<c>maps/name/world_visibility.vvis_c</c>, native's <c>CVoxelVisibility</c>): an octree
 /// over the map whose leaves hold regions, each a 4x4x4 voxel mask and the cluster it belongs to, and one bit row per
 /// cluster saying which clusters it sees. The queries answer as native's <c>CPVS</c> did (<c>IsInPVS</c> and
 /// <c>IsAbsBoxInPVS</c> with a list of sources), step for step, and allocate nothing. Network visibility reads it; nothing
-/// renders with it.
+/// renders with it: it's the map's, read where the map loads (<see cref="SceneMap.Visibility"/>), so networking doesn't depend on
+/// the renderer.
 /// </summary>
-public sealed class WorldVisibility
+internal sealed class WorldVisibility
 {
 	/// <summary>Native's <c>VOXVIS_CLUSTER_ALL_VISIBILE</c>: everything is visible from it.</summary>
 	const int AllVisibleCluster = 0;
@@ -58,10 +58,10 @@ public sealed class WorldVisibility
 	public int VisibilityWordCount => (ClusterCount + 31) / 32;
 
 	/// <summary>The octree's bounds, in the map's space.</summary>
-	public Vector3 Mins { get; }
+	public NumericVector3 Mins { get; }
 
 	/// <summary>The octree's bounds, in the map's space.</summary>
-	public Vector3 Maxs { get; }
+	public NumericVector3 Maxs { get; }
 
 	/// <summary>The size of a vis voxel (<c>m_flGridSize</c>).</summary>
 	public float GridSize { get; }
@@ -77,15 +77,15 @@ public sealed class WorldVisibility
 
 	WorldVisibility( Dictionary<string, object> root, ReadOnlySpan<byte> payload )
 	{
-		var clusterCount = Kv.Number( root.Get( "m_nBaseClusterCount" ) );
-		var rowBytes = Kv.Number( root.Get( "m_nPVSBytesPerCluster" ) );
+		var clusterCount = Number( root.Get( "m_nBaseClusterCount" ) );
+		var rowBytes = Number( root.Get( "m_nPVSBytesPerCluster" ) );
 		if ( clusterCount is < 0 or > MaxClusters || clusterCount % 1 != 0 || rowBytes is < 0 or > int.MaxValue || rowBytes % 4 != 0 )
 			throw new InvalidDataException( $"Bad visibility rows: {clusterCount} clusters of {rowBytes} bytes" );
 		ClusterCount = (int)clusterCount;
 		rowWords = (int)rowBytes / 4;
-		Mins = Kv.Vector3( root.Get( "m_vMinBounds" ) );
-		Maxs = Kv.Vector3( root.Get( "m_vMaxBounds" ) );
-		GridSize = (float)Kv.Number( root.Get( "m_flGridSize" ) );
+		Mins = Vector( root.Get( "m_vMinBounds" ) );
+		Maxs = Vector( root.Get( "m_vMaxBounds" ) );
+		GridSize = (float)Number( root.Get( "m_flGridSize" ) );
 
 		nodes = Block<ulong>( root, "m_NodeBlock", payload, 8 );
 		regions = Block<ulong>( root, "m_RegionBlock", payload, 8 );
@@ -101,8 +101,8 @@ public sealed class WorldVisibility
 	static T[] Block<T>( Dictionary<string, object> root, string name, ReadOnlySpan<byte> payload, int size ) where T : unmanaged
 	{
 		var block = root.Get( name ) as Dictionary<string, object> ?? throw new InvalidDataException( $"Visibility has no {name}" );
-		var offset = (long)Kv.Number( block.Get( "m_nOffset" ) );
-		var bytes = (long)Kv.Number( block.Get( "m_nElementCount" ) ) * size;
+		var offset = (long)Number( block.Get( "m_nOffset" ) );
+		var bytes = (long)Number( block.Get( "m_nElementCount" ) ) * size;
 		if ( offset < 0 || bytes < 0 || offset + bytes > payload.Length ) throw new InvalidDataException( $"Visibility {name} runs off the payload" );
 		return MemoryMarshal.Cast<byte, T>( payload.Slice( (int)offset, (int)bytes ) ).ToArray();
 	}
@@ -119,7 +119,7 @@ public sealed class WorldVisibility
 
 		var root = Kv3.Read( resource.Block( "DATA" ) ) as Dictionary<string, object> ?? throw new InvalidDataException( "Visibility DATA isn't an object" );
 		var vis = root.Get( "m_nVisBlocks" ) as Dictionary<string, object> ?? throw new InvalidDataException( "Visibility has no m_nVisBlocks" );
-		var size = (long)Kv.Number( vis.Get( "m_nOffset" ) ) + (long)Kv.Number( vis.Get( "m_nElementCount" ) );
+		var size = (long)Number( vis.Get( "m_nOffset" ) ) + (long)Number( vis.Get( "m_nElementCount" ) );
 		if ( size <= 0 || size > int.MaxValue ) throw new InvalidDataException( $"Visibility payload of {size} bytes" );
 
 		if ( resource.ResourceVersion == 7 )
@@ -144,15 +144,11 @@ public sealed class WorldVisibility
 		return new WorldVisibility( root, payload );
 	}
 
-	/// <summary>Read <c>world_visibility.vvis</c> of the map whose folder is <paramref name="mapFolder"/>, or null when there's none.</summary>
-	public static WorldVisibility Load( ContentFiles content, string mapFolder )
-		=> content.TryRead( mapFolder + "/world_visibility.vvis" ) is { } data ? Read( data ) : null;
-
 	/// <summary>
 	/// Whether <paramref name="point"/> is visible from any of <paramref name="sources"/> (native's <c>IsInPVS</c>), with
 	/// the map placed at <paramref name="origin"/>. No sources see nothing.
 	/// </summary>
-	public bool IsPointVisible( ReadOnlySpan<Vector3> sources, Vector3 point, Vector3 origin )
+	public bool IsPointVisible( ReadOnlySpan<NumericVector3> sources, NumericVector3 point, NumericVector3 origin )
 	{
 		if ( IsEmpty ) return true;
 
@@ -161,14 +157,14 @@ public sealed class WorldVisibility
 	}
 
 	/// <summary>Test a point against a gathered row. An empty span sees everything.</summary>
-	public bool IsPointVisibleFromRow( ReadOnlySpan<uint> seen, Vector3 point, Vector3 origin )
+	public bool IsPointVisibleFromRow( ReadOnlySpan<uint> seen, NumericVector3 point, NumericVector3 origin )
 		=> seen.IsEmpty || Sees( seen, ClusterAt( point - origin ) );
 
 	/// <summary>
 	/// Whether any of the box from <paramref name="mins"/> to <paramref name="maxs"/> is visible from any of
 	/// <paramref name="sources"/> (native's <c>IsAbsBoxInPVS</c>), with the map placed at <paramref name="origin"/>.
 	/// </summary>
-	public bool IsBoxVisible( ReadOnlySpan<Vector3> sources, Vector3 mins, Vector3 maxs, Vector3 origin )
+	public bool IsBoxVisible( ReadOnlySpan<NumericVector3> sources, NumericVector3 mins, NumericVector3 maxs, NumericVector3 origin )
 	{
 		if ( IsEmpty ) return true;
 
@@ -177,7 +173,7 @@ public sealed class WorldVisibility
 	}
 
 	/// <summary>Test a box against a gathered row. An empty span sees everything.</summary>
-	public bool IsBoxVisibleFromRow( ReadOnlySpan<uint> seen, Vector3 mins, Vector3 maxs, Vector3 origin )
+	public bool IsBoxVisibleFromRow( ReadOnlySpan<uint> seen, NumericVector3 mins, NumericVector3 maxs, NumericVector3 origin )
 	{
 		if ( seen.IsEmpty ) return true;
 
@@ -185,7 +181,7 @@ public sealed class WorldVisibility
 		var lo = mins - origin;
 		var hi = maxs - origin;
 		var center = 0.5f * (hi + lo);
-		var extent = Vector3.Max( hi - center, Vector3.Zero ) + new Vector3( 0.03125f );
+		var extent = NumericVector3.Max( hi - center, NumericVector3.Zero ) + new NumericVector3( 0.03125f );
 		lo = center - extent;
 		hi = center + extent;
 		if ( Contains( lo, hi, Mins, Maxs ) ) return Sees( seen, AllVisibleCluster );
@@ -202,7 +198,7 @@ public sealed class WorldVisibility
 	/// The cluster at a point in the map's space (native's <c>GetClusterForPosition</c>): its region's, or in solid
 	/// space the smallest cluster within half a voxel, or cluster 0.
 	/// </summary>
-	public int ClusterAt( Vector3 point )
+	public int ClusterAt( NumericVector3 point )
 	{
 		if ( IsEmpty || nodes.Length < 1 ) return AllVisibleCluster;
 
@@ -225,7 +221,7 @@ public sealed class WorldVisibility
 			}
 		}
 
-		var half = new Vector3( GridSize * 0.5f );
+		var half = new NumericVector3( GridSize * 0.5f );
 		var walk = new Walk { Smallest = int.MaxValue };
 		ClustersInBox( point - half, point + half, ref walk );
 		return walk.Any ? walk.Smallest : AllVisibleCluster;
@@ -235,7 +231,7 @@ public sealed class WorldVisibility
 	/// Fill the first <see cref="VisibilityWordCount"/> words of <paramref name="seen"/> with what the sources see
 	/// (native's <c>AddOriginToPVS</c> per source). True on an empty map or when a source sees everything.
 	/// </summary>
-	public bool Gather( ReadOnlySpan<Vector3> sources, Vector3 origin, Span<uint> seen )
+	public bool Gather( ReadOnlySpan<NumericVector3> sources, NumericVector3 origin, Span<uint> seen )
 	{
 		if ( IsEmpty ) return true;
 
@@ -280,7 +276,7 @@ public sealed class WorldVisibility
 		=> (uint)cluster < (uint)ClusterCount && (seen[cluster >> 5] & (1u << (cluster & 31))) != 0;
 
 	/// <summary>The leaf holding a point, its bounds left in <paramref name="min"/> and <paramref name="max"/>; -1 outside the tree.</summary>
-	int LeafAt( Vector3 point, ref Vector3 min, ref Vector3 max )
+	int LeafAt( NumericVector3 point, ref NumericVector3 min, ref NumericVector3 max )
 	{
 		if ( point.X < min.X || point.Y < min.Y || point.Z < min.Z || point.X > max.X || point.Y > max.Y || point.Z > max.Z ) return -1;
 
@@ -300,7 +296,7 @@ public sealed class WorldVisibility
 	}
 
 	/// <summary>The clusters a box touches, in native's order, each handed to <see cref="Add"/> until it says stop.</summary>
-	void ClustersInBox( Vector3 lo, Vector3 hi, ref Walk walk )
+	void ClustersInBox( NumericVector3 lo, NumericVector3 hi, ref Walk walk )
 	{
 		var size = hi - lo;
 		if ( MathF.Min( size.X, MathF.Min( size.Y, size.Z ) ) >= 512.0f ) Enclosed( 0, Mins, Maxs, lo, hi, ref walk );
@@ -308,7 +304,7 @@ public sealed class WorldVisibility
 	}
 
 	/// <summary>Native's <c>ClustersInBoxEnclosed_r</c>: nodes the box holds whole give their enclosed cluster list.</summary>
-	bool Enclosed( uint index, Vector3 min, Vector3 max, Vector3 lo, Vector3 hi, ref Walk walk )
+	bool Enclosed( uint index, NumericVector3 min, NumericVector3 max, NumericVector3 lo, NumericVector3 hi, ref Walk walk )
 	{
 		var node = nodes[index];
 		var list = EnclosedList( node );
@@ -342,7 +338,7 @@ public sealed class WorldVisibility
 	}
 
 	/// <summary>Native's <c>ClustersInBox_r</c>.</summary>
-	bool Touching( uint index, Vector3 min, Vector3 max, Vector3 lo, Vector3 hi, ref Walk walk )
+	bool Touching( uint index, NumericVector3 min, NumericVector3 max, NumericVector3 lo, NumericVector3 hi, ref Walk walk )
 	{
 		var node = nodes[index];
 		if ( IsLeaf( node ) ) return Leaf( node, min, max, lo, hi, ref walk );
@@ -362,7 +358,7 @@ public sealed class WorldVisibility
 		return false;
 	}
 
-	bool Leaf( ulong node, Vector3 min, Vector3 max, Vector3 lo, Vector3 hi, ref Walk walk )
+	bool Leaf( ulong node, NumericVector3 min, NumericVector3 max, NumericVector3 lo, NumericVector3 hi, ref Walk walk )
 	{
 		var boxMask = BoxMask( lo, hi, min, max );
 		var first = FirstChild( node );
@@ -408,7 +404,7 @@ public sealed class WorldVisibility
 	}
 
 	/// <summary>Native's <c>Vox64::IntersectPointWithVoxelHierarchy</c>: the one of a node's 4x4x4 voxels (x fastest) holding a point.</summary>
-	static ulong PointMask( Vector3 min, Vector3 max, Vector3 point )
+	static ulong PointMask( NumericVector3 min, NumericVector3 max, NumericVector3 point )
 	{
 		var center = (min + max) * 0.5f;
 		var outer = (point.X > center.X ? 1 : 0) | (point.Y > center.Y ? 2 : 0) | (point.Z > center.Z ? 4 : 0);
@@ -421,7 +417,7 @@ public sealed class WorldVisibility
 	}
 
 	/// <summary>Native's <c>Vox64::IntersectBoxWithVoxelHierarchy</c>: the voxels of a node's 4x4x4 (sized by its x extent) a box touches.</summary>
-	static ulong BoxMask( Vector3 lo, Vector3 hi, Vector3 min, Vector3 max )
+	static ulong BoxMask( NumericVector3 lo, NumericVector3 hi, NumericVector3 min, NumericVector3 max )
 	{
 		var size = 0.25f * (max.X - min.X);
 		var xs = AxisMask( lo.X, hi.X, min.X, size );
@@ -454,7 +450,7 @@ public sealed class WorldVisibility
 	}
 
 	/// <summary>Native's <c>Vox8::BoundsForChildVoxel</c>: child bit 1 takes the upper half in x, 2 in y, 4 in z.</summary>
-	static void ChildBounds( ref Vector3 min, ref Vector3 max, Vector3 center, int child )
+	static void ChildBounds( ref NumericVector3 min, ref NumericVector3 max, NumericVector3 center, int child )
 	{
 		if ( (child & 1) != 0 ) min.X = center.X; else max.X = center.X;
 		if ( (child & 2) != 0 ) min.Y = center.Y; else max.Y = center.Y;
@@ -462,11 +458,26 @@ public sealed class WorldVisibility
 	}
 
 	/// <summary>Whether the box from <paramref name="lo"/> to <paramref name="hi"/> holds the other whole.</summary>
-	static bool Contains( Vector3 lo, Vector3 hi, Vector3 min, Vector3 max )
+	static bool Contains( NumericVector3 lo, NumericVector3 hi, NumericVector3 min, NumericVector3 max )
 		=> min.X >= lo.X && min.Y >= lo.Y && min.Z >= lo.Z && max.X <= hi.X && max.Y <= hi.Y && max.Z <= hi.Z;
 
-	static bool Overlaps( Vector3 lo, Vector3 hi, Vector3 min, Vector3 max )
+	static bool Overlaps( NumericVector3 lo, NumericVector3 hi, NumericVector3 min, NumericVector3 max )
 		=> !(max.X < lo.X || max.Y < lo.Y || max.Z < lo.Z || hi.X < min.X || hi.Y < min.Y || hi.Z < min.Z);
+
+	/// <summary>A KV3 number as a double, or 0.</summary>
+	static double Number( object value ) => value switch
+	{
+		int i => i,
+		uint u => u,
+		long l => l,
+		ulong ul => ul,
+		float f => f,
+		double d => d,
+		bool b => b ? 1 : 0,
+		_ => 0,
+	};
+
+	static NumericVector3 Vector( object value ) => value is object[] { Length: >= 3 } v ? new NumericVector3( (float)Number( v[0] ), (float)Number( v[1] ), (float)Number( v[2] ) ) : default;
 
 	static bool IsLeaf( ulong node ) => (node & 1) != 0;
 	static uint FirstChild( ulong node ) => (uint)node >> 1;
