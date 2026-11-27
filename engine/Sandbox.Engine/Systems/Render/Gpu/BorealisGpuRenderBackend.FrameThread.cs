@@ -353,8 +353,10 @@ internal sealed partial class BorealisGpuRenderBackend
 		if ( frameThread is not { Pending: true } thread || ThreadSafe.IsRenderThread ) return;
 		using var timing = FrameStartTiming.Scope();
 		StopKeepPresenting();
+
+		// The window the thread acquires for stays its until the join is done: one that joins while the thread still draws
+		// mustn't take the acquire away from it
 		var window = aheadWindow;
-		aheadWindow = null;
 		try
 		{
 			var joinStart = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -367,6 +369,10 @@ internal sealed partial class BorealisGpuRenderBackend
 			window?.ForgetAhead();
 			BorealisGpuDeviceLost.Check( gpu );
 			throw;
+		}
+		finally
+		{
+			aheadWindow = null;
 		}
 
 		frame = aheadFrame;

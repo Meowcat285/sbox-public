@@ -405,6 +405,9 @@ internal sealed partial class BorealisGpuWindow : IDisposable
 	// An image the frame thread acquired for the next frame, and a size or vsync change that waits for a frame without one
 	bool acquiredAhead, resizeWanted, presentModeWanted;
 
+	/// <summary>Whether the frame thread holds an image it acquired for the next frame, for the tests.</summary>
+	internal bool AcquiredAhead => acquiredAhead;
+
 	// A frame drawn with no swap chain to show it in, which PresentFrame counts as presented
 	bool drawnUnshown;
 
