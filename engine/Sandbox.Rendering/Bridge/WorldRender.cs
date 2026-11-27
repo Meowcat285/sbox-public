@@ -397,18 +397,32 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 	// The held materials' paths a variant being made resolved (VariantFor), on the thread making it
 	[ThreadStatic] static List<string> resolvingMaterials;
 
-	// Under the held materials' lock: the device's material for a path the world holds, held the first time
+	// Under the held materials' lock: the device's material for a path the world holds, held the first time. What's asked
+	// for each frame (the sky's, fog's) is read on a worker the first time, while loading asynchronously, and is null until
+	// it's read; an object's draws (a variant's, resolved once) wait for theirs
 	GpuMaterial HoldMaterial( Borealis.Backend.BackendDevice gpu, string path )
 	{
-		resolvingMaterials?.Add( path );
 		if ( heldMaterials.TryGetValue( path, out var entry ) )
 		{
+			resolvingMaterials?.Add( path );
 			entry.AskedFrame = preparedFrames;
 			return gpu.HeldMaterial( path );
 		}
 
+		GpuMaterial material;
+		if ( resolvingMaterials is null && gpu.AsyncModels )
+		{
+			material = gpu.ModelMaterialAsync( path, out var pending );
+			if ( pending ) return null;
+		}
+		else
+		{
+			material = gpu.ModelMaterial( path );
+		}
+
+		resolvingMaterials?.Add( path );
 		heldMaterials[path] = new HeldMaterial { AskedFrame = preparedFrames };
-		return gpu.ModelMaterial( path );
+		return material;
 	}
 
 	/// <summary>A variant's materials are held by it (<see cref="CachedVariant.Materials"/>) or no longer are.</summary>
@@ -486,7 +500,7 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 		{
 			GpuMaterial material;
 			lock ( heldMaterials ) material = HoldMaterial( device, o.Material );
-			return device.MaterialTexture( material, o.Parameter );
+			return material is null ? null : device.MaterialTexture( material, o.Parameter );
 		}
 
 		if ( MirrorContent.Gpu is not { } gpu || texture is null || texture.IsRenderTarget || MirrorContent.IsCaptureCube( texture ) || texture.ResourcePath is not { Length: > 0 } path ) return MirrorContent.Texture( texture );

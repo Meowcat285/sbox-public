@@ -678,6 +678,57 @@ public sealed partial class BackendDevice
 		} );
 	}
 
+	readonly ConcurrentDictionary<string, Task> materialReads = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>
+	/// A material as <see cref="ModelMaterial"/> holds it, without waiting: its file and textures read and decoded on a worker
+	/// (as a model's materials are), then held and made; null with <paramref name="pending"/> set until they're read, and
+	/// held only once it's returned. A world's sky asked for again after it was let go read its 64 MiB cube on the main
+	/// thread (~300 ms in the next map's first frames).
+	/// </summary>
+	public GpuMaterial ModelMaterialAsync( string path, out bool pending )
+	{
+		pending = false;
+		if ( string.IsNullOrEmpty( path ) ) return ModelMaterial( path );
+		lock ( sharedMaterials )
+		{
+			if ( sharedMaterials.ContainsKey( path ) ) return ModelMaterial( path );
+		}
+
+		var read = materialReads.GetOrAdd( path, static ( path, device ) => device.StartMaterialRead( path ), this );
+		if ( !read.IsCompleted )
+		{
+			pending = true;
+			pendingFrame = loadFrame;
+			return null;
+		}
+
+		materialReads.TryRemove( path, out _ );
+		using ( Gpu.DeferUploads() )
+			return ModelMaterial( path );
+	}
+
+	Task StartMaterialRead( string path )
+	{
+		Interlocked.Increment( ref readsPending );
+		QueueWorkItem();
+		return Read( () =>
+		{
+			var admitted = false;
+			try
+			{
+				if ( !(admitted = StartWorkItem( "read" )) ) return false;
+				ReadMaterialAhead( path );
+				return true;
+			}
+			finally
+			{
+				Interlocked.Decrement( ref readsPending );
+				EndWorkItem( admitted );
+			}
+		} );
+	}
+
 	/// <summary>Whether a texture has been read for <see cref="LoadTextureAsync"/> (or isn't being), so asking again can make it.</summary>
 	public bool TextureRead( string path ) => !textureReads.TryGetValue( path, out var read ) || read.IsCompleted;
 
