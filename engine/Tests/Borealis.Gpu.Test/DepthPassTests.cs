@@ -27,7 +27,7 @@ public class DepthPassTests : RenderGpuTest
 		try
 		{
 			var cutOut = backend.LoadMaterial( "materials/dev/simple/simple_rail_32.vmat" );
-			if ( backend.Content.Find( "materials/dev/simple/simple_rail_32.vmat" ) is null ) Assert.Inconclusive( "No compiled alpha-tested material" );
+			if ( backend.Content.Find( "materials/dev/simple/simple_rail_32.vmat" ) is null ) Missing.Content( "No compiled alpha-tested material" );
 			Assert.IsInstanceOfType<SurfaceMaterial>( cutOut, "simple_rail_32 draws as the standard surface" );
 			Assert.IsTrue( cutOut.IsAlphaTest, "simple_rail_32 is alpha-tested" );
 

@@ -15,7 +15,7 @@ public class WebStreamedTextureTests
 	static byte[] CoreTexture()
 	{
 		var root = ContentFiles.FindGame().Roots.FirstOrDefault();
-		if ( root is null ) Assert.Inconclusive( "No game content" );
+		if ( root is null ) Missing.Content( "No game content" );
 
 		foreach ( var file in Directory.EnumerateFiles( Path.Combine( root, "materials" ), "*.vtex_c", SearchOption.AllDirectories ).Order( StringComparer.Ordinal ) )
 		{
@@ -25,7 +25,7 @@ public class WebStreamedTextureTests
 			if ( texture.Mips >= 3 && texture.Format != Borealis.Gpu.Format.Unknown && texture.Format != Borealis.Gpu.Format.RGBA8Unorm ) return bytes;
 		}
 
-		Assert.Inconclusive( "No block-compressed texture in the core content" );
+		Missing.Content( "No block-compressed texture in the core content" );
 		return null;
 	}
 

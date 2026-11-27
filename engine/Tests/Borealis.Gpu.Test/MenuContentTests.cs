@@ -27,7 +27,7 @@ public class MenuContentTests : RenderGpuTest
 		var content = ContentFiles.FindGame();
 		var transients = content.Fallbacks.FirstOrDefault( x => x.EndsWith( Path.Combine( "menu", "Transients" ), StringComparison.OrdinalIgnoreCase ) );
 		var nature = transients is null ? null : Path.Combine( transients, "models", "sbox_props", "nature" );
-		if ( nature is null || !Directory.Exists( nature ) ) Assert.Inconclusive( "The menu's compiled sbox_props nature models aren't built" );
+		if ( nature is null || !Directory.Exists( nature ) ) Missing.Content( "The menu's compiled sbox_props nature models aren't built" );
 
 		var models = Directory.EnumerateFiles( nature, "*.vmdl_c", SearchOption.AllDirectories )
 			.Select( x => Path.GetRelativePath( transients, x ).Replace( '\\', '/' )[..^2] )

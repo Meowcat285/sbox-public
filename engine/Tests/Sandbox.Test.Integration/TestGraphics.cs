@@ -6,6 +6,6 @@ internal static class TestGraphics
 {
 	public static void Require()
 	{
-		if ( !Graphics.IsAvailable ) Assert.Inconclusive( "Set SBOX_TEST_GRAPHICS=1 to draw on Borealis.Gpu." );
+		if ( !Graphics.IsAvailable ) Missing.Gpu( "Set SBOX_TEST_GRAPHICS=1 to draw on Borealis.Gpu." );
 	}
 }

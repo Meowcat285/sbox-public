@@ -20,7 +20,7 @@ public class ContentLifetimeTests : RenderGpuTest
 	{
 		const string sky = "materials/skybox/skybox_day_01.vmat";
 		using var backend = new BackendDevice( Device );
-		if ( backend.LoadedMaterialTexture( sky, "g_tSkyTexture" ) is null ) Assert.Inconclusive( "No compiled sky material" );
+		if ( backend.LoadedMaterialTexture( sky, "g_tSkyTexture" ) is null ) Missing.Content( "No compiled sky material" );
 		var materials = backend.MaterialsFreed;
 		var textures = backend.TexturesFreed;
 
@@ -43,7 +43,7 @@ public class ContentLifetimeTests : RenderGpuTest
 		const string blueNoise = "textures/dev/blue_noise_256.vtex";
 		const string brdf = "textures/dev/ggx_integrate_brdf_lut_schlick.vtex";
 		using var backend = new BackendDevice( Device );
-		if ( backend.Content.TryRead( blueNoise ) is null || backend.Content.TryRead( brdf ) is null ) Assert.Inconclusive( "No compiled lookup tables" );
+		if ( backend.Content.TryRead( blueNoise ) is null || backend.Content.TryRead( brdf ) is null ) Missing.Content( "No compiled lookup tables" );
 
 		Assert.IsNull( backend.PinnedTexture( blueNoise ), "not loaded yet" );
 		var loaded = backend.LoadTexture( blueNoise );
@@ -65,7 +65,7 @@ public class ContentLifetimeTests : RenderGpuTest
 	{
 		const string water = "materials/water/dark.water.vmat";
 		using var backend = new BackendDevice( Device );
-		if ( backend.Content.TryRead( water ) is null ) Assert.Inconclusive( "No compiled water material" );
+		if ( backend.Content.TryRead( water ) is null ) Missing.Content( "No compiled water material" );
 		var caustics = backend.LoadedMaterialTexture( water, "g_tCaustics" );
 		Assert.IsNotNull( caustics, "the caustics texture" );
 		Assert.IsTrue( caustics is BackendTexture { } loaded && Device.InfoOf( loaded.Handle ).Width > 1, "the file's texture, not a placeholder" );
@@ -84,7 +84,7 @@ public class ContentLifetimeTests : RenderGpuTest
 	public void ARunTimeModelNoWorldHoldsIsFreed()
 	{
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
-		if ( backend.Content.TryRead( "models/dev/box.vmdl" ) is not { } data ) { Assert.Inconclusive( "models/dev/box.vmdl isn't built" ); return; }
+		if ( backend.Content.TryRead( "models/dev/box.vmdl" ) is not { } data ) { Missing.Content( "models/dev/box.vmdl isn't built" ); return; }
 		var mesh = BackendModel.Create( backend, ModelFile.Read( data, backend.Content.TryRead ) );
 		var pages = backend.GpuDrivenTables.Bytes.Pages;
 		Assert.IsTrue( pages > 0, "it's in the pages" );
@@ -121,7 +121,7 @@ public class ContentLifetimeTests : RenderGpuTest
 	{
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
 		var path = new[] { "materials/default.vmat", "materials/dev/dev_measuregeneric01.vmat", "materials/dev/reflectivity_30.vmat" }.FirstOrDefault( p => backend.Content.TryRead( p ) is not null );
-		if ( path is null ) { Assert.Inconclusive( "No compiled dev material" ); return; }
+		if ( path is null ) { Missing.Content( "No compiled dev material" ); return; }
 
 		var material = backend.ModelMaterial( path );
 		Assert.IsNotNull( material, path );
@@ -147,7 +147,7 @@ public class ContentLifetimeTests : RenderGpuTest
 	{
 		const string box = "models/dev/box.vmdl";
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
-		if ( backend.Content.TryRead( box ) is null ) { Assert.Inconclusive( $"{box} isn't built" ); return; }
+		if ( backend.Content.TryRead( box ) is null ) { Missing.Content( $"{box} isn't built" ); return; }
 
 		RenderMesh mesh = null;
 		for ( int i = 0; i < 500 && mesh is null; i++ )
@@ -188,7 +188,7 @@ public class ContentLifetimeTests : RenderGpuTest
 	{
 		const string box = "models/dev/box.vmdl", sphere = "models/dev/sphere.vmdl";
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
-		if ( backend.Content.TryRead( box ) is null || backend.Content.TryRead( sphere ) is null ) { Assert.Inconclusive( "the dev models aren't built" ); return; }
+		if ( backend.Content.TryRead( box ) is null || backend.Content.TryRead( sphere ) is null ) { Missing.Content( "the dev models aren't built" ); return; }
 
 		RenderMesh mesh = null;
 		for ( int i = 0; i < 500 && mesh is null; i++ )
@@ -260,7 +260,7 @@ public class ContentLifetimeTests : RenderGpuTest
 	public void AnEmptyRunTimeMeshDrawsNothing()
 	{
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
-		if ( backend.Content.TryRead( "models/dev/box.vmdl" ) is not { } data ) { Assert.Inconclusive( "models/dev/box.vmdl isn't built" ); return; }
+		if ( backend.Content.TryRead( "models/dev/box.vmdl" ) is not { } data ) { Missing.Content( "models/dev/box.vmdl isn't built" ); return; }
 		var previousHost = RenderHost.Current;
 		RenderHost.Current = new BackendRenderHost( backend );
 		var warnings = new List<string>();
@@ -311,7 +311,7 @@ public class ContentLifetimeTests : RenderGpuTest
 		{
 			using var drawn = new DrawnModel( Device );
 			var mesh = backend.LoadModel( Citizen );
-			if ( mesh is null ) Assert.Inconclusive( $"{Citizen} isn't built" );
+			if ( mesh is null ) Missing.Content( $"{Citizen} isn't built" );
 
 			// Drawn twice, so its skinning's binding sets are cached; the second frame still in flight when it's freed
 			drawn.Render( mesh, wait: true );
@@ -335,7 +335,7 @@ public class ContentLifetimeTests : RenderGpuTest
 	public void AModelDrawnAfterItsLastHolderLetGoIsKept()
 	{
 		using var backend = new BackendDevice( Device );
-		if ( backend.Content.TryRead( Citizen ) is not { } data ) { Assert.Inconclusive( $"{Citizen} isn't built" ); return; }
+		if ( backend.Content.TryRead( Citizen ) is not { } data ) { Missing.Content( $"{Citizen} isn't built" ); return; }
 		var previousHost = RenderHost.Current;
 		RenderHost.Current = new BackendRenderHost( backend );
 		var warnings = new List<string>();
@@ -384,7 +384,7 @@ public class ContentLifetimeTests : RenderGpuTest
 	public void AReleasedMaterialStillDrawnBindsNoDestroyedTexture()
 	{
 		using var backend = new BackendDevice( Device );
-		if ( backend.Content.TryRead( Citizen ) is not { } data ) { Assert.Inconclusive( $"{Citizen} isn't built" ); return; }
+		if ( backend.Content.TryRead( Citizen ) is not { } data ) { Missing.Content( $"{Citizen} isn't built" ); return; }
 		var previousHost = RenderHost.Current;
 		RenderHost.Current = new BackendRenderHost( backend );
 		try

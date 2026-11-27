@@ -21,9 +21,9 @@ public class RecordTests
 
 	static SlangCompiler Compiler()
 	{
-		if ( Core is null ) Assert.Inconclusive( "No game content" );
+		if ( Core is null ) Missing.Content( "No game content" );
 		var bin = EngineFolders.NativeIn( Path.GetDirectoryName( Core ) );
-		if ( !File.Exists( Path.Combine( bin, EngineFolders.Library( "slang" ) ) ) ) Assert.Inconclusive( "The engine's Slang isn't built" );
+		if ( !File.Exists( Path.Combine( bin, EngineFolders.Library( "slang" ) ) ) ) Missing.Content( "The engine's Slang isn't built" );
 		return new SlangCompiler( bin, [Shaders] );
 	}
 
@@ -94,7 +94,7 @@ public class RecordTests
 	public void LightingRecordIsItsConstantBuffers()
 	{
 		var path = Path.Combine( Fixtures.CompiledShaderRoot ?? Core, "shaders", "surface_test_rock.shader_c" );
-		if ( !File.Exists( path ) ) Assert.Inconclusive( "surface_test_rock.shader isn't compiled" );
+		if ( !File.Exists( path ) ) Missing.Content( "surface_test_rock.shader isn't compiled" );
 		var shader = Borealis.Source2.Shaders.ShaderFile.Load( path );
 		var buffers = shader.Programs.Where( p => p is not null ).SelectMany( p => p.ConstantBuffers ).ToArray();
 		var record = Compiler().ReflectRecords().Record( "LightingRecord" );

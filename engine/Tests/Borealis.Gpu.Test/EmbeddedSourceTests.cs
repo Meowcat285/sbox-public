@@ -420,7 +420,7 @@ public class EmbeddedSourceTests : GpuTest
 	{
 		var game = Path.GetDirectoryName( Fixtures.Core );
 		var scope = Path.Combine( game, "addons", "content", "Assets", "weapons", "usp", "materials", "glass_scope.shader" );
-		if ( !File.Exists( scope ) || !File.Exists( scope + "_c" ) ) { Assert.Inconclusive( "glass_scope isn't compiled" ); return; }
+		if ( !File.Exists( scope ) || !File.Exists( scope + "_c" ) ) { Missing.Content( "glass_scope isn't compiled" ); return; }
 		var folder = Folder();
 		try
 		{
@@ -545,7 +545,7 @@ public class EmbeddedSourceTests : GpuTest
 	static string Source() => Source( Shader );
 
 	/// <summary>A .shader's source, from the first content root that has it (the test project's own shaders first).</summary>
-	static string Source( string shader ) => ShaderFileTests.Files.Roots.Select( r => Path.Combine( r, shader.Replace( '/', Path.DirectorySeparatorChar ) ) ).FirstOrDefault( File.Exists ) ?? throw new AssertInconclusiveException( $"{shader} isn't there" );
+	static string Source( string shader ) => ShaderFileTests.Files.Roots.Select( r => Path.Combine( r, shader.Replace( '/', Path.DirectorySeparatorChar ) ) ).FirstOrDefault( File.Exists ) ?? throw Missing.ContentError( $"{shader} isn't there" );
 
 	BackendDevice Backend( string folder, out byte[] current )
 	{

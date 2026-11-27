@@ -14,7 +14,7 @@ public class SpriteBatchHandOverTests
 	[TestMethod]
 	public void AFrameHandedOverKeepsItsBuffersWhenTheBatchGrows()
 	{
-		if ( !Graphics.IsAvailable ) Assert.Inconclusive( "Requires graphics." );
+		if ( !Graphics.IsAvailable ) Missing.Gpu( "Requires graphics." );
 
 		var overlapping = RenderSync.Overlapping;
 		var scene = new Scene();

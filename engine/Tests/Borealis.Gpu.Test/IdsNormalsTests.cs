@@ -36,7 +36,7 @@ public class IdsNormalsTests : RenderGpuTest
 		GpuDrivenTests.RequireGpuDrivenDepth( backend );
 
 		if ( backend.IdsNormalsShader is null ) Assert.Inconclusive( "borealis_ids_normals_cs isn't built, or pass modules are off" );
-		if ( backend.MeshletStore is null ) Assert.Inconclusive( "meshopt isn't built" );
+		if ( backend.MeshletStore is null ) Missing.Content( "meshopt isn't built" );
 
 		var previousHost = RenderHost.Current;
 		RenderHost.Current = new BackendRenderHost( backend );
@@ -146,7 +146,7 @@ public class IdsNormalsTests : RenderGpuTest
 		WithMotion( backend =>
 		{
 			var model = backend.LoadModel( "models/dev/box.vmdl" );
-			if ( model is null ) Assert.Inconclusive( "models/dev/box.vmdl isn't built" );
+			if ( model is null ) Missing.Content( "models/dev/box.vmdl isn't built" );
 			var draw = model.DrawsForLod( 0 ).ToArray().MaxBy( d => d.IndexCount ) with { Material = backend.CreateMaterial( "Object motion box", new Color( 0.6f, 0.6f, 0.6f ) ) };
 			var mesh = new RenderMesh( model.Geometry, model.Bounds, [[draw]] );
 			var scale = 90 / MathF.Max( MathF.Max( model.Bounds.Size.x, model.Bounds.Size.y ), model.Bounds.Size.z );
@@ -190,7 +190,7 @@ public class IdsNormalsTests : RenderGpuTest
 		WithMotion( backend =>
 		{
 			mesh = backend.LoadModel( "models/citizen/citizen.vmdl" );
-			if ( mesh is null ) Assert.Inconclusive( "models/citizen/citizen.vmdl isn't built" );
+			if ( mesh is null ) Missing.Content( "models/citizen/citizen.vmdl isn't built" );
 			bindPose = mesh.BindPose.Select( SkinningTests.ToTransform ).ToArray();
 			citizen = new MeshObject( mesh, Transform.Zero ) { LocalBounds = new BBox( mesh.Bounds.Mins - 200, mesh.Bounds.Maxs + 200 ) };
 			citizen.SetBones( bindPose.Select( b => pose.ToWorld( b ) ).ToArray() );
@@ -315,7 +315,7 @@ public class IdsNormalsTests : RenderGpuTest
 		using var backend = new BackendDevice( Device );
 		using var drawer = new ShaderDrawer( backend );
 		var shader = backend.Shaders.Load( "shaders/motion_vectors.shader" );
-		if ( shader is null ) Assert.Inconclusive( "motion_vectors isn't built" );
+		if ( shader is null ) Missing.Content( "motion_vectors isn't built" );
 		var variant = drawer.Variant( shader, new ShaderAttributes() );
 		Assert.IsTrue( variant?.Resources.Any( r => r.Name == "BorealisObjectMotion" ) == true, "motion_vectors reads the object motion" );
 	}
@@ -391,7 +391,7 @@ public class IdsNormalsTests : RenderGpuTest
 		foreach ( var path in (string[])["shaders/borealis_gpu_driven_mark_cs.shader", "shaders/borealis_ids_normals_cs.shader"] )
 		{
 			var shader = backend.Shaders.Load( path );
-			if ( shader is null ) Assert.Inconclusive( $"{path} isn't built" );
+			if ( shader is null ) Missing.Content( $"{path} isn't built" );
 			foreach ( var msaa in (int[])[0, 1] )
 			{
 				var attributes = new ShaderAttributes();
@@ -442,7 +442,7 @@ public class IdsNormalsTests : RenderGpuTest
 	internal static (RenderWorld World, RenderView View, Transform[] Placed, BBox Box) BoxScene( BackendDevice backend )
 	{
 		var model = backend.LoadModel( "models/dev/box.vmdl" );
-		if ( model is null ) Assert.Inconclusive( "models/dev/box.vmdl isn't built" );
+		if ( model is null ) Missing.Content( "models/dev/box.vmdl isn't built" );
 		var draw = model.DrawsForLod( 0 ).ToArray().MaxBy( d => d.IndexCount ) with { Material = backend.CreateMaterial( "Ids normals box", new Color( 0.6f, 0.6f, 0.6f ) ) };
 		var baseVertex = ((IBackendGeometry)model.Geometry).For( draw.Mesh, draw.DrawCall ).BaseVertex;
 		var box = model.Bounds;

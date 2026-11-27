@@ -6,7 +6,8 @@ namespace BorealisGpuTests;
 
 /// <summary>
 /// A test with an offscreen device of its own and the validation layer on, synchronisation checks included. A test is
-/// inconclusive where there's no Vulkan 1.3 GPU, and fails if validation reported any error, shutdown included.
+/// inconclusive where there's no Vulkan 1.3 GPU (a failure where <c>SBOX_TEST_REQUIRE</c> wants one: <see cref="Missing"/>),
+/// and fails if validation reported any error, shutdown included.
 /// </summary>
 public abstract class GpuTest
 {
@@ -25,7 +26,7 @@ public abstract class GpuTest
 	[TestInitialize]
 	public void CreateDevice()
 	{
-		if ( !Device.IsSupported ) Assert.Inconclusive( "No Vulkan loader is installed" );
+		if ( !Device.IsSupported ) Missing.Gpu( "No Vulkan loader is installed" );
 
 		try
 		{
@@ -45,7 +46,7 @@ public abstract class GpuTest
 		}
 		catch ( GpuException e )
 		{
-			Assert.Inconclusive( e.Message );
+			Missing.Gpu( e.Message );
 		}
 
 		// Spares go by frames in the tests, which run thousands of frames in moments; the tests of keeping them by time set it
@@ -58,7 +59,11 @@ public abstract class GpuTest
 	[TestCleanup]
 	public void DestroyDevice()
 	{
-		Device?.Dispose();
+		// No device was made (the test is inconclusive, or failed where SBOX_TEST_REQUIRE wants a GPU): what the loader said
+		// while trying is the reason already given, not a validation error of the test's
+		if ( Device is null ) return;
+
+		Device.Dispose();
 		Device = null;
 
 		string[] errors;

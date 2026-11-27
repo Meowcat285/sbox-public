@@ -16,7 +16,7 @@ public class SurfaceWarmTests : GpuTest
 	public void WarmReadsTheDefaultSurfacesModules()
 	{
 		using var backend = new BackendDevice( Device );
-		var core = backend.Content.Roots.FirstOrDefault( r => File.Exists( Path.Combine( r, "shaders", "skin.slang" ) ) ) ?? throw new AssertInconclusiveException( "No core shaders" );
+		var core = backend.Content.Roots.FirstOrDefault( r => File.Exists( Path.Combine( r, "shaders", "skin.slang" ) ) ) ?? throw Missing.ContentError( "No core shaders" );
 		var skin = Path.GetFullPath( Path.Combine( core, "shaders", "skin.slang" ) );
 		backend.Surfaces.ConvertShaders = true;
 		backend.Surfaces.CompileInBackground = true;

@@ -41,9 +41,9 @@ public class MaterialServiceTests : GpuTest
 	[TestMethod]
 	public void ShadersThatDefineTranslucencyMakeTranslucentMaterials()
 	{
-		var rockRoot = backend.Content.Roots.FirstOrDefault( r => File.Exists( Path.Combine( r, "shaders", "surface_test_rock.shader_c" ) ) ) ?? throw new AssertInconclusiveException( "surface_test_rock isn't compiled" );
+		var rockRoot = backend.Content.Roots.FirstOrDefault( r => File.Exists( Path.Combine( r, "shaders", "surface_test_rock.shader_c" ) ) ) ?? throw Missing.ContentError( "surface_test_rock isn't compiled" );
 		var scope = Path.GetFullPath( Path.Combine( Fixtures.Core, "..", "addons", "content", "Assets", "weapons", "usp", "materials", "glass_scope.shader_c" ) );
-		if ( !File.Exists( scope ) ) Assert.Inconclusive( "glass_scope isn't compiled" );
+		if ( !File.Exists( scope ) ) Missing.Content( "glass_scope isn't compiled" );
 		using var glass = new BackendMaterial( "glass_scope", ShaderFile.Load( scope ), null, null );
 		Assert.IsTrue( glass.IsTranslucent );
 

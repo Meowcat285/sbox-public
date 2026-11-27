@@ -14,7 +14,7 @@ public class AddressBindingTests
 	[TestMethod]
 	public void FaultAddressNamesTheTextureItLiesIn()
 	{
-		if ( !Device.IsSupported ) Assert.Inconclusive( "No Vulkan loader is installed" );
+		if ( !Device.IsSupported ) Missing.Gpu( "No Vulkan loader is installed" );
 
 		Device device = null;
 		try
@@ -25,7 +25,7 @@ public class AddressBindingTests
 			}
 			catch ( GpuException e )
 			{
-				Assert.Inconclusive( e.Message );
+				Missing.Gpu( e.Message );
 			}
 
 			if ( !device.AddressReports ) Assert.Inconclusive( "The device has no VK_EXT_device_address_binding_report" );
@@ -71,7 +71,7 @@ public class AddressBindingTests
 	[TestMethod]
 	public void FaultAddressNamesTheBufferItLiesIn()
 	{
-		if ( !Device.IsSupported ) Assert.Inconclusive( "No Vulkan loader is installed" );
+		if ( !Device.IsSupported ) Missing.Gpu( "No Vulkan loader is installed" );
 
 		Device device = null;
 		try
@@ -82,7 +82,7 @@ public class AddressBindingTests
 			}
 			catch ( GpuException e )
 			{
-				Assert.Inconclusive( e.Message );
+				Missing.Gpu( e.Message );
 			}
 
 			if ( !device.BufferAddresses ) Assert.Inconclusive( "The device has no buffer device addresses" );

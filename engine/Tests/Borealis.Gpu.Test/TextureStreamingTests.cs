@@ -20,7 +20,7 @@ public class TextureStreamingTests : GpuTest
 	static List<string> StreamingTextures( int count )
 	{
 		var root = ContentFiles.FindGame().Roots.FirstOrDefault();
-		if ( root is null ) Assert.Inconclusive( "No game content" );
+		if ( root is null ) Missing.Content( "No game content" );
 
 		var found = new List<string>();
 		foreach ( var file in Directory.EnumerateFiles( Path.Combine( root, "materials" ), "*.vtex_c", SearchOption.AllDirectories ).Order( StringComparer.Ordinal ) )
@@ -31,7 +31,7 @@ public class TextureStreamingTests : GpuTest
 			if ( found.Count == count ) break;
 		}
 
-		if ( found.Count == 0 ) Assert.Inconclusive( "No streaming textures in the core content" );
+		if ( found.Count == 0 ) Missing.Content( "No streaming textures in the core content" );
 		return found;
 	}
 
@@ -652,7 +652,7 @@ public class TextureStreamingTests : GpuTest
 	public void BigTextureReadAheadIsMadeFromStagedMips()
 	{
 		var root = ContentFiles.FindGame().Roots.FirstOrDefault();
-		if ( root is null ) Assert.Inconclusive( "No game content" );
+		if ( root is null ) Missing.Content( "No game content" );
 
 		string path = null;
 		TextureFile file = null;
@@ -666,7 +666,7 @@ public class TextureStreamingTests : GpuTest
 			break;
 		}
 
-		if ( path is null ) Assert.Inconclusive( "No texture of 1 MiB or more (not a volume) in the core content" );
+		if ( path is null ) Missing.Content( "No texture of 1 MiB or more (not a volume) in the core content" );
 
 		var stageAhead = BackendDevice.StageAheadBytes;
 		BackendDevice.StageAheadBytes = 1 << 20;

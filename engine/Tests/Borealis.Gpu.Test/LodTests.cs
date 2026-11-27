@@ -18,7 +18,7 @@ public class LodTests
 	{
 		var core = ContentFiles.FindGame().Roots.FirstOrDefault();
 		if ( core is not null ) MeshOptimizer.Directory = EngineFolders.NativeIn( Path.GetDirectoryName( core ) );
-		if ( !MeshOptimizer.Available ) Assert.Inconclusive( "meshopt isn't built" );
+		if ( !MeshOptimizer.Available ) Missing.Content( "meshopt isn't built" );
 	}
 
 	/// <summary>A grid of quads, two triangles each, its vertices from <paramref name="first"/>, at heights from <paramref name="height"/>.</summary>

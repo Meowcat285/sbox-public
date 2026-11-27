@@ -23,7 +23,7 @@ public class ModelFileTests
 		get
 		{
 			var files = ContentFiles.FindGame();
-			if ( files.Find( "models/dev/box.vmdl" ) is null ) Assert.Inconclusive( "Compiled models aren't built (run Bootstrap)" );
+			if ( files.Find( "models/dev/box.vmdl" ) is null ) Missing.Content( "Compiled models aren't built (run Bootstrap)" );
 			return files;
 		}
 	}
@@ -34,7 +34,7 @@ public class ModelFileTests
 	{
 		var files = Files;
 		bytes = files.TryRead( path );
-		if ( bytes is null ) Assert.Inconclusive( $"{path} isn't built" );
+		if ( bytes is null ) Missing.Content( $"{path} isn't built" );
 		return ModelFile.Read( bytes, files.TryRead );
 	}
 

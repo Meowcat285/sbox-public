@@ -17,7 +17,7 @@ public class WaterBodyTests
 	public void CausticsControlsAreMultipliers()
 	{
 		if ( !Graphics.IsAvailable )
-			Assert.Inconclusive( "Requires SBOX_TEST_GRAPHICS=1." );
+			Missing.Gpu( "Requires SBOX_TEST_GRAPHICS=1." );
 
 		var scene = Scene.CreateEditorScene();
 		using var scope = scene.Push();
@@ -63,7 +63,7 @@ public class WaterBodyTests
 	public void CausticsFollowScaleAndLowestWaveHeight()
 	{
 		if ( !Graphics.IsAvailable )
-			Assert.Inconclusive( "Requires SBOX_TEST_GRAPHICS=1." );
+			Missing.Gpu( "Requires SBOX_TEST_GRAPHICS=1." );
 
 		var scene = Scene.CreateEditorScene();
 		using var scope = scene.Push();
@@ -111,7 +111,7 @@ public class WaterBodyTests
 	public void DefaultPresetsAreUsable( string name )
 	{
 		if ( !Graphics.IsAvailable )
-			Assert.Inconclusive( "Requires SBOX_TEST_GRAPHICS=1." );
+			Missing.Gpu( "Requires SBOX_TEST_GRAPHICS=1." );
 
 		var material = Material.Load( $"materials/water/{name}.water.vmat" );
 		Assert.IsTrue( material.IsValid && !material.IsError );
@@ -150,7 +150,7 @@ public class WaterBodyTests
 	public void MaterialSwapsFollowThrough()
 	{
 		if ( !Graphics.IsAvailable )
-			Assert.Inconclusive( "Requires SBOX_TEST_GRAPHICS=1." );
+			Missing.Gpu( "Requires SBOX_TEST_GRAPHICS=1." );
 
 		var scene = Scene.CreateEditorScene();
 		using var scope = scene.Push();
@@ -250,7 +250,7 @@ public class WaterBodyTests
 	public void DetailChangesKeepTheSurfaceModel( bool ocean )
 	{
 		if ( !Graphics.IsAvailable )
-			Assert.Inconclusive( "Requires SBOX_TEST_GRAPHICS=1." );
+			Missing.Gpu( "Requires SBOX_TEST_GRAPHICS=1." );
 
 		var scene = Scene.CreateEditorScene();
 		using var scope = scene.Push();
@@ -299,7 +299,7 @@ public class WaterBodyTests
 	public void CapturesRecordOnlyWhenTheyChange()
 	{
 		if ( !Graphics.IsAvailable )
-			Assert.Inconclusive( "Requires SBOX_TEST_GRAPHICS=1." );
+			Missing.Gpu( "Requires SBOX_TEST_GRAPHICS=1." );
 
 		var scene = Scene.CreateEditorScene();
 		using var scope = scene.Push();

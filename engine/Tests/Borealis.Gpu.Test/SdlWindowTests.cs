@@ -16,9 +16,9 @@ public class SdlWindowTests
 	[TestMethod]
 	public void SwapChainOnHiddenWindowPresentsAndResizes()
 	{
-		if ( !SdlLibrary.IsAvailable ) Assert.Inconclusive( "No SDL3 library" );
-		if ( !Device.IsSupported ) Assert.Inconclusive( "No Vulkan loader is installed" );
-		if ( !Sdl.TryInit( out var error ) ) Assert.Inconclusive( error );
+		if ( !SdlLibrary.IsAvailable ) Missing.Gpu( "No SDL3 library" );
+		if ( !Device.IsSupported ) Missing.Gpu( "No Vulkan loader is installed" );
+		if ( !Sdl.TryInit( out var error ) ) Missing.Gpu( error );
 
 		var errors = new List<string>();
 		try
@@ -72,9 +72,9 @@ public class SdlWindowTests
 	[TestMethod]
 	public void PresentsOnThreadThroughAResize()
 	{
-		if ( !SdlLibrary.IsAvailable ) Assert.Inconclusive( "No SDL3 library" );
-		if ( !Device.IsSupported ) Assert.Inconclusive( "No Vulkan loader is installed" );
-		if ( !Sdl.TryInit( out var error ) ) Assert.Inconclusive( error );
+		if ( !SdlLibrary.IsAvailable ) Missing.Gpu( "No SDL3 library" );
+		if ( !Device.IsSupported ) Missing.Gpu( "No Vulkan loader is installed" );
+		if ( !Sdl.TryInit( out var error ) ) Missing.Gpu( error );
 
 		var errors = new List<string>();
 		try
@@ -114,9 +114,9 @@ public class SdlWindowTests
 	[TestMethod]
 	public void PresentsWithoutOrWithRepeatedSubmissionsDontHang()
 	{
-		if ( !SdlLibrary.IsAvailable ) Assert.Inconclusive( "No SDL3 library" );
-		if ( !Device.IsSupported ) Assert.Inconclusive( "No Vulkan loader is installed" );
-		if ( !Sdl.TryInit( out var error ) ) Assert.Inconclusive( error );
+		if ( !SdlLibrary.IsAvailable ) Missing.Gpu( "No SDL3 library" );
+		if ( !Device.IsSupported ) Missing.Gpu( "No Vulkan loader is installed" );
+		if ( !Sdl.TryInit( out var error ) ) Missing.Gpu( error );
 
 		var errors = new List<string>();
 		try
@@ -166,9 +166,9 @@ public class SdlWindowTests
 	[TestMethod]
 	public void SeveralPresentsInOneDeviceFrameReuseNoSemaphoreInUse()
 	{
-		if ( !SdlLibrary.IsAvailable ) Assert.Inconclusive( "No SDL3 library" );
-		if ( !Device.IsSupported ) Assert.Inconclusive( "No Vulkan loader is installed" );
-		if ( !Sdl.TryInit( out var error ) ) Assert.Inconclusive( error );
+		if ( !SdlLibrary.IsAvailable ) Missing.Gpu( "No SDL3 library" );
+		if ( !Device.IsSupported ) Missing.Gpu( "No Vulkan loader is installed" );
+		if ( !Sdl.TryInit( out var error ) ) Missing.Gpu( error );
 
 		var errors = new List<string>();
 		try
@@ -219,7 +219,7 @@ public class SdlWindowTests
 		}
 		catch ( GpuException e )
 		{
-			Assert.Inconclusive( e.Message );
+			Missing.Gpu( e.Message );
 			return null;
 		}
 	}

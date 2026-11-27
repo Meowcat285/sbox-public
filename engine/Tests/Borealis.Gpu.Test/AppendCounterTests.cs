@@ -31,7 +31,7 @@ public class AppendCounterTests : GpuTest
 	/// </summary>
 	void Cull( ShaderDrawer drawer, ShaderFile shader )
 	{
-		if ( shader is null ) Assert.Inconclusive( "clutter_cull_cs isn't compiled" );
+		if ( shader is null ) Missing.Content( "clutter_cull_cs isn't compiled" );
 		var variant = drawer.Variant( shader, new ShaderAttributes() );
 		var counted = variant.Resources.Where( r => r.Kind == ShaderResourceKind.Counter ).Select( r => r.Name ).Order().ToArray();
 		CollectionAssert.AreEqual( new[] { "VisibleLod0", "VisibleLod1", "VisibleLod2", "VisibleLod3" }, counted, string.Join( ", ", variant.Resources ) );

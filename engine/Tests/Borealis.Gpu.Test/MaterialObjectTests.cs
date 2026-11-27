@@ -93,7 +93,7 @@ public class MaterialObjectTests : RenderGpuTest
 		const int width = 320, height = 200;
 		using var backend = new Borealis.Backend.BackendDevice( Device, Fixtures.WithCompiledShaders() ) { MaterialObjects = true };
 		backend.Surfaces.ConvertShaders = false;
-		if ( backend.Shaders.Load( "shaders/surface_test_rock.shader" ) is null ) Assert.Inconclusive( "surface_test_rock isn't compiled" );
+		if ( backend.Shaders.Load( "shaders/surface_test_rock.shader" ) is null ) Missing.Content( "surface_test_rock isn't compiled" );
 		var previousHost = Borealis.RenderHost.Current;
 		Borealis.RenderHost.Current = new Borealis.Backend.BackendRenderHost( backend );
 		try

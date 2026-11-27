@@ -28,7 +28,7 @@ public class ShaderFormatTests
 	{
 		var roots = ContentFiles.FindGame().Roots;
 		var core = roots.FirstOrDefault( r => File.Exists( Path.Combine( r, "shaders", "sbox", "pass.slangh" ) ) );
-		if ( core is null ) Assert.Inconclusive( "No core shaders" );
+		if ( core is null ) Missing.Content( "No core shaders" );
 		var game = Path.GetDirectoryName( core );
 
 		var slang = Directory.GetFiles( Path.Combine( core, "shaders" ), "*.slang", SearchOption.AllDirectories );

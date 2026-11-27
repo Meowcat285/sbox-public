@@ -25,7 +25,7 @@ public class PngTextureTests
 	{
 		var content = ContentFiles.FindGame();
 		var original = content.TryRead( "materials/dev/color_test_image.vtex" );
-		if ( original is null ) Assert.Inconclusive( "No game content" );
+		if ( original is null ) Missing.Content( "No game content" );
 
 		var texture = TextureFile.Read( original );
 		Assert.AreEqual( Format.RGBA8Unorm, texture.Format, "the original is RGBA8888" );
@@ -61,7 +61,7 @@ public class PngTextureTests
 	{
 		var content = ContentFiles.FindGame();
 		var original = content.TryRead( "materials/dev/color_test_image.vtex" );
-		if ( original is null ) Assert.Inconclusive( "No game content" );
+		if ( original is null ) Missing.Content( "No game content" );
 
 		var texture = TextureFile.Read( original );
 		var pixels = texture.MipData[0];

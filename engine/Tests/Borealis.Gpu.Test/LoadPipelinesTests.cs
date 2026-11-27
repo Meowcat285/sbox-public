@@ -48,7 +48,7 @@ public class LoadPipelinesTests : GpuTest
 			if ( !device.Capabilities.PipelineLibraries ) Assert.Inconclusive( "The device has no fast-linking graphics pipeline libraries" );
 			using var backend = new BackendDevice( device );
 			var shader = (backend.MaterialFromShader( MorphAtlas.Shader ) as BackendMaterial)?.Shader;
-			if ( shader is null ) Assert.Inconclusive( "morph_composite isn't built" );
+			if ( shader is null ) Missing.Content( "morph_composite isn't built" );
 
 			backend.Loading = true;
 			backend.WaitForLoadPipelinesQueued();
@@ -96,7 +96,7 @@ public class LoadPipelinesTests : GpuTest
 			if ( !device.Capabilities.PipelineLibraries ) Assert.Inconclusive( "The device has no fast-linking graphics pipeline libraries" );
 			using var backend = new BackendDevice( device ) { GpuDriven = true };
 			var filter = backend.Shaders.Load( BackendDevice.CubeFilterShader );
-			if ( filter is null ) Assert.Inconclusive( "envmap_filtering_cs isn't built" );
+			if ( filter is null ) Missing.Content( "envmap_filtering_cs isn't built" );
 
 			backend.Loading = true;
 			backend.WaitForLoadPipelinesQueued();

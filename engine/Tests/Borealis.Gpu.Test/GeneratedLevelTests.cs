@@ -27,12 +27,12 @@ public class GeneratedLevelTests : RenderGpuTest
 	{
 		var core = ContentFiles.FindGame().Roots.FirstOrDefault();
 		if ( core is not null ) Borealis.Backend.Meshlets.MeshOptimizer.Directory = EngineFolders.NativeIn( Path.GetDirectoryName( core ) );
-		if ( !Borealis.Backend.Meshlets.MeshOptimizer.Available ) Assert.Inconclusive( "meshopt isn't built" );
+		if ( !Borealis.Backend.Meshlets.MeshOptimizer.Available ) Missing.Content( "meshopt isn't built" );
 
 		// Classic draws, or GPU-driven instance batches (resident meshes pick their levels on the GPU, borealis_resident_cull_cs)
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = gpuDriven, GpuDrivenResidentMeshes = false };
 		var can = backend.LoadModel( Model );
-		if ( can is null ) Assert.Inconclusive( $"{Model} isn't built" );
+		if ( can is null ) Missing.Content( $"{Model} isn't built" );
 		if ( can.LodCount != 1 ) Assert.Inconclusive( $"{Model} has LODs of its own" );
 
 		var previousHost = RenderHost.Current;
@@ -129,11 +129,11 @@ public class GeneratedLevelTests : RenderGpuTest
 	{
 		var core = ContentFiles.FindGame().Roots.FirstOrDefault();
 		if ( core is not null ) Borealis.Backend.Meshlets.MeshOptimizer.Directory = EngineFolders.NativeIn( Path.GetDirectoryName( core ) );
-		if ( !Borealis.Backend.Meshlets.MeshOptimizer.Available ) Assert.Inconclusive( "meshopt isn't built" );
+		if ( !Borealis.Backend.Meshlets.MeshOptimizer.Available ) Missing.Content( "meshopt isn't built" );
 
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = false, GpuDrivenResidentMeshes = false };
 		var can = backend.LoadModel( Model );
-		if ( can is null ) Assert.Inconclusive( $"{Model} isn't built" );
+		if ( can is null ) Missing.Content( $"{Model} isn't built" );
 		if ( can.LodCount != 1 ) Assert.Inconclusive( $"{Model} has LODs of its own" );
 
 		// The same model made as a run-time model is (MirrorContent.RuntimeMesh)

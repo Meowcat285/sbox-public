@@ -37,7 +37,7 @@ public class RedrawnDrawTests : GpuTest
 		using var backend = new BackendDevice( Device, ShaderFileTests.Files );
 		using var defaults = new ShaderDefaults( Device );
 		var shader = backend.Shaders.Load( "shaders/ui_cssbox_batched.shader" );
-		if ( shader is null ) Assert.Inconclusive( "ui_cssbox_batched isn't built" );
+		if ( shader is null ) Missing.Content( "ui_cssbox_batched isn't built" );
 		using var drawer = new ShaderDrawer( Device, backend.Shaders, defaults );
 		Device.SkipDrawsUntilReady = true;
 
@@ -108,7 +108,7 @@ public class RedrawnDrawTests : GpuTest
 		using var backend = new BackendDevice( Device );
 		using var drawer = new ShaderDrawer( backend );
 		var sprite = backend.Shaders.Load( "shaders/sprite/sprite_cs.shader" );
-		if ( sprite is null ) Assert.Inconclusive( "sprite_cs isn't compiled" );
+		if ( sprite is null ) Missing.Content( "sprite_cs isn't compiled" );
 
 		var sprites = Device.CreateBuffer( new BufferInfo { Size = 256, Usage = BufferUsage.Storage, Name = "Sprites" } );
 		var spritesOut = Device.CreateBuffer( new BufferInfo { Size = 256, Usage = BufferUsage.Storage, Name = "Sprites out" } );

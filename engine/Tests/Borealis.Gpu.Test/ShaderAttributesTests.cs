@@ -326,7 +326,7 @@ public class DrawConstantsTests : GpuTest
 			}
 		}
 
-		if ( compared == 0 ) Assert.Inconclusive( "none of the shaders is compiled" );
+		if ( compared == 0 ) Missing.Content( "none of the shaders is compiled" );
 	}
 
 	/// <summary>

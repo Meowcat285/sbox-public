@@ -26,7 +26,7 @@ public class SkinningTests : RenderGpuTest
 	{
 		using var backend = new BackendDevice( Device );
 		var mesh = backend.LoadModel( Citizen );
-		if ( mesh is null ) Assert.Inconclusive( $"{Citizen} isn't built" );
+		if ( mesh is null ) Missing.Content( $"{Citizen} isn't built" );
 
 		Assert.IsTrue( mesh.IsSkinned );
 		Assert.IsTrue( mesh.BindPose.Length > 0 );
@@ -57,7 +57,7 @@ public class SkinningTests : RenderGpuTest
 		try
 		{
 			var mesh = backend.LoadModel( Citizen );
-			if ( mesh is null ) Assert.Inconclusive( $"{Citizen} isn't built" );
+			if ( mesh is null ) Missing.Content( $"{Citizen} isn't built" );
 
 			var moved = new Transform( new Vector3( 0, 12, 6 ), Rotation.FromYaw( 35 ) );
 			var bindPose = mesh.BindPose.Select( ToTransform ).ToArray();
@@ -96,7 +96,7 @@ public class SkinningTests : RenderGpuTest
 		try
 		{
 			var mesh = backend.LoadModel( Human );
-			if ( mesh is null ) Assert.Inconclusive( $"{Human} isn't built" );
+			if ( mesh is null ) Missing.Content( $"{Human} isn't built" );
 			var model = ((BackendModel)mesh.Geometry).File;
 			var controllers = model.Meshes.Where( x => x.Morphs is not null ).SelectMany( x => x.Morphs.Controllers ).DistinctBy( x => x.Name ).ToArray();
 			Assert.IsTrue( controllers.Length > 0, "the human has flex controllers" );
@@ -150,7 +150,7 @@ public class SkinningTests : RenderGpuTest
 				using var backend = new BackendDevice( Device ) { GpuDrivenSkinned = skinned, TimeDraws = true };
 				RenderHost.Current = new BackendRenderHost( backend );
 				var mesh = backend.LoadModel( Citizen );
-				if ( mesh is null ) Assert.Inconclusive( $"{Citizen} isn't built" );
+				if ( mesh is null ) Missing.Content( $"{Citizen} isn't built" );
 
 				var moved = new Transform( new Vector3( 0, 12, 6 ), Rotation.FromYaw( 35 ) );
 				var posed = mesh.BindPose.Select( ToTransform ).Select( x => moved.ToWorld( x ) ).ToArray();
@@ -192,7 +192,7 @@ public class SkinningTests : RenderGpuTest
 			{
 				RenderHost.Current = new BackendRenderHost( backend );
 				var mesh = backend.LoadModel( Citizen );
-				if ( mesh is null ) Assert.Inconclusive( $"{Citizen} isn't built" );
+				if ( mesh is null ) Missing.Content( $"{Citizen} isn't built" );
 				classic = Render( mesh, Transform.Zero, mesh.BindPose.Select( ToTransform ).ToArray() );
 			}
 
@@ -202,7 +202,7 @@ public class SkinningTests : RenderGpuTest
 
 				// Loaded once first, so the GPU-driven pages the second copy's indices go in are there
 				var first = backend.LoadModel( Citizen );
-				if ( first is null ) Assert.Inconclusive( $"{Citizen} isn't built" );
+				if ( first is null ) Missing.Content( $"{Citizen} isn't built" );
 				Assert.AreEqual( 0, backend.SkinnedBuffersWithoutSlot );
 
 				while ( true )
@@ -310,7 +310,7 @@ public class SkinningTests : RenderGpuTest
 		try
 		{
 			var mesh = backend.LoadModel( Citizen );
-			if ( mesh is null ) Assert.Inconclusive( $"{Citizen} isn't built" );
+			if ( mesh is null ) Missing.Content( $"{Citizen} isn't built" );
 			var posed = mesh.BindPose.Select( ToTransform ).ToArray();
 
 			var plain = Render( mesh, Transform.Zero, posed );

@@ -19,14 +19,14 @@ public class LegacyShaderTests
 	static string Core()
 	{
 		var core = ContentFiles.FindGame().Roots.FirstOrDefault( r => Directory.Exists( Path.Combine( r, "shaders", LegacyShaders.Folder ) ) );
-		if ( core is null ) Assert.Inconclusive( "No core shaders" );
+		if ( core is null ) Missing.Content( "No core shaders" );
 		return core;
 	}
 
 	static string Native( string core )
 	{
 		var native = EngineFolders.NativeIn( Path.GetDirectoryName( core ) );
-		if ( !File.Exists( Path.Combine( native, EngineFolders.Library( "slang" ) ) ) ) Assert.Inconclusive( "The engine's Slang isn't built" );
+		if ( !File.Exists( Path.Combine( native, EngineFolders.Library( "slang" ) ) ) ) Missing.Content( "The engine's Slang isn't built" );
 		return native;
 	}
 
@@ -49,7 +49,7 @@ public class LegacyShaderTests
 			return;
 		}
 
-		if ( !File.Exists( snapshot ) ) Assert.Inconclusive( $"No snapshot at {snapshot}" );
+		if ( !File.Exists( snapshot ) ) Missing.Content( $"No snapshot at {snapshot}" );
 		var expected = File.ReadAllText( snapshot ).Replace( "\r\n", "\n", StringComparison.Ordinal );
 		if ( expected == actual ) return;
 

@@ -15,7 +15,7 @@ public class SharedShaderStorageTest
 	public void LoadOrdinaryAndSpecializedModules( string name, string feature, int value )
 	{
 		if ( Environment.GetEnvironmentVariable( "SBOX_TEST_GRAPHICS" ) != "1" )
-			Assert.Inconclusive( "Set SBOX_TEST_GRAPHICS=1 to exercise Vulkan shader creation." );
+			Missing.Gpu( "Set SBOX_TEST_GRAPHICS=1 to exercise Vulkan shader creation." );
 
 		var path = $"shaders/{name}.shader";
 		var material = Material.Create( $"shared-storage-{name}-{feature}", path );

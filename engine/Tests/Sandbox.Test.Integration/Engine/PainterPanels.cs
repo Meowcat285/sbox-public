@@ -9,7 +9,7 @@ public class PainterPanelTest
 	[TestMethod]
 	public void TextClippedBackgroundDrawsTheBorderOnce()
 	{
-		if ( !Graphics.IsAvailable ) Assert.Inconclusive( "Requires graphics to rasterize the text mask." );
+		if ( !Graphics.IsAvailable ) Missing.Gpu( "Requires graphics to rasterize the text mask." );
 
 		var root = new RootPanel { PanelBounds = new Rect( 0, 0, 400, 300 ) };
 		var panel = root.AddChild<Panel>();
@@ -40,7 +40,7 @@ public class PainterPanelTest
 	[TestMethod]
 	public void TextClippedBackgroundKeepsTheTextStroke()
 	{
-		if ( !Graphics.IsAvailable ) Assert.Inconclusive( "Requires graphics to rasterize the text mask." );
+		if ( !Graphics.IsAvailable ) Missing.Gpu( "Requires graphics to rasterize the text mask." );
 
 		var root = new RootPanel { PanelBounds = new Rect( 0, 0, 400, 300 ) };
 		var panel = root.AddChild<Panel>();
@@ -72,7 +72,7 @@ public class PainterPanelTest
 	[TestMethod]
 	public void TextClippedBackgroundAllocatesNothingPerPanel()
 	{
-		if ( !Graphics.IsAvailable ) Assert.Inconclusive( "Requires graphics to rasterize the text mask." );
+		if ( !Graphics.IsAvailable ) Missing.Gpu( "Requires graphics to rasterize the text mask." );
 
 		var root = new RootPanel { PanelBounds = new Rect( 0, 0, 400, 300 ) };
 		var panel = root.AddChild<Panel>();

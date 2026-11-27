@@ -495,8 +495,8 @@ public class GpuDrivenTests : RenderGpuTest
 	public void ResidentSurfaceAlphaTestedByItsRenderStateKeepsItsPlans()
 	{
 		var core = ContentFiles.FindGame().Roots.FirstOrDefault();
-		if ( core is null ) Assert.Inconclusive( "No game content" );
-		if ( !File.Exists( Path.Combine( EngineFolders.NativeIn( Path.GetDirectoryName( core ) ), EngineFolders.Library( "slang" ) ) ) ) Assert.Inconclusive( "The engine's Slang isn't built" );
+		if ( core is null ) Missing.Content( "No game content" );
+		if ( !File.Exists( Path.Combine( EngineFolders.NativeIn( Path.GetDirectoryName( core ) ), EngineFolders.Library( "slang" ) ) ) ) Missing.Content( "The engine's Slang isn't built" );
 
 		var folder = Fixtures.Folder( "resident-surface" );
 		var previousHost = RenderHost.Current;
@@ -697,8 +697,8 @@ public class GpuDrivenTests : RenderGpuTest
 	public void InstancedMeshesCrossFadeTheirLods()
 	{
 		var core = ContentFiles.FindGame().Roots.FirstOrDefault();
-		if ( core is null ) Assert.Inconclusive( "No game content" );
-		if ( !File.Exists( Path.Combine( EngineFolders.NativeIn( Path.GetDirectoryName( core ) ), EngineFolders.Library( "slang" ) ) ) ) Assert.Inconclusive( "The engine's Slang isn't built" );
+		if ( core is null ) Missing.Content( "No game content" );
+		if ( !File.Exists( Path.Combine( EngineFolders.NativeIn( Path.GetDirectoryName( core ) ), EngineFolders.Library( "slang" ) ) ) ) Missing.Content( "The engine's Slang isn't built" );
 
 		var folder = Fixtures.Folder( "lod-fade" );
 		var previousHost = RenderHost.Current;
@@ -814,7 +814,7 @@ public class GpuDrivenTests : RenderGpuTest
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true };
 		RequireGpuDrivenDepth( backend );
 
-		if ( backend.ResidentCullShader is null ) Assert.Inconclusive( "borealis_resident_cull_cs isn't compiled" );
+		if ( backend.ResidentCullShader is null ) Missing.Content( "borealis_resident_cull_cs isn't compiled" );
 
 		var previousHost = RenderHost.Current;
 		RenderHost.Current = new BackendRenderHost( backend );
@@ -917,7 +917,7 @@ public class GpuDrivenTests : RenderGpuTest
 	{
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, IdsNormals = idsNormals };
 		RequireGpuDrivenDepth( backend );
-		if ( backend.ResidentCullShader is null ) Assert.Inconclusive( "borealis_resident_cull_cs isn't compiled" );
+		if ( backend.ResidentCullShader is null ) Missing.Content( "borealis_resident_cull_cs isn't compiled" );
 
 		var previousHost = RenderHost.Current;
 		RenderHost.Current = new BackendRenderHost( backend );
@@ -1032,7 +1032,7 @@ public class GpuDrivenTests : RenderGpuTest
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true };
 		RequireGpuDrivenDepth( backend );
 
-		if ( backend.ResidentCullShader is null ) Assert.Inconclusive( "borealis_resident_cull_cs isn't compiled" );
+		if ( backend.ResidentCullShader is null ) Missing.Content( "borealis_resident_cull_cs isn't compiled" );
 
 		var previousHost = RenderHost.Current;
 		RenderHost.Current = new BackendRenderHost( backend );
@@ -1100,7 +1100,7 @@ public class GpuDrivenTests : RenderGpuTest
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true };
 		RequireGpuDrivenDepth( backend );
 
-		if ( backend.ResidentCullShader is null ) Assert.Inconclusive( "borealis_resident_cull_cs isn't compiled" );
+		if ( backend.ResidentCullShader is null ) Missing.Content( "borealis_resident_cull_cs isn't compiled" );
 
 		var previousHost = RenderHost.Current;
 		var (wasCached, wasWhole) = (Borealis.Shadows.ShadowMapper.FarCascadeCache, Borealis.Shadows.ShadowMapper.FarCacheRedrawWhole);
@@ -1710,7 +1710,7 @@ public class GpuDrivenTests : RenderGpuTest
 		var other = backend.CreateMaterial( "Steady", Color.White );
 		var shader = backend.Shaders.Load( "shaders/line.shader" );
 		var variant = shader is null ? null : backend.Shaders.Variant( shader, "Forward", default );
-		if ( variant?.Vertex is null || variant.Pixel is null ) Assert.Inconclusive( "line.shader isn't compiled" );
+		if ( variant?.Vertex is null || variant.Pixel is null ) Missing.Content( "line.shader isn't compiled" );
 
 		uint Record( GpuMaterial m, ShaderStage stage, int attributes ) =>
 			tables.Material( new GpuDrivenTables.MaterialRecordKey( m, 0, stage, false, attributes ), 64, 0, static ( _, bytes ) => bytes.Clear() );
@@ -1751,7 +1751,7 @@ public class GpuDrivenTests : RenderGpuTest
 		var objects = backend.CreateMaterial( "Objects", Color.White );
 		var shader = backend.Shaders.Load( "shaders/line.shader" );
 		var variant = shader is null ? null : backend.Shaders.Variant( shader, "Forward", default );
-		if ( variant?.Vertex is null || variant.Pixel is null ) Assert.Inconclusive( "line.shader isn't compiled" );
+		if ( variant?.Vertex is null || variant.Pixel is null ) Missing.Content( "line.shader isn't compiled" );
 
 		const int Ranges = 4;
 		uint Record( GpuMaterial m, int attributes ) =>
@@ -1812,7 +1812,7 @@ public class GpuDrivenTests : RenderGpuTest
 		var windy = backend.CreateMaterial( "Windy", Color.White );
 		var shader = backend.Shaders.Load( "shaders/line.shader" );
 		var variant = shader is null ? null : backend.Shaders.Variant( shader, "Forward", default );
-		if ( variant?.Pixel is null ) Assert.Inconclusive( "line.shader isn't compiled" );
+		if ( variant?.Pixel is null ) Missing.Content( "line.shader isn't compiled" );
 
 		uint Record( GpuMaterial m, int attributes ) =>
 			tables.Material( new GpuDrivenTables.MaterialRecordKey( m, 0, variant.Pixel, false, attributes ), 64, 0, static ( _, bytes ) => bytes.Clear() );
@@ -1856,7 +1856,7 @@ public class GpuDrivenTests : RenderGpuTest
 		var windy = backend.CreateMaterial( "Windy", Color.White );
 		var shader = backend.Shaders.Load( "shaders/line.shader" );
 		var variant = shader is null ? null : backend.Shaders.Variant( shader, "Forward", default );
-		if ( variant?.Pixel is null ) Assert.Inconclusive( "line.shader isn't compiled" );
+		if ( variant?.Pixel is null ) Missing.Content( "line.shader isn't compiled" );
 
 		uint Record( int attributes ) =>
 			tables.Material( new GpuDrivenTables.MaterialRecordKey( windy, 0, variant.Pixel, false, attributes ), 64, 0, static ( _, bytes ) => bytes.Clear() );
@@ -1899,7 +1899,7 @@ public class GpuDrivenTests : RenderGpuTest
 		var other = backend.CreateMaterial( "Other", Color.White );
 		var shader = backend.Shaders.Load( "shaders/line.shader" );
 		var variant = shader is null ? null : backend.Shaders.Variant( shader, "Forward", default );
-		if ( variant?.Vertex is null || variant.Pixel is null ) Assert.Inconclusive( "line.shader isn't compiled" );
+		if ( variant?.Vertex is null || variant.Pixel is null ) Missing.Content( "line.shader isn't compiled" );
 
 		uint Record( GpuMaterial m, int version, ShaderStage stage ) =>
 			tables.Material( new GpuDrivenTables.MaterialRecordKey( m, version, stage, false, 0 ), 64, 0, static ( _, bytes ) => bytes.Clear() );
@@ -2281,7 +2281,7 @@ public class GpuDrivenTests : RenderGpuTest
 		RenderHost.Current = new BackendRenderHost( backend );
 		try
 		{
-			if ( backend.Content.Find( "models/vr/autochap_hand.vmat" ) is null ) { Assert.Inconclusive( "models/vr/autochap_hand.vmat isn't compiled" ); return; }
+			if ( backend.Content.Find( "models/vr/autochap_hand.vmat" ) is null ) { Missing.Content( "models/vr/autochap_hand.vmat isn't compiled" ); return; }
 			var material = ((GpuDevice)backend).LoadMaterial( "models/vr/autochap_hand.vmat" );
 			Assert.IsInstanceOfType<SurfaceMaterial>( material, "autochap_hand draws as the standard surface" );
 			Assert.IsTrue( material.IsAlphaTest, "autochap_hand is alpha-tested" );
@@ -2647,7 +2647,7 @@ public class GpuDrivenTests : RenderGpuTest
 
 			// A built translucent material (complex.shader, F_TRANSLUCENT), as the game's draw: a surface
 			const string translucentPath = "materials/dev/primary_white_trans.vmat";
-			if ( ContentFiles.FindGame().Find( translucentPath ) is null ) Assert.Inconclusive( $"{translucentPath} isn't built" );
+			if ( ContentFiles.FindGame().Find( translucentPath ) is null ) Missing.Content( $"{translucentPath} isn't built" );
 			GpuMaterial Translucent( string name, Color color ) => backend.LoadMaterial( translucentPath, new Dictionary<string, float[]> { ["g_vColorTint"] = [color.r, color.g, color.b, 0] }, name );
 
 			var red = Translucent( "Translucent red", new Color( 0.9f, 0.2f, 0.1f ) );
@@ -2733,7 +2733,7 @@ public class GpuDrivenTests : RenderGpuTest
 	{
 		const string glassPath = "materials/sbox/glass/glass_a.vmat";
 		const string translucentPath = "materials/dev/primary_white_trans.vmat";
-		if ( backend.Content.Find( glassPath ) is null || backend.Content.Find( translucentPath ) is null ) Assert.Inconclusive( $"{glassPath} or {translucentPath} isn't built" );
+		if ( backend.Content.Find( glassPath ) is null || backend.Content.Find( translucentPath ) is null ) Missing.Content( $"{glassPath} or {translucentPath} isn't built" );
 		var clear = backend.LoadMaterial( glassPath, new Dictionary<string, float[]> { ["g_flRefractionStrength"] = [1.05f] }, "Glass clear" );
 		var tinted = backend.LoadMaterial( glassPath, new Dictionary<string, float[]> { ["g_flRefractionStrength"] = [1.02f], ["g_flBlurAmount"] = [0.6f], ["g_flTintColor"] = [0.6f, 0.9f, 0.7f] }, "Glass tinted" );
 		Assert.IsTrue( clear is SurfaceMaterial { IsTranslucent: true } glass && glass.Attribute( "bWantsFBCopyTexture", false ), $"{glassPath} draws translucent from the frame buffer copy" );
@@ -3027,7 +3027,7 @@ public class GpuDrivenTests : RenderGpuTest
 	{
 		var files = ShaderFileTests.Files;
 		var compiled = files.Find( "shaders/line.shader" );
-		if ( compiled is null ) Assert.Inconclusive( "line.shader isn't compiled" );
+		if ( compiled is null ) Missing.Content( "line.shader isn't compiled" );
 
 		var folder = Path.Combine( Path.GetTempPath(), $"borealis-gpudriven-{Guid.NewGuid():N}" );
 		Directory.CreateDirectory( Path.Combine( folder, "package", "shaders" ) );
@@ -3109,7 +3109,7 @@ public class GpuDrivenTests : RenderGpuTest
 
 		var plane = backend.LoadModel( "models/dev/plane_large.vmdl" );
 		var can = backend.LoadModel( "models/citizen_props/trashcan01.vmdl" );
-		if ( plane is null || can is null ) Assert.Inconclusive( "models/dev/plane_large.vmdl or models/citizen_props/trashcan01.vmdl isn't built" );
+		if ( plane is null || can is null ) Missing.Content( "models/dev/plane_large.vmdl or models/citizen_props/trashcan01.vmdl isn't built" );
 
 		var previousHost = RenderHost.Current;
 		RenderHost.Current = new BackendRenderHost( backend );
@@ -3117,7 +3117,7 @@ public class GpuDrivenTests : RenderGpuTest
 		{
 			using var system = new RenderSystem { ParallelRecording = false };
 			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Shadow meshlets test" );
-			if ( backend.MeshletStore is null || backend.MeshletCullShader is null ) Assert.Inconclusive( "no meshlets: meshopt or borealis_meshlet_cull_cs is missing" );
+			if ( backend.MeshletStore is null || backend.MeshletCullShader is null ) Missing.Content( "no meshlets: meshopt or borealis_meshlet_cull_cs is missing" );
 
 			var world = new RenderWorld();
 			world.Lighting.SunDirection = new Vector3( 0.5f, 0.35f, -0.8f ).Normal;
@@ -3259,7 +3259,7 @@ public class GpuDrivenTests : RenderGpuTest
 		if ( backend.HiZShader is null ) Assert.Inconclusive( "borealis_hiz_cs isn't built, or pass modules are off" );
 		var plane = backend.LoadModel( "models/dev/plane_large.vmdl" );
 		var can = backend.LoadModel( "models/citizen_props/trashcan01.vmdl" );
-		if ( plane is null || can is null ) Assert.Inconclusive( "models/dev/plane_large.vmdl or models/citizen_props/trashcan01.vmdl isn't built" );
+		if ( plane is null || can is null ) Missing.Content( "models/dev/plane_large.vmdl or models/citizen_props/trashcan01.vmdl isn't built" );
 
 		var previousHost = RenderHost.Current;
 		RenderHost.Current = new BackendRenderHost( backend );
@@ -3387,10 +3387,10 @@ public class GpuDrivenTests : RenderGpuTest
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, GpuDrivenResidentCull = true, Meshlets = true };
 		RequireGpuDrivenDepth( backend );
 
-		if ( backend.ResidentCullShader is null ) Assert.Inconclusive( "borealis_resident_cull_cs isn't compiled" );
+		if ( backend.ResidentCullShader is null ) Missing.Content( "borealis_resident_cull_cs isn't compiled" );
 		var plane = backend.LoadModel( "models/dev/plane_large.vmdl" );
 		var can = backend.LoadModel( "models/citizen_props/trashcan01.vmdl" );
-		if ( plane is null || can is null ) Assert.Inconclusive( "models/dev/plane_large.vmdl or models/citizen_props/trashcan01.vmdl isn't built" );
+		if ( plane is null || can is null ) Missing.Content( "models/dev/plane_large.vmdl or models/citizen_props/trashcan01.vmdl isn't built" );
 
 		var previousHost = RenderHost.Current;
 		RenderHost.Current = new BackendRenderHost( backend );
@@ -3398,7 +3398,7 @@ public class GpuDrivenTests : RenderGpuTest
 		{
 			using var warm = new RenderSystem { ParallelRecording = false };
 			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 4, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Fresh contexts test" );
-			if ( backend.MeshletStore is null || backend.MeshletCullShader is null ) Assert.Inconclusive( "no meshlets: meshopt or borealis_meshlet_cull_cs is missing" );
+			if ( backend.MeshletStore is null || backend.MeshletCullShader is null ) Missing.Content( "no meshlets: meshopt or borealis_meshlet_cull_cs is missing" );
 
 			var world = new RenderWorld();
 			world.Lighting.SunDirection = new Vector3( 0.5f, 0.35f, -0.8f ).Normal;
@@ -3499,7 +3499,7 @@ public class GpuDrivenTests : RenderGpuTest
 	{
 		var core = ContentFiles.FindGame().Roots.FirstOrDefault();
 		if ( core is not null ) Borealis.Backend.Meshlets.MeshOptimizer.Directory = EngineFolders.NativeIn( Path.GetDirectoryName( core ) );
-		if ( !Borealis.Backend.Meshlets.MeshOptimizer.Available ) Assert.Inconclusive( "meshopt isn't built" );
+		if ( !Borealis.Backend.Meshlets.MeshOptimizer.Available ) Missing.Content( "meshopt isn't built" );
 		if ( meshTasks && !Device.Capabilities.MeshShaders ) Assert.Inconclusive( "The device has no mesh shaders" );
 
 		byte[] Frame( bool meshlets, bool cookedTaken, out Borealis.Backend.Meshlets.MeshletStore store, out Borealis.Backend.Lods.LodStore lodStore )
@@ -3509,7 +3509,7 @@ public class GpuDrivenTests : RenderGpuTest
 			RequireGpuDrivenDepth( backend );
 
 			var plane = backend.LoadModel( "models/dev/plane_large.vmdl" );
-			if ( plane is null || backend.Content.TryRead( "models/citizen_props/trashcan01.vmdl" ) is not { } data ) { Assert.Inconclusive( "models/dev/plane_large.vmdl or models/citizen_props/trashcan01.vmdl isn't built" ); store = null; return null; }
+			if ( plane is null || backend.Content.TryRead( "models/citizen_props/trashcan01.vmdl" ) is not { } data ) { Missing.Content( "models/dev/plane_large.vmdl or models/citizen_props/trashcan01.vmdl isn't built" ); store = null; return null; }
 
 			// The same model twice: as compiled, and cooked as the resource compiler cooks an aggregate's meshes
 			var file = Borealis.Source2.Models.ModelFile.Read( data, backend.Content.TryRead );
@@ -3529,8 +3529,8 @@ public class GpuDrivenTests : RenderGpuTest
 			{
 				using var system = new RenderSystem { ParallelRecording = false };
 				using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 4, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Cooked meshlets test" );
-				if ( meshlets && (backend.MeshletStore is null || backend.MeshletCullShader is null) ) Assert.Inconclusive( "no meshlets: meshopt or borealis_meshlet_cull_cs is missing" );
-				if ( meshlets && meshTasks && backend.MeshletIds is null ) Assert.Inconclusive( "borealis_meshlet_ids isn't built" );
+				if ( meshlets && (backend.MeshletStore is null || backend.MeshletCullShader is null) ) Missing.Content( "no meshlets: meshopt or borealis_meshlet_cull_cs is missing" );
+				if ( meshlets && meshTasks && backend.MeshletIds is null ) Missing.Content( "borealis_meshlet_ids isn't built" );
 
 				var world = new RenderWorld();
 				world.Lighting.SunDirection = new Vector3( 0.5f, 0.35f, -0.8f ).Normal;
@@ -3638,11 +3638,11 @@ public class GpuDrivenTests : RenderGpuTest
 	{
 		var core = ContentFiles.FindGame().Roots.FirstOrDefault();
 		if ( core is not null ) Borealis.Backend.Meshlets.MeshOptimizer.Directory = EngineFolders.NativeIn( Path.GetDirectoryName( core ) );
-		if ( !Borealis.Backend.Meshlets.MeshOptimizer.Available ) Assert.Inconclusive( "meshopt isn't built" );
+		if ( !Borealis.Backend.Meshlets.MeshOptimizer.Available ) Missing.Content( "meshopt isn't built" );
 
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, Meshlets = true };
 		RequireGpuDrivenDepth( backend );
-		if ( backend.Content.TryRead( "models/citizen_props/trashcan01.vmdl" ) is not { } data ) { Assert.Inconclusive( "models/citizen_props/trashcan01.vmdl isn't built" ); return; }
+		if ( backend.Content.TryRead( "models/citizen_props/trashcan01.vmdl" ) is not { } data ) { Missing.Content( "models/citizen_props/trashcan01.vmdl isn't built" ); return; }
 		var file = Borealis.Source2.Models.ModelFile.Read( data, backend.Content.TryRead );
 
 		var previousHost = RenderHost.Current;
@@ -3651,7 +3651,7 @@ public class GpuDrivenTests : RenderGpuTest
 		{
 			using var system = new RenderSystem { ParallelRecording = false };
 			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Meshlet pages test" );
-			if ( backend.MeshletStore is null || backend.MeshletCullShader is null ) Assert.Inconclusive( "no meshlets: meshopt or borealis_meshlet_cull_cs is missing" );
+			if ( backend.MeshletStore is null || backend.MeshletCullShader is null ) Missing.Content( "no meshlets: meshopt or borealis_meshlet_cull_cs is missing" );
 			var view = new RenderView { Name = "Meshlet pages test", FieldOfView = 70, ZNear = 4, ZFar = 6000, ClearColor = new Color( 0.3f, 0.4f, 0.5f ), Viewport = new Rect( 0, 0, Width, Height ) };
 			view.Position = new Vector3( -400, 0, 100 );
 			view.Rotation = Rotation.LookAt( new Vector3( 1, 0, -0.2f ) );

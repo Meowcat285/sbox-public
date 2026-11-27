@@ -13,7 +13,7 @@ public class MaterialTest
 	public void ShaderNameTracksShaderChangesAndReloads()
 	{
 		if ( !Graphics.IsAvailable )
-			Assert.Inconclusive( "Requires SBOX_TEST_GRAPHICS=1." );
+			Missing.Gpu( "Requires SBOX_TEST_GRAPHICS=1." );
 
 		var material = Material.Load( "materials/water/blue.water.vmat" ).CreateCopy();
 		try
@@ -44,7 +44,7 @@ public class MaterialTest
 	public void SlangModuleMaterialsReportVertexInputs()
 	{
 		if ( !Graphics.IsAvailable )
-			Assert.Inconclusive( "Requires SBOX_TEST_GRAPHICS=1." );
+			Missing.Gpu( "Requires SBOX_TEST_GRAPHICS=1." );
 
 		var standard = Material.Create( "slang_inputs_complex", "shaders/complex.shader" );
 		try
@@ -71,7 +71,7 @@ public class MaterialTest
 	public void CopiesPreserveSourceLookup( string path )
 	{
 		if ( !Graphics.IsAvailable )
-			Assert.Inconclusive( "Requires SBOX_TEST_GRAPHICS=1." );
+			Missing.Gpu( "Requires SBOX_TEST_GRAPHICS=1." );
 
 		var source = Material.Load( path );
 		Assert.IsTrue( source.IsValid && !source.IsError );

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Xml.Linq;
 using static Facepunch.Constants;
 
 namespace Facepunch.Steps;
@@ -75,7 +76,10 @@ internal partial class Test( bool noBuild = true, string filter = null )
 	/// </summary>
 	private const int SlowestTestCount = 10;
 
-	private record TestResult( TestProject Project, bool Success, TimeSpan Duration, List<string> Output, List<string> FailedTests, List<(string Name, double Ms)> Timings );
+	private record TestResult( TestProject Project, bool Success, TimeSpan Duration, List<string> Output, List<string> FailedTests, List<(string Name, double Ms)> Timings, List<(string Name, string Reason)> Inconclusive );
+
+	/// <summary>How many of a project's inconclusive reasons to list after it, most common first.</summary>
+	private const int InconclusiveReasonCount = 10;
 
 	internal ExitCode Run()
 	{
@@ -149,7 +153,11 @@ internal partial class Test( bool noBuild = true, string filter = null )
 		var filterFlag = filters.Length == 0 ? string.Empty : $" --filter \"{string.Join( "&", filters )}\"";
 		// Run settings after the --, overriding the assembly's [Parallelize]
 		var isolatedFlag = project.Isolated ? " -- MSTest.Parallelize.Workers=1" : string.Empty;
-		var testArgs = $"test \"{project.TestPath}\" --logger \"console;verbosity=normal;consoleLoggerParameters=ErrorsOnly\" -c Release{noBuildFlag}{filterFlag}{isolatedFlag}";
+
+		// A results file too: the console counts inconclusive tests as skipped, and only the results say which they were
+		var trx = Path.Combine( engineDir, "TestResults", "sboxbuild", $"{Regex.Replace( project.DisplayName, "[^A-Za-z0-9.]+", "-" ).Trim( '-' )}.trx" );
+		if ( File.Exists( trx ) ) File.Delete( trx );
+		var testArgs = $"test \"{project.TestPath}\" --logger \"console;verbosity=normal;consoleLoggerParameters=ErrorsOnly\" --logger \"trx;LogFileName={trx}\" -c Release{noBuildFlag}{filterFlag}{isolatedFlag}";
 
 		var output = new List<string>();
 		var failedTests = new List<string>();
@@ -208,7 +216,7 @@ internal partial class Test( bool noBuild = true, string filter = null )
 				failedTests.Add( currentFailedTestInfo.ToString().Trim( '\n' ) );
 			}
 
-			return new TestResult( project, success, timer.Elapsed, output, failedTests, timings );
+			return new TestResult( project, success, timer.Elapsed, output, failedTests, timings, ReadInconclusive( trx ) );
 		}
 	}
 
@@ -241,6 +249,16 @@ internal partial class Test( bool noBuild = true, string filter = null )
 		// Failures stay outside the collapsed output so they're readable straight away.
 		GitHubActions.EndGroup();
 
+		if ( result.Inconclusive.Count > 0 )
+		{
+			Log.Info( "" );
+			Log.Info( $"Inconclusive ({project.DisplayName}): {result.Inconclusive.Count}, by reason:" );
+			foreach ( var reason in result.Inconclusive.GroupBy( x => x.Reason ).OrderByDescending( x => x.Count() ).Take( InconclusiveReasonCount ) )
+			{
+				Log.Info( $"  {reason.Count(),5}  {reason.Key} (e.g. {reason.First().Name})" );
+			}
+		}
+
 		if ( !result.Success )
 		{
 			Log.Info( "" );
@@ -267,7 +285,7 @@ internal partial class Test( bool noBuild = true, string filter = null )
 			.Sum( match => int.Parse( match.Groups["count"].Value, CultureInfo.InvariantCulture ) );
 
 		var name = result.Project.Name.Replace( "Sandbox.Test.", "" );
-		GitHubActions.AddTests( new( name, Count( PassedCount() ), Count( FailedCount() ), Count( SkippedCount() ) ) );
+		GitHubActions.AddTests( new( name, Count( PassedCount() ), Count( FailedCount() ), Count( SkippedCount() ), result.Inconclusive.Count ) );
 
 		// A collected block runs until the next passing test, so back-to-back failures share one.
 		var blocks = new List<string>();
@@ -298,6 +316,40 @@ internal partial class Test( bool noBuild = true, string filter = null )
 			GitHubActions.Error( $"Test failed: {test}", text.Length > 0 ? text : "See the Tests log.",
 				file is null ? null : Path.GetRelativePath( Directory.GetCurrentDirectory(), file ), line );
 		}
+	}
+
+	/// <summary>
+	/// The tests a results file has as inconclusive, each with the first line of its reason. The results call them not
+	/// executed, as they do ignored tests; an inconclusive test threw (Assert.Inconclusive, in its body or its initialisation)
+	/// and has a stack trace, an ignored one never ran and has none. Empty when there's no file.
+	/// </summary>
+	private static List<(string Name, string Reason)> ReadInconclusive( string trx )
+	{
+		var found = new List<(string, string)>();
+		if ( !File.Exists( trx ) ) return found;
+
+		try
+		{
+			XNamespace ns = "http://microsoft.com/schemas/VisualStudio/TeamTest/2010";
+			foreach ( var result in XDocument.Load( trx ).Descendants( ns + "UnitTestResult" ) )
+			{
+				if ( (string)result.Attribute( "outcome" ) != "NotExecuted" ) continue;
+				var error = result.Element( ns + "Output" )?.Element( ns + "ErrorInfo" );
+				if ( string.IsNullOrWhiteSpace( (string)error?.Element( ns + "StackTrace" ) ) ) continue;
+
+				var message = ((string)error.Element( ns + "Message" ) ?? "").Split( '\n' )[0].Trim();
+				message = message.Replace( "Assert.Inconclusive failed. ", "" );
+				var threw = message.IndexOf( " threw exception. ", StringComparison.Ordinal );
+				if ( threw >= 0 ) message = message[(threw + " threw exception. ".Length)..];
+				found.Add( ((string)result.Attribute( "testName" ) ?? "", message.Length > 160 ? message[..160] + "..." : message) );
+			}
+		}
+		catch ( Exception e ) when ( e is System.Xml.XmlException or IOException )
+		{
+			Log.Warning( $"Couldn't read {trx}: {e.Message}" );
+		}
+
+		return found;
 	}
 
 	/// <summary>

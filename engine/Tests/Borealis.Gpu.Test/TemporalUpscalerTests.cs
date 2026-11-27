@@ -18,7 +18,7 @@ public class TemporalUpscalerTests : GpuTest
 	[TestMethod]
 	public void Fsr3UpscalesIntoItsOutput()
 	{
-		if ( !TemporalUpscaler.Available ) Assert.Inconclusive( "borealis_upscalers isn't built" );
+		if ( !TemporalUpscaler.Available ) Missing.Content( "borealis_upscalers isn't built" );
 
 		using var upscaler = TemporalUpscaler.Create( Device, TemporalUpscalerKind.Fsr3, (RenderSize, RenderSize), (DisplaySize, DisplaySize) );
 		Assert.IsNotNull( upscaler, "FSR3 runs on every Vulkan 1.3 GPU" );
@@ -75,7 +75,7 @@ public class TemporalUpscalerTests : GpuTest
 	[TestMethod]
 	public void DlssOnlyOnNvidia()
 	{
-		if ( !TemporalUpscaler.Available ) Assert.Inconclusive( "borealis_upscalers isn't built" );
+		if ( !TemporalUpscaler.Available ) Missing.Content( "borealis_upscalers isn't built" );
 		if ( Device.Adapter.VendorId == 0x10DE ) Assert.Inconclusive( "An NVIDIA GPU: DLSS may run here" );
 
 		using var dlss = TemporalUpscaler.Create( Device, TemporalUpscalerKind.Dlss, (RenderSize, RenderSize), (DisplaySize, DisplaySize) );

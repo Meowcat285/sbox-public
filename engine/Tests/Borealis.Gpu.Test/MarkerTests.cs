@@ -70,7 +70,7 @@ public class MarkerTests
 
 	static void WithDevice( Action<Device> test, bool expectLoss = false, bool passMarkers = true )
 	{
-		if ( !Device.IsSupported ) Assert.Inconclusive( "No Vulkan loader is installed" );
+		if ( !Device.IsSupported ) Missing.Gpu( "No Vulkan loader is installed" );
 
 		var errors = new List<string>();
 		Device device = null;
@@ -93,7 +93,7 @@ public class MarkerTests
 			}
 			catch ( GpuException e )
 			{
-				Assert.Inconclusive( e.Message );
+				Missing.Gpu( e.Message );
 			}
 
 			if ( !device.ProgressMarkers ) Assert.Inconclusive( "The device has no VK_AMD_buffer_marker" );

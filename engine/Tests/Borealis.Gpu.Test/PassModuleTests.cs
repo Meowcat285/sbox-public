@@ -21,7 +21,7 @@ public class PassModuleTests : GpuTest
 	/// <summary>Every pass module under core/shaders, as the shader path it stands beside.</summary>
 	static List<string> Modules()
 	{
-		if ( Core is null ) Assert.Inconclusive( "No game content with pass modules" );
+		if ( Core is null ) Missing.Content( "No game content with pass modules" );
 		var shaders = Path.Combine( Core, "shaders" );
 		return Directory.EnumerateFiles( shaders, "*.slang", SearchOption.AllDirectories )
 			.Where( f => File.ReadAllText( f ).Contains( "sbox/pass.slangh", StringComparison.Ordinal ) )
@@ -121,7 +121,7 @@ public class PassModuleTests : GpuTest
 		using var drawer = new ShaderDrawer( backend );
 		var line = backend.Shaders.Load( "shaders/gizmo/gizmo_line.shader" );
 		var sprite = backend.Shaders.Load( "shaders/gizmo/gizmo_sprite.shader" );
-		if ( line is null || sprite is null ) Assert.Inconclusive( "gizmo_line or gizmo_sprite isn't compiled" );
+		if ( line is null || sprite is null ) Missing.Content( "gizmo_line or gizmo_sprite isn't compiled" );
 
 		// World space is clip space: x and y -1 to 1 across the target, depth 0.5
 		var view = new Borealis.Gpu.ViewConstants { InvViewportSize = new Vector2( 1.0f / Size, 1.0f / Size ), ViewportSize = new Vector2( Size, Size ), CameraDirWs = new Vector3( 0, 0, 1 ), CameraUpDirWs = new Vector3( 0, 1, 0 ) };
@@ -200,7 +200,7 @@ public class PassModuleTests : GpuTest
 		backend.Passes.Error = e => errors.Add( e );
 		using var drawer = new ShaderDrawer( backend );
 		var line = backend.Shaders.Load( "shaders/gizmo/gizmo_line.shader" );
-		if ( line is null ) Assert.Inconclusive( "gizmo_line isn't compiled" );
+		if ( line is null ) Missing.Content( "gizmo_line isn't compiled" );
 
 		// World space is clip space: x and y -1 to 1 across the target, depth 0.5
 		var view = new Borealis.Gpu.ViewConstants { InvViewportSize = new Vector2( 1.0f / Size, 1.0f / Size ), ViewportSize = new Vector2( Size, Size ), CameraDirWs = new Vector3( 0, 0, 1 ), CameraUpDirWs = new Vector3( 0, 1, 0 ) };
@@ -260,7 +260,7 @@ public class PassModuleTests : GpuTest
 		using var backend = new BackendDevice( Device );
 		using var drawer = new ShaderDrawer( backend );
 		var line = backend.Shaders.Load( "shaders/gizmo/gizmo_line.shader" );
-		if ( line is null ) Assert.Inconclusive( "gizmo_line isn't compiled" );
+		if ( line is null ) Missing.Content( "gizmo_line isn't compiled" );
 
 		var attributes = new ShaderAttributes();
 		var stage = drawer.Variant( line, attributes ).Vertex;
@@ -286,7 +286,7 @@ public class PassModuleTests : GpuTest
 		using var backend = new BackendDevice( Device, ShaderFileTests.Files );
 		using var drawer = new ShaderDrawer( backend );
 		var filter = backend.Shaders.Load( "shaders/ui_filter.shader" );
-		if ( filter is null ) Assert.Inconclusive( "ui_filter isn't compiled" );
+		if ( filter is null ) Missing.Content( "ui_filter isn't compiled" );
 
 		var attributes = new ShaderAttributes();
 		var stage = drawer.Variant( filter, attributes ).Pixel;
@@ -322,7 +322,7 @@ public class PassModuleTests : GpuTest
 		backend.Passes.Error = e => errors.Add( e );
 		using var drawer = new ShaderDrawer( backend );
 		var line = backend.Shaders.Load( "shaders/gizmo/gizmo_line.shader" );
-		if ( line is null ) Assert.Inconclusive( "gizmo_line isn't compiled" );
+		if ( line is null ) Missing.Content( "gizmo_line isn't compiled" );
 
 		// World space is clip space: x and y -1 to 1 across the target, depth 0.5
 		var view = new Borealis.Gpu.ViewConstants { InvViewportSize = new Vector2( 1.0f / Size, 1.0f / Size ), ViewportSize = new Vector2( Size, Size ), CameraDirWs = new Vector3( 0, 0, 1 ), CameraUpDirWs = new Vector3( 0, 1, 0 ) };
@@ -383,7 +383,7 @@ public class PassModuleTests : GpuTest
 		backend.Passes.Error = e => errors.Add( e );
 		using var drawer = new ShaderDrawer( backend );
 		var highlight = backend.Shaders.Load( "shaders/postprocess/ObjectHighlight/ObjectHighlight.shader" );
-		if ( highlight is null ) Assert.Inconclusive( "ObjectHighlight isn't compiled" );
+		if ( highlight is null ) Missing.Content( "ObjectHighlight isn't compiled" );
 
 		// World space is clip space: x and y -1 to 1 across the target, depth 0.5
 		var view = new Borealis.Gpu.ViewConstants { InvViewportSize = new Vector2( 1.0f / Size, 1.0f / Size ), ViewportSize = new Vector2( Size, Size ), CameraDirWs = new Vector3( 0, 0, 1 ), CameraUpDirWs = new Vector3( 0, 1, 0 ) };
@@ -512,7 +512,7 @@ public class PassModuleTests : GpuTest
 
 		using var backend = new BackendDevice( Device );
 		var shader = backend.Shaders.Load( "shaders/tools_wireframe.shader" );
-		if ( shader is null ) Assert.Inconclusive( "tools_wireframe isn't compiled" );
+		if ( shader is null ) Missing.Content( "tools_wireframe isn't compiled" );
 		if ( backend.Shaders.Modules?.Has( shader ) != true ) Assert.Inconclusive( "tools_wireframe has no pass module" );
 		var translucent = new int[shader.Features.StaticCombos.Length];
 		translucent[shader.FeatureIndex( "F_TRANSLUCENT" )] = 1;
@@ -536,7 +536,7 @@ public class PassModuleTests : GpuTest
 		bool Needs( string path, int outlinePass = 0 )
 		{
 			var shader = backend.Shaders.Load( path );
-			if ( shader is null ) Assert.Inconclusive( $"{path} isn't compiled" );
+			if ( shader is null ) Missing.Content( $"{path} isn't compiled" );
 			var variant = backend.Shaders.Variant( shader, shader.Modes[0].Name, [], name => name == "D_OUTLINE_PASS" ? outlinePass : null );
 			Assert.IsNotNull( variant, path );
 			return variant.State.NeedsStencil;
@@ -566,7 +566,7 @@ public class PassModuleTests : GpuTest
 		foreach ( var path in paths )
 		{
 			var shader = library.Load( path );
-			if ( shader is null ) Assert.Inconclusive( $"{path} isn't compiled" );
+			if ( shader is null ) Missing.Content( $"{path} isn't compiled" );
 			foreach ( var mode in shader.Modes )
 			{
 				try
@@ -635,7 +635,7 @@ public class PassModuleTests : GpuTest
 	void CompareModules( bool firstCombos )
 	{
 		var modules = Modules();
-		if ( modules.Count == 0 ) Assert.Inconclusive( "No pass modules" );
+		if ( modules.Count == 0 ) Missing.Content( "No pass modules" );
 
 		using var backend = new BackendDevice( Device );
 		var errors = new List<string>();

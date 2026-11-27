@@ -165,7 +165,7 @@ public partial class PanelDrawTextTest : PainterTestBase
 	[TestMethod]
 	public void EvictionRetainsReferencedTexture()
 	{
-		if ( !Graphics.IsAvailable ) Assert.Inconclusive( "Requires graphics to rasterize text." );
+		if ( !Graphics.IsAvailable ) Missing.Gpu( "Requires graphics to rasterize text." );
 
 		var scope = new TextRendering.Scope( $"Panel text lifetime {Guid.NewGuid()}", Color.White, 14 );
 		WithTextBlock( scope, new Vector2( 300, 60 ), block =>
@@ -201,7 +201,7 @@ public partial class PanelDrawTextTest : PainterTestBase
 	[TestMethod]
 	public void RetainedBlockMakeReadyRegistersExistingTexture()
 	{
-		if ( !Graphics.IsAvailable ) Assert.Inconclusive( "Requires graphics to rasterize text." );
+		if ( !Graphics.IsAvailable ) Missing.Gpu( "Requires graphics to rasterize text." );
 
 		var scope = new TextRendering.Scope( $"Panel text re-register {Guid.NewGuid()}", Color.White, 14 );
 		var clip = new Vector2( 300, 60 );
@@ -257,7 +257,7 @@ public partial class PanelDrawTextTest : PainterTestBase
 	[TestMethod]
 	public void MeasurementRetainsTextureWithoutRendering()
 	{
-		if ( !Graphics.IsAvailable ) Assert.Inconclusive( "Requires graphics to rasterize text." );
+		if ( !Graphics.IsAvailable ) Missing.Gpu( "Requires graphics to rasterize text." );
 
 		var scope = new TextRendering.Scope( $"Panel text measurement {Guid.NewGuid()}", Color.White, 14 );
 		var clip = new Vector2( 300, 60 );
@@ -287,7 +287,7 @@ public partial class PanelDrawTextTest : PainterTestBase
 	[TestMethod]
 	public void RecentTextureUseRetainsCachedBlock()
 	{
-		if ( !Graphics.IsAvailable ) Assert.Inconclusive( "Requires graphics to rasterize text." );
+		if ( !Graphics.IsAvailable ) Missing.Gpu( "Requires graphics to rasterize text." );
 
 		var scope = new TextRendering.Scope( $"Panel text recent texture {Guid.NewGuid()}", Color.White, 14 );
 		WithTextBlock( scope, new Vector2( 300, 60 ), block =>

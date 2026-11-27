@@ -14,7 +14,7 @@ public class HangWatchTests
 	[Timeout( 60_000 )]
 	public void StoppedFrameSaysWhereItsThreadWas()
 	{
-		if ( !Device.IsSupported ) Assert.Inconclusive( "No Vulkan loader is installed" );
+		if ( !Device.IsSupported ) Missing.Gpu( "No Vulkan loader is installed" );
 		var messages = new List<DeviceMessage>();
 		using var device = WatchedDevice( messages );
 		device.BeginFrame();
@@ -46,7 +46,7 @@ public class HangWatchTests
 		}
 		catch ( GpuException e )
 		{
-			Assert.Inconclusive( e.Message );
+			Missing.Gpu( e.Message );
 			return null;
 		}
 	}

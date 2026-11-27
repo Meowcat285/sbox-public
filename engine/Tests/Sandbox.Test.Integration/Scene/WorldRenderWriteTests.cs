@@ -365,7 +365,7 @@ public class WorldRenderWriteTests
 	public void ADestroyedRunTimeModelDrawsNothing()
 	{
 		if ( !Graphics.IsAvailable )
-			Assert.Inconclusive( "Requires SBOX_TEST_GRAPHICS=1: meshes are made on the device." );
+			Missing.Gpu( "Requires SBOX_TEST_GRAPHICS=1: meshes are made on the device." );
 
 		typeof( ThreadSafe ).GetMethod( "MarkMainThread", Any ).Invoke( null, null );
 
@@ -475,7 +475,7 @@ public class WorldRenderWriteTests
 	public void BlendedDrawsDrawTranslucentWhateverTheFlags()
 	{
 		if ( !Graphics.IsAvailable )
-			Assert.Inconclusive( "Requires SBOX_TEST_GRAPHICS=1: meshes are made on the device." );
+			Missing.Gpu( "Requires SBOX_TEST_GRAPHICS=1: meshes are made on the device." );
 
 		typeof( ThreadSafe ).GetMethod( "MarkMainThread", Any ).Invoke( null, null );
 

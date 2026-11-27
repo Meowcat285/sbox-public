@@ -177,7 +177,7 @@ public class GraphicsContextTests : GpuTest
 	public void DispatchedTexturesAreReadableForTheNextDraw()
 	{
 		var bake = library.Load( "shaders/terrain/cs_terrain_normal.shader" );
-		if ( bake is null ) Assert.Inconclusive( "cs_terrain_normal isn't compiled" );
+		if ( bake is null ) Missing.Content( "cs_terrain_normal isn't compiled" );
 
 		var list = Device.BeginCommandList( QueueType.Graphics, "Dispatch then draw" );
 		var context = new GraphicsContext( Device, drawer, list );
@@ -220,7 +220,7 @@ public class GraphicsContextTests : GpuTest
 	public void ADispatchLeavesTexturesItCannotReach()
 	{
 		var bake = library.Load( "shaders/terrain/cs_terrain_normal.shader" );
-		if ( bake is null ) Assert.Inconclusive( "cs_terrain_normal isn't compiled" );
+		if ( bake is null ) Missing.Content( "cs_terrain_normal isn't compiled" );
 
 		var list = Device.BeginCommandList( QueueType.Graphics, "Dispatch with an unreachable texture" );
 		var context = new GraphicsContext( Device, drawer, list );
@@ -266,7 +266,7 @@ public class GraphicsContextTests : GpuTest
 	{
 		var reflections = library.Load( "shaders/screen_space_reflections_cs.shader" );
 		var mips = library.Load( "shaders/downsample_cs.shader" );
-		if ( reflections is null || mips is null ) Assert.Inconclusive( "screen_space_reflections_cs or downsample_cs isn't compiled" );
+		if ( reflections is null || mips is null ) Missing.Content( "screen_space_reflections_cs or downsample_cs isn't compiled" );
 
 		var attributes = new ShaderAttributes();
 		attributes.SetCombo( "D_PASS", 1 );
@@ -394,7 +394,7 @@ public class GraphicsContextTests : GpuTest
 	public void ShadowTilesHoldEachTilesDepthRange()
 	{
 		var shader = library.Load( "shaders/borealis_shadow_tiles_cs.shader" );
-		if ( shader is null ) Assert.Inconclusive( "borealis_shadow_tiles_cs isn't compiled" );
+		if ( shader is null ) Missing.Content( "borealis_shadow_tiles_cs isn't compiled" );
 
 		const int Side = 4, Resolution = Side * 32;
 		var random = new Random( 7 );
@@ -703,7 +703,7 @@ public class GraphicsContextTests : GpuTest
 	public void DepthAloneDrawsItsModeIntoTheSlice()
 	{
 		var color = library.Load( "shaders/scene_renderer_attribute_test.shader" );
-		if ( color is null || library.Load( "shaders/depth_only.shader" ) is null ) Assert.Inconclusive( "scene_renderer_attribute_test or depth_only isn't compiled" );
+		if ( color is null || library.Load( "shaders/depth_only.shader" ) is null ) Missing.Content( "scene_renderer_attribute_test or depth_only isn't compiled" );
 
 		var list = Device.BeginCommandList( QueueType.Graphics, "Depth alone" );
 		var context = new GraphicsContext( Device, drawer, list );

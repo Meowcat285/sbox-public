@@ -223,7 +223,7 @@ public class ObjectAttributeTests : RenderGpuTest
 		{
 			using var system = new RenderSystem { ParallelRecording = false };
 			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Shader version test" );
-			if ( backend.Content.Find( "materials/dev/simple/simple_blend.vmat" ) is null ) Assert.Inconclusive( "simple_blend isn't built" );
+			if ( backend.Content.Find( "materials/dev/simple/simple_blend.vmat" ) is null ) Missing.Content( "simple_blend isn't built" );
 			var material = backend.LoadMaterial( "materials/dev/simple/simple_blend.vmat" ) as ConvertedMaterial;
 			Assert.IsNotNull( material, "simple_blend draws as the blendable surface" );
 			Assert.AreEqual( 1, material.File.ShaderVersion, "simple_blend is compiled for blendable's version 1" );
@@ -289,7 +289,7 @@ public class ObjectAttributeTests : RenderGpuTest
 		{
 			using var system = new RenderSystem { ParallelRecording = false };
 			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Blendable packing test" );
-			if ( backend.Content.Find( "materials/dev/simple/simple_blend.vmat" ) is null ) Assert.Inconclusive( "simple_blend isn't built" );
+			if ( backend.Content.Find( "materials/dev/simple/simple_blend.vmat" ) is null ) Missing.Content( "simple_blend isn't built" );
 			var material = backend.LoadMaterial( "materials/dev/simple/simple_blend.vmat" ) as ConvertedMaterial;
 			Assert.IsNotNull( material, "simple_blend draws as the blendable surface" );
 

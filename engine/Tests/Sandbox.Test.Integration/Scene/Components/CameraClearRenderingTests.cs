@@ -163,6 +163,6 @@ public class CameraClearRenderingTests
 	static void RequireGraphics()
 	{
 		if ( !Graphics.IsAvailable )
-			Assert.Inconclusive( "Requires SBOX_TEST_GRAPHICS=1." );
+			Missing.Gpu( "Requires SBOX_TEST_GRAPHICS=1." );
 	}
 }

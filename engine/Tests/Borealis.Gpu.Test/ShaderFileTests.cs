@@ -103,7 +103,7 @@ public class ShaderFileTests
 	{
 		var files = Files;
 		var path = files.Find( "materials/default/white.vmat" ) ?? files.Find( "materials/default.vmat" );
-		if ( path is null ) Assert.Inconclusive( "No compiled core materials" );
+		if ( path is null ) Missing.Content( "No compiled core materials" );
 
 		var material = Borealis.Source2.Materials.MaterialFile.Load( path );
 		Assert.AreEqual( "shaders/standard.shader", material.Shader );

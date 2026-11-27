@@ -707,7 +707,7 @@ public class BetterFogTests
 	{
 		if ( System.Environment.GetEnvironmentVariable( "SBOX_TEST_GRAPHICS" ) != "1" )
 		{
-			Assert.Inconclusive( "Set SBOX_TEST_GRAPHICS=1 to verify the shipped sky's real descriptor and shader binding." );
+			Missing.Gpu( "Set SBOX_TEST_GRAPHICS=1 to verify the shipped sky's real descriptor and shader binding." );
 		}
 
 		var scene = new Scene();

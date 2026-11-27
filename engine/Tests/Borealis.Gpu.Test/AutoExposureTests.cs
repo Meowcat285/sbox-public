@@ -32,7 +32,7 @@ public class AutoExposureTests : GpuTest
 		try
 		{
 			var shader = backend.Shaders.Load( "shaders/tonemap_query.shader" );
-			if ( shader is null ) Assert.Inconclusive( "tonemap_query isn't built" );
+			if ( shader is null ) Missing.Content( "tonemap_query isn't built" );
 
 			var pixels = new Half[Size * Size * 4];
 			for ( int y = 0; y < Size; y++ )
@@ -115,7 +115,7 @@ public class AutoExposureTests : GpuTest
 		try
 		{
 			var shader = backend.Shaders.Load( "shaders/tonemap_query.shader" );
-			if ( shader is null ) Assert.Inconclusive( "tonemap_query isn't built" );
+			if ( shader is null ) Missing.Content( "tonemap_query isn't built" );
 
 			var pixels = new Half[Size * Size * 4];
 			for ( int i = 0; i < Size * Size; i++ )
@@ -185,7 +185,7 @@ public class AutoExposureTests : GpuTest
 		try
 		{
 			var shader = backend.Shaders.Load( "shaders/tonemap_query.shader" );
-			if ( shader is null ) Assert.Inconclusive( "tonemap_query isn't built" );
+			if ( shader is null ) Missing.Content( "tonemap_query isn't built" );
 
 			// Log luminance -7.6 (the first bucket takes everything below -7.19) and -6.8 (the second, -7.19 to -6.38)
 			var frame = Upload( MathF.Pow( 2, -7.6f ) );

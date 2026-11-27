@@ -30,7 +30,7 @@ public partial class SurfaceDeclarationsTests
 			if ( File.Exists( path ) ) return path;
 		}
 
-		Assert.Inconclusive( $"No {name}.slang" );
+		Missing.Content( $"No {name}.slang" );
 		return null;
 	}
 

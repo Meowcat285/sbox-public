@@ -16,7 +16,7 @@ public class WaterAllocationTests
 	public void CompoundBodyContactQueriesDoNotAllocate()
 	{
 		if ( !Graphics.IsAvailable )
-			Assert.Inconclusive( "Requires SBOX_TEST_GRAPHICS=1." );
+			Missing.Gpu( "Requires SBOX_TEST_GRAPHICS=1." );
 
 		var scene = new Scene();
 		using var scope = scene.Push();
@@ -65,7 +65,7 @@ public class WaterAllocationTests
 	public void RefractionCaptureRecordsWithoutAllocating()
 	{
 		if ( !Graphics.IsAvailable )
-			Assert.Inconclusive( "Requires SBOX_TEST_GRAPHICS=1." );
+			Missing.Gpu( "Requires SBOX_TEST_GRAPHICS=1." );
 
 		var scene = new Scene();
 		using var scope = scene.Push();

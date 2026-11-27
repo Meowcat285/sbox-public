@@ -23,7 +23,7 @@ public class MaterialSetInCodeTests : RenderGpuTest
 	{
 		using var backend = new BackendDevice( Device );
 		const string path = "materials/default/white.vmat";
-		if ( backend.Content.Find( path ) is null ) Assert.Inconclusive( $"{path} isn't built" );
+		if ( backend.Content.Find( path ) is null ) Missing.Content( $"{path} isn't built" );
 
 		using var screen = backend.CreateTexture( new TextureDesc { Width = 4, Height = 4, Depth = 1, Format = TextureFormat.RGBA8888, Samples = 1, Mips = 1, RenderTarget = true }, "Screen" );
 		using var second = backend.CreateTexture( new TextureDesc { Width = 4, Height = 4, Depth = 1, Format = TextureFormat.RGBA8888, Samples = 1, Mips = 1, RenderTarget = true }, "Second screen" );
@@ -58,7 +58,7 @@ public class MaterialSetInCodeTests : RenderGpuTest
 	{
 		using var backend = new BackendDevice( Device );
 		const string path = "materials/default/white.vmat";
-		if ( backend.Content.Find( path ) is null ) Assert.Inconclusive( $"{path} isn't built" );
+		if ( backend.Content.Find( path ) is null ) Missing.Content( $"{path} isn't built" );
 		if ( backend.LoadMaterial( path, new Dictionary<string, float[]> { ["g_vColorTint"] = [1, 0, 0, 1] }, null ) is not ConvertedMaterial set ) { Assert.Inconclusive( "white.vmat isn't drawn as a surface here" ); return; }
 
 		_ = set.RenderState;
@@ -116,7 +116,7 @@ public class MaterialSetInCodeTests : RenderGpuTest
 	{
 		using var backend = new BackendDevice( Device );
 		const string path = "materials/default/vertex_color.vmat";
-		if ( backend.Content.Find( path ) is null ) Assert.Inconclusive( $"{path} isn't built" );
+		if ( backend.Content.Find( path ) is null ) Missing.Content( $"{path} isn't built" );
 		if ( backend.LoadMaterial( path ) is not ConvertedMaterial material ) { Assert.Inconclusive( "vertex_color isn't drawn as a surface here" ); return; }
 
 		Assert.IsNotNull( material.Texture( "g_tColor2" ), "the surface's Color is the material's g_tColor2" );
@@ -135,7 +135,7 @@ public class MaterialSetInCodeTests : RenderGpuTest
 		using var backend = new BackendDevice( Device );
 		// The rail material's colour, whatever its generated texture is called
 		const string rail = "materials/dev/simple/simple_rail_32.vmat";
-		if ( backend.Content.Find( rail ) is null ) Assert.Inconclusive( "The rail isn't built" );
+		if ( backend.Content.Find( rail ) is null ) Missing.Content( "The rail isn't built" );
 		var color = (backend.LoadMaterial( rail ) as ConvertedMaterial)?.Texture( "g_tColor" );
 		Assert.IsNotNull( color, "the rail's colour" );
 

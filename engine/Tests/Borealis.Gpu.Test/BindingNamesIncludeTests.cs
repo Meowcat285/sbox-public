@@ -37,7 +37,7 @@ public class BindingNamesIncludeTests
 	public void EveryIncludeThePreprocessorFollowsIsScanned()
 	{
 		var core = ContentFiles.FindGame().Roots.FirstOrDefault( r => File.Exists( Path.Combine( r, "shaders", "sbox", "pass.slangh" ) ) );
-		if ( core is null ) Assert.Inconclusive( "No core shaders" );
+		if ( core is null ) Missing.Content( "No core shaders" );
 		var game = Path.GetDirectoryName( core );
 		var shaders = Path.Combine( core, "shaders" );
 		var folders = (Environment.GetEnvironmentVariable( "SBOX_SHADER_CORPUS" ) ?? "").Split( ';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries );

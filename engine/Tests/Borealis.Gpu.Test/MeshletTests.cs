@@ -18,7 +18,7 @@ public class MeshletTests
 	{
 		var core = ContentFiles.FindGame().Roots.FirstOrDefault();
 		if ( core is not null ) MeshOptimizer.Directory = EngineFolders.NativeIn( Path.GetDirectoryName( core ) );
-		if ( !MeshOptimizer.Available ) Assert.Inconclusive( "meshopt isn't built" );
+		if ( !MeshOptimizer.Available ) Missing.Content( "meshopt isn't built" );
 	}
 
 	/// <summary>A grid of quads, two triangles each, its vertices from <paramref name="first"/>.</summary>
@@ -236,7 +236,7 @@ public class MeshletTests
 	{
 		UseEngineLibrary();
 		var content = ContentFiles.FindGame();
-		if ( content.TryRead( "models/citizen_props/trashcan01.vmdl" ) is not { } data ) { Assert.Inconclusive( "models/citizen_props/trashcan01.vmdl isn't built" ); return; }
+		if ( content.TryRead( "models/citizen_props/trashcan01.vmdl" ) is not { } data ) { Missing.Content( "models/citizen_props/trashcan01.vmdl isn't built" ); return; }
 
 		var config = MeshletConfig.Default;
 		var cut = MeshletBuilder.Cut( config );
@@ -367,7 +367,7 @@ public class MeshletTests
 	public void MeshletIdsModuleCompiles()
 	{
 		var core = ContentFiles.FindGame().Roots.FirstOrDefault( r => File.Exists( Path.Combine( r, "shaders", "borealis_meshlet_ids.slang" ) ) );
-		if ( core is null ) Assert.Inconclusive( "No borealis_meshlet_ids.slang" );
+		if ( core is null ) Missing.Content( "No borealis_meshlet_ids.slang" );
 		var shaders = Path.Combine( core, "shaders" );
 		var module = PassModule.Read( Path.Combine( shaders, "borealis_meshlet_ids.slang" ), [shaders] );
 		Assert.IsTrue( module.Has( StageKind.Task ), "task stage" );

@@ -28,7 +28,7 @@ public class SkyboxTests : RenderGpuTest
 		try
 		{
 			var sky = backend.LoadMaterial( "materials/skybox/skybox_day_01.vmat" );
-			if ( sky is not BackendMaterial { Shader: not null } ) Assert.Inconclusive( "No compiled sky material" );
+			if ( sky is not BackendMaterial { Shader: not null } ) Missing.Content( "No compiled sky material" );
 
 			using var system = new RenderSystem { ParallelRecording = false };
 			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Skybox test" );

@@ -1,0 +1,51 @@
+using System;
+using System.Diagnostics.CodeAnalysis;
+using Microsoft.VisualStudio.TestTools.UnitTesting;
+
+/// <summary>
+/// A test that can't run because the machine lacks something. On a developer's machine that's inconclusive; a runner that
+/// must have it sets <c>SBOX_TEST_REQUIRE</c> (<c>gpu</c>, <c>content</c>, or both, comma separated, or <c>all</c>) and the
+/// same test fails, so a broken device or a build without its compiled content can't pass by skipping the suite. Features
+/// a device may lack (mesh shaders, async compute, timestamps) stay inconclusive everywhere.
+/// </summary>
+public static class Missing
+{
+	/// <summary>The variable a runner sets to make missing devices or content failures.</summary>
+	public const string Variable = "SBOX_TEST_REQUIRE";
+
+	/// <summary>Whether this run must have a Vulkan 1.3 device, the validation layer, SDL3 and a display.</summary>
+	public static bool GpuRequired => Requires( "gpu" );
+
+	/// <summary>Whether this run must have the checkout's compiled content and built native libraries.</summary>
+	public static bool ContentRequired => Requires( "content" );
+
+	static bool Requires( string what )
+	{
+		var value = Environment.GetEnvironmentVariable( Variable );
+		if ( string.IsNullOrWhiteSpace( value ) ) return false;
+		foreach ( var part in value.Split( ',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries ) )
+		{
+			if ( part.Equals( what, StringComparison.OrdinalIgnoreCase ) || part.Equals( "all", StringComparison.OrdinalIgnoreCase ) || part == "1" ) return true;
+		}
+
+		return false;
+	}
+
+	/// <summary>No GPU, device, validation layer or window: inconclusive, or a failure where the run requires a GPU.</summary>
+	[DoesNotReturn]
+	public static void Gpu( string why ) => throw GpuError( why );
+
+	/// <summary>Compiled content or a native library isn't there: inconclusive, or a failure where the run requires content.</summary>
+	[DoesNotReturn]
+	public static void Content( string why ) => throw ContentError( why );
+
+	/// <summary><see cref="Gpu"/> as an exception, for throw expressions.</summary>
+	public static Exception GpuError( string why ) => GpuRequired
+		? new AssertFailedException( $"{why} ({Variable} requires a GPU here)" )
+		: new AssertInconclusiveException( why );
+
+	/// <summary><see cref="Content"/> as an exception, for throw expressions.</summary>
+	public static Exception ContentError( string why ) => ContentRequired
+		? new AssertFailedException( $"{why} ({Variable} requires content here)" )
+		: new AssertInconclusiveException( why );
+}

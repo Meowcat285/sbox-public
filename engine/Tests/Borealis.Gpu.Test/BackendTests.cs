@@ -100,7 +100,7 @@ public class BackendTests : RenderGpuTest
 		try
 		{
 			var mesh = backend.LoadModel( path );
-			if ( mesh is null ) Assert.Inconclusive( $"{path} isn't built" );
+			if ( mesh is null ) Missing.Content( $"{path} isn't built" );
 
 			var clear = new Color( 0.1f, 0.2f, 0.9f );
 			var world = new RenderWorld();
@@ -156,7 +156,7 @@ public class BackendTests : RenderGpuTest
 	public void MissingMaterialsDrawAsTheErrorMaterial()
 	{
 		using var backend = new Borealis.Backend.BackendDevice( Device );
-		if ( backend.Content.Find( Borealis.Backend.BackendDevice.ErrorMaterial ) is null ) { Assert.Inconclusive( "No compiled error material" ); return; }
+		if ( backend.Content.Find( Borealis.Backend.BackendDevice.ErrorMaterial ) is null ) { Missing.Content( "No compiled error material" ); return; }
 
 		var missing = (Borealis.Backend.BackendMaterial)backend.LoadMaterial( "materials/not_installed/missing_for_test.vmat" );
 		Assert.IsNotNull( missing.Shader, "drawn with the error shader" );
@@ -192,7 +192,7 @@ public class BackendTests : RenderGpuTest
 	public void MaterialsWhoseShaderIsMissingDrawAsTheErrorMaterial()
 	{
 		using var backend = new Borealis.Backend.BackendDevice( Device );
-		if ( backend.Content.Find( Borealis.Backend.BackendDevice.ErrorMaterial ) is null ) { Assert.Inconclusive( "No compiled error material" ); return; }
+		if ( backend.Content.Find( Borealis.Backend.BackendDevice.ErrorMaterial ) is null ) { Missing.Content( "No compiled error material" ); return; }
 
 		static Borealis.Source2.Materials.MaterialFile File( string shader ) => new()
 		{
@@ -301,7 +301,7 @@ public class BackendTests : RenderGpuTest
 	{
 		const int width = 160, height = 100;
 		using var backend = new Borealis.Backend.BackendDevice( Device );
-		if ( backend.Content.Find( Borealis.Backend.BackendDevice.ErrorMaterial ) is null ) { Assert.Inconclusive( "No compiled error material" ); return; }
+		if ( backend.Content.Find( Borealis.Backend.BackendDevice.ErrorMaterial ) is null ) { Missing.Content( "No compiled error material" ); return; }
 
 		var previousHost = RenderHost.Current;
 		RenderHost.Current = new Borealis.Backend.BackendRenderHost( backend );
@@ -403,7 +403,7 @@ public class BackendTests : RenderGpuTest
 		using var backend = new Borealis.Backend.BackendDevice( Device );
 		if ( backend.CreateRawMaterial( "Two-sided test", "shaders/depth_only.shader" ) is not Borealis.Backend.BackendMaterial { Shader: not null } material )
 		{
-			Assert.Inconclusive( "No compiled depth_only shader" );
+			Missing.Content( "No compiled depth_only shader" );
 			return;
 		}
 
@@ -442,7 +442,7 @@ public class BackendTests : RenderGpuTest
 		using var backend = new Borealis.Backend.BackendDevice( Device );
 		if ( MeshRenderFeature.LoadDepthOnly( backend ) is not Borealis.Backend.BackendMaterial { Shader: not null } culled )
 		{
-			Assert.Inconclusive( "No compiled depth_only material" );
+			Missing.Content( "No compiled depth_only material" );
 			return;
 		}
 

@@ -421,7 +421,7 @@ public class DeviceTests : GpuTest
 	[TestMethod]
 	public void ValidationReportsHazards()
 	{
-		if ( !Device.ValidationEnabled ) Assert.Inconclusive( "The validation layer isn't installed" );
+		if ( !Device.ValidationEnabled ) Missing.Gpu( "The validation layer isn't installed" );
 
 		var a = Device.CreateBuffer( new BufferInfo { Size = 256, Usage = BufferUsage.Storage } );
 		var b = Device.CreateBuffer( new BufferInfo { Size = 256, Usage = BufferUsage.Storage } );
@@ -442,7 +442,7 @@ public class DeviceTests : GpuTest
 	[TestMethod]
 	public void WritesAfterAnEarlierSubmissionsReadWaitForIt()
 	{
-		if ( !Device.ValidationEnabled ) Assert.Inconclusive( "The validation layer isn't installed" );
+		if ( !Device.ValidationEnabled ) Missing.Gpu( "The validation layer isn't installed" );
 
 		var buffer = Device.CreateBuffer( new BufferInfo { Size = 256, Usage = BufferUsage.Storage | BufferUsage.CopySource | BufferUsage.CopyDestination, Name = "Read, then written" } );
 		var copy = Device.CreateBuffer( new BufferInfo { Size = 256, Usage = BufferUsage.Storage | BufferUsage.CopyDestination, Name = "Copy" } );

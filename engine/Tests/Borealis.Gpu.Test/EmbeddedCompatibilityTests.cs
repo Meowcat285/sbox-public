@@ -18,9 +18,9 @@ public class EmbeddedCompatibilityTests
 	static (SlangCompiler Compiler, string Shaders) Compiler()
 	{
 		var core = ContentFiles.FindGame().Roots.FirstOrDefault( r => File.Exists( Path.Combine( r, "shaders", "legacy", "sbox", "embedded_end.slangh" ) ) );
-		if ( core is null ) Assert.Inconclusive( "No core shaders" );
+		if ( core is null ) Missing.Content( "No core shaders" );
 		var native = EngineFolders.NativeIn( Path.GetDirectoryName( core ) );
-		if ( !File.Exists( Path.Combine( native, EngineFolders.Library( "slang" ) ) ) ) Assert.Inconclusive( "The engine's Slang isn't built" );
+		if ( !File.Exists( Path.Combine( native, EngineFolders.Library( "slang" ) ) ) ) Missing.Content( "The engine's Slang isn't built" );
 		var shaders = Path.Combine( core, "shaders" );
 		return (new SlangCompiler( native, [shaders] ), shaders);
 	}

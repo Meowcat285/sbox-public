@@ -20,7 +20,7 @@ public class WaterRenderingTests
 	public void FrozenWavesRenderFromBothSides( bool below )
 	{
 		if ( !Graphics.IsAvailable )
-			Assert.Inconclusive( "Requires SBOX_TEST_GRAPHICS=1." );
+			Missing.Gpu( "Requires SBOX_TEST_GRAPHICS=1." );
 
 		const int width = 128, height = 96;
 		var scene = new Scene();
@@ -131,7 +131,7 @@ public class WaterRenderingTests
 	public void ClipmapLevelsMeetWithoutCracks( bool ocean )
 	{
 		if ( !Graphics.IsAvailable )
-			Assert.Inconclusive( "Requires SBOX_TEST_GRAPHICS=1." );
+			Missing.Gpu( "Requires SBOX_TEST_GRAPHICS=1." );
 
 		const int width = 512, height = 256;
 		int previous = WaterBody.Detail;
@@ -236,7 +236,7 @@ public class WaterRenderingTests
 	public void SpareClipmapLevelsDrawNothing( bool ocean )
 	{
 		if ( !Graphics.IsAvailable )
-			Assert.Inconclusive( "Requires SBOX_TEST_GRAPHICS=1." );
+			Missing.Gpu( "Requires SBOX_TEST_GRAPHICS=1." );
 
 		const int width = 256, height = 128;
 		int previous = WaterBody.Detail;

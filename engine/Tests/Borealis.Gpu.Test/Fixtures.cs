@@ -31,7 +31,7 @@ static class Fixtures
 	public static ContentFiles WithCompiledShaders()
 	{
 		var root = CompiledShaderRoot;
-		if ( root is null || !File.Exists( Path.Combine( root, "shaders", "line.shader_c" ) ) ) Assert.Inconclusive( "The test shaders aren't compiled (SboxBuild build-shaders)" );
+		if ( root is null || !File.Exists( Path.Combine( root, "shaders", "line.shader_c" ) ) ) Missing.Content( "The test shaders aren't compiled (SboxBuild build-shaders)" );
 		var game = ContentFiles.FindGame();
 		var files = new ContentFiles( [root, .. game.Roots] );
 		foreach ( var fallback in game.Fallbacks ) files.AddFallback( fallback );
@@ -47,9 +47,9 @@ static class Fixtures
 	{
 		get
 		{
-			var path = ContentFiles.FindGame().Find( "materials/default/rope01.vmat" ) ?? throw new AssertInconclusiveException( "materials/default/rope01.vmat isn't compiled" );
+			var path = ContentFiles.FindGame().Find( "materials/default/rope01.vmat" ) ?? throw Missing.ContentError( "materials/default/rope01.vmat isn't compiled" );
 			var material = Borealis.Source2.Materials.MaterialFile.Load( path );
-			string Texture( string name ) => material.Textures.TryGetValue( name, out var texture ) ? texture : throw new AssertInconclusiveException( $"rope01.vmat has no {name}" );
+			string Texture( string name ) => material.Textures.TryGetValue( name, out var texture ) ? texture : throw Missing.ContentError( $"rope01.vmat has no {name}" );
 			return (Texture( "g_tColor" ), Texture( "g_tNormal" ), Texture( "g_tRma" ));
 		}
 	}

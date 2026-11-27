@@ -29,7 +29,7 @@ public class CubeCaptureTests : RenderGpuTest
 		try
 		{
 			using var capture = new CubeCapture( backend, Size );
-			if ( !capture.CanFilter ) Assert.Inconclusive( "envmap_filtering_cs isn't built" );
+			if ( !capture.CanFilter ) Missing.Content( "envmap_filtering_cs isn't built" );
 
 			var world = new RenderWorld();
 			world.Lighting.SunDirection = new Vector3( 1, 0.2f, -0.3f ).Normal;
@@ -90,7 +90,7 @@ public class CubeCaptureTests : RenderGpuTest
 		try
 		{
 			using var capture = new CubeCapture( backend, Size );
-			if ( !capture.CanFilter ) Assert.Inconclusive( "envmap_filtering_cs isn't built" );
+			if ( !capture.CanFilter ) Missing.Content( "envmap_filtering_cs isn't built" );
 
 			// Each face cleared to its own grey, (i + 1) / 8 (linear once cleared)
 			var world = new RenderWorld();

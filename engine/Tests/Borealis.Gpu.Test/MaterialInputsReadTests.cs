@@ -16,7 +16,7 @@ public class MaterialInputsReadTests
 	static string Shaders()
 	{
 		var core = ContentFiles.FindGame().Roots.FirstOrDefault( r => File.Exists( Path.Combine( r, "shaders", "sbox", "pass.slangh" ) ) );
-		if ( core is null ) Assert.Inconclusive( "No core shaders" );
+		if ( core is null ) Missing.Content( "No core shaders" );
 		return Path.Combine( core, "shaders" );
 	}
 

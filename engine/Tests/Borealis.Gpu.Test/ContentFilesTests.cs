@@ -98,9 +98,9 @@ public class ContentFilesTests
 	public void TheGameSearchesTheMenusCompiledFilesLast()
 	{
 		var files = ContentFiles.FindGame();
-		if ( files.Roots.Count == 0 ) Assert.Inconclusive( "No game folder" );
+		if ( files.Roots.Count == 0 ) Missing.Content( "No game folder" );
 		var transients = Path.Combine( Path.GetDirectoryName( files.Roots[0] ), "addons", "menu", "Transients" );
-		if ( !Directory.Exists( transients ) ) Assert.Inconclusive( "The menu's compiled files aren't built" );
+		if ( !Directory.Exists( transients ) ) Missing.Content( "The menu's compiled files aren't built" );
 
 		Assert.AreEqual( Path.GetFullPath( transients ), files.Fallbacks[^1] );
 		CollectionAssert.DoesNotContain( files.Roots.ToList(), Path.GetFullPath( transients ), "the folders stay core and citizen" );

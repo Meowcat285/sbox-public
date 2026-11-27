@@ -28,7 +28,7 @@ public class ToolsViewTests : RenderGpuTest
 	public void GeometricViewsDrawEveryDraw( bool gpuDriven )
 	{
 		using var backend = new BackendDevice( Device ) { GpuDriven = gpuDriven, GpuDrivenGeometry = gpuDriven };
-		if ( backend.Shaders.Load( "shaders/tools_view.shader" ) is null ) Assert.Inconclusive( "tools_view.slang isn't built" );
+		if ( backend.Shaders.Load( "shaders/tools_view.shader" ) is null ) Missing.Content( "tools_view.slang isn't built" );
 
 		var previousHost = RenderHost.Current;
 		RenderHost.Current = new BackendRenderHost( backend );
@@ -144,7 +144,7 @@ public class ToolsViewTests : RenderGpuTest
 		using var backend = new BackendDevice( Device, Fixtures.WithCompiledShaders() );
 		using var drawer = new ShaderDrawer( backend );
 		var shader = backend.Shaders.Load( "shaders/surface_test_rock.shader" );
-		if ( shader is null ) Assert.Inconclusive( "surface_test_rock.shader isn't built" );
+		if ( shader is null ) Missing.Content( "surface_test_rock.shader isn't built" );
 
 		var attributes = new ShaderAttributes();
 		attributes.Set( "ToolsVisMode", 0f );

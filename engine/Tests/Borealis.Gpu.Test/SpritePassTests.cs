@@ -26,7 +26,7 @@ public class SpritePassTests : GpuTest
 		backend.Passes.Error = e => errors.Add( e );
 		using var drawer = new ShaderDrawer( backend );
 		var sprite = backend.Shaders.Load( "shaders/sprite/sprite_cs.shader" );
-		if ( sprite is null ) Assert.Inconclusive( "sprite_cs isn't compiled" );
+		if ( sprite is null ) Missing.Content( "sprite_cs isn't compiled" );
 
 		// A buffer holds one sprite, whatever its stride (under 256 bytes): its position first, 10 units along x
 		var sprites = Device.CreateBuffer( new BufferInfo { Size = 256, Usage = BufferUsage.Storage, Name = "Sprites" } );

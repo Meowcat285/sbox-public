@@ -31,9 +31,9 @@ public class SurfaceTests : GpuTest
 	/// </summary>
 	static SlangCompiler Compiler()
 	{
-		if ( Core is null ) Assert.Inconclusive( "No game content" );
+		if ( Core is null ) Missing.Content( "No game content" );
 		var bin = EngineFolders.NativeIn( Path.GetDirectoryName( Core ) );
-		if ( !File.Exists( Path.Combine( bin, EngineFolders.Library( "slang" ) ) ) ) Assert.Inconclusive( "The engine's Slang isn't built" );
+		if ( !File.Exists( Path.Combine( bin, EngineFolders.Library( "slang" ) ) ) ) Missing.Content( "The engine's Slang isn't built" );
 		return new SlangCompiler( bin, [Path.Combine( Core, "shaders" )] ) { CacheFolder = Fixtures.SurfaceCache };
 	}
 
@@ -699,7 +699,7 @@ public class SurfaceTests : GpuTest
 	{
 		Compiler();
 		var bin = EngineFolders.NativeIn( Path.GetDirectoryName( Core ) );
-		if ( !SpirvOptimizer.Available( bin ) ) Assert.Inconclusive( "spirv_optimizer isn't built" );
+		if ( !SpirvOptimizer.Available( bin ) ) Missing.Content( "spirv_optimizer isn't built" );
 
 		var folder = Path.Combine( Path.GetTempPath(), "borealis-optimizer-test-" + Guid.NewGuid().ToString( "N" ) );
 		Directory.CreateDirectory( folder );
@@ -1413,7 +1413,7 @@ public class SurfaceTests : GpuTest
 	{
 		using var backend = new BackendDevice( Device );
 		var scope = Core is { } core ? Path.GetFullPath( Path.Combine( core, "..", "addons", "content", "Assets", "weapons", "usp", "materials", "glass_scope.shader_c" ) ) : null;
-		if ( scope is null || !File.Exists( scope ) ) Assert.Inconclusive( "glass_scope isn't compiled" );
+		if ( scope is null || !File.Exists( scope ) ) Missing.Content( "glass_scope isn't compiled" );
 		var file = Borealis.Source2.Shaders.ShaderFile.Load( scope );
 		List<SamplerInfo> Samplers( int filtering )
 		{
@@ -1453,7 +1453,7 @@ public class SurfaceTests : GpuTest
 		CullMode Cull( int noCulling )
 		{
 			var overlay = (BackendMaterial)((GpuDevice)backend).CreateMaterial( $"Overlay {noCulling}", "shaders/tools_selection_overlay.shader" );
-			if ( overlay.Shader is null ) Assert.Inconclusive( "tools_selection_overlay isn't compiled" );
+			if ( overlay.Shader is null ) Missing.Content( "tools_selection_overlay isn't compiled" );
 			var feature = overlay.Shader.FeatureIndex( "F_NO_CULLING" );
 			Assert.IsTrue( feature >= 0, "tools_selection_overlay has no F_NO_CULLING" );
 			overlay.Features[feature] = noCulling;
@@ -1511,7 +1511,7 @@ public class SurfaceTests : GpuTest
 		try
 		{
 			var shader = (BackendMaterial)((GpuDevice)backend).CreateMaterial( "Rock (.shader)", "shaders/surface_test_rock.shader" );
-			if ( shader.Shader?.Name.Contains( "surface_test_rock", StringComparison.OrdinalIgnoreCase ) != true ) Assert.Inconclusive( "surface_test_rock.shader isn't compiled" );
+			if ( shader.Shader?.Name.Contains( "surface_test_rock", StringComparison.OrdinalIgnoreCase ) != true ) Missing.Content( "surface_test_rock.shader isn't compiled" );
 
 			var color = backend.LoadTexture( Fixtures.Rope.Color );
 			var normal = backend.LoadTexture( Fixtures.Rope.Normal );
@@ -1850,7 +1850,7 @@ public class SurfaceTests : GpuTest
 				backend.Surfaces.SpecializeInBackground = false;
 				RenderHost.Current = new BackendRenderHost( backend );
 				var material = ((GpuDevice)backend).LoadMaterial( path );
-				if ( material is not SurfaceMaterial ) Assert.Inconclusive( $"{path} isn't compiled, or isn't a surface" );
+				if ( material is not SurfaceMaterial ) Missing.Content( $"{path} isn't compiled, or isn't a surface" );
 				loaded = (SurfaceMaterial)material;
 				var picture = Draw( backend, loaded );
 				specialized = loaded.Program?.Specialized.Made ?? 0;
@@ -1901,7 +1901,7 @@ public class SurfaceTests : GpuTest
 			RenderHost.Current = new BackendRenderHost( backend );
 			if ( ((GpuDevice)backend).LoadMaterial( "materials/default.vmat" ) is not SurfaceMaterial material )
 			{
-				Assert.Inconclusive( "default.vmat isn't compiled, or isn't a surface" );
+				Missing.Content( "default.vmat isn't compiled, or isn't a surface" );
 				return;
 			}
 
@@ -1953,7 +1953,7 @@ public class SurfaceTests : GpuTest
 			RenderHost.Current = new BackendRenderHost( backend );
 			if ( ((GpuDevice)backend).LoadMaterial( "materials/default.vmat" ) is not SurfaceMaterial material )
 			{
-				Assert.Inconclusive( "default.vmat isn't compiled, or isn't a surface" );
+				Missing.Content( "default.vmat isn't compiled, or isn't a surface" );
 				return;
 			}
 
@@ -1988,7 +1988,7 @@ public class SurfaceTests : GpuTest
 		backend.Surfaces.Error = errors.Add;
 		if ( ((GpuDevice)backend).LoadMaterial( "materials/water/water_canal.vmat" ) is not SurfaceMaterial material )
 		{
-			Assert.Inconclusive( "water_canal.vmat isn't compiled, or isn't a surface" );
+			Missing.Content( "water_canal.vmat isn't compiled, or isn't a surface" );
 			return;
 		}
 
@@ -2034,7 +2034,7 @@ public class SurfaceTests : GpuTest
 
 			foreach ( var path in new[] { "materials/dev/primary_white_trans.vmat", "materials/dev/gray_25.vmat" } )
 			{
-				if ( ContentFiles.FindGame().Find( path ) is null ) Assert.Inconclusive( $"{path} isn't compiled" );
+				if ( ContentFiles.FindGame().Find( path ) is null ) Missing.Content( $"{path} isn't compiled" );
 				var reference = DrawMaterial( path, false, out var serial );
 				var converted = DrawMaterial( path, true, out var surface );
 				Assert.IsInstanceOfType<SurfaceMaterial>( surface, $"{path} isn't a surface by default" );
@@ -2376,7 +2376,7 @@ public class SurfaceTests : GpuTest
 	[TestMethod]
 	public void ConverterTranslatesRenderStates()
 	{
-		if ( Core is null ) Assert.Inconclusive( "No game content" );
+		if ( Core is null ) Missing.Content( "No game content" );
 		static ShaderConverter.RenderStates Translate( string name )
 		{
 			// static_overlay.shader and generic.shader are gone (surfaces stand in alone): the test keeps copies
@@ -2581,11 +2581,11 @@ public class SurfaceTests : GpuTest
 		try
 		{
 			var citizen = backend.LoadModel( "models/citizen/citizen.vmdl" );
-			if ( citizen is null ) Assert.Inconclusive( "models/citizen/citizen.vmdl isn't built" );
+			if ( citizen is null ) Missing.Content( "models/citizen/citizen.vmdl isn't built" );
 			Assert.IsTrue( Enumerable.Range( 0, citizen.ModelMeshCount ).Any( m => citizen.SkinFor( m ) is { UsesVertexCache: true } ), "the citizen skins through the vertex cache" );
 
 			var shader = (BackendMaterial)((GpuDevice)backend).CreateMaterial( "Rock (.shader)", "shaders/surface_test_rock.shader" );
-			if ( shader.Shader?.Name.Contains( "surface_test_rock", StringComparison.OrdinalIgnoreCase ) != true ) Assert.Inconclusive( "surface_test_rock.shader isn't compiled" );
+			if ( shader.Shader?.Name.Contains( "surface_test_rock", StringComparison.OrdinalIgnoreCase ) != true ) Missing.Content( "surface_test_rock.shader isn't compiled" );
 
 			var color = backend.LoadTexture( Fixtures.Rope.Color );
 			var normal = backend.LoadTexture( Fixtures.Rope.Normal );

@@ -47,7 +47,7 @@ public class PassModulePictureTests : RenderGpuTest
 			if ( mean > 0.5 ) differences.Add( $"{name} differs by {mean:F3}" );
 		}
 
-		if ( compared == 0 ) Assert.Inconclusive( "None of the shaders is compiled" );
+		if ( compared == 0 ) Missing.Content( "None of the shaders is compiled" );
 		Assert.AreEqual( 0, differences.Count, string.Join( "\n", differences ) );
 	}
 
@@ -71,7 +71,7 @@ public class PassModulePictureTests : RenderGpuTest
 		const string sky = "materials/skybox/skybox_day_01.vmat";
 		var classic = Draw( slangPasses: false, backend => backend.CreateMaterial( "Box", Color.White ), sky: sky );
 		var module = Draw( slangPasses: true, backend => backend.CreateMaterial( "Box", Color.White ), sky: sky );
-		if ( classic is null || module is null ) Assert.Inconclusive( "No compiled sky material" );
+		if ( classic is null || module is null ) Missing.Content( "No compiled sky material" );
 		SaveRgb( classic, "module-sky-shader" );
 		SaveRgb( module, "module-sky-module" );
 		var mean = Mean( classic, module );

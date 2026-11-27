@@ -89,7 +89,7 @@ public class StandardFeatureRuleTests
 	internal static PassModule Standard()
 	{
 		var core = ContentFiles.FindGame().Roots.FirstOrDefault( r => File.Exists( Path.Combine( r, "shaders", "standard.slang" ) ) );
-		if ( core is null ) Assert.Inconclusive( "No core shaders" );
+		if ( core is null ) Missing.Content( "No core shaders" );
 		var shaders = Path.Combine( core, "shaders" );
 		return PassModule.Read( Path.Combine( shaders, "standard.slang" ), [shaders] );
 	}

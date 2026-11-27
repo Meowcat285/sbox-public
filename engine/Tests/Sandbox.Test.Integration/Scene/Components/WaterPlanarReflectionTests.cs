@@ -18,7 +18,7 @@ public class WaterPlanarReflectionTests
 	public void OnlyTheLargestPlanarWaterCaptures()
 	{
 		if ( !Graphics.IsAvailable )
-			Assert.Inconclusive( "Requires SBOX_TEST_GRAPHICS=1." );
+			Missing.Gpu( "Requires SBOX_TEST_GRAPHICS=1." );
 
 		int previousDownsample = WaterBody.PlanarDownsampleFactor;
 		var scene = new Scene();

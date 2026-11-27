@@ -18,7 +18,7 @@ public class CubemapSubmissionTest
 	public void FilteringRunsAfterAllFaces()
 	{
 		if ( Environment.GetEnvironmentVariable( "SBOX_TEST_GRAPHICS" ) != "1" )
-			Assert.Inconclusive( "Set SBOX_TEST_GRAPHICS=1 to test cubemap filtering on the GPU." );
+			Missing.Gpu( "Set SBOX_TEST_GRAPHICS=1 to test cubemap filtering on the GPU." );
 
 		world = new SceneWorld();
 		using var cube = Texture.CreateCube( 64, 64, ImageFormat.RGBA16161616F ).AsRenderTarget().WithUAVBinding().WithMips( 7 ).Finish();

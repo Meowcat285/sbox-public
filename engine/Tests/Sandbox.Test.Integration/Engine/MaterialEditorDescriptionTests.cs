@@ -75,7 +75,7 @@ public class MaterialEditorDescriptionTests
 	{
 		moduleOnlyVariables ??= [];
 		var name = Path.GetFileName( referenceStem );
-		if ( !File.Exists( referenceStem + ".shader_c" ) ) Assert.Inconclusive( $"{name}.shader isn't compiled: nothing to check the module against" );
+		if ( !File.Exists( referenceStem + ".shader_c" ) ) Missing.Content( $"{name}.shader isn't compiled: nothing to check the module against" );
 		var module = PassModule.Read( modulePath, [Path.GetDirectoryName( modulePath ), Path.Combine( Game, "core", "shaders" )] );
 		bool Offered( string line ) => !notOffered.Any( f => line.Split( '\t', ' ', '=' ).Contains( f ) ) && !notOfferedVariables.Any( v => line.Split( '\t' )[0] == v );
 

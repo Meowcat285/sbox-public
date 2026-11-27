@@ -17,7 +17,7 @@ public class MaterialCompileTests
 	static string Shaders()
 	{
 		var core = ContentFiles.FindGame().Roots.FirstOrDefault( r => File.Exists( Path.Combine( r, "shaders", "sbox", "pass.slangh" ) ) );
-		if ( core is null ) Assert.Inconclusive( "No core shaders" );
+		if ( core is null ) Missing.Content( "No core shaders" );
 		return Path.Combine( core, "shaders" );
 	}
 
@@ -184,7 +184,7 @@ public class MaterialCompileTests
 		var shaders = Shaders();
 		var templates = Path.Combine( Path.GetDirectoryName( Path.GetDirectoryName( shaders ) ), "templates" );
 		var native = EngineFolders.NativeIn( Path.GetDirectoryName( Path.GetDirectoryName( shaders ) ) );
-		if ( !File.Exists( Path.Combine( native, EngineFolders.Library( "slang" ) ) ) ) Assert.Inconclusive( "The engine's Slang isn't built" );
+		if ( !File.Exists( Path.Combine( native, EngineFolders.Library( "slang" ) ) ) ) Missing.Content( "The engine's Slang isn't built" );
 		var compiler = new SlangCompiler( native, [shaders] );
 
 		// Every stage started before any is waited for: the compiler runs them on its own threads, and one after another took 4 s
@@ -223,7 +223,7 @@ public class MaterialCompileTests
 
 		var shaders = Shaders();
 		var native = EngineFolders.NativeIn( Path.GetDirectoryName( Path.GetDirectoryName( shaders ) ) );
-		if ( !File.Exists( Path.Combine( native, EngineFolders.Library( "slang" ) ) ) ) Assert.Inconclusive( "The engine's Slang isn't built" );
+		if ( !File.Exists( Path.Combine( native, EngineFolders.Library( "slang" ) ) ) ) Missing.Content( "The engine's Slang isn't built" );
 		var compiler = new SlangCompiler( native, [shaders] );
 		var module = Module( "ui_basic" );
 		var read = new List<string>();

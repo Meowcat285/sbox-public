@@ -184,7 +184,7 @@ public class StandaloneModuleTests : GpuTest
 
 		// Shaders with a geometry stage compare their programs' vertex and pixel stages too
 		backend.Shaders.GeometryPrograms = true;
-		var core = backend.Content.Roots.FirstOrDefault( r => File.Exists( Path.Combine( r, "shaders", "sbox", "pass.slangh" ) ) ) ?? throw new AssertInconclusiveException( "No core shaders" );
+		var core = backend.Content.Roots.FirstOrDefault( r => File.Exists( Path.Combine( r, "shaders", "sbox", "pass.slangh" ) ) ) ?? throw Missing.ContentError( "No core shaders" );
 		var differences = new List<string>();
 		var described = 0;
 		var compared = 0;
@@ -261,7 +261,7 @@ public class StandaloneModuleTests : GpuTest
 			}
 		}
 
-		if ( described == 0 ) Assert.Inconclusive( "No standalone module has a compiled legacy shader with source beside it" );
+		if ( described == 0 ) Missing.Content( "No standalone module has a compiled legacy shader with source beside it" );
 		Assert.AreEqual( 0, errors.Count, string.Join( "\n", errors.Take( 5 ) ) );
 		Assert.AreEqual( 0, differences.Count, $"{differences.Count} differences over {described} shaders, {compared} variants:\n" + string.Join( "\n", differences.Take( 60 ) ) );
 		Assert.IsTrue( compared > 0, "at least one variant was compared" );
