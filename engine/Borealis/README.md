@@ -1,6 +1,6 @@
 # Borealis
 
-A C# scene renderer for s&box, intended to replace the native scenesystem's world rendering.
+s&box's C# scene renderer: everything the game and the editor draw goes through it.
 It manages render objects, visibility, lighting and frame execution, and draws through a device its host supplies
 (`GpuDevice`, `GpuContext`). In s&box that is [Borealis.Backend](../Borealis.Backend/) on Borealis.Gpu, Borealis's own
 Vulkan backend, with the game's own compiled shaders, materials and textures.
@@ -9,8 +9,8 @@ Borealis knows nothing about GameObject scenes, cameras or native scene views. [
 mirrors scenes into Borealis and reads native scene objects used by tools. Keep engine and tool-specific scene integration
 in the bridge, not in Borealis.
 
-The managed scene renderer runs when the process uses Borealis.Gpu (`-borealisgpu`). Otherwise the managed scene seam does
-not render the scene; it does not fall back to another renderer.
+Every process that draws (the game, the editor, panel apps, exported games) renders its scenes through Borealis on
+Borealis.Gpu. Dedicated servers, headless apps, content workers and headless tests draw nothing.
 [BorealisLab](../Launcher/BorealisLab/) runs Borealis on its own Borealis.Gpu device, for captures, render tests and
 benchmarks.
 
@@ -125,14 +125,13 @@ that already exist before the batch. Early camera effects stay at their normal s
 
 ### Connections to the rest of the engine
 
-- [ManagedScene](../Sandbox.Engine/Systems/Render/ManagedScene/) owns the `-borealisgpu` check, the convars, scene-change notifications
+- [ManagedScene](../Sandbox.Engine/Systems/Render/ManagedScene/) owns the check that the process draws, the convars, scene-change notifications
   and shutdown integration. The app system registers Sandbox.Rendering's bridge with the engine at startup
   ([EngineHooks.cs](../Sandbox.Rendering/EngineHooks.cs)).
 - [ShadowMapper](Shadows/) owns managed shadow allocation, caching and time slicing; [ShadowSystem](Pipeline/Shadows/)
   prepares and records its views.
-- [Graphics.IFrameView](../Sandbox.Engine/Systems/Render/Graphics.FrameView.cs) lets camera effects and
-  custom drawing operate on either renderer. Use the `Graphics` abstraction rather than assuming a
-  native scene view or layer exists.
+- [Graphics.IFrameView](../Sandbox.Engine/Systems/Render/Graphics.FrameView.cs) is the view camera effects and
+  custom drawing operate on. Use the `Graphics` abstraction rather than assuming a native scene view or layer exists.
 - [RenderTools.def](../Definitions/engine/Render/RenderTools.def) exposes native helpers implemented in
   [rendertools.cpp](../../src/engine2/sbox/rendertools.cpp), which the bridge uses to read native draw and light state.
 - [Gpu/SharedPasses.cs](Gpu/SharedPasses.cs) holds the depth chain, quarter depth and bloom and refraction
@@ -176,8 +175,7 @@ images in `engine/Tests/GoldenTruth/Borealis` (`-golden-truth`). `SboxBuild bore
 `-golden-truth-update` writes a capture as the approved image. See [borealis-host.md](../../docs/reference/borealis-host.md)
 for the switches and output.
 
-Against native, compare a game launched with `-borealisgpu` with the same game launched without it. BorealisLab's
-`-model-parity` checks Borealis.Source2's model reader against the engine's loading.
+Comparisons against native are against a master build of the game. BorealisLab's `-model-parity` checks Borealis.Source2's model reader against the engine's loading.
 
 ### Performance and frame inspection
 
@@ -194,7 +192,7 @@ when testing resource lifetime.
 The frame plan on the dev tools' Rendering tab (`DebugOverlay.ScenePlan`) shows active layers, resource dependencies,
 recording segments and timings.
 Borealis's own debug views - LOD colours, cull reasons and a shadow map viewer (`r_managed_debug_lod`, `r_managed_debug_cull`,
-`r_managed_debug_shadows`, under `-borealisgpu`) - are in [Diagnostics/DebugViews.cs](Diagnostics/DebugViews.cs) and the
+`r_managed_debug_shadows`) - are in [Diagnostics/DebugViews.cs](Diagnostics/DebugViews.cs) and the
 renderer reference's *Debug views*.
 Tracy zones are defined in [Diagnostics/Zones.cs](Diagnostics/Zones.cs); they cover collection,
 preparation, setup, recording, worker waits and submission.
@@ -280,7 +278,7 @@ mirror, including changes made indirectly by native code. Verify the scene both 
 
 For incorrect frames, start with pass constants, resource dependencies, object flags and shader modes.
 Use debug views to isolate shading terms and inspect the depth chain for depth-dependent effects.
-Check that the assets exist and that both renderers have comparable temporal history.
+Check that the assets exist and that the frames compared have comparable temporal history.
 
 The [renderer reference](../../docs/reference/borealis.md) covers color space, shadow behavior, skinning,
 material binding, bridge synchronization and parallel recording, and
