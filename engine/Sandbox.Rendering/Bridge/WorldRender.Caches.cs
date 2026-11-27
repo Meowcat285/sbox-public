@@ -343,7 +343,20 @@ internal sealed partial class WorldRender
 	/// </summary>
 	GpuTexture TextureFor( Texture texture, SceneObject sceneObject, SceneObjectChange change )
 	{
-		if ( MirrorContent.Gpu is not { AsyncModels: true } gpu || string.IsNullOrEmpty( texture?.ResourcePath ) ) return MirrorContent.Texture( texture );
+		if ( MirrorContent.Gpu is not { AsyncModels: true } gpu || texture is null ) return MirrorContent.Texture( texture );
+
+		// A material's texture (the sky's cube an envmap reflects): the material's files read on a worker first, then as
+		// before. Made where asked, a map's sky loaded again after it was let go took ~380 ms of the frame the map loaded in
+		if ( string.IsNullOrEmpty( texture.ResourcePath ) )
+		{
+			if ( Sandbox.Texture.MaterialOrigins.TryGetValue( texture, out var origin ) && origin is Sandbox.Texture.MaterialOrigin o && !gpu.MaterialRead( o.Material ) )
+			{
+				WaitForTexture( o.Material, sceneObject, change );
+				return null;
+			}
+
+			return MirrorContent.Texture( texture );
+		}
 
 		var path = texture.ResourcePath;
 		lock ( heldTextures )
@@ -354,13 +367,7 @@ internal sealed partial class WorldRender
 		var loaded = gpu.LoadTextureAsync( path, out var pending, hold: true );
 		if ( pending )
 		{
-			if ( !textureWaits.TryGetValue( path, out var waiting ) ) textureWaits[path] = waiting = new();
-			if ( waiting.TryGetValue( sceneObject, out var existing ) ) waiting[sceneObject] = existing | change;
-			else
-			{
-				waiting.Add( sceneObject, change );
-				pendingTextures[sceneObject] = pendingTextures.GetValueOrDefault( sceneObject ) + 1;
-			}
+			WaitForTexture( path, sceneObject, change );
 		}
 		else if ( loaded is not null )
 		{
@@ -368,6 +375,18 @@ internal sealed partial class WorldRender
 		}
 
 		return loaded;
+	}
+
+	// An object written again with the change once the file at the path (a texture's, or a material's) has been read
+	void WaitForTexture( string path, SceneObject sceneObject, SceneObjectChange change )
+	{
+		if ( !textureWaits.TryGetValue( path, out var waiting ) ) textureWaits[path] = waiting = new();
+		if ( waiting.TryGetValue( sceneObject, out var existing ) ) waiting[sceneObject] = existing | change;
+		else
+		{
+			waiting.Add( sceneObject, change );
+			pendingTextures[sceneObject] = pendingTextures.GetValueOrDefault( sceneObject ) + 1;
+		}
 	}
 
 	/// <summary>Whether an object waits for a texture (<see cref="TextureFor"/>).</summary>
@@ -383,7 +402,7 @@ internal sealed partial class WorldRender
 
 		// Texture decode can finish before its GPU upload has budget; rewriting re-registers pending paths.
 		foreach ( var (path, _) in textureWaits )
-			if ( gpu.TextureRead( path ) ) readyTextures.Add( path );
+			if ( gpu.TextureRead( path ) && gpu.MaterialReadDone( path ) ) readyTextures.Add( path );
 
 		foreach ( var path in readyTextures )
 		{

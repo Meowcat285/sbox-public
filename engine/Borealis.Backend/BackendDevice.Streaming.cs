@@ -708,6 +708,33 @@ public sealed partial class BackendDevice
 			return ModelMaterial( path );
 	}
 
+	/// <summary>
+	/// Whether the material at <paramref name="path"/> is made or its file and textures have been read (as
+	/// <see cref="ModelMaterialAsync"/> reads them), so making it now reads nothing on the calling thread; if neither, starts
+	/// the read. Holds nothing.
+	/// </summary>
+	public bool MaterialRead( string path )
+	{
+		if ( string.IsNullOrEmpty( path ) ) return true;
+		lock ( sharedMaterials )
+		{
+			if ( sharedMaterials.ContainsKey( path ) ) return true;
+		}
+
+		var read = materialReads.GetOrAdd( path, static ( path, device ) => device.StartMaterialRead( path ), this );
+		if ( !read.IsCompleted )
+		{
+			pendingFrame = loadFrame;
+			return false;
+		}
+
+		materialReads.TryRemove( path, out _ );
+		return true;
+	}
+
+	/// <summary>Whether no read of a material's files started by <see cref="MaterialRead"/> is still going.</summary>
+	public bool MaterialReadDone( string path ) => !materialReads.TryGetValue( path, out var read ) || read.IsCompleted;
+
 	Task StartMaterialRead( string path )
 	{
 		Interlocked.Increment( ref readsPending );
