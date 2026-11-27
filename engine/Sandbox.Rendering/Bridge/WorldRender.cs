@@ -1077,7 +1077,10 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 		var from = camera.CubemapFog;
 		var to = view.CubemapFog ??= new CubemapFogSettings();
 		to.Enabled = from.Enabled;
-		to.Texture = WorldTexture( from.Texture );
+
+		// Only while it's on: the camera keeps a fog component's texture once the component has gone (a map's, unloaded), and
+		// asking for it each frame kept the map's 64 MiB sky held
+		to.Texture = from.Enabled ? WorldTexture( from.Texture ) : null;
 		to.StartDistance = from.StartDistance;
 		to.EndDistance = from.EndDistance;
 		to.FalloffExponent = from.FalloffExponent;
