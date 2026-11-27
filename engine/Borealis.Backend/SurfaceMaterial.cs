@@ -47,7 +47,7 @@ public abstract class SurfaceMaterial : GpuMaterial, IStreamDependent
 		set
 		{
 			alphaTest = value;
-			Changed();
+			MarkChanged();
 			Classify();
 		}
 	}
@@ -61,7 +61,7 @@ public abstract class SurfaceMaterial : GpuMaterial, IStreamDependent
 		set
 		{
 			twoSided = value;
-			Changed();
+			MarkChanged();
 		}
 	}
 
@@ -221,14 +221,14 @@ public abstract class SurfaceMaterial : GpuMaterial, IStreamDependent
 	/// <summary>Bytes in the record.</summary>
 	internal int RecordSize => record.Length;
 
-	void Changed()
+	void MarkChanged()
 	{
 		Interlocked.Increment( ref stateVersion );
 		DepthOnlyMayHaveChanged();
 		Interlocked.Increment( ref version );
 	}
 
-	void Changed( int offset, int words = 1 )
+	void MarkChanged( int offset, int words = 1 )
 	{
 		var state = false;
 		for ( int i = 0; i < words; i++ )
@@ -279,7 +279,7 @@ public abstract class SurfaceMaterial : GpuMaterial, IStreamDependent
 		}
 
 		Asks.Textures = streamed?.ToArray();
-		Changed();
+		MarkChanged();
 	}
 
 	/// <summary>The texture sizes its draws ask for, for its streamed textures.</summary>
@@ -287,7 +287,7 @@ public abstract class SurfaceMaterial : GpuMaterial, IStreamDependent
 
 	void IStreamDependent.TexturesChanged()
 	{
-		Changed();
+		MarkChanged();
 		((IStreamDependent)Fallback)?.TexturesChanged();
 	}
 
@@ -328,7 +328,7 @@ public abstract class SurfaceMaterial : GpuMaterial, IStreamDependent
 	protected void SetInt( int offset, int value )
 	{
 		lock ( record ) BinaryPrimitives.WriteInt32LittleEndian( record.AsSpan( offset ), value );
-		Changed( offset );
+		MarkChanged( offset );
 	}
 
 	void Write( int offset, params ReadOnlySpan<float> values )
@@ -338,7 +338,7 @@ public abstract class SurfaceMaterial : GpuMaterial, IStreamDependent
 			for ( int i = 0; i < values.Length; i++ ) BinaryPrimitives.WriteSingleLittleEndian( record.AsSpan( offset + i * 4 ), values[i] );
 		}
 
-		Changed( offset, values.Length );
+		MarkChanged( offset, values.Length );
 	}
 
 	/// <inheritdoc/>
