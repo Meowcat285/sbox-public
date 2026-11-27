@@ -55,6 +55,12 @@ internal sealed partial class WorldRender
 		public Model Model;
 		public int Revision;
 
+		/// <summary>
+		/// The device's mesh of the model, which it holds (<see cref="Borealis.Backend.BackendDevice.HoldModel"/>); <see cref="CachedMesh.Mesh"/>
+		/// is it with draws whose materials changed since the device made it classified again (<see cref="RenderMesh.Reclassified"/>).
+		/// </summary>
+		public RenderMesh Source;
+
 		// Variants by a hash of their draw states; hash collisions are checked by value
 		public readonly Dictionary<int, List<CachedVariant>> Variants = new();
 	}
@@ -119,11 +125,13 @@ internal sealed partial class WorldRender
 			return null;
 		}
 
-		cached = new CachedModel { Model = model, Mesh = mesh, Revision = model.Revision };
+		// The device keeps the mesh it made, whose draws' flags are their materials' when it was made: one reloaded since (opaque
+		// to glass) is classified as it is now
+		cached = new CachedModel { Model = model, Source = mesh, Mesh = mesh?.Reclassified(), Revision = model.Revision };
 		models[model] = cached;
 		if ( mesh is not null )
 		{
-			held[mesh] = cached;
+			held[cached.Mesh] = cached;
 
 			// Held while it's cached here: a model no world caches is freed after a while (BackendDevice.ReleaseModel)
 			MirrorContent.Gpu?.HoldModel( mesh );
@@ -274,7 +282,7 @@ internal sealed partial class WorldRender
 				if ( model.Mesh is not null )
 				{
 					held.Remove( model.Mesh );
-					MirrorContent.Gpu?.ReleaseModel( model.Mesh );
+					MirrorContent.Gpu?.ReleaseModel( model.Source );
 				}
 
 				if ( models.GetValueOrDefault( model.Model ) == model ) models.Remove( model.Model );
@@ -424,13 +432,16 @@ internal sealed partial class WorldRender
 	/// <summary>
 	/// After a resource reload (<see cref="Resource.Reloads"/>, editor hot reload or a model compiled again), drop every model
 	/// mesh whose model or whose draws' materials reloaded since it was made, with its variants, and queue the objects drawing
-	/// them, so this frame makes them again. A mesh holds its materials' blend flags and sort keys, so a material reload counts.
+	/// them, so this frame makes them again. A mesh holds its materials' blend flags and sort keys, so a material reload counts:
+	/// the device's materials take their files again first (<see cref="MirrorContent.ReloadMaterials"/>), and a mesh whose
+	/// draws' materials changed since it was made (<see cref="RenderMesh.MaterialsChanged"/>) is stale.
 	/// </summary>
 	void CheckReloads()
 	{
 		var reloads = Resource.Reloads;
 		if ( reloads == seenReloads ) return;
 		seenReloads = reloads;
+		MirrorContent.ReloadMaterials();
 
 		foreach ( var (_, cached) in models )
 		{
@@ -492,5 +503,22 @@ internal sealed partial class WorldRender
 		remake.Clear();
 	}
 
-	static bool IsStale( CachedModel cached ) => cached.Revision != cached.Model.Revision;
+	/// <summary>
+	/// Whether a model's mesh is out of date: its model reloaded, or a material its mesh or a variant of it draws changed since
+	/// that was made, which may move its draws to another pass.
+	/// </summary>
+	static bool IsStale( CachedModel cached )
+	{
+		if ( cached.Revision != cached.Model.Revision ) return true;
+		if ( cached.Mesh is { MaterialsChanged: true } ) return true;
+		foreach ( var (_, list) in cached.Variants )
+		{
+			foreach ( var variant in list )
+			{
+				if ( variant.Mesh is { MaterialsChanged: true } ) return true;
+			}
+		}
+
+		return false;
+	}
 }

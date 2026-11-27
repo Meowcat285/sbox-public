@@ -13,10 +13,25 @@ public sealed class RenderMesh
 	/// Fast-path depth uses <c>depth_only.vmat</c>; lightmapped draws use object lightmap attributes.
 	/// <paramref name="Tint"/> is a linear per-draw multiplier, or null for white (<c>CMaterialDrawDescriptor::m_vTintColor</c>).
 	/// <paramref name="UvDensity"/> is its textures' texels per world unit, or 0 if unknown (<c>m_flUvDensity</c>), which
-	/// texture streaming's sizes start from (<see cref="TextureSizes"/>).
+	/// texture streaming's sizes start from (<see cref="TextureSizes"/>). <paramref name="CallFastPath"/> is whether the draw
+	/// call itself lets its depth take the fast path, whatever its material says, which <see cref="Reclassified"/> keeps.
 	/// </summary>
 	public readonly record struct Draw( int Mesh, int DrawCall, int StartIndex, int IndexCount, int VertexCount, int PrimitiveType, GpuMaterial Material,
-		bool Translucent = false, bool AlphaTest = false, bool ShadowFastPath = false, bool Lightmapped = false, Vector3? Tint = null, float UvDensity = 0 );
+		bool Translucent = false, bool AlphaTest = false, bool ShadowFastPath = false, bool Lightmapped = false, Vector3? Tint = null, float UvDensity = 0,
+		bool CallFastPath = true );
+
+	/// <summary>
+	/// A draw's material flags as its material has them: translucency, alpha test and the depth fast path
+	/// (<c>CMeshSystem::UpdateDrawCallFlags</c>).
+	/// </summary>
+	internal static Draw Classified( Draw draw )
+	{
+		var material = draw.Material;
+		var translucent = IsTranslucent( material );
+		var alphaTest = IsAlphaTest( material );
+		var fastPath = material is { ShadowFastPath: true } && !translucent && !alphaTest && draw.CallFastPath;
+		return draw with { Translucent = translucent, AlphaTest = alphaTest, ShadowFastPath = fastPath };
+	}
 
 	/// <summary>
 	/// Whether a material blends, as native reads its <c>translucent</c> attribute.
@@ -226,6 +241,57 @@ public sealed class RenderMesh
 		var variant = new RenderMesh( Geometry, Bounds, variantLods, switchDistances );
 		variant.SetSkinning( skins, BindPose );
 		return variant;
+	}
+
+	/// <summary>
+	/// <see cref="GpuMaterial.ChangeStamp"/> when it was made: a draw whose material has changed since
+	/// (<see cref="GpuMaterial.Changed"/>) may be classified as it was before.
+	/// </summary>
+	readonly int madeAt = GpuMaterial.ChangeStamp;
+
+	/// <summary>
+	/// Whether a material any of its draws uses has changed since it was made (a reload: opaque to glass), so its draws'
+	/// flags, blend and what it memoizes from them (<see cref="ReadsFrameBufferCopy"/>, <see cref="NeedsStencil"/>) may be
+	/// out of date. Walks its draws: asked after a reload, not every frame.
+	/// </summary>
+	internal bool MaterialsChanged
+	{
+		get
+		{
+			foreach ( var lod in lods )
+			{
+				foreach ( var draw in lod )
+				{
+					if ( draw.Material is { } material && material.Changed > madeAt ) return true;
+				}
+			}
+
+			return false;
+		}
+	}
+
+	/// <summary>
+	/// This mesh with the draws whose materials changed since it was made (<see cref="MaterialsChanged"/>) classified as
+	/// their materials have them now (<see cref="Classified(Draw)"/>), as a new mesh that works out its blends and what it
+	/// memoizes again; this mesh when none did. Variants share model buffers, skinning and LOD distances.
+	/// </summary>
+	internal RenderMesh Reclassified()
+	{
+		if ( !MaterialsChanged ) return this;
+
+		var made = new Draw[lods.Length][];
+		for ( int lod = 0; lod < lods.Length; lod++ )
+		{
+			made[lod] = lods[lod].ToArray();
+			for ( int d = 0; d < made[lod].Length; d++ )
+			{
+				if ( made[lod][d].Material is { } material && material.Changed > madeAt ) made[lod][d] = Classified( made[lod][d] );
+			}
+		}
+
+		var mesh = new RenderMesh( Geometry, Bounds, made, switchDistances );
+		mesh.SetSkinning( skins, BindPose );
+		return mesh;
 	}
 
 	bool? hasLightmappedDraws;

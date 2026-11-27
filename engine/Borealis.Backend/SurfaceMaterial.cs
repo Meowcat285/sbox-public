@@ -48,6 +48,7 @@ public abstract class SurfaceMaterial : GpuMaterial, IStreamDependent
 		{
 			alphaTest = value;
 			Changed();
+			Classify();
 		}
 	}
 
@@ -229,15 +230,33 @@ public abstract class SurfaceMaterial : GpuMaterial, IStreamDependent
 
 	void Changed( int offset, int words = 1 )
 	{
+		var state = false;
 		for ( int i = 0; i < words; i++ )
 		{
 			if ( !AffectsState( offset + i * 4 ) ) continue;
 			Interlocked.Increment( ref stateVersion );
 			DepthOnlyMayHaveChanged();
+			state = true;
 			break;
 		}
 
 		Interlocked.Increment( ref version );
+		if ( state ) Classify();
+	}
+
+	// Its blend and alpha test when Classify last looked (bit 0 translucent, bit 1 alpha tested), -1 before
+	int classifiedAs = -1;
+
+	/// <summary>
+	/// After a field its render state reads changed: when that moved it into another pass (opaque to glass, alpha tested or
+	/// not), its <see cref="GpuMaterial.Changed"/> moves on, so meshes made from its old flags are made again. Values code
+	/// sets every frame (a weapon's glow) aren't render state and don't come here.
+	/// </summary>
+	void Classify()
+	{
+		var state = RenderState;
+		var now = (state.DrawsTranslucent ? 1 : 0) | (state.AlphaTest ? 2 : 0);
+		if ( Interlocked.Exchange( ref classifiedAs, now ) != now ) Restamp();
 	}
 
 	/// <summary>A texture field.</summary>

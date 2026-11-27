@@ -765,6 +765,7 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 
 		Interlocked.Increment( ref layoutVersion );
 		Interlocked.Increment( ref version );
+		Restamp();
 	}
 
 	/// <summary>Moves on with every <see cref="Reload"/>, so a variant made from what was loaded before isn't kept.</summary>
@@ -802,6 +803,7 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 
 		Interlocked.Increment( ref layoutVersion );
 		Interlocked.Increment( ref version );
+		Restamp();
 
 		// Which depth-only material its fast path takes
 		if ( sidesChanged ) DepthOnlyMayHaveChanged();

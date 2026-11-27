@@ -187,10 +187,10 @@ internal sealed class HeadlessMaterial( string name, string shader ) : GpuMateri
 	public override bool NeedsLightProbe => LightProbe;
 	public override ulong SimilarityKey => (ulong)StringComparer.OrdinalIgnoreCase.GetHashCode( Shader ?? Name ) & 0xFFFFFFFF;
 
-	public bool Translucent { get; init; }
-	public bool AlphaTest { get; init; }
+	public bool Translucent { get; set; }
+	public bool AlphaTest { get; set; }
 	public bool FrameBuffer { get; init; }
-	public bool FastPath { get; init; }
+	public bool FastPath { get; set; }
 	public bool LightProbe { get; init; } = true;
 	public bool Stencil { get; init; }
 	public override bool NeedsStencil => Stencil;

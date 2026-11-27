@@ -172,7 +172,7 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 		{
 			foreach ( var (_, cached) in models )
 			{
-				if ( cached.Mesh is not null && !cached.Dropped ) device.ReleaseModel( cached.Mesh );
+				if ( cached.Source is not null && !cached.Dropped ) device.ReleaseModel( cached.Source );
 			}
 
 			models.Clear();

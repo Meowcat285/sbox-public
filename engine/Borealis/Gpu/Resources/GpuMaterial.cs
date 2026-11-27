@@ -67,6 +67,26 @@ public abstract class GpuMaterial : IDisposable
 	/// <summary>Called when something <see cref="DepthOnlyNow"/> reads changes: a material's render state or program.</summary>
 	internal static void DepthOnlyMayHaveChanged() => System.Threading.Interlocked.Increment( ref depthOnlyEpoch );
 
+	static int changeStamps;
+	int changed;
+
+	/// <summary>
+	/// The <see cref="ChangeStamp"/> at which what decides how its draws are classified (<see cref="IsTranslucent"/>,
+	/// <see cref="IsAlphaTest"/>, <see cref="ShadowFastPath"/>, <see cref="ReadsFrameBuffer"/>, <see cref="NeedsStencil"/>)
+	/// last changed: 0 if it never has. A mesh made from its flags at an earlier stamp is out of date
+	/// (<see cref="RenderMesh.MaterialsChanged"/>).
+	/// </summary>
+	internal int Changed => System.Threading.Volatile.Read( ref changed );
+
+	/// <summary>
+	/// One counter every material's <see cref="Changed"/> is taken from, so it only moves on: what was made at a stamp is
+	/// out of date once any of its materials has a later one.
+	/// </summary>
+	internal static int ChangeStamp => System.Threading.Volatile.Read( ref changeStamps );
+
+	/// <summary>Called when what its draws are classified by may have changed (a reload, features set in code).</summary>
+	internal void Restamp() => System.Threading.Volatile.Write( ref changed, System.Threading.Interlocked.Increment( ref changeStamps ) );
+
 	/// <summary>
 	/// Whether <see cref="DepthOnlyNow"/> may still change by itself (a surface whose program is still compiling): what is
 	/// made once from it is made again until it settles.

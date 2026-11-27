@@ -11,7 +11,13 @@ public partial class Material
 		_shaderName = null;
 		_reloaded = true;
 		Attributes.Set( native.GetRenderAttributes() );
+		Reloaded?.Invoke( this );
 	}
+
+	/// <summary>
+	/// Told of each material that reloaded (its file changed), after it has: a device drawing a copy of it takes the file again.
+	/// </summary>
+	internal static Action<Material> Reloaded;
 
 	/// <summary>
 	/// Moves on whenever the material's shader may have changed (a reload, <see cref="Shader"/> set), so what a device

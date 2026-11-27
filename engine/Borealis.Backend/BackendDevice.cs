@@ -94,6 +94,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			twoSidedMaterials.TryGetValue( path, out twoSided );
 		}
 
+		if ( loaded is ConvertedMaterial converted ) return ReloadConverted( path, converted );
 		if ( loaded is not BackendMaterial material ) return false;
 		var file = Content.TryRead( path ) is { } data ? MaterialFile.Read( data ) : null;
 		var asked = file is null ? null : new AskedFor( path, file );
@@ -112,6 +113,22 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			lock ( tracked ) tracked.AddOrUpdate( copy, asked );
 		}
 
+		return true;
+	}
+
+	/// <summary>
+	/// <see cref="ReloadMaterial"/> of a material drawn as a surface: its fields and textures from the file again, in place,
+	/// and its <c>.shader</c> material for what the surface can't draw with it. False when the file can't be read or names a
+	/// shader drawn as another surface, or none: what holds it keeps drawing what it had.
+	/// </summary>
+	bool ReloadConverted( string path, ConvertedMaterial converted )
+	{
+		if ( (Content.TryRead( path ) is { } data ? ReadMaterial( data ) : null) is not { } file ) return false;
+		var tier = Surfaces;
+		if ( tier.ConversionFor( file.Shader ) is not { } surface || tier.Layout( surface ) is not { } compiled || compiled.Path != converted.Shader ) return false;
+
+		converted.Reload( compiled, WithFeatureRules( file ), MaterialTextureFile );
+		if ( converted.Fallback is { } fallback && Shaders.Load( file.Shader ) is { } shader ) fallback.Reload( shader, file, Textures( file ) );
 		return true;
 	}
 

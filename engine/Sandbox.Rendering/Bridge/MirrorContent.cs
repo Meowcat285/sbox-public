@@ -128,6 +128,36 @@ internal static class MirrorContent
 		}
 	}
 
+	// Materials whose files reloaded (Sandbox.Material.Reloaded) since ReloadMaterials last ran, by path
+	static readonly HashSet<string> reloadedMaterials = new( StringComparer.OrdinalIgnoreCase );
+
+	static MirrorContent()
+	{
+		Sandbox.Material.Reloaded += Reloaded;
+	}
+
+	static void Reloaded( Sandbox.Material material )
+	{
+		if ( material?.FilePath is not { Length: > 0 } path ) return;
+		lock ( reloadedMaterials ) reloadedMaterials.Add( path );
+	}
+
+	/// <summary>
+	/// The device's copies of the materials whose files reloaded since this last ran take their files again
+	/// (<see cref="BackendDevice.ReloadMaterial"/>), which moves their <see cref="GpuMaterial.Changed"/> on, so the meshes and
+	/// objects drawing them are classified again. Between frames, at a world's sync, before it looks for stale meshes.
+	/// </summary>
+	public static void ReloadMaterials()
+	{
+		if ( Gpu is not { } gpu ) return;
+		lock ( reloadedMaterials )
+		{
+			if ( reloadedMaterials.Count == 0 ) return;
+			foreach ( var path in reloadedMaterials ) gpu.ReloadMaterial( path );
+			reloadedMaterials.Clear();
+		}
+	}
+
 	/// <summary>
 	/// A material as its compiled file (a copy's being its original's), or as its shader for one made in code
 	/// (<see cref="Sandbox.Material.MadeFromShader"/>, which needn't have a name), with what code set on it over that: its

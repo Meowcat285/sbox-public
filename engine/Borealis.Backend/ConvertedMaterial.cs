@@ -244,7 +244,7 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 	}
 
 	/// <summary>The compiled material it was made from: the textures it names by shader variable, read or not.</summary>
-	public MaterialFile File { get; private init; }
+	public MaterialFile File { get; private set; }
 
 	/// <summary>
 	/// Whether the surface takes this material: every feature it reads (a field whose <c>[Source]</c> is an <c>F_</c>
@@ -280,17 +280,36 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 
 	public static ConvertedMaterial Create( CompiledShader compiled, MaterialFile file, string name, Func<string, GpuTexture> loadTexture )
 	{
-		var rules = RulesFor( compiled, file.Shader );
-		var material = new ConvertedMaterial( compiled.Path, compiled.Material ) { DisplayName = name, File = file, rules = rules };
+		var material = new ConvertedMaterial( compiled.Path, compiled.Material ) { DisplayName = name, File = file, rules = RulesFor( compiled, file.Shader ) };
+		material.Apply( file, loadTexture );
+		return material;
+	}
 
+	/// <summary>
+	/// Take a compiled material's new form in place, after its file changed on disk (its shader still this surface), so the
+	/// draws holding it draw the new one: every field and texture from the file, then the features code set over it.
+	/// Values set in code are the file's again. Call between frames.
+	/// </summary>
+	public void Reload( CompiledShader compiled, MaterialFile file, Func<string, GpuTexture> loadTexture )
+	{
+		File = file;
+		rules = RulesFor( compiled, file.Shader );
+		Volatile.Write( ref moduleAttributes, null );
+		Apply( file, loadTexture );
+		if ( featuresSet is { } features ) SetFeatures( features );
+	}
+
+	/// <summary>Write a compiled material's fields and textures into the record (<see cref="Create"/>, <see cref="Reload"/>).</summary>
+	void Apply( MaterialFile file, Func<string, GpuTexture> loadTexture )
+	{
 		// The material's features through the surface's rules, as native applies its shader's before drawing it
 		var features = rules.IsEmpty ? null : rules.Apply( file.Ints );
 
-		foreach ( var field in compiled.Material.Fields )
+		foreach ( var field in layout.Fields )
 		{
 			if ( field.IsTexture )
 			{
-				if ( Lookup( field, file.Textures ) is { } texture && loadTexture( texture ) is { } loaded && Takes( field, loaded ) ) material.SetTexture( field.Offset, loaded, field.Srgb );
+				if ( Lookup( field, file.Textures ) is { } texture && loadTexture( texture ) is { } loaded && Takes( field, loaded ) ) SetTexture( field.Offset, loaded, field.Srgb );
 				continue;
 			}
 
@@ -299,14 +318,13 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 			if ( value is null ) continue;
 			for ( int i = 0; i < field.Components && i < value.Length; i++ )
 			{
-				if ( field.Kind == MaterialFieldKind.Float ) material.SetFloat( field.Offset + i * 4, value[i] );
-				else material.SetInt( field.Offset + i * 4, field.Kind == MaterialFieldKind.Bool ? (value[i] != 0 ? 1 : 0) : (int)MathF.Round( value[i] ) );
+				if ( field.Kind == MaterialFieldKind.Float ) SetFloat( field.Offset + i * 4, value[i] );
+				else SetInt( field.Offset + i * 4, field.Kind == MaterialFieldKind.Bool ? (value[i] != 0 ? 1 : 0) : (int)MathF.Round( value[i] ) );
 			}
 		}
 
 		// Two-sided whether or not the surface has a field for it: no shader has to declare F_RENDER_BACKFACES
-		material.TwoSided = Backfaces( features ?? file.Ints );
-		return material;
+		TwoSided = Backfaces( features ?? file.Ints );
 	}
 
 	/// <summary>Whether feature values turn <c>F_RENDER_BACKFACES</c> on.</summary>
