@@ -5,3 +5,4 @@ global using System.Linq;
 using System.Runtime.CompilerServices;
 
 [assembly: InternalsVisibleTo( "Borealis.Gpu.Test" )]
+[assembly: InternalsVisibleTo( "Borealis.Backend" )]

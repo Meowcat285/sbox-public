@@ -392,7 +392,71 @@ public sealed partial class PassModule
 	/// </summary>
 	Preprocessed Preprocess( Dictionary<string, int> all ) => Preprocess( all, KeyOf( all ) );
 
-	static string KeyOf( Dictionary<string, int> all ) => string.Join( ';', all.OrderBy( v => v.Key, StringComparer.Ordinal ).Select( v => $"{v.Key}={v.Value}" ) );
+	/// <summary>
+	/// The values as one string (<c>name=value</c> by name, <c>;</c> between): what preprocessed lines and reads are kept by,
+	/// here and in <see cref="DerivedCacheFolder"/>. Made once per distinct values: a draw's variant asks for its entry, render
+	/// states and expansion with values made again each time, and the string was only looked up.
+	/// </summary>
+	internal string KeyOf( Dictionary<string, int> values )
+	{
+		var probe = new ValuesKey( values );
+		if ( keys.TryGetValue( probe, out var known ) ) return known;
+		var copy = new Dictionary<string, int>( values, StringComparer.Ordinal );
+		return keys.GetOrAdd( new ValuesKey( copy ), string.Join( ';', copy.OrderBy( v => v.Key, StringComparer.Ordinal ).Select( v => $"{v.Key}={v.Value}" ) ) );
+	}
+
+	readonly System.Collections.Concurrent.ConcurrentDictionary<ValuesKey, string> keys = new();
+
+	/// <summary>A set of values compared by what it holds, names ordinal: the same names with the same values are equal.</summary>
+	readonly struct ValuesKey( Dictionary<string, int> values ) : IEquatable<ValuesKey>
+	{
+		readonly Dictionary<string, int> values = values;
+		readonly int hash = Hash( values );
+
+		static int Hash( Dictionary<string, int> values )
+		{
+			// Order-free: the same entries added in any order hash the same
+			var hash = values.Count;
+			foreach ( var (name, value) in values ) hash += HashCode.Combine( StringComparer.Ordinal.GetHashCode( name ), value );
+			return hash;
+		}
+
+		public bool Equals( ValuesKey other )
+		{
+			if ( hash != other.hash || values.Count != other.values.Count ) return false;
+			// Looked up in the one compared by ordinal (the kept copy), so names differing in case aren't the same
+			var (these, those) = Ordinal( other.values ) ? (values, other.values) : (other.values, values);
+			if ( !Ordinal( those ) ) return false;
+			foreach ( var (name, value) in these )
+			{
+				if ( !those.TryGetValue( name, out var v ) || v != value ) return false;
+			}
+
+			return true;
+		}
+
+		static bool Ordinal( Dictionary<string, int> d ) => ReferenceEquals( d.Comparer, StringComparer.Ordinal ) || ReferenceEquals( d.Comparer, EqualityComparer<string>.Default );
+
+		public override bool Equals( object obj ) => obj is ValuesKey other && Equals( other );
+
+		public override int GetHashCode() => hash;
+	}
+
+	/// <summary>
+	/// <see cref="ProgramValues(StageKind)"/> with <paramref name="values"/> over them, in this thread's scratch dictionary: for reads that
+	/// look them up and keep nothing of them (<see cref="KeyOf"/> copies what it keeps).
+	/// </summary>
+	static Dictionary<string, int> ScratchValues( StageKind stage, IReadOnlyDictionary<string, int> values )
+	{
+		var all = scratchValues ??= new Dictionary<string, int>( StringComparer.Ordinal );
+		all.Clear();
+		ProgramValues( stage, all );
+		foreach ( var (name, value) in values ) all[name] = value;
+		return all;
+	}
+
+	[ThreadStatic]
+	static Dictionary<string, int> scratchValues;
 
 	/// <summary>Whether an entry's includes are as they were, looked at again at most every <see cref="IncludeCheckMs"/>.</summary>
 	static bool Current( Preprocessed known )
@@ -476,9 +540,8 @@ public sealed partial class PassModule
 	public bool Has( StageKind stage, IReadOnlyDictionary<string, int> values )
 	{
 		if ( !Has( stage ) ) return false;
-		var all = ProgramValues( stage );
-		foreach ( var (name, value) in values ) all[name] = value;
-		return Derived( all, $"entry {stage}", lines =>
+		var all = ScratchValues( stage, values );
+		return Derived( all, EntryRead( stage ), lines =>
 		{
 			foreach ( var line in lines )
 			{
@@ -490,6 +553,16 @@ public sealed partial class PassModule
 			return false;
 		}, has => has ? "1" : "0", text => text == "1" );
 	}
+
+	static string EntryRead( StageKind stage ) => stage switch
+	{
+		StageKind.Vertex => "entry Vertex",
+		StageKind.Pixel => "entry Pixel",
+		StageKind.Compute => "entry Compute",
+		StageKind.Task => "entry Task",
+		StageKind.Mesh => "entry Mesh",
+		_ => $"entry {stage}",
+	};
 
 	/// <summary>The combos a stage's code declares: those of its own block and the common code.</summary>
 	public IReadOnlyList<PassCombo> Combos( StageKind stage ) => combos.TryGetValue( stage, out var list ) ? list : [];
@@ -530,9 +603,7 @@ public sealed partial class PassModule
 	/// </summary>
 	public IReadOnlyList<(string State, string Value)> RenderStates( IReadOnlyDictionary<string, int> values )
 	{
-		var all = ProgramValues( StageKind.Pixel );
-		foreach ( var (name, value) in values ) all[name] = value;
-
+		var all = ScratchValues( StageKind.Pixel, values );
 		return Derived<IReadOnlyList<(string, string)>>( all, "render states", lines =>
 		{
 			var states = new List<(string, string)>();
@@ -555,9 +626,7 @@ public sealed partial class PassModule
 	/// </summary>
 	public (string From, int Vertices, string Topology)? Expansion( IReadOnlyDictionary<string, int> values )
 	{
-		var all = ProgramValues( StageKind.Vertex );
-		foreach ( var (name, value) in values ) all[name] = value;
-
+		var all = ScratchValues( StageKind.Vertex, values );
 		return Derived<(string, int, string)?>( all, "expansion", lines =>
 		{
 			foreach ( var line in lines )
@@ -572,21 +641,24 @@ public sealed partial class PassModule
 	}
 
 	/// <summary>What every stage's preprocessing starts with: <c>PROGRAM</c> and vfx's program numbers.</summary>
-	internal static Dictionary<string, int> ProgramValues( StageKind stage ) => new( StringComparer.Ordinal )
+	internal static Dictionary<string, int> ProgramValues( StageKind stage ) => ProgramValues( stage, new Dictionary<string, int>( StringComparer.Ordinal ) );
+
+	static Dictionary<string, int> ProgramValues( StageKind stage, Dictionary<string, int> all )
 	{
-		["PROGRAM"] = stage switch { StageKind.Vertex => 1, StageKind.Compute => 6, StageKind.Task => 9, StageKind.Mesh => 10, _ => 2 },
-		[ShaderApi.Define] = ShaderApi.Level,
-		["VFX_PROGRAM_VS"] = 1,
-		["VFX_PROGRAM_PS"] = 2,
-		["VFX_PROGRAM_GS"] = 3,
-		["VFX_PROGRAM_HS"] = 4,
-		["VFX_PROGRAM_DS"] = 5,
-		["VFX_PROGRAM_CS"] = 6,
-		["VFX_PROGRAM_RS"] = 7,
-		["VFX_PROGRAM_RTX"] = 8,
-		["VFX_PROGRAM_TS"] = 9,
-		["VFX_PROGRAM_MS"] = 10,
-	};
+		all["PROGRAM"] = stage switch { StageKind.Vertex => 1, StageKind.Compute => 6, StageKind.Task => 9, StageKind.Mesh => 10, _ => 2 };
+		all[ShaderApi.Define] = ShaderApi.Level;
+		all["VFX_PROGRAM_VS"] = 1;
+		all["VFX_PROGRAM_PS"] = 2;
+		all["VFX_PROGRAM_GS"] = 3;
+		all["VFX_PROGRAM_HS"] = 4;
+		all["VFX_PROGRAM_DS"] = 5;
+		all["VFX_PROGRAM_CS"] = 6;
+		all["VFX_PROGRAM_RS"] = 7;
+		all["VFX_PROGRAM_RTX"] = 8;
+		all["VFX_PROGRAM_TS"] = 9;
+		all["VFX_PROGRAM_MS"] = 10;
+		return all;
+	}
 
 	static (int, int) Range( string text )
 	{
@@ -666,11 +738,14 @@ public sealed partial class PassModule
 	/// The lines a stage's compile sees with these values, its includes' with them: what a material's texture inputs and
 	/// processed textures are read from (<see cref="MaterialInputs"/>), as vfx reads them from the whole program.
 	/// </summary>
-	public IReadOnlyList<string> CompiledLines( StageKind stage, IReadOnlyDictionary<string, int> values )
+	public IReadOnlyList<string> CompiledLines( StageKind stage, IReadOnlyDictionary<string, int> values ) => Lines( ScratchValues( stage, values ) );
+
+	/// <summary>The includes a stage's compile with these values reads, by path: for tests that check <see cref="ScannedIncludes"/> holds them.</summary>
+	internal IEnumerable<string> IncludesRead( StageKind stage, IReadOnlyDictionary<string, int> values )
 	{
 		var all = ProgramValues( stage );
 		foreach ( var (name, value) in values ) all[name] = value;
-		return Lines( all );
+		return Preprocess( all ).Includes.Select( i => i.Path );
 	}
 
 	/// <summary>The includes a stage's compile with these values reads, by path: for tests that check <see cref="ScannedIncludes"/> holds them.</summary>

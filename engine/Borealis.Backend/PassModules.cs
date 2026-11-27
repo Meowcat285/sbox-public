@@ -603,8 +603,15 @@ public sealed partial class PassModules : IShaderModules
 	/// </summary>
 	static bool Borealis( PassModule module ) => Path.GetFileName( module.Path ).StartsWith( "borealis_", StringComparison.OrdinalIgnoreCase );
 
-	static string StageKey( PassModule module, StageKind kind, Dictionary<string, int> values ) =>
-		$"{module.Path}|{module.Text.GetHashCode()}|{kind}|{string.Join( ';', values.OrderBy( v => v.Key, StringComparer.Ordinal ).Select( v => $"{v.Key}={v.Value}" ) )}";
+	static string StageKey( PassModule module, StageKind kind, Dictionary<string, int> values )
+	{
+		// Made once per module, stage and distinct values: each draw's variant asks with values made again
+		var known = stageKeys.GetValue( module, static _ => new() );
+		var valuesKey = module.KeyOf( values );
+		return known.TryGetValue( (kind, valuesKey), out var key ) ? key : known.GetOrAdd( (kind, valuesKey), $"{module.Path}|{module.Text.GetHashCode()}|{kind}|{valuesKey}" );
+	}
+
+	static readonly System.Runtime.CompilerServices.ConditionalWeakTable<PassModule, System.Collections.Concurrent.ConcurrentDictionary<(StageKind, string), string>> stageKeys = new();
 
 	/// <summary>
 	/// Start compiling a stage on the compile threads unless it's compiled, failed or compiling; its task. A draw's ask
