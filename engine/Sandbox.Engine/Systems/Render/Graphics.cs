@@ -628,12 +628,25 @@ public static partial class Graphics
 	}
 
 	/// <summary>
-	/// Legacy camera render entry point. This overload is no longer supported and always returns false.
+	/// Render this camera to the specified texture target, as <c>CameraComponent.RenderToTexture</c>
+	/// does: a camera component's camera renders through its component, which prepares its scene first. False when there's
+	/// nothing to render or nothing to render into.
 	/// </summary>
 	[Obsolete( "Use CameraComponent.RenderToTexture" )]
 	public static bool RenderToTexture( SceneCamera camera, Texture target )
 	{
-		return false;
+		if ( camera is null || target is null || !target.IsValid || target.native.IsNull ) return false;
+
+		if ( Game.ActiveScene is { } scene )
+		{
+			foreach ( var component in scene.Cameras )
+			{
+				if ( component.SceneCamera == camera ) return component.RenderToTexture( target );
+			}
+		}
+
+		if ( !camera.World.IsValid() ) return false;
+		return camera.RenderToTexture( target, null, default, out _ );
 	}
 
 	/// <summary>
