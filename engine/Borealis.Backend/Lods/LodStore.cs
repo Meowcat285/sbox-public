@@ -78,11 +78,10 @@ internal sealed class LodStore : IDisposable
 
 		/// <summary>
 		/// Its levels in the range's index size one after another (at <see cref="LevelsAt"/>), written on the build worker
-		/// (<see cref="Stage"/>) for the upload to copy, and each level's indices as the meshlet request wants them.
+		/// (<see cref="Stage"/>) for the upload to copy.
 		/// </summary>
 		public BufferHandle Staging;
 		public long[] LevelsAt;
-		public byte[][] LevelBytes;
 
 		/// <summary>Cooked levels' own index buffers, with their meshlets, for the levels' meshlet requests; null when made here.</summary>
 		public Borealis.Source2.Models.MeshIndexBuffer[] LevelBuffers;
@@ -109,8 +108,6 @@ internal sealed class LodStore : IDisposable
 
 		var staging = gpu.CreateBuffer( new BufferInfo { Size = Math.Max( size, 4 ), Usage = BufferUsage.CopySource, Memory = MemoryLocation.Upload, Name = "Borealis LOD staging" } );
 		var mapped = gpu.Map( staging );
-		// Cooked levels' meshlet requests take their own buffers
-		var bytes = entry.LevelBuffers is null ? new byte[levels.Length][] : null;
 		for ( int k = 0; k < levels.Length; k++ )
 		{
 			var level = levels[k];
@@ -120,12 +117,9 @@ internal sealed class LodStore : IDisposable
 				var narrow = MemoryMarshal.Cast<byte, ushort>( mapped.Slice( (int)at[k], level.Length * 2 ) );
 				for ( int i = 0; i < level.Length; i++ ) narrow[i] = (ushort)level[i];
 			}
-
-			if ( bytes is not null ) bytes[k] = MemoryMarshal.AsBytes( level.AsSpan() ).ToArray();
 		}
 
 		entry.LevelsAt = at;
-		entry.LevelBytes = bytes;
 		entry.Staging = staging;
 	}
 
@@ -293,6 +287,9 @@ internal sealed class LodStore : IDisposable
 
 	/// <summary>The vertex layouts of the ranges built, and how many of each: which texture coordinates were weighed.</summary>
 	public readonly ConcurrentDictionary<string, int> FieldsSeen = new();
+
+	// A vertex buffer's layout as FieldsSeen names it, made once per buffer rather than per range
+	static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Borealis.Source2.Models.VertexField[], string> layoutNames = new();
 
 	/// <summary>Built ranges no GPU-driven colour pass has drawn, so not published, and their triangles.</summary>
 	public (int Ranges, long Triangles) WaitingForColor
@@ -538,7 +535,7 @@ internal sealed class LodStore : IDisposable
 					}
 
 					using var attributes = new Attributes( s.Vertices, s.Position, s.VertexBase, min, count == 0 ? 0 : (int)(max - min + 1) );
-					FieldsSeen.AddOrUpdate( string.Join( " ", s.Vertices.Fields.Select( f => f.ToString() ) ), 1, ( _, n ) => n + 1 );
+					FieldsSeen.AddOrUpdate( layoutNames.GetValue( s.Vertices.Fields, static fields => string.Join( " ", fields.Select( f => f.ToString() ) ) ), 1, static ( _, n ) => n + 1 );
 					var key = CacheFolder is null ? null : Key( indices, attributes.Positions.AsSpan( 0, attributes.VertexCount ), attributes.Sets, attributes.Normals, attributes.Colors, attributes.VertexCount );
 					var empty = false;
 					var cached = key is null ? null : ReadCached( key, out empty );
@@ -738,7 +735,8 @@ internal sealed class LodStore : IDisposable
 
 				placed.Add( (first, (uint)level.Length) );
 				var levelRange = new Range( entry.Range.PageSlot, first, (uint)level.Length, entry.Range.BaseVertex );
-				var levelIndices = entry.LevelBuffers?[k] ?? new MeshIndexBuffer( level.Length, 4, entry.LevelBytes?[k] ?? MemoryMarshal.AsBytes( level.AsSpan() ).ToArray() );
+				// Cooked levels' meshlet requests take their own buffers; built or cached ones read the level as it is
+				var levelIndices = entry.LevelBuffers?[k] ?? MeshIndexBuffer.Wide( level );
 				(meshletRequests ??= new()).Add( (levelRange, s with { Indices = levelIndices, IndexBase = 0 }) );
 				LevelTriangles += level.Length / 3;
 			}
@@ -746,7 +744,6 @@ internal sealed class LodStore : IDisposable
 			// Freed once the GPU has run the copies
 			if ( entry.Staging.IsValid ) gpu.Destroy( entry.Staging );
 			entry.Staging = default;
-			entry.LevelBytes = null;
 			entry.LevelBuffers = null;
 
 			uint[] draws;

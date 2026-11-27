@@ -470,8 +470,19 @@ public sealed record MeshIndexBuffer( int Count, int Size, byte[] Data )
 	/// <summary>The meshlets the resource compiler cooked for ranges of it (their indices in meshlet order), or null.</summary>
 	public CookedMeshlets Meshlets { get; init; }
 
+	// 32-bit indices held as they are, for a buffer made of them (Wide) rather than of bytes
+	readonly uint[] wide;
+
+	MeshIndexBuffer( uint[] indices ) : this( indices.Length, 4, null ) => wide = indices;
+
+	/// <summary>
+	/// A buffer of 32-bit indices read through <see cref="this[int]"/> from the array itself, not copied into bytes (a
+	/// generated LOD level's, for its meshlets): <see cref="Data"/> is null.
+	/// </summary>
+	public static MeshIndexBuffer Wide( uint[] indices ) => new( indices );
+
 	/// <summary>An index.</summary>
-	public uint this[int i] => Size == 2 ? BinaryPrimitives.ReadUInt16LittleEndian( Data.AsSpan( i * 2 ) ) : BinaryPrimitives.ReadUInt32LittleEndian( Data.AsSpan( i * 4 ) );
+	public uint this[int i] => wide is not null ? wide[i] : Size == 2 ? BinaryPrimitives.ReadUInt16LittleEndian( Data.AsSpan( i * 2 ) ) : BinaryPrimitives.ReadUInt32LittleEndian( Data.AsSpan( i * 4 ) );
 
 	/// <inheritdoc/>
 	public override string ToString() => $"{Count} x {Size}";

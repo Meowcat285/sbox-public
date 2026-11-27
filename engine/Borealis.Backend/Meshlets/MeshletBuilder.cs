@@ -74,7 +74,7 @@ internal static unsafe class MeshletBuilder
 			}
 
 			// Every triangle in exactly one meshlet, or the range keeps its order and draws whole
-			return next * 3 == count && count == indices.Length ? new MeshletSet { Indices = ordered, Meshlets = records } : null;
+			return next * 3 == count && count == indices.Length ? new MeshletSet( ordered, records ) : null;
 		}
 		finally
 		{

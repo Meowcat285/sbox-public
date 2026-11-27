@@ -312,7 +312,7 @@ internal sealed class MeshletStore : IDisposable
 		var wide = entry.Source.Format == IndexFormat.UInt32;
 
 		// A cooked range's indices are in the page in this order already
-		var indexBytes = set.InPlace ? 0 : (set.Indices.Length * (wide ? 4L : 2L) + 3) & ~3L;
+		var indexBytes = set.InPlace ? 0 : (set.IndexCount * (wide ? 4L : 2L) + 3) & ~3L;
 		var recordBytes = set.Meshlets.Length * (long)MeshletSet.RecordBytes;
 		var local = entry.Local;
 		var triangleBytes = local is null ? 0 : local.Triangles.Length * 4L;
@@ -320,7 +320,7 @@ internal sealed class MeshletStore : IDisposable
 		var tableBytes = entry.Corners is { } firstCorners ? firstCorners.Words.Length * 4L : 0;
 		var staging = gpu.CreateBuffer( new BufferInfo { Size = Math.Max( indexBytes + recordBytes + triangleBytes + vertexBytes + tableBytes, 4 ), Usage = BufferUsage.CopySource, Memory = MemoryLocation.Upload, Name = "Borealis meshlet staging" } );
 		var mapped = gpu.Map( staging );
-		if ( !set.InPlace ) Write( mapped, set.Indices, wide );
+		if ( !set.InPlace ) Write( mapped, set.IndexSpan, wide );
 		MemoryMarshal.AsBytes( set.Meshlets.AsSpan() ).CopyTo( mapped[(int)indexBytes..] );
 		if ( local is not null )
 		{
@@ -332,16 +332,16 @@ internal sealed class MeshletStore : IDisposable
 		entry.CornersAt = indexBytes + recordBytes + triangleBytes + vertexBytes;
 
 		entry.Staging = staging;
-		entry.IndexBytes = set.InPlace ? 0 : set.Indices.Length * (wide ? 4L : 2L);
+		entry.IndexBytes = set.InPlace ? 0 : set.IndexCount * (wide ? 4L : 2L);
 		entry.LocalTrianglesAt = indexBytes + recordBytes;
 		entry.LocalVerticesAt = indexBytes + recordBytes + triangleBytes;
 		entry.LocalVertexBytes = vertexBytes;
 
-		static void Write( Span<byte> into, uint[] values, bool wide )
+		static void Write( Span<byte> into, ReadOnlySpan<uint> values, bool wide )
 		{
 			if ( wide )
 			{
-				MemoryMarshal.AsBytes( values.AsSpan() ).CopyTo( into );
+				MemoryMarshal.AsBytes( values ).CopyTo( into );
 				return;
 			}
 
@@ -425,10 +425,17 @@ internal sealed class MeshletStore : IDisposable
 
 			Interlocked.Add( ref cooked ? ref CookedTicks : ref BuildTicks, Stopwatch.GetTimestamp() - started );
 			entry.Set = set is not null && set.Meshlets.Length <= MaxRunMeshlets ? set : null;
+			if ( entry.Set is null ) set?.DropIndices();
 			if ( LocalData && entry.Set is not null ) entry.Local = entry.Set.Local();
 			if ( CornerData && entry.Set is not null && entry.Set.Corners() is { } table && table.Words.Length * 4L <= DataPageBytes ) entry.Corners = table;
 			if ( entry.Set is not null ) (entry.CornerLow, entry.CornerSpan) = entry.Set.FirstCorners();
-			if ( StageOnWorkers && entry.Set is not null ) Stage( entry );
+			if ( StageOnWorkers && entry.Set is not null )
+			{
+				// Staged, the indices aren't read again: a cached range's pooled array goes back for the next
+				Stage( entry );
+				entry.Set.DropIndices();
+			}
+
 			built.Enqueue( entry );
 		}
 		catch ( Exception e )
@@ -517,11 +524,10 @@ internal sealed class MeshletStore : IDisposable
 				if ( head[0] != CacheMagic || head[1] != CacheVersion ) return null;
 				var (indexCount, meshletCount) = ((int)head[2], (int)head[3]);
 				if ( length != 16 + indexCount * 4 + meshletCount * MeshletSet.RecordBytes ) return null;
-				return new MeshletSet
-				{
-					Indices = MemoryMarshal.Cast<byte, uint>( bytes.Slice( 16, indexCount * 4 ) ).ToArray(),
-					Meshlets = MemoryMarshal.Cast<byte, MeshletRecord>( bytes[(16 + indexCount * 4)..] ).ToArray(),
-				};
+				// The indices in pooled scratch until they're staged; the records are the set's own
+				var indices = ScratchPool<uint>.Rent( indexCount );
+				MemoryMarshal.Cast<byte, uint>( bytes.Slice( 16, indexCount * 4 ) ).CopyTo( indices );
+				return MeshletSet.Pooled( indices, indexCount, MemoryMarshal.Cast<byte, MeshletRecord>( bytes[(16 + indexCount * 4)..] ).ToArray() );
 			}
 			finally
 			{
@@ -543,9 +549,9 @@ internal sealed class MeshletStore : IDisposable
 			var temp = path + "." + Environment.CurrentManagedThreadId + ".tmp";
 			using ( var file = System.IO.File.Create( temp ) )
 			{
-				Span<uint> head = [CacheMagic, CacheVersion, (uint)set.Indices.Length, (uint)set.Meshlets.Length];
+				Span<uint> head = [CacheMagic, CacheVersion, (uint)set.IndexCount, (uint)set.Meshlets.Length];
 				file.Write( MemoryMarshal.AsBytes( head ) );
-				file.Write( MemoryMarshal.AsBytes( set.Indices.AsSpan() ) );
+				file.Write( MemoryMarshal.AsBytes( set.IndexSpan ) );
 				file.Write( MemoryMarshal.AsBytes( set.Meshlets.AsSpan() ) );
 			}
 
@@ -736,6 +742,7 @@ internal sealed class MeshletStore : IDisposable
 				Meshlets += entry.Set.Meshlets.Length;
 				Triangles += entry.Set.Triangles;
 				if ( entry.Source.Format == IndexFormat.UInt16 ) Triangles16 += entry.Set.Triangles;
+				entry.Set.DropIndices();
 				entry.Set = null;
 				entry.Local = null;
 				entry.Corners = null;
@@ -781,13 +788,14 @@ internal sealed class MeshletStore : IDisposable
 			}
 			else if ( s.Format == IndexFormat.UInt32 )
 			{
-				list.UpdateBuffer<uint>( s.IndexPage, set.Indices, range.FirstIndex * 4L );
-				bytes += set.Indices.Length * 4L;
+				list.UpdateBuffer<uint>( s.IndexPage, set.IndexSpan, range.FirstIndex * 4L );
+				bytes += set.IndexCount * 4L;
 			}
 			else
 			{
-				var narrow = new ushort[set.Indices.Length];
-				for ( int k = 0; k < narrow.Length; k++ ) narrow[k] = (ushort)set.Indices[k];
+				var narrow = new ushort[set.IndexCount];
+				var indices = set.IndexSpan;
+				for ( int k = 0; k < narrow.Length; k++ ) narrow[k] = (ushort)indices[k];
 				list.UpdateBuffer<ushort>( s.IndexPage, narrow, range.FirstIndex * 2L );
 				bytes += narrow.Length * 2L;
 			}

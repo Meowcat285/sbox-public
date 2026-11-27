@@ -25,7 +25,7 @@ internal readonly record struct MeshletConfig( int MaxVertices = 64, int MaxTria
 
 /// <summary>
 /// The meshlets of one index range: what Borealis builds at load (<see cref="MeshletBuilder"/>) or the resource compiler
-/// cooked into the model (<see cref="FromCooked"/>). <see cref="Indices"/> are the range's own index values in meshlet
+/// cooked into the model (<see cref="FromCooked"/>). <see cref="IndexSpan"/> are the range's own index values in meshlet
 /// order, each triangle's corners in their order (its first vertex is what the visibility ids name); each meshlet's
 /// triangles are a run of them.
 /// </summary>
@@ -34,8 +34,41 @@ internal sealed class MeshletSet
 	/// <summary>Bytes of a <see cref="MeshletRecord"/>.</summary>
 	public const int RecordBytes = MeshletRecord.Size;
 
-	public uint[] Indices { get; init; }
-	public MeshletRecord[] Meshlets { get; init; }
+	/// <summary>
+	/// The array the indices are in: exactly them, or for one read from the cache a <see cref="ScratchPool{T}"/> array that
+	/// may be longer, given back by <see cref="DropIndices"/>. Null once dropped.
+	/// </summary>
+	public uint[] Indices { get; private set; }
+
+	/// <summary>How many indices: <see cref="Indices"/>' length unless it's pooled.</summary>
+	public int IndexCount { get; private init; }
+
+	/// <summary>The indices, until <see cref="DropIndices"/>.</summary>
+	public ReadOnlySpan<uint> IndexSpan => Indices.AsSpan( 0, IndexCount );
+
+	bool pooled;
+
+	/// <summary>A set of exactly these indices.</summary>
+	public MeshletSet( uint[] indices, MeshletRecord[] meshlets )
+	{
+		Indices = indices;
+		IndexCount = indices.Length;
+		Meshlets = meshlets;
+	}
+
+	/// <summary>A set of the first <paramref name="count"/> of a <see cref="ScratchPool{T}"/> array, which it takes.</summary>
+	public static MeshletSet Pooled( uint[] indices, int count, MeshletRecord[] meshlets ) => new( indices, meshlets ) { IndexCount = count, pooled = true };
+
+	/// <summary>
+	/// Let the indices go once they're staged (only <see cref="IndexCount"/> and the records are read after): a pooled
+	/// array goes back for the next range's read.
+	/// </summary>
+	public void DropIndices()
+	{
+		if ( pooled && Indices is { } indices ) ScratchPool<uint>.Return( indices );
+		Indices = null;
+	}
+	public MeshletRecord[] Meshlets { get; }
 
 	/// <summary>Whether the range's indices are already in this order where they're drawn from (cooked): nothing to rewrite.</summary>
 	public bool InPlace { get; init; }
@@ -55,11 +88,11 @@ internal sealed class MeshletSet
 			next += meshlet.TriangleCount;
 		}
 
-		return next * 3 == indices.Length ? new MeshletSet { Indices = indices, Meshlets = meshlets, InPlace = true } : null;
+		return next * 3 == indices.Length ? new MeshletSet( indices, meshlets ) { InPlace = true } : null;
 	}
 
 	/// <summary>Triangles in the range.</summary>
-	public int Triangles => Indices.Length / 3;
+	public int Triangles => IndexCount / 3;
 
 	/// <summary>
 	/// Each meshlet's own vertices and triangles, for a mesh shader: its distinct index values in the order its triangles
@@ -68,17 +101,18 @@ internal sealed class MeshletSet
 	public MeshletLocal Local()
 	{
 		uint min = uint.MaxValue, max = 0;
-		foreach ( var index in Indices )
+		var indices = IndexSpan;
+		foreach ( var index in indices )
 		{
 			min = Math.Min( min, index );
 			max = Math.Max( max, index );
 		}
 
 		// Per index value, the last meshlet that numbered it (plus one) and its number there; scratch from the shared pools
-		var range = Indices.Length == 0 ? 0 : (int)(max - min + 1);
+		var range = indices.Length == 0 ? 0 : (int)(max - min + 1);
 		var seen = ScratchPool<int>.Rent( range );
 		var number = ScratchPool<byte>.Rent( range );
-		var vertices = ScratchPool<uint>.Rent( Indices.Length );
+		var vertices = ScratchPool<uint>.Rent( indices.Length );
 		try
 		{
 			seen.AsSpan( 0, range ).Clear();
@@ -95,7 +129,7 @@ internal sealed class MeshletSet
 					uint packed = 0;
 					for ( int c = 0; c < 3; c++ )
 					{
-						var index = Indices[t * 3 + c];
+						var index = indices[(int)(t * 3 + c)];
 						var at = (int)(index - min);
 						if ( seen[at] != m + 1 )
 						{
@@ -134,8 +168,8 @@ internal sealed class MeshletSet
 		uint low = uint.MaxValue, high = 0;
 		for ( int t = 0; t < triangles; t++ )
 		{
-			low = Math.Min( low, Indices[t * 3] );
-			high = Math.Max( high, Indices[t * 3] );
+			low = Math.Min( low, IndexSpan[t * 3] );
+			high = Math.Max( high, IndexSpan[t * 3] );
 		}
 
 		return triangles == 0 ? (0, 0) : (low, high - low + 1);
@@ -156,7 +190,8 @@ internal sealed class MeshletSet
 		var words = new uint[span + 1 + triangles];
 
 		// Counts, then where each value's run starts
-		for ( int t = 0; t < triangles; t++ ) words[Indices[t * 3] - low]++;
+		var indices = IndexSpan;
+		for ( int t = 0; t < triangles; t++ ) words[indices[t * 3] - low]++;
 		uint at = 0;
 		for ( int v = 0; v <= span; v++ )
 		{
@@ -166,7 +201,7 @@ internal sealed class MeshletSet
 		}
 
 		var next = words.AsSpan( 0, span ).ToArray();
-		for ( int t = 0; t < triangles; t++ ) words[span + 1 + next[Indices[t * 3] - low]++] = (uint)t;
+		for ( int t = 0; t < triangles; t++ ) words[span + 1 + next[indices[t * 3] - low]++] = (uint)t;
 		return new MeshletCorners { Words = words, Low = low, Span = (uint)span };
 	}
 }

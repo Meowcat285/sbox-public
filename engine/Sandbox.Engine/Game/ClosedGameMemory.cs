@@ -83,6 +83,9 @@ internal static class ClosedGameMemory
 	/// <summary>
 	/// A scene has loaded: once the renderer has its models and textures, give back the free space the load left between
 	/// what stays live (2.4 GB after a big editor scene) with one aggressive collection, a pause right after the load.
+	/// When there's too little for that, collect the young generations instead, twice, so what the load's last moments made
+	/// is in the oldest by the time the screen goes: the first collections after it copied it (a 30-40 ms gen1 a second into
+	/// Construct, then a 16-23 ms one after a single collection here, which left it a generation short).
 	/// </summary>
 	internal static async Task CompactAfterLoad( Scene scene )
 	{
@@ -92,7 +95,13 @@ internal static class ClosedGameMemory
 		await BorealisGpuRenderBackend.WaitForContent( scene );
 		if ( load != loads || !scene.IsValid ) return;
 
+		var full = GC.CollectionCount( GC.MaxGeneration );
 		Return();
+		if ( GC.CollectionCount( GC.MaxGeneration ) == full )
+		{
+			GC.Collect( 1, GCCollectionMode.Forced, blocking: true );
+			GC.Collect( 1, GCCollectionMode.Forced, blocking: true );
+		}
 		_ = SettleAfterLoad( load, scene );
 	}
 
