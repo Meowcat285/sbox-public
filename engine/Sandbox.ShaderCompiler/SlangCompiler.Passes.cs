@@ -238,14 +238,15 @@ internal static class PassCache
 	/// <summary>
 	/// A file's hash, read again only when its time or length changed; null when it's gone. Its time is looked at again at
 	/// most every <see cref="PassModule.IncludeCheckMs"/>, and at once after <see cref="Recheck"/>: each stage a variant loads checks
-	/// every file its compile read, and a map's first frame asked the file system thousands of times.
+	/// every file its compile read, and a map's first frame asked the file system thousands of times. Without
+	/// <paramref name="trustRecentLook"/>, its time is looked at now whatever the last look.
 	/// </summary>
-	internal static string FileHash( string path )
+	internal static string FileHash( string path, bool trustRecentLook = true )
 	{
 		var now = Environment.TickCount64;
 		lock ( fileHashes )
 		{
-			if ( fileHashes.TryGetValue( path, out var known ) && KeepLooks && known.Generation == generation && now - known.CheckedAt < PassModule.IncludeCheckMs ) return known.Hash;
+			if ( trustRecentLook && fileHashes.TryGetValue( path, out var known ) && KeepLooks && known.Generation == generation && now - known.CheckedAt < PassModule.IncludeCheckMs ) return known.Hash;
 		}
 
 		System.Threading.Interlocked.Increment( ref Looks );

@@ -181,4 +181,10 @@ public sealed class ShaderCompileException( string path, string errors ) : Excep
 
 	/// <summary>Slang's diagnostics, or the compiler's own message.</summary>
 	public string Errors { get; } = errors;
+
+	/// <summary>
+	/// The files the compile read before it failed, where it says (<see cref="SlangCompiler.ReflectAsync"/>): the same files
+	/// with the same contents fail the same way, unless one it looked for and didn't find appears. Empty otherwise.
+	/// </summary>
+	internal IReadOnlyList<string> Dependencies { get; init; } = [];
 }

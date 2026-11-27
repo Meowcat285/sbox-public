@@ -799,6 +799,47 @@ public class SurfaceTests : GpuTest
 		}
 	}
 
+	/// <summary>
+	/// A game project's surface described for its typed class follows the files its reflection read, not only its own text:
+	/// a header changing a field's type changes the description, and a description that failed comes back once the header
+	/// is fixed.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void GameSurfaceDescriptionsFollowTheirIncludes()
+	{
+		Compiler();
+		var folder = Path.Combine( Path.GetTempPath(), "borealis-describe-test-" + Guid.NewGuid().ToString( "N" ) );
+		var shaders = Path.Combine( folder, "shaders" );
+		Directory.CreateDirectory( shaders );
+		try
+		{
+			var header = Path.Combine( shaders, "describe_rock_types.slangh" );
+			File.WriteAllText( header, "typealias DescribeGloss = float;\n" );
+			File.WriteAllText( Path.Combine( shaders, "describe_rock.slang" ), "import sbox.surface;\n#include \"describe_rock_types.slangh\"\n\n[Material]\npublic struct DescribeRock : ISurface\n{\n\t[Group( \"Color\" )] DescribeGloss Gloss;\n\n\tpublic Material Evaluate( SurfaceInput i )\n\t{\n\t\tMaterial m = {};\n\t\tm.Albedo = float3( 1, 1, 1 );\n\t\tm.Opacity = 1;\n\t\tm.Roughness = 0.5;\n\t\treturn m;\n\t}\n}\n" );
+			var game = Path.GetDirectoryName( Core );
+			string Description() => OfflineShaders.DescribeGameSurfaces( game, folder ).Where( d => d.Path == "shaders/describe_rock.slang" ).Select( d => d.Description ).SingleOrDefault();
+
+			var scalar = Description();
+			Assert.IsNotNull( scalar, "the surface describes" );
+
+			File.WriteAllText( header, "typealias DescribeGloss = float2;\n" );
+			var vector = Description();
+			Assert.IsNotNull( vector );
+			Assert.AreNotEqual( scalar, vector, "the header's change changes the description" );
+
+			File.WriteAllText( header, "// no type\n" );
+			Assert.IsNull( Description(), "a header that breaks it leaves it out" );
+
+			File.WriteAllText( header, "typealias DescribeGloss = float2;\n" );
+			Assert.AreEqual( vector, Description(), "fixing the header brings it back" );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
 	/// <summary>Hotload: changing a surface's module drops its program, and the next compile is a fresh one.</summary>
 	[TestMethod]
 	[TestCategory( "Slow" )]

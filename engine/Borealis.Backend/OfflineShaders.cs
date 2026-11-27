@@ -116,19 +116,28 @@ public static class OfflineShaders
 		return failed;
 	}
 
-	static readonly Dictionary<string, (string Hash, string Description)> descriptions = new( StringComparer.OrdinalIgnoreCase );
+	static readonly Dictionary<string, Described> descriptions = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>
+	/// A source's description as last made: by the compiler and its text (<c>Key</c>), the files its reflection read and
+	/// what they held then (<c>Dependencies</c>, <c>Fingerprint</c>), and for one that failed (a null <c>Description</c>) the
+	/// project's shader files as they were (<c>Folder</c>), as an include it looked for and didn't find may be made there.
+	/// </summary>
+	sealed record Described( string Key, IReadOnlyList<string> Dependencies, string Fingerprint, string Folder, string Description );
 
 	/// <summary>
 	/// The surfaces and raw modules under a game project's folder <paramref name="folder"/> (its assets), each described for
 	/// game code's typed class (<see cref="MaterialClassWriter.Describe"/>) by its path there (<c>shaders/rock.slang</c>):
-	/// from its offline compile's layout when it's current, else one Slang reflection, kept while its text and the compiler
-	/// are the same. One that doesn't compile is left out (its errors are the editor's to show). Pass modules and modules
-	/// others import have none.
+	/// from its offline compile's layout when it's current, else one Slang reflection, kept while the compiler, its text and
+	/// every file the reflection read are the same (<see cref="SlangCompiler.DependencyFingerprint"/>). One that doesn't
+	/// compile is left out (its errors are the editor's to show) until a file it read, or any of the project's shader files,
+	/// changes. Pass modules and modules others import have none.
 	/// </summary>
 	public static List<(string Path, string Description)> DescribeGameSurfaces( string game, string folder )
 	{
 		var described = new List<(string, string)>();
 		if ( !Directory.Exists( folder ) || GameCompiler( game ) is not { } compiler ) return described;
+		string folderFingerprint = null;
 		foreach ( var source in SlangSources( folder ).Where( f => !IsHidden( folder, f ) ).Order( StringComparer.Ordinal ) )
 		{
 			var relative = Path.GetRelativePath( folder, source ).Replace( '\\', '/' );
@@ -145,32 +154,51 @@ public static class OfflineShaders
 			// Surfaces and raw modules only: a [Material] struct, no pass declarations
 			if ( text.Contains( "sbox/pass.slangh", StringComparison.Ordinal ) || !System.Text.RegularExpressions.Regex.IsMatch( text, @"\[\s*Material\b" ) ) continue;
 
-			var hash = $"{SlangCompiler.Version}|{Convert.ToHexString( System.Security.Cryptography.SHA256.HashData( System.Text.Encoding.UTF8.GetBytes( text ) ) )}";
-			lock ( descriptions )
+			var key = $"{SlangCompiler.Version}|{Convert.ToHexString( System.Security.Cryptography.SHA256.HashData( System.Text.Encoding.UTF8.GetBytes( text ) ) )}";
+			Described known;
+			lock ( descriptions ) known = descriptions.GetValueOrDefault( source );
+			if ( known is not null && known.Key == key && known.Fingerprint == SlangCompiler.DependencyFingerprint( known.Dependencies )
+				&& (known.Description is not null || known.Folder == (folderFingerprint ??= ShaderFilesFingerprint( folder ))) )
 			{
-				if ( descriptions.TryGetValue( source, out var known ) && known.Hash == hash )
-				{
-					if ( known.Description is not null ) described.Add( (relative, known.Description) );
-					continue;
-				}
+				if ( known.Description is not null ) described.Add( (relative, known.Description) );
+				continue;
 			}
 
 			string description = null;
+			IReadOnlyList<string> dependencies = [source];
 			try
 			{
 				var shader = compiler.ReflectAsync( source ).GetAwaiter().GetResult();
+				dependencies = shader.Dependencies.Count > 0 ? shader.Dependencies : dependencies;
 				if ( shader.Material is not null ) description = MaterialClassWriter.Describe( shader, Path.ChangeExtension( relative, ".shader" ) );
 			}
-			catch ( ShaderCompileException )
+			catch ( ShaderCompileException e )
 			{
+				if ( e.Dependencies.Count > 0 ) dependencies = e.Dependencies;
 			}
 
-			lock ( descriptions ) descriptions[source] = (hash, description);
+			var kept = new Described( key, dependencies, SlangCompiler.DependencyFingerprint( dependencies ), description is null ? folderFingerprint ??= ShaderFilesFingerprint( folder ) : null, description );
+			lock ( descriptions ) descriptions[source] = kept;
 			if ( description is not null ) described.Add( (relative, description) );
 		}
 
 		return described;
 	}
+
+	/// <summary>The shader files under a project's folder (<c>.slang</c>, <c>.slangh</c>, <c>.hlsl</c>, <c>.shader</c>, <c>.fxc</c>) by name, time and size, as one hash.</summary>
+	static string ShaderFilesFingerprint( string folder )
+	{
+		var text = new System.Text.StringBuilder();
+		foreach ( var file in Directory.EnumerateFiles( folder, "*", SearchOption.AllDirectories ).Where( f => ShaderFileExtensions.Contains( Path.GetExtension( f ) ) && !IsHidden( folder, f ) ).Order( StringComparer.OrdinalIgnoreCase ) )
+		{
+			var info = new FileInfo( file );
+			text.Append( file ).Append( '|' ).Append( info.LastWriteTimeUtc.Ticks ).Append( '|' ).Append( info.Length ).Append( '\n' );
+		}
+
+		return Convert.ToHexString( System.Security.Cryptography.SHA256.HashData( System.Text.Encoding.UTF8.GetBytes( text.ToString() ) ) );
+	}
+
+	static readonly HashSet<string> ShaderFileExtensions = new( StringComparer.OrdinalIgnoreCase ) { ".slang", ".slangh", ".hlsl", ".shader", ".fxc" };
 
 	/// <summary>A file in a dot folder (<c>.source2</c>, <c>.vs</c>) or an <c>obj</c> folder under <paramref name="folder"/>: not the project's.</summary>
 	static bool IsHidden( string folder, string file ) =>

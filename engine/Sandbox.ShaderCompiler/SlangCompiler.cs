@@ -151,6 +151,19 @@ public sealed partial class SlangCompiler
 	public static void SourceChanged() => PassCache.Recheck();
 
 	/// <summary>
+	/// What <paramref name="files"/> (a compile's <see cref="CompiledShader.Dependencies"/>) hold now, as one hash: the same
+	/// while each has the contents it had, as the compile cache checks them. Each file's time is looked at now, not trusted
+	/// from a recent look.
+	/// </summary>
+	internal static string DependencyFingerprint( IEnumerable<string> files )
+	{
+		var text = new StringBuilder();
+		foreach ( var file in files.Order( StringComparer.OrdinalIgnoreCase ) )
+			text.Append( Path.GetFullPath( file ).ToLowerInvariant() ).Append( '|' ).Append( PassCache.FileHash( file, trustRecentLook: false ) ?? "gone" ).Append( '\n' );
+		return CompileCache.Hash( text.ToString() );
+	}
+
+	/// <summary>
 	/// How many requests compile at once, one Slang session each: half the cores, at most 8, unless set before the first
 	/// compile (an offline compile uses every core).
 	/// </summary>
@@ -393,7 +406,17 @@ public sealed partial class SlangCompiler
 		return SlangWorkers.Run( () =>
 		{
 			var read = new ReadFiles( path );
-			var layout = Reflected( path, source, name, tier, read );
+			MaterialLayout layout;
+			try
+			{
+				layout = Reflected( path, source, name, tier, read );
+			}
+			catch ( ShaderCompileException e ) when ( e.Dependencies.Count == 0 )
+			{
+				// With what it read before failing, so a caller keeping the failure knows when to try again
+				throw new ShaderCompileException( e.Path, e.Errors ) { Dependencies = read.Sorted() };
+			}
+
 			return new CompiledShader { Name = name, Tier = tier, Path = path, Material = layout, Passes = new Dictionary<string, CompiledPass>(), Dependencies = read.Sorted() };
 		}, priority );
 	}
