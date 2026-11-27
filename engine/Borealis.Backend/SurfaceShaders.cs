@@ -411,7 +411,7 @@ public sealed partial class SurfaceShaders : IDisposable
 		if ( surface is not null ) return new[] { shaders }.Concat( roots.Select( r => Path.Combine( r, "shaders" ) ) ).Select( f => Path.Combine( f, surface ) ).FirstOrDefault( File.Exists );
 		if ( !File.Exists( Path.Combine( shaders, key + ".shader" ) ) ) return null;
 
-		var result = ShaderConverter.Convert( File.ReadAllText( Path.Combine( shaders, key + ".shader" ) ), key, include => File.Exists( Path.Combine( shaders, include ) ) ? File.ReadAllText( Path.Combine( shaders, include ) ) : null );
+		var result = ShaderConverter.Convert( File.ReadAllText( Path.Combine( shaders, key + ".shader" ) ), key, include => LegacyShaders.ReadInclude( include, [shaders] ) );
 		if ( result.Source is null )
 		{
 			error?.Invoke( $"{key}.shader: not converted ({string.Join( "; ", result.Notes )})" );

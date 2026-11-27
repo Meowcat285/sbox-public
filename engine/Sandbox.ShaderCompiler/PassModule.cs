@@ -58,7 +58,8 @@ public sealed partial class PassModule
 	{
 		Path = path;
 		Text = text;
-		this.searchPaths = searchPaths ?? [];
+		// The legacy include set last (LegacyShaders): what vfx-flavoured text names, as the MATERIAL_INPUTS block's features
+		this.searchPaths = LegacyShaders.With( searchPaths ?? [] );
 
 		// Each stage's lines, its includes' with them: what declares its combos, features and entry point
 		var missing = false;

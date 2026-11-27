@@ -85,7 +85,8 @@ public static partial class ShaderApi
 	/// <summary>
 	/// Whether <paramref name="name"/> (as an include names it, <c>sbox/view.slangh</c>) is public: every <c>sbox/*.slangh</c>
 	/// header and <c>sbox/*.slang</c> module is, and authors may rely on it from one level to the next. Only the <c>.fxc</c>
-	/// names, Valve's old headers, aren't: they're legacy shims (<see cref="SlangHeaders.Replaced"/>).
+	/// names, Valve's old headers, aren't: they're legacy shims (<see cref="SlangHeaders.Replaced"/>), as are the HLSL headers
+	/// old code includes (<see cref="LegacyShaders"/>).
 	/// </summary>
 	public static bool IsPublic( string name )
 	{
@@ -96,7 +97,8 @@ public static partial class ShaderApi
 
 	/// <summary>
 	/// The warning for an author's Slang including <paramref name="name"/>, naming our header to use where there is one; null
-	/// when it's public or not a Valve <c>.fxc</c> name (the author's own files, HLSL headers). With <paramref name="import"/>
+	/// when it's public or not a Valve <c>.fxc</c> name (the author's own files; the legacy HLSL headers, which the compiler
+	/// warns about as <see cref="LegacyWarning"/> once it has found them in the legacy set). With <paramref name="import"/>
 	/// it's a module name (<c>sbox.surface</c>).
 	/// </summary>
 	public static string IncludeWarning( string name, bool import = false )
@@ -109,12 +111,19 @@ public static partial class ShaderApi
 
 		name = name.Replace( '\\', '/' );
 		if ( IsPublic( name ) ) return null;
-		if ( SlangHeaders.Replaced.TryGetValue( name, out var ours ) )
-			return $"\"{name}\" is a legacy shim for old .shader code: include \"{ours}\" instead";
+		if ( SlangHeaders.Replaced.TryGetValue( name, out var ours ) ) return LegacyWarning( name, ours );
 
 		if ( !name.EndsWith( ".fxc", StringComparison.OrdinalIgnoreCase ) || name.Contains( '/' ) ) return null;
 		return $"\"{name}\" is one of Valve's old headers and may change in any release: include an sbox/ header instead";
 	}
+
+	/// <summary>
+	/// The warning for an author's Slang including <paramref name="name"/>, a legacy name (<see cref="LegacyShaders"/>) that
+	/// forwards to our <paramref name="forwardsTo"/> (null: it declares its own).
+	/// </summary>
+	public static string LegacyWarning( string name, string forwardsTo ) => forwardsTo is null
+		? $"\"{name}\" is a legacy header for old .shader code; new code shouldn't include it"
+		: $"\"{name}\" is a legacy shim for old .shader code: include \"{forwardsTo}\" instead";
 
 	/// <summary>Every <c>#include "x"</c> and <c>import x;</c> in <paramref name="text"/>, with its line (from 1).</summary>
 	public static IEnumerable<(int Line, string Name, bool Import)> References( string text )

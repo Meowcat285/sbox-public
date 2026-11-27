@@ -83,7 +83,7 @@ public sealed partial class SlangCompiler
 		System.Threading.Interlocked.Increment( ref stages );
 		var directory = Path.GetDirectoryName( module.Path );
 		var read = new ReadFiles( module.Path, keepTexts: true );
-		using var request = Request( stage, [directory], read, defines );
+		using var request = Request( stage, [directory], read, defines, Legacy( module.Path, module.Text ) );
 		var source = VfxIncludes.Rewrite( module.Text, request.Annotations );
 		if ( stage == StageKind.Pixel ) source = ForwardNormalsEntry( source );
 

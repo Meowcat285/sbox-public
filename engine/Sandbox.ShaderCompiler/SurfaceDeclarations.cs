@@ -58,7 +58,9 @@ public static partial class SurfaceDeclarations
 		var compiler = compilers.GetOrAdd( directory + "|" + string.Join( "|", paths ), _ => new SlangCompiler( directory, paths ) );
 		var layout = compiler.ReflectLayout( path, text );
 		if ( layout is null ) return null;
-		return Generate( layout, Path.GetFileNameWithoutExtension( path ), name => ReadInclude( name, paths ) );
+		// The block is vfx-flavoured text on the legacy names (common/features.hlsl), which only the legacy include set has
+		var includes = LegacyShaders.With( paths );
+		return Generate( layout, Path.GetFileNameWithoutExtension( path ), name => ReadInclude( name, includes ) );
 	}
 
 	/// <summary>The engine's native folder above <paramref name="start"/> with Slang in it (<c>game/bin/win64</c>).</summary>

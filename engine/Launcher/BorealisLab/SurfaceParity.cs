@@ -439,7 +439,7 @@ internal static class SurfaceParity
 		}
 
 		var includes = Path.Combine( device.Content.Roots[0], "shaders" );
-		var result = ShaderConverter.Convert( File.ReadAllText( source ), name, include => File.Exists( Path.Combine( includes, include ) ) ? File.ReadAllText( Path.Combine( includes, include ) ) : null );
+		var result = ShaderConverter.Convert( File.ReadAllText( source ), name, include => LegacyShaders.ReadInclude( include, [includes] ) );
 		if ( result.Source is null )
 		{
 			lines.Add( $"convert {name}: not converted ({string.Join( "; ", result.Notes )})" );

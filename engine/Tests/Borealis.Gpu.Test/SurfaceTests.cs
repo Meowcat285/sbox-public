@@ -102,7 +102,7 @@ public class SurfaceTests : GpuTest
 	public void TextureFilteringFollowsTheMaterialsFeature()
 	{
 		var annotations = new Dictionary<string, Annotations>();
-		var line = File.ReadAllLines( Path.Combine( Core, "shaders", "common", "utils", "Material.CommonInputs.hlsl" ) ).Single( l => l.Contains( "SamplerState TextureFiltering", StringComparison.Ordinal ) );
+		var line = File.ReadAllLines( Path.Combine( Core, "shaders", "legacy", "common", "utils", "Material.CommonInputs.hlsl" ) ).Single( l => l.Contains( "SamplerState TextureFiltering", StringComparison.Ordinal ) );
 		VfxIncludes.Rewrite( line + "\n", annotations );
 		var filtering = annotations["TextureFiltering"];
 		StringAssert.Contains( filtering.Filter, "F_TEXTURE_FILTERING == 0 ? ANISOTROPIC" );
@@ -759,7 +759,8 @@ public class SurfaceTests : GpuTest
 			var bin = EngineFolders.NativeIn( game );
 			var shaders = Path.Combine( Core, "shaders" );
 			var compiler = new SlangCompiler( bin, [shaders] );
-			string Include( string path ) => File.Exists( Path.Combine( shaders, path ) ) ? File.ReadAllText( Path.Combine( shaders, path ) ) : null;
+			// A .shader's includes are legacy names, found in the legacy include set as the editor's upgrade finds them
+			string Include( string path ) => LegacyShaders.ReadInclude( path, [shaders] );
 			foreach ( var (relative, name) in new[] { (Path.Combine( AppContext.BaseDirectory, "Data", "material.shader" ), "material"), (Path.Combine( AppContext.BaseDirectory, "Data", "bark.shader" ), "bark"), (Path.Combine( AppContext.BaseDirectory, "Data", "water_simple.shader" ), "water_simple") } )
 			{
 				var result = ShaderConverter.Convert( File.ReadAllText( Path.Combine( game, relative ) ), name, Include );

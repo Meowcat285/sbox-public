@@ -8,7 +8,8 @@ namespace Facepunch.Steps;
 /// <see cref="UploadBuildArtifacts"/> and the Steam depot ship it, each <c>#include</c> and <c>import</c> followed through the
 /// branches a Slang compile can take, must find its file in that same install. Valve's <c>.fxc</c> headers aren't ours to
 /// ship, so a Slang shader that reaches any of them fails too: our own headers under <c>core/shaders/sbox</c> replace them
-/// (<c>SlangHeaders.Replaced</c>).
+/// (<c>SlangHeaders.Replaced</c>). The legacy include set (<c>core/shaders/legacy</c>) is found only from legacy-facing
+/// sources (its own, and authors' outside <c>core/shaders</c>): the engine's own Slang including a legacy name fails.
 /// </summary>
 internal static partial class CheckShaderIncludes
 {
@@ -63,6 +64,9 @@ internal static partial class CheckShaderIncludes
 		return new string( buffer, 0, read ).Contains( "Valve Corporation", StringComparison.Ordinal );
 	}
 
+	/// <summary>The legacy include set (Sandbox.ShaderCompiler.LegacyShaders), game-relative.</summary>
+	const string LegacyRoot = "core/shaders/" + Sandbox.ShaderCompiler.LegacyShaders.Folder;
+
 	static string Relative( string root, string path ) => Path.GetRelativePath( root, path ).Replace( '\\', '/' );
 
 	[GeneratedRegex( @"^\s*#\s*(\w+)\s*(.*?)\s*$" )]
@@ -85,6 +89,13 @@ internal static partial class CheckShaderIncludes
 		readonly HashSet<string> open = new( StringComparer.OrdinalIgnoreCase );
 		readonly string shadersRoot = ShadersRoot( source );
 
+		/// <summary>
+		/// Whether the source is legacy-facing, so its includes find the legacy include set (core/shaders/legacy) too: one of
+		/// the set's own, or an author's (an addon's, a template), which compiles against it with a warning. The engine's own
+		/// Slang doesn't see it.
+		/// </summary>
+		readonly bool legacy = !source.StartsWith( "core/shaders/", StringComparison.OrdinalIgnoreCase ) || source.StartsWith( LegacyRoot + "/", StringComparison.OrdinalIgnoreCase );
+
 		/// <summary>Where a source's own includes are found besides its folder: the shaders folder it's under (an addon's).</summary>
 		static string ShadersRoot( string source )
 		{
@@ -94,7 +105,7 @@ internal static partial class CheckShaderIncludes
 
 		string Resolve( string from, string name )
 		{
-			foreach ( var folder in new[] { Path.GetDirectoryName( from )?.Replace( '\\', '/' ), shadersRoot, "core/shaders" } )
+			foreach ( var folder in new[] { Path.GetDirectoryName( from )?.Replace( '\\', '/' ), shadersRoot, "core/shaders", legacy ? LegacyRoot : null } )
 			{
 				if ( folder is null ) continue;
 				var candidate = Relative( gameRoot, Path.GetFullPath( Path.Combine( gameRoot, folder, name ) ) );
@@ -188,7 +199,9 @@ internal static partial class CheckShaderIncludes
 			var target = Resolve( from, name );
 			if ( target is null )
 			{
-				problems.Add( $"{source}: {from}({line + 1}) includes {name}, which isn't in the game folder" );
+				problems.Add( !legacy && System.IO.File.Exists( Path.Combine( gameRoot, LegacyRoot, name ) )
+					? $"{source}: {from}({line + 1}) includes {name}, a legacy header: the engine's Slang includes ours under core/shaders/sbox"
+					: $"{source}: {from}({line + 1}) includes {name}, which isn't in the game folder" );
 				return;
 			}
 

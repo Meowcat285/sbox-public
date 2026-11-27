@@ -59,6 +59,9 @@ public sealed partial class SlangCompiler
 	readonly string slangDirectory;
 	readonly List<string> searchPaths;
 
+	/// <summary>The engine's legacy include set (<see cref="LegacyShaders"/>), searched only by legacy compiles; null for none.</summary>
+	readonly string legacyFolder;
+
 	/// <summary>
 	/// A compiler using <c>slang.dll</c> from <paramref name="slangDirectory"/> (the engine's <c>game/bin/win64</c>),
 	/// finding includes and modules in <paramref name="searchPaths"/> (the engine's <c>game/core/shaders</c> first).
@@ -67,7 +70,11 @@ public sealed partial class SlangCompiler
 	{
 		this.slangDirectory = slangDirectory;
 		this.searchPaths = searchPaths.Select( p => Path.GetFullPath( p ) ).ToList();
+		legacyFolder = LegacyShaders.In( this.searchPaths );
 	}
+
+	/// <summary>Whether a compile of the module at <paramref name="path"/> searches the legacy include set (<see cref="LegacyShaders.Sees"/>).</summary>
+	bool Legacy( string path, string text = null ) => legacyFolder is not null && LegacyShaders.Sees( path, text, searchPaths );
 
 	/// <summary>
 	/// Where compiled shaders are kept between runs (null: nowhere). An entry is used only while the compiler
@@ -250,7 +257,7 @@ public sealed partial class SlangCompiler
 	/// <summary>
 	/// Told each shader API warning once per process, as <c>path(line): warning: message</c>: a deprecated name (a shim kept
 	/// for the previous level, <see cref="ShaderApi"/>) used, or an author's file including a header that isn't public (an
-	/// engine-internal <c>sbox/*.slangh</c>, a legacy <c>.fxc</c> shim), naming the replacement. Null: none are looked for.
+	/// engine-internal <c>sbox/*.slangh</c>, a legacy <c>.fxc</c> shim or HLSL header), naming the replacement. Null: none are looked for.
 	/// </summary>
 	public Action<string> Warning { get; init; }
 
@@ -289,7 +296,16 @@ public sealed partial class SlangCompiler
 
 				// The author's own files beside it: checked too
 				var local = Path.GetFullPath( Path.Combine( Path.GetDirectoryName( file.Path ), import ? name.Replace( '.', '/' ) + ".slang" : name ) );
-				if ( Engine( local ) || !seen.Add( local ) || !File.Exists( local ) ) continue;
+				var exists = File.Exists( local );
+
+				// A legacy header (common/shared.hlsl), which only the legacy include set has
+				if ( !import && !exists && LegacyShaders.Find( legacyFolder, name ) is { } legacy && !searchPaths.Exists( p => File.Exists( Path.Combine( p, name ) ) ) )
+				{
+					Warn( $"{file.Path}({line}): warning: {ShaderApi.LegacyWarning( name, LegacyShaders.ForwardOf( legacy ) )}" );
+					continue;
+				}
+
+				if ( Engine( local ) || !seen.Add( local ) || !exists ) continue;
 				files.Enqueue( (local, File.ReadAllText( local )) );
 			}
 		}
@@ -407,12 +423,15 @@ public sealed partial class SlangCompiler
 		return VfxIncludes.Rewrite( text, annotations );
 	}
 
-	SlangRequest Request( StageKind stage, IReadOnlyList<string> extraSearchPaths, ReadFiles read, IReadOnlyDictionary<string, string> extraDefines = null )
+	SlangRequest Request( StageKind stage, IReadOnlyList<string> extraSearchPaths, ReadFiles read, IReadOnlyDictionary<string, string> extraDefines = null, bool legacy = false )
 	{
 		Dictionary<string, Annotations> annotations = null;
 		var defines = Defines( stage );
 		foreach ( var (name, value) in extraDefines ?? new Dictionary<string, string>() ) defines[name] = value;
-		var request = new SlangRequest( slangDirectory, [.. extraSearchPaths, .. searchPaths], defines, stage == StageKind.Vertex, SpirvOptimizer.Available( slangDirectory ), ( path, text ) =>
+		// Legacy source finds the legacy include set after everything else; the engine's own Slang doesn't see it
+		List<string> paths = [.. extraSearchPaths, .. searchPaths];
+		if ( legacy && legacyFolder is not null ) paths.Add( legacyFolder );
+		var request = new SlangRequest( slangDirectory, paths, defines, stage == StageKind.Vertex, SpirvOptimizer.Available( slangDirectory ), ( path, text ) =>
 		{
 			read?.Add( Path.GetFullPath( path ), text );
 			return Rewrite( path, text, annotations );
@@ -748,7 +767,7 @@ public sealed partial class SlangCompiler
 	MaterialLayout ReflectMaterial( string path, string source, string type, string directory, ReadFiles read, string varyingsType = null, List<string> varyingFields = null )
 	{
 		using var zone = Zone( CompilePhase.Reflect );
-		using var request = Request( StageKind.Pixel, [directory], read );
+		using var request = Request( StageKind.Pixel, [directory], read, legacy: Legacy( path ) );
 		request.AddSource( path, source );
 		request.SkipCodegen();
 		request.Compile( path );
@@ -800,7 +819,7 @@ public sealed partial class SlangCompiler
 	{
 		using var zone = Zone( CompilePhase.Stage );
 		Interlocked.Increment( ref stages );
-		using var request = Request( stage, [directory], read, defines );
+		using var request = Request( stage, [directory], read, defines, Legacy( path ) );
 		request.AddSource( path, source );
 		request.AddEntryPoint( entry, stage );
 		request.Compile( path );

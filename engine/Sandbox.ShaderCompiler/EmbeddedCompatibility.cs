@@ -6,8 +6,8 @@ namespace Sandbox.ShaderCompiler;
 /// <summary>
 /// What a package shader's embedded source needs to compile against today's engine includes as it compiled against the
 /// older engine's that built it (<see cref="PassConverter.FromEmbedded"/>). Packages can't be edited, so each program's
-/// text is adjusted here, and <c>sbox/embedded.slangh</c> and <c>sbox/embedded_end.slangh</c> declare what the engine has
-/// since dropped. See docs/managed/pass-modules.md, "Shaders an older engine compiled".
+/// text is adjusted here, and <c>sbox/embedded.slangh</c> and <c>sbox/embedded_end.slangh</c> (in the legacy include set,
+/// <see cref="LegacyShaders"/>) declare what the engine has since dropped. See docs/managed/pass-modules.md, "Shaders an older engine compiled".
 /// </summary>
 public static partial class EmbeddedCompatibility
 {
@@ -102,12 +102,12 @@ public static partial class EmbeddedCompatibility
 	/// One program's text adjusted as <see cref="Apply"/> does, with <c>sbox/embedded.slangh</c>'s macros first, for vfx to
 	/// compile on its own (a package shader recompiled for the engine's material system as it installs). vfx's compile
 	/// doesn't find <c>sbox/</c>'s includes, so their text, from the engine's <paramref name="shaders"/> folder, goes in
-	/// whole. Applying it again to its own result changes nothing that compiles differently.
+	/// whole (from its <c>legacy</c> folder). Applying it again to its own result changes nothing that compiles differently.
 	/// </summary>
 	public static string ForRecompile( string body, string shaders )
 	{
 		var text = "#include \"sbox/embedded.slangh\"\n" + Apply( body );
-		return ShimInclude().Replace( text, m => System.IO.File.ReadAllText( System.IO.Path.Combine( shaders, "sbox", m.Groups["file"].Value ) ).Replace( "\r\n", "\n" ) + "\n" );
+		return ShimInclude().Replace( text, m => System.IO.File.ReadAllText( System.IO.Path.Combine( shaders, LegacyShaders.Folder, "sbox", m.Groups["file"].Value ) ).Replace( "\r\n", "\n" ) + "\n" );
 	}
 
 	[GeneratedRegex( @"^[ \t]*#include ""sbox/(?<file>embedded(?:_end)?\.slangh|standins/\w+\.slangh)""[ \t]*\r?\n", RegexOptions.Multiline )]

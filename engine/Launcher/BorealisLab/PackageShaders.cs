@@ -155,16 +155,7 @@ internal static class PackageShaders
 		}
 	}
 
-	static string Include( string include, string shaders, string root )
-	{
-		foreach ( var folder in new[] { shaders, root } )
-		{
-			var path = Path.Combine( folder, include );
-			if ( File.Exists( path ) ) return File.ReadAllText( path );
-		}
-
-		return null;
-	}
+	static string Include( string include, string shaders, string root ) => LegacyShaders.ReadInclude( include, [shaders, root] );
 
 	/// <summary>Each surface that compiled beside its <c>.shader_c</c>, on a device with the shader's package as content.</summary>
 	static void Draw( List<Row> rows, string folder )

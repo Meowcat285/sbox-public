@@ -108,7 +108,8 @@ public static partial class ShaderUpgrade
 
 		// A material shader as a surface, when the converter takes all of it and it compiles
 		IReadOnlyList<string> notes = [];
-		var conversion = ShaderConverter.Convert( text, name, include => ReadInclude( include, folders ) );
+		// The .shader's includes are legacy names (common/pixel.hlsl), which the legacy include set has
+		var conversion = ShaderConverter.Convert( text, name, include => LegacyShaders.ReadInclude( include, folders ) );
 		notes = conversion.Notes;
 		if ( conversion.Source is not null && conversion.Notes.Count == 0 )
 		{
@@ -137,17 +138,6 @@ public static partial class ShaderUpgrade
 		var folders = new List<string> { Path.GetDirectoryName( Path.GetFullPath( shaderPath ) ) };
 		if ( EngineFileSystem.Root?.GetFullPath( "/core/shaders" ) is { } core && Directory.Exists( core ) ) folders.Add( core );
 		return folders;
-	}
-
-	static string ReadInclude( string include, List<string> folders )
-	{
-		foreach ( var folder in folders )
-		{
-			var path = Path.Combine( folder, include );
-			if ( File.Exists( path ) ) return File.ReadAllText( path );
-		}
-
-		return null;
 	}
 
 	static SlangCompiler Compiler( List<string> folders )
