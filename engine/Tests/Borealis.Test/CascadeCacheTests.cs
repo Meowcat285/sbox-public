@@ -54,12 +54,7 @@ public class CascadeCacheTests
 		return box;
 	}
 
-	static object LastCascadesMapper()
-	{
-		var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public;
-		var last = typeof( ShadowMapper ).GetField( "LastCascades", flags ).GetValue( null );
-		return last.GetType().GetField( "Mapper", flags ).GetValue( last );
-	}
+	static object LastCascadesMapper() => ShadowCache.OfCurrent.LastCascades.Mapper;
 
 	/// <summary>
 	/// The last cascade set is reused only within its frame: once that has passed it's let go of, with the mapper (and the

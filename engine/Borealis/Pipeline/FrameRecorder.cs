@@ -11,6 +11,17 @@ namespace Borealis;
 internal sealed partial class FrameRecorder : IDisposable
 {
 	/// <summary>
+	/// A recorder for a render system of <paramref name="host"/>'s (by default the current host's): its workers work for that
+	/// host (<see cref="RenderHost.Rendering"/>).
+	/// </summary>
+	public FrameRecorder( RenderHost host = null )
+	{
+		this.host = host ?? RenderHost.Current;
+	}
+
+	readonly RenderHost host;
+
+	/// <summary>
 	/// The most pool threads a frame records on at once.
 	/// </summary>
 	static readonly int MaxRecordThreads = Math.Clamp( Environment.ProcessorCount - 1, 1, 8 );
@@ -624,7 +635,7 @@ internal sealed partial class FrameRecorder : IDisposable
 	void AddSegment( SegmentKind kind, RenderFrame frame, int index, bool onMainThread, int count = 1 )
 	{
 		if ( segmentCount == segments.Length ) Array.Resize( ref segments, segments.Length * 2 );
-		if ( segmentCount == contexts.Count ) contexts.Add( RenderHost.Current.Device.CreateContext( frame.System.FrameContext ) );
+		if ( segmentCount == contexts.Count ) contexts.Add( frame.System.Device.CreateContext( frame.System.FrameContext ) );
 		if ( segmentCount == costs.Count ) costs.Add( new List<LayerCost>() );
 		contexts[segmentCount].AsyncCompute = false;
 		segments[segmentCount] = new Segment
@@ -820,7 +831,11 @@ internal sealed partial class FrameRecorder : IDisposable
 		segmentFailed = false;
 
 		// Longest expected first, one at a time, on up to MaxRecordThreads workers beside this thread
-		recording = JobDispatcher.Begin( workers, this, static ( recorder, claim ) => recorder.RecordClaimed( recorder.workerSegments[claim] ), itemsPerBatch: 1, maxDegreeOfParallelism: MaxRecordThreads + 1 );
+		recording = JobDispatcher.Begin( workers, this, static ( recorder, claim ) =>
+		{
+			using var rendering = RenderHost.Rendering( recorder.host );
+			recorder.RecordClaimed( recorder.workerSegments[claim] );
+		}, itemsPerBatch: 1, maxDegreeOfParallelism: MaxRecordThreads + 1 );
 		recordStart = start;
 		mainDone = start;
 		Recording = true;

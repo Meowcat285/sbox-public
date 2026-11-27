@@ -2,9 +2,9 @@ namespace Borealis;
 
 internal sealed partial class FrameRecorder
 {
-	sealed class ComputeBatch( GpuContext frame ) : IDisposable
+	sealed class ComputeBatch( GpuDevice device, GpuContext frame ) : IDisposable
 	{
-		public readonly GpuContext Context = RenderHost.Current.Device.CreateContext( frame );
+		public readonly GpuContext Context = device.CreateContext( frame );
 		public int From, Count;
 		public bool Shared;
 		public GpuSemaphore Ready;
@@ -143,7 +143,7 @@ internal sealed partial class FrameRecorder
 		var lastCompute = segmentCount - 1;
 
 		if ( _computeBatchCount == _computeBatches.Count )
-			_computeBatches.Add( new( frame.System.FrameContext ) );
+			_computeBatches.Add( new( frame.System.Device, frame.System.FrameContext ) );
 
 		var batch = _computeBatches[_computeBatchCount];
 		batch.From = from;

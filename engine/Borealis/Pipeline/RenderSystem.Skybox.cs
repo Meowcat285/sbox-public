@@ -81,7 +81,7 @@ public sealed partial class RenderSystem
 		var sky = world.Skybox3D;
 		if ( isSkybox || !Draw3DSkybox || sky is null || sky.Scale <= 0 || !ShowsSkies( view ) ) return;
 
-		skybox ??= new RenderSystem
+		skybox ??= new RenderSystem( Host )
 		{
 			isSkybox = true,
 			depthMin = 0,
@@ -104,6 +104,7 @@ public sealed partial class RenderSystem
 		var stats = new RenderStats { Objects = sky.World.Count };
 		var skyFrame = skybox.frame;
 		skyFrame.Begin( sky.World, skyboxView, frame.Output, null );
+		skybox.RenderNumber = RenderNumber;
 		skybox.Collect( sky.World, skyboxView, ref stats );
 		skybox.Prepare( sky.World, skyboxView );
 		stats.Lights = skybox.lightBinner.Count;

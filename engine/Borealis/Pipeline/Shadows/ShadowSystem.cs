@@ -16,7 +16,7 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 	static readonly StringToken ViewConstantsName = new( "PerViewConstantBuffer_t" );
 
 	readonly RenderSystem system;
-	readonly ShadowMapper mapper = new();
+	readonly ShadowMapper mapper;
 	readonly List<ViewPass> passes = new();
 
 	/// <summary>
@@ -59,7 +59,7 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 	public ShadowSystem( RenderSystem system )
 	{
 		this.system = system;
-		mapper.Renderer = this;
+		mapper = new ShadowMapper( system.Host, system ) { Renderer = this };
 	}
 
 	/// <summary>
@@ -145,7 +145,7 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 		foreach ( var (key, pass) in passPool )
 		{
 			if ( !key.Map.IsDisposed ) continue;
-			RenderHost.Current?.Device?.ReleaseView( pass );
+			system.Device.ReleaseView( pass );
 			passPool.Remove( key );
 		}
 
@@ -217,7 +217,11 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 			return default;
 		}
 
-		return JobDispatcher.Begin( 1, (Shadows: this, TypeFeatures: typeFeatures), static ( state, _ ) => state.Shadows.CullPasses( state.TypeFeatures ) );
+		return JobDispatcher.Begin( 1, (Shadows: this, TypeFeatures: typeFeatures), static ( state, _ ) =>
+		{
+			using var rendering = RenderHost.Rendering( state.Shadows.system.Host );
+			state.Shadows.CullPasses( state.TypeFeatures );
+		} );
 	}
 
 	/// <summary>
@@ -395,7 +399,7 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 		var lights = lightBinner.PackedLights;
 		var view = main.View;
 		// Cube captures can filter casters by capture-only flags as well, so leave their keys alone.
-		bool checkExclusions = !view.Capture && view.ExcludeTags.Length > 0 && !mapper.View.NoShadows && ShadowMapper.LocalShadowsEnabled;
+		bool checkExclusions = !view.Capture && view.ExcludeTags.Length > 0 && !mapper.View.NoShadows && mapper.LocalShadowsEnabled;
 		for ( int i = 0; i < lights.Length; i++ )
 		{
 			var light = lights[i];
@@ -522,7 +526,11 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 		}
 
 		// Workers and the caller share chunk claiming.
-		JobDispatcher.For( chunkCount, (Shadows: this, TypeFeatures: typeFeatures), static ( state, chunk ) => state.Shadows.CullChunk( chunk, state.TypeFeatures ), itemsPerBatch: 1 );
+		JobDispatcher.For( chunkCount, (Shadows: this, TypeFeatures: typeFeatures), static ( state, chunk ) =>
+		{
+			using var rendering = RenderHost.Rendering( state.Shadows.system.Host );
+			state.Shadows.CullChunk( chunk, state.TypeFeatures );
+		}, itemsPerBatch: 1 );
 	}
 
 	readonly List<UnsettledMarks> unsettledMarks = new();
@@ -666,14 +674,14 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 	/// Reuse one persistent target per cascade: the shared set's (<see cref="Shared"/>) when this system may draw into it.
 	/// </summary>
 	public ShadowMap GetCascadeTarget( int cascade, int resolution ) => SharedNow() is { } shared
-		? KeepTarget( ref shared.Cascades[cascade], resolution, RenderHost.Current?.FrameCount ?? 0 )
+		? KeepTarget( ref shared.Cascades[cascade], resolution, system.Host.FrameCount )
 		: KeepTarget( ref cascadeTargets[cascade], resolution, setups );
 
 	/// <summary>
 	/// Reuse one persistent target per extra sun: the shared set's (<see cref="Shared"/>) when this system may draw into it.
 	/// </summary>
 	public ShadowMap GetExtraSunTarget( int sun, int resolution ) => SharedNow() is { } shared
-		? KeepTarget( ref shared.ExtraSuns[sun], resolution, RenderHost.Current?.FrameCount ?? 0 )
+		? KeepTarget( ref shared.ExtraSuns[sun], resolution, system.Host.FrameCount )
 		: KeepTarget( ref extraSunTargets[sun], resolution, setups );
 
 	/// <summary>
@@ -694,12 +702,12 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 		return shared;
 	}
 
-	static ShadowMap KeepTarget( ref ShadowMap target, int resolution, ulong frame )
+	ShadowMap KeepTarget( ref ShadowMap target, int resolution, ulong frame )
 	{
 		if ( target is null || target.Resolution != resolution )
 		{
 			target?.Dispose();
-			target = new ShadowMap( resolution, false, TextureFormat.D32 );
+			target = new ShadowMap( system.Device, resolution, false, TextureFormat.D32 );
 		}
 
 		target.UsedFrame = frame;
@@ -725,10 +733,10 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 		setups++;
 		FreeIdle( cascadeTargets, setups );
 		FreeIdle( extraSunTargets, setups );
-		if ( Shared is { } shared && RenderHost.Current is { } host )
+		if ( Shared is { } shared )
 		{
-			FreeIdle( shared.Cascades, host.FrameCount );
-			FreeIdle( shared.ExtraSuns, host.FrameCount );
+			FreeIdle( shared.Cascades, system.Host.FrameCount );
+			FreeIdle( shared.ExtraSuns, system.Host.FrameCount );
 		}
 	}
 
@@ -769,7 +777,7 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 		var attributes = context.Attributes;
 		attributes.Set( ProjectedShadowsName, projectedRing.Upload( context, mapper.ProjectedShadowData ) );
 		attributes.Set( ProjectedCubeShadowsName, cubeRing.Upload( context, mapper.ProjectedCubeShadowData ) );
-		attributes.Set( ShadowFilterQualityName, ShadowMapper.ShadowFilter );
+		attributes.Set( ShadowFilterQualityName, mapper.ShadowFilter );
 	}
 
 	//
@@ -846,8 +854,8 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 			tilesRaw?.Dispose();
 			tiles?.Dispose();
 			var desc = TextureDesc.Target( side * MaxCascades, side, TextureFormat.RG3232F ) with { Storage = true };
-			tilesRaw = RenderHost.Current.Device.CreateTexture( desc, "Borealis cascade tiles (raw)" );
-			tiles = RenderHost.Current.Device.CreateTexture( desc, "Borealis cascade tiles" );
+			tilesRaw = system.Device.CreateTexture( desc, "Borealis cascade tiles (raw)" );
+			tiles = system.Device.CreateTexture( desc, "Borealis cascade tiles" );
 			for ( int i = 0; i < cascadeContents.Length; i++ ) cascadeContents[i].TilesVersion = 0;
 		}
 
@@ -928,7 +936,7 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 	/// </summary>
 	public void Describe( DebugViewReport report, Rect viewport )
 	{
-		var frame = RenderHost.Current.FrameCount;
+		var frame = system.Host.FrameCount;
 		var size = MathF.Round( Math.Clamp( viewport.Height / 6, 96, 224 ) );
 		var layout = new ThumbnailLayout( viewport, size );
 
@@ -1145,7 +1153,7 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 		if ( cacheTiles is null || cacheTiles.Width != side )
 		{
 			cacheTiles?.Dispose();
-			cacheTiles = RenderHost.Current.Device.CreateTexture( TextureDesc.Target( side, side, TextureFormat.RG3232F ) with { Storage = true }, "Borealis far cascade cache tiles" );
+			cacheTiles = system.Device.CreateTexture( TextureDesc.Target( side, side, TextureFormat.RG3232F ) with { Storage = true }, "Borealis far cascade cache tiles" );
 			cacheTilesOf = null;
 		}
 
@@ -1247,7 +1255,7 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 
 	public void Dispose()
 	{
-		foreach ( var pass in passPool.Values ) RenderHost.Current?.Device?.ReleaseView( pass );
+		foreach ( var pass in passPool.Values ) system.Device.ReleaseView( pass );
 		passPool.Clear();
 		tilesRaw?.Dispose();
 		tiles?.Dispose();
@@ -1269,5 +1277,8 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 			extraSunTargets[i]?.Dispose();
 			extraSunTargets[i] = null;
 		}
+
+		// The shared maps only this system drew go now, and every one once no system is left to draw them
+		mapper.Leave();
 	}
 }

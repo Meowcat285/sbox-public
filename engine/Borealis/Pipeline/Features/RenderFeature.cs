@@ -22,6 +22,11 @@ internal abstract class RenderFeature
 	internal int Index { get; set; } = -1;
 
 	/// <summary>
+	/// The render system it was added to, whose host and device it renders with.
+	/// </summary>
+	internal RenderSystem Renderer { get; set; }
+
+	/// <summary>
 	/// Whether to receive shadow views, filtered by <see cref="CastsShadow"/>.
 	/// </summary>
 	internal virtual bool DrawsShadows => false;

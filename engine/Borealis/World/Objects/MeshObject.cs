@@ -149,16 +149,17 @@ public sealed class MeshObject : RenderObject
 	/// <summary>
 	/// The render <see cref="AttributesFrom"/> last brought <see cref="Attributes"/> up to date in.
 	/// </summary>
-	int attributesRender;
+	long attributesRender;
 
 	/// <summary>
-	/// Bring <see cref="Attributes"/> up to date from <see cref="AttributesFrom"/>, once a render. Main thread only.
+	/// Bring <see cref="Attributes"/> up to date from <see cref="AttributesFrom"/>, once a render (<paramref name="render"/>,
+	/// its <see cref="RenderSystem.RenderNumber"/>). On the render's main thread.
 	/// </summary>
-	internal void RefreshAttributes()
+	internal void RefreshAttributes( long render )
 	{
-		if ( AttributesFrom is not { } source || attributesRender == RenderSystem.RenderNumber ) return;
+		if ( AttributesFrom is not { } source || attributesRender == render ) return;
 
-		attributesRender = RenderSystem.RenderNumber;
+		attributesRender = render;
 		source.Refresh( this );
 	}
 

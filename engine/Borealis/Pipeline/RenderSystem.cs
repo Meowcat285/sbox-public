@@ -13,7 +13,7 @@ public sealed partial class RenderSystem : IDisposable
 	static readonly StringToken TransformBufferName = new( "g_TransformBuffer" );
 
 	readonly List<RenderFeature> features = new();
-	readonly GpuContext context = RenderHost.Current.Device.CreateContext();
+	readonly GpuContext context;
 	readonly TransformBuffer transforms = new();
 	readonly ViewEnvironment environment = new();
 	readonly LightBinnerFeature lightBinner = new();
@@ -26,6 +26,16 @@ public sealed partial class RenderSystem : IDisposable
 
 	internal readonly OcclusionCuller Occlusion = new();
 	internal readonly OcclusionHistory OcclusionHistory = new();
+
+	/// <summary>
+	/// The host it was made under: its settings, frames and diagnostics are this one's whichever host is current when it renders.
+	/// </summary>
+	internal RenderHost Host { get; }
+
+	/// <summary>
+	/// The host's device when it was made, which every resource it makes and every frame it submits goes to.
+	/// </summary>
+	internal GpuDevice Device { get; }
 
 	/// <summary>
 	/// Textures this system's renders borrow, given back when each is submitted.
@@ -104,11 +114,19 @@ public sealed partial class RenderSystem : IDisposable
 	/// </summary>
 	public RenderStats Stats { get; private set; }
 
+	// Renders begun by any system, on any thread
+	static long renders;
+
 	/// <summary>
-	/// Counts renders, by any system, from 1: what objects bring per-render state up to date against
-	/// (<see cref="MeshObject.RefreshAttributes"/>).
+	/// The render under way, or the last: a number no other render, by any system on any thread, has. What objects bring
+	/// per-render state up to date against (<see cref="MeshObject.RefreshAttributes"/>).
 	/// </summary>
-	internal static int RenderNumber { get; private set; } = 1;
+	internal long RenderNumber { get; private set; }
+
+	/// <summary>
+	/// Start a render: take the next <see cref="RenderNumber"/>.
+	/// </summary>
+	internal void BeginRenderNumber() => RenderNumber = System.Threading.Interlocked.Increment( ref renders );
 
 	/// <summary>
 	/// Make the shaders render systems share now, on the main thread, before anything renders. Layers otherwise make them
@@ -125,8 +143,19 @@ public sealed partial class RenderSystem : IDisposable
 	/// <summary>
 	/// Create standard features and validate GPU struct layouts against native sizes.
 	/// </summary>
-	public RenderSystem()
+	public RenderSystem() : this( RenderHost.Current )
 	{
+	}
+
+	/// <summary>
+	/// A render system of <paramref name="host"/>'s, on its device.
+	/// </summary>
+	internal RenderSystem( RenderHost host )
+	{
+		ArgumentNullException.ThrowIfNull( host );
+		Host = host;
+		Device = Host.Device;
+		context = Device.CreateContext();
 		ViewConstants.ValidateLayout();
 		LightBinnerFeature.GpuLight.ValidateLayout();
 		LightBinnerFeature.GpuEnvMap.ValidateLayout();
@@ -161,6 +190,7 @@ public sealed partial class RenderSystem : IDisposable
 		ArgumentNullException.ThrowIfNull( feature );
 
 		feature.Index = features.Count;
+		feature.Renderer = this;
 		features.Add( feature );
 	}
 
@@ -175,7 +205,7 @@ public sealed partial class RenderSystem : IDisposable
 	/// (<see cref="GpuDevice.KnowsStencilUse"/>). The view gets its stencil before it records (<see cref="GiveStencil"/>) and
 	/// keeps it, so nothing is made again from frame to frame.
 	/// </summary>
-	internal TextureFormat DepthFormat => stencil || StencilAlways || RenderHost.Current.Device is not { KnowsStencilUse: true } ? TextureFormat.D32FS8 : TextureFormat.D32;
+	internal TextureFormat DepthFormat => stencil || StencilAlways || Device is not { KnowsStencilUse: true } ? TextureFormat.D32FS8 : TextureFormat.D32;
 
 	/// <summary><c>-depth-stencil</c>: every view's depth has a stencil from the start, as before, for comparisons.</summary>
 	internal static readonly bool StencilAlways = Array.Exists( Environment.GetCommandLineArgs(), a => a.Equals( "-depth-stencil", StringComparison.OrdinalIgnoreCase ) );
@@ -190,7 +220,7 @@ public sealed partial class RenderSystem : IDisposable
 	/// </summary>
 	void GiveStencil( RenderFrame skyFrame )
 	{
-		if ( RenderHost.Current.Device is not { KnowsStencilUse: true } ) return;
+		if ( Device is not { KnowsStencilUse: true } ) return;
 		if ( !stencil && (overlayPrepass?.IsNeeded( frame ) == true || meshes.WantsStencil( mainPass ) || (skyFrame is not null && skybox.meshes.WantsStencil( skyFrame.MainPass ))) ) stencil = true;
 		if ( !stencil || frame.Output.Target is not { } target || target.Depth?.Format.HasStencil() != false ) return;
 
@@ -228,7 +258,7 @@ public sealed partial class RenderSystem : IDisposable
 			if ( textureScratch is null || textureScratch.Size != size || textureScratch.Format != output.Format || textureScratch.Samples != samples )
 			{
 				textureScratch?.Dispose();
-				textureScratch = RenderHost.Current.Device.CreateTexture( TextureDesc.Target( size.x, size.y, output.Format, samples ), "Borealis output scratch" );
+				textureScratch = Device.CreateTexture( TextureDesc.Target( size.x, size.y, output.Format, samples ), "Borealis output scratch" );
 			}
 
 			scratch = textureScratch;
@@ -260,7 +290,7 @@ public sealed partial class RenderSystem : IDisposable
 		flipResolved = null;
 		flipTarget = null;
 
-		var device = RenderHost.Current.Device;
+		var device = Device;
 		flipColor = device.CreateTexture( TextureDesc.Target( size.x, size.y, format, samples ), "Borealis flipped output" );
 		if ( samples > 1 ) flipResolved = device.CreateTexture( TextureDesc.Target( size.x, size.y, format ), "Borealis flipped output resolved" );
 		return flipColor;
@@ -300,6 +330,7 @@ public sealed partial class RenderSystem : IDisposable
 	void Render( RenderWorld world, RenderView view, in RenderOutput output, IRenderStages stages = null )
 	{
 		ArgumentNullException.ThrowIfNull( world );
+		using var rendering = RenderHost.Rendering( Host );
 
 		// Finish this system's deferred frame before reusing the system.
 		if ( unfinished.World is not null ) Finish();
@@ -348,7 +379,7 @@ public sealed partial class RenderSystem : IDisposable
 		ArgumentNullException.ThrowIfNull( view );
 
 		var stats = new RenderStats { Objects = world.Count };
-		RenderNumber++;
+		BeginRenderNumber();
 
 		// A child view of a frame this thread is recording: the parent's shadow maps go to the GPU first, so it uses them
 		if ( recordingHere is { } parent && parent != this ) parent.SubmitShadowsFor( view );
@@ -386,7 +417,7 @@ public sealed partial class RenderSystem : IDisposable
 		lap = prepared;
 
 		// Update fog settings, history and resources.
-		fog.BeginFrame( view.VolumetricFog ?? world.Lighting.VolumetricFog, world.FogVolumes.Count > 0 && !view.Reflection, RenderHost.Current.VolumetricFog );
+		fog.BeginFrame( view.VolumetricFog ?? world.Lighting.VolumetricFog, world.FogVolumes.Count > 0 && !view.Reflection, frame.Settings.VolumetricFog, frame.Settings.VolumetricFogSize );
 
 		// Acquire the mask before setup writes its index to sun constants.
 		_ = Layers;
@@ -397,11 +428,11 @@ public sealed partial class RenderSystem : IDisposable
 		// Plan first: serial recording shares the frame context with skybox setup.
 		var skyFrame = frame.Skybox;
 		GiveStencil( skyFrame );
-		recorder ??= new FrameRecorder();
-		var host = RenderHost.Current;
+		recorder ??= new FrameRecorder( Host );
+		var host = Host;
 		var planStart = GraphMeasure.Now();
 		var planAlloc = GraphMeasure.Enabled ? GC.GetAllocatedBytesForCurrentThread() : 0;
-		using ( Zones.Plan.Start() ) recorder.Plan( frame, ParallelRecording, host.AsyncCompute );
+		using ( Zones.Plan.Start() ) recorder.Plan( frame, ParallelRecording, frame.Settings.AsyncCompute );
 		if ( GraphMeasure.Enabled )
 		{
 			var planTicks = GraphMeasure.Now() - planStart;
@@ -483,6 +514,7 @@ public sealed partial class RenderSystem : IDisposable
 	/// </summary>
 	void Finish()
 	{
+		using var rendering = RenderHost.Rendering( Host );
 		using var rendererAllocations = Borealis.RendererAllocations.Measure();
 		var (world, view, stats, start, collected, prepared, skyFrame, plan) = (unfinished.World, unfinished.View, unfinished.Stats, unfinished.Start, unfinished.Collected, unfinished.Prepared, unfinished.SkyFrame, unfinished.Plan);
 		var (allocStart, allocCollected, allocPrepared, window) = (unfinished.AllocStart, unfinished.AllocCollected, unfinished.AllocPrepared, unfinished.Window);
@@ -494,7 +526,7 @@ public sealed partial class RenderSystem : IDisposable
 			world.Rendering--;
 		}
 
-		var host = RenderHost.Current;
+		var host = Host;
 		var submitted = false;
 		try
 		{
@@ -602,7 +634,7 @@ public sealed partial class RenderSystem : IDisposable
 		skyFrame?.End();
 		Transients.EndRender();
 		skybox?.Transients.EndRender();
-		RenderHost.Current.Device.EndSubmitting();
+		Device.EndSubmitting();
 	}
 
 	/// <summary>
@@ -622,7 +654,7 @@ public sealed partial class RenderSystem : IDisposable
 		report.Views = frame.DebugViews;
 		report.ViewName = view.Name;
 		report.Viewport = view.Viewport;
-		report.Frame = RenderHost.Current.FrameCount;
+		report.Frame = Host.FrameCount;
 		report.Objects = world.Count;
 		report.Visible = stats.ObjectsVisible;
 		report.Culled[(int)CullReason.Frustum] = stats.ObjectsFrustumCulled;
@@ -915,7 +947,7 @@ public sealed partial class RenderSystem : IDisposable
 
 		// Keep the general layout for compute mip writes and sampling.
 		var desc = TextureDesc.Target( width, height, TextureFormat.RGBA16161616F, mips: mips ) with { Storage = true, GenerateMips = true };
-		var device = RenderHost.Current.Device;
+		var device = Device;
 		frameBufferCopy = device.CreateTexture( desc, "Borealis frame buffer copy" );
 		device.Clear( frameBufferCopy, Color.Transparent );
 		frameBufferCopyNew = true;
@@ -972,7 +1004,7 @@ public sealed partial class RenderSystem : IDisposable
 		collectedResident = false;
 
 		var wanted = occlusionWanted;
-		Occlusion.Begin();
+		Occlusion.Begin( frame.Settings.FragmentOcclusion );
 		meshes.Occlusion = wanted ? Occlusion : null;
 		aggregates.Occlusion = meshes.Occlusion;
 		meshes.Parallel = ParallelRecording;
@@ -1002,7 +1034,7 @@ public sealed partial class RenderSystem : IDisposable
 		meshes.Occlusion = null;
 		aggregates.Occlusion = null;
 		OcclusionActive = wanted && Occlusion.InstanceCount > 0;
-		OcclusionHistory.BeginFrame( OcclusionActive, view.Viewport, (frame.DebugViews & DebugViews.CullReasons) != 0 );
+		OcclusionHistory.BeginFrame( OcclusionActive, view.Viewport, frame.Settings, (frame.DebugViews & DebugViews.CullReasons) != 0 );
 		Occlusion.Previous = OcclusionHistory.EarlyDepth;
 		Occlusion.RejectEarly = OcclusionHistory.RejectsEarly;
 
@@ -1040,8 +1072,9 @@ public sealed partial class RenderSystem : IDisposable
 	/// </summary>
 	public void Dispose()
 	{
+		using var rendering = RenderHost.Rendering( Host );
 		if ( unfinished.World is not null ) Finish();
-		RenderHost.Current?.Device?.ReleaseView( mainPass );
+		Device.ReleaseView( mainPass );
 		Transients.Dispose();
 		skybox?.Dispose();
 		skybox = null;

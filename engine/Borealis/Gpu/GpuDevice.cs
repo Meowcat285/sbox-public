@@ -51,6 +51,20 @@ public abstract class GpuDevice
 	/// </summary>
 	public abstract void Clear( GpuTexture texture, Color color );
 
+	Shadows.ShadowCache shadowCache;
+
+	/// <summary>
+	/// The shadow maps this device's render systems share.
+	/// </summary>
+	internal Shadows.ShadowCache ShadowCache
+	{
+		get
+		{
+			if ( shadowCache is null ) System.Threading.Interlocked.CompareExchange( ref shadowCache, new Shadows.ShadowCache( this ), null );
+			return shadowCache;
+		}
+	}
+
 	/// <summary>
 	/// Create the device's side of a <see cref="GpuBuffer"/>.
 	/// </summary>

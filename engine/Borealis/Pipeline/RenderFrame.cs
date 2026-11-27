@@ -127,8 +127,14 @@ internal sealed class RenderFrame
 		ColorBeforeOpaque = !System.IsSkyboxSystem && stages is not null && stages.DrawsAt( RenderStage.AfterDepthPrepass );
 
 		// The 3D skybox draws as it is
-		DebugViews = System.IsSkyboxSystem ? DebugViews.None : RenderHost.Current.DebugViews;
+		DebugViews = System.IsSkyboxSystem ? DebugViews.None : System.Host.DebugViews;
 	}
+
+	/// <summary>
+	/// The system's host's settings as the frame's collection began (<see cref="RenderSystem.Collect"/>): what it goes by
+	/// however the host changes meanwhile.
+	/// </summary>
+	internal FrameSettings Settings;
 
 	/// <summary>
 	/// Borealis's debug views this frame draws (<see cref="RenderHost.DebugViews"/>).

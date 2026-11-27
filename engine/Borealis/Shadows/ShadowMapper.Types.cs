@@ -308,8 +308,11 @@ internal sealed class ShadowMap : IDisposable
 	public bool IsCube { get; }
 	public TextureFormat Format { get; }
 
-	public ShadowMap( int resolution, bool isCube, TextureFormat format )
+	readonly GpuDevice device;
+
+	public ShadowMap( GpuDevice device, int resolution, bool isCube, TextureFormat format )
 	{
+		this.device = device;
 		Resolution = resolution;
 		IsCube = isCube;
 		Format = format;
@@ -329,7 +332,7 @@ internal sealed class ShadowMap : IDisposable
 	/// </summary>
 	public ulong UsedFrame { get; set; }
 
-	public GpuTexture Texture => texture ??= RenderHost.Current.Device.CreateTexture( TextureDesc.Target( Resolution, Resolution, Format ) with { Cube = IsCube },
+	public GpuTexture Texture => texture ??= device.CreateTexture( TextureDesc.Target( Resolution, Resolution, Format ) with { Cube = IsCube },
 		IsCube ? "Shadow Cube" : $"ShadowPool_{Resolution}" );
 
 	public void Dispose()

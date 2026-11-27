@@ -516,9 +516,10 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 		// no attribute sources (the lab's own) skips the pass
 		if ( world.AttributeSources > 0 )
 		{
+			var render = Renderer.RenderNumber;
 			foreach ( var index in CollectionsMarshal.AsSpan( visible ) )
 			{
-				if ( objects[index] is MeshObject { AttributesFrom: not null } mesh ) mesh.RefreshAttributes();
+				if ( objects[index] is MeshObject { AttributesFrom: not null } mesh ) mesh.RefreshAttributes( render );
 			}
 		}
 
@@ -552,7 +553,11 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 		// Each object's LOD, probe, lists and sort keys are its own, so a big view classifies across threads
 		classifying = (world, pass, visible, camera, tanHalfFov, screenWidth, sortCamera, volumes, volumesKey, transforms.Generation, textureSizes);
 		if ( Parallel && visible.Count >= MinParallelClassify && JobDispatcher.MaxDegreeOfParallelism > 1 )
-			JobDispatcher.ForBatched( visible.Count, this, static ( feature, start, end ) => feature.Classify( start, end ) );
+			JobDispatcher.ForBatched( visible.Count, this, static ( feature, start, end ) =>
+			{
+				using var rendering = RenderHost.Rendering( feature.Renderer.Host );
+				feature.Classify( start, end );
+			} );
 		else
 			Classify( 0, visible.Count );
 		classifying = default;

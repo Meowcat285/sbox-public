@@ -43,7 +43,7 @@ internal partial class ShadowMapper
 	/// <summary>
 	/// How long one camera's cache is kept without being used.
 	/// </summary>
-	const float FarCacheEvictionTime = 2.0f;
+	internal const float FarCacheEvictionTime = 2.0f;
 
 	/// <summary>
 	/// More separate regions than this in a frame and the whole cache is drawn instead.
@@ -64,6 +64,11 @@ internal partial class ShadowMapper
 	{
 		internal WeakReference<object> Camera;
 		internal ShadowMap Cache;
+
+		/// <summary>
+		/// The render systems that drew it (<see cref="ShadowMapper.Owner"/>): it's freed once they've all left the cache.
+		/// </summary>
+		internal readonly List<object> Users = new( 1 );
 
 		/// <summary>
 		/// Whether <see cref="Cache"/> holds what the rest describes.
@@ -131,14 +136,13 @@ internal partial class ShadowMapper
 		public float Grid, Near, Range;
 	}
 
-	static readonly List<FarCascade> FarCascades = new();
 	readonly List<CellRect> farRegions = new();
 	readonly List<(Vector3 Min, Vector3 Max)> farChanges = new();
 
 	/// <summary>
 	/// Each camera's cached far cascade, for tests and the lab.
 	/// </summary>
-	internal static IReadOnlyList<FarCascade> FarCaches => FarCascades;
+	internal static IReadOnlyList<FarCascade> FarCaches => (IReadOnlyList<FarCascade>)ShadowCache.OfCurrent?.FarCascades ?? [];
 
 	/// <summary>
 	/// The camera's cached far cascade, made if it has none.
@@ -146,7 +150,7 @@ internal partial class ShadowMapper
 	FarCascade FarCascadeFor( object camera, int resolution )
 	{
 		FarCascade found = null;
-		foreach ( var far in FarCascades )
+		foreach ( var far in cache.FarCascades )
 		{
 			if ( far.Camera.TryGetTarget( out var c ) && c == camera ) { found = far; break; }
 		}
@@ -154,13 +158,14 @@ internal partial class ShadowMapper
 		if ( found is null )
 		{
 			found = new FarCascade { Camera = new WeakReference<object>( camera ) };
-			FarCascades.Add( found );
+			cache.FarCascades.Add( found );
 		}
 
+		if ( !found.Users.Contains( Owner ) ) found.Users.Add( Owner );
 		if ( found.Cache is null || found.Cache.Resolution != resolution )
 		{
 			found.Cache?.Dispose();
-			found.Cache = new ShadowMap( resolution, false, TextureFormat.D32 );
+			found.Cache = new ShadowMap( cache.Device, resolution, false, TextureFormat.D32 );
 			found.Valid = false;
 		}
 
@@ -365,39 +370,9 @@ internal partial class ShadowMapper
 	/// </summary>
 	void AbandonFarCascades()
 	{
-		foreach ( var far in FarCascades )
+		foreach ( var far in cache.FarCascades )
 		{
 			if ( far.DrawnBy == this && far.DrawnFrame == FrameCount ) far.Valid = false;
 		}
-	}
-
-	/// <summary>
-	/// Drop the caches of cameras that are gone or haven't drawn for a while.
-	/// </summary>
-	static void EvictFarCascades( float now )
-	{
-		for ( int i = FarCascades.Count - 1; i >= 0; i-- )
-		{
-			var far = FarCascades[i];
-			if ( far.Camera.TryGetTarget( out _ ) && now - far.LastUsed < FarCacheEvictionTime ) continue;
-
-			far.Cache?.Dispose();
-			FarCascades.RemoveAt( i );
-		}
-	}
-
-	static void ForgetStaleFarDrawers()
-	{
-		foreach ( var far in FarCascades )
-		{
-			if ( far.DrawnFrame != FrameCount ) far.DrawnBy = null;
-		}
-	}
-
-	static void ResetFarCascades()
-	{
-		foreach ( var far in FarCascades ) far.Cache?.Dispose();
-
-		FarCascades.Clear();
 	}
 }

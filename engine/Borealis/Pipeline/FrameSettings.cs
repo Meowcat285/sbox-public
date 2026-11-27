@@ -1,0 +1,80 @@
+using Borealis.Shadows;
+
+namespace Borealis;
+
+/// <summary>
+/// A host's settings, read once a frame as it begins (<see cref="RenderFrame.Settings"/>): what the frame's layers and
+/// workers go by, so a setting changed while a frame records can't change it halfway through.
+/// </summary>
+internal readonly struct FrameSettings
+{
+	public bool AsyncCompute { get; init; }
+	public bool ContactShadows { get; init; }
+	public bool VolumetricFog { get; init; }
+	public Vector3Int VolumetricFogSize { get; init; }
+	public bool OcclusionCulling { get; init; }
+	public FragmentOcclusion FragmentOcclusion { get; init; }
+	public OcclusionDebugView OcclusionDebugView { get; init; }
+	public OcclusionEarlyCull OcclusionEarlyCull { get; init; }
+	public bool OcclusionFrozen { get; init; }
+	public int OcclusionFreezes { get; init; }
+	public DebugViews DebugViews { get; init; }
+	public ShadowLimits Shadows { get; init; }
+
+	/// <summary>
+	/// <paramref name="host"/>'s settings now.
+	/// </summary>
+	public static FrameSettings Of( RenderHost host ) => new()
+	{
+		AsyncCompute = host.AsyncCompute,
+		ContactShadows = host.ContactShadows,
+		VolumetricFog = host.VolumetricFog,
+		VolumetricFogSize = host.VolumetricFogSize,
+		OcclusionCulling = host.OcclusionCulling,
+		FragmentOcclusion = host.FragmentOcclusion,
+		OcclusionDebugView = host.OcclusionDebugView,
+		OcclusionEarlyCull = host.OcclusionEarlyCull,
+		OcclusionFrozen = host.OcclusionFrozen,
+		OcclusionFreezes = host.OcclusionFreezes,
+		DebugViews = host.DebugViews,
+		Shadows = ShadowLimits.Of( host.Shadows ),
+	};
+}
+
+/// <summary>
+/// <see cref="ShadowSettings"/>' values at one moment.
+/// </summary>
+internal readonly struct ShadowLimits
+{
+	public int MaxShadows { get; init; }
+	public int MaxResolution { get; init; }
+	public int Filter { get; init; }
+	public int MaxCascades { get; init; }
+	public int MaxCascadeResolution { get; init; }
+	public float CascadeDistance { get; init; }
+	public bool CascadesEnabled { get; init; }
+	public bool LocalEnabled { get; init; }
+	public int MaxUpdatesPerFrame { get; init; }
+	public int DepthBias { get; init; }
+	public float SlopeScale { get; init; }
+	public float SizeCullThreshold { get; init; }
+
+	/// <summary>
+	/// <paramref name="settings"/>' values now.
+	/// </summary>
+	public static ShadowLimits Of( ShadowSettings settings ) => new()
+	{
+		MaxShadows = settings.MaxShadows,
+		MaxResolution = settings.MaxResolution,
+		Filter = settings.Filter,
+		MaxCascades = settings.MaxCascades,
+		MaxCascadeResolution = settings.MaxCascadeResolution,
+		CascadeDistance = settings.CascadeDistance,
+		CascadesEnabled = settings.CascadesEnabled,
+		LocalEnabled = settings.LocalEnabled,
+		MaxUpdatesPerFrame = settings.MaxUpdatesPerFrame,
+		DepthBias = settings.DepthBias,
+		SlopeScale = settings.SlopeScale,
+		SizeCullThreshold = settings.SizeCullThreshold,
+	};
+}

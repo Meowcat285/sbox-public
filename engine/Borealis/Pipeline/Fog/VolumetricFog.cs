@@ -109,7 +109,7 @@ internal sealed class VolumetricFog : IDisposable
 	/// (<c>SetParams</c>, <c>FrameUpdate</c>, <c>CreateRendererSingleUse</c>). Disabling fog, in its settings or by the host
 	/// not <paramref name="allowed"/> it (<c>r_enable_volume_fog</c>), releases resources.
 	/// </summary>
-	public void BeginFrame( VolumetricFogSettings settings, bool hasVolumes, bool allowed = true )
+	public void BeginFrame( VolumetricFogSettings settings, bool hasVolumes, bool allowed = true, Vector3Int? size = null )
 	{
 		Active = false;
 		if ( !settings.Enabled || !allowed )
@@ -142,7 +142,7 @@ internal sealed class VolumetricFog : IDisposable
 		// Native makes a renderer only for a view with fog volumes (CCameraRenderer::AddLayersToView)
 		if ( !hasVolumes ) return;
 
-		Resize( RenderHost.Current.VolumetricFogSize );
+		Resize( size ?? RenderHost.Current.VolumetricFogSize );
 		EnsureResources();
 		Active = !renderingDisabled;
 	}

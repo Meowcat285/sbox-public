@@ -57,7 +57,7 @@ internal partial class ShadowMapper
 	/// reuses them if it's within the outer cascade of that camera and no bigger than it: cube faces, mirrors
 	/// and VR eyes reuse the main view, while a probe bake that ran first never hijacks the main view.
 	/// </summary>
-	struct CascadeCache
+	internal struct CascadeCache
 	{
 		/// <summary>
 		/// The mapper that drew them, which forgets them if its frame is never submitted.
@@ -116,19 +116,12 @@ internal partial class ShadowMapper
 	/// </summary>
 	internal static bool FreezeFarCascade { get; set; }
 
-	static ShadowMap frozenFarMap;
-	static ShadowViewDesc frozenFarView;
-
 	/// <summary>
-	/// <see cref="FreezeFarCascade"/>: draw the cache again on the next frame, for another view.
+	/// <see cref="FreezeFarCascade"/>: draw the cache again on the next frame, for another view (the current host's device's).
 	/// </summary>
-	internal static void ForgetFrozenFar() => frozenFarView = default;
-
-	static void ResetFrozenFar()
+	internal static void ForgetFrozenFar()
 	{
-		frozenFarMap?.Dispose();
-		frozenFarMap = null;
-		frozenFarView = default;
+		if ( ShadowCache.OfCurrent is { } cache ) cache.FrozenFarView = default;
 	}
 
 	/// <summary>
@@ -136,47 +129,33 @@ internal partial class ShadowMapper
 	/// </summary>
 	void FreezeFar( ref ShadowViewDesc view )
 	{
-		if ( frozenFarMap is null || frozenFarMap.Resolution != view.Resolution )
+		if ( cache.FrozenFarMap is null || cache.FrozenFarMap.Resolution != view.Resolution )
 		{
-			frozenFarMap?.Dispose();
-			frozenFarMap = new ShadowMap( view.Resolution, false, TextureFormat.D32 );
-			frozenFarView = default;
+			cache.FrozenFarMap?.Dispose();
+			cache.FrozenFarMap = new ShadowMap( cache.Device, view.Resolution, false, TextureFormat.D32 );
+			cache.FrozenFarView = default;
 		}
 
 		var (name, target) = (view.Name, view.Target);
-		if ( frozenFarView.Target is null )
+		if ( cache.FrozenFarView.Target is null )
 		{
-			frozenFarView = view;
-			frozenFarView.Name = "CSM Far Cache";
-			frozenFarView.Target = frozenFarMap;
-			Renderer.RenderShadowView( frozenFarView );
+			cache.FrozenFarView = view;
+			cache.FrozenFarView.Name = "CSM Far Cache";
+			cache.FrozenFarView.Target = cache.FrozenFarMap;
+			Renderer.RenderShadowView( cache.FrozenFarView );
 		}
 
-		view = frozenFarView;
+		view = cache.FrozenFarView;
 		view.Name = name;
 		view.Target = target;
-		view.CachedStatic = frozenFarMap;
+		view.CachedStatic = cache.FrozenFarMap;
 		view.StaticFilter = StaticFilter.Nothing;
 	}
 
-	// ponytail: single slot, add a per-light dictionary if two worlds with suns interleave views in one frame
-	static CascadeCache LastCascades;
-	static readonly ShadowMap[] LastCascadeMaps = new ShadowMap[4];
-
 	/// <summary>
-	/// Let go of the last cascade set once its frame has passed: it's reused only within its frame, and it keeps the mapper
-	/// that drew it (its render system, and that system's world's objects) and the sun. With nothing rendering, a closed
-	/// game's world stayed behind it.
+	/// <see cref="ShadowCache.ForgetStaleCascades"/> for the current host's device, in its frame.
 	/// </summary>
-	internal static void ForgetStaleCascades()
-	{
-		// Cached far cascades keep their maps, but not the mapper that last drew one, which matters only within its frame
-		ForgetStaleFarDrawers();
-
-		if ( LastCascades.Mapper is null || LastCascades.Frame == FrameCount ) return;
-		LastCascades = default;
-		Array.Clear( LastCascadeMaps );
-	}
+	internal static void ForgetStaleCascades() => ShadowCache.OfCurrent?.ForgetStaleCascades( RenderHost.Current.FrameCount );
 
 	// Near Far frustum corners in clip space
 	private static readonly Vector4[] Corners =
@@ -473,22 +452,22 @@ internal partial class ShadowMapper
 
 		// A reflection's mirrored camera neither reuses another view's cascades nor shares its own. Cascades drawn for a lead
 		// go only to that view
-		if ( !fit.IsReflection && LastCascades.Frame == FrameCount && LastCascades.Light == light.Key && viewportArea <= LastCascades.ViewportArea
-			&& !(LastCascades.Mapper is { InFlight: true } drawing && drawing != this)
-			&& LastCascades.StaticFilter == staticFilter
-			&& SameTags( LastCascades.RenderTags, fit.RenderTags ?? [] ) && (fit.SharesCascades || SameTags( LastCascades.ExcludeTags, fit.ExcludeTags ?? [] ))
-			&& (LastCascades.SubWorlds == fit.SubWorlds || fit.SharesCascades && (fit.SubWorlds & ~LastCascades.SubWorlds) == 0)
-			&& cameraPosition.DistanceSquared( LastCascades.CameraPosition ) <= LastCascades.RadiusSquared
-			&& (!LastCascades.ForLead || SameView( LastCascades.Fit, fit )) )
+		if ( !fit.IsReflection && cache.LastCascades.Frame == FrameCount && cache.LastCascades.Light == light.Key && viewportArea <= cache.LastCascades.ViewportArea
+			&& !(cache.LastCascades.Mapper is { InFlight: true } drawing && drawing != this)
+			&& cache.LastCascades.StaticFilter == staticFilter
+			&& SameTags( cache.LastCascades.RenderTags, fit.RenderTags ?? [] ) && (fit.SharesCascades || SameTags( cache.LastCascades.ExcludeTags, fit.ExcludeTags ?? [] ))
+			&& (cache.LastCascades.SubWorlds == fit.SubWorlds || fit.SharesCascades && (fit.SubWorlds & ~cache.LastCascades.SubWorlds) == 0)
+			&& cameraPosition.DistanceSquared( cache.LastCascades.CameraPosition ) <= cache.LastCascades.RadiusSquared
+			&& (!cache.LastCascades.ForLead || SameView( cache.LastCascades.Fit, fit )) )
 		{
 			// The lead took its own: they're its cascades now, for the views after it as any view's are
-			if ( !leading ) LastCascades.ForLead = false;
+			if ( !leading ) cache.LastCascades.ForLead = false;
 
-			gpuShadowData = LastCascades.Data;
+			gpuShadowData = cache.LastCascades.Data;
 
 			CascadeShadowMapCount = (int)gpuShadowData.CascadeCount;
 			for ( int i = 0; i < CascadeShadowMapCount; i++ )
-				CascadeShadowMaps[i] = LastCascadeMaps[i];
+				CascadeShadowMaps[i] = cache.LastCascadeMaps[i];
 
 			GPUDirectionalLightData = gpuShadowData;
 			return;
@@ -546,7 +525,7 @@ internal partial class ShadowMapper
 			gpuShadowData.WorldToShadowMatrices[i] = viewProjection * texScaleBiasMat.Transpose();
 			gpuShadowData.ShadowMapIndex[i] = 0; // filled in by ResolveTextureIndices
 			CascadeShadowMaps[i] = rt;
-			if ( !View.IsReflection ) LastCascadeMaps[i] = rt;
+			if ( !View.IsReflection ) cache.LastCascadeMaps[i] = rt;
 
 			// Bound the world-space kernel scaling without clamping away the hardness control.
 			gpuShadowData.CascadeHardness[i] = i == 0 ? baseHardness
@@ -576,7 +555,7 @@ internal partial class ShadowMapper
 		gpuShadowData.InverseShadowMapSize = 1.0f / shadowmapSize;
 
 		float outerRadius = cascadeCount > 0 ? cascades[cascadeCount - 1].SphereRadius : 0f;
-		if ( !fit.IsReflection ) LastCascades = new CascadeCache
+		if ( !fit.IsReflection ) cache.LastCascades = new CascadeCache
 		{
 			Mapper = this,
 			Frame = FrameCount,

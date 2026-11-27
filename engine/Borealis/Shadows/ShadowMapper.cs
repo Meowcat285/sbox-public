@@ -13,22 +13,62 @@ namespace Borealis.Shadows;
 /// </summary>
 internal partial class ShadowMapper
 {
-	static ShadowSettings Settings => RenderHost.Current.Shadows;
+	/// <summary>
+	/// A mapper for <paramref name="owner"/> (its render system), drawing into <paramref name="host"/>'s device's shared
+	/// maps. Without them, the current host's, for itself.
+	/// </summary>
+	internal ShadowMapper( RenderHost host = null, object owner = null )
+	{
+		Host = host ?? RenderHost.Current;
+		Owner = owner ?? this;
+		cache = Host.Device.ShadowCache;
+		cache.Join( Owner );
+		Limits = ShadowLimits.Of( Host.Shadows );
+	}
 
-	static int MaxShadows => Settings.MaxShadows;
-	static int MaxResolution => Settings.MaxResolution;
-	internal static int ShadowFilter => Settings.Filter;
-	static int MaxCascades => Settings.MaxCascades;
-	static int MaxCascadeResolution => Settings.MaxCascadeResolution;
-	static float CascadeDistance => Settings.CascadeDistance;
-	static bool CSMEnabled => Settings.CascadesEnabled;
-	internal static bool LocalShadowsEnabled => Settings.LocalEnabled;
-	static int MaxUpdatesPerFrame => Settings.MaxUpdatesPerFrame;
-	static int ShadowDepthBias => Settings.DepthBias;
-	static float ShadowSlopeScale => Settings.SlopeScale;
-	static float SizeCullThreshold => Settings.SizeCullThreshold;
+	/// <summary>
+	/// The host's shadow settings as this view began (<see cref="InitForView"/>).
+	/// </summary>
+	internal ShadowLimits Limits { get; private set; }
 
-	static ulong FrameCount => RenderHost.Current.FrameCount;
+	/// <summary>
+	/// The host whose settings and frames it goes by.
+	/// </summary>
+	internal RenderHost Host { get; }
+
+	/// <summary>
+	/// What it draws for, a render system: the maps it used stay in <see cref="Cache"/> until every one that used them has left
+	/// (<see cref="Leave"/>).
+	/// </summary>
+	internal object Owner { get; }
+
+	readonly ShadowCache cache;
+
+	/// <summary>
+	/// The maps it shares with its device's other mappers.
+	/// </summary>
+	internal ShadowCache Cache => cache;
+
+	/// <summary>
+	/// It's done: the maps only its owner used are freed now.
+	/// </summary>
+	internal void Leave() => cache.Leave( Owner );
+
+	ShadowLimits Settings => Limits;
+
+	int MaxShadows => Settings.MaxShadows;
+	int MaxResolution => Settings.MaxResolution;
+	internal int ShadowFilter => Settings.Filter;
+	int MaxCascades => Settings.MaxCascades;
+	int MaxCascadeResolution => Settings.MaxCascadeResolution;
+	float CascadeDistance => Settings.CascadeDistance;
+	bool CSMEnabled => Settings.CascadesEnabled;
+	internal bool LocalShadowsEnabled => Settings.LocalEnabled;
+	int ShadowDepthBias => Settings.DepthBias;
+	float ShadowSlopeScale => Settings.SlopeScale;
+	float SizeCullThreshold => Settings.SizeCullThreshold;
+
+	ulong FrameCount => Host.FrameCount;
 
 	internal const uint InvalidShadowIndex = 0xFFFFFFFF;
 
@@ -92,8 +132,9 @@ internal partial class ShadowMapper
 	/// </summary>
 	internal void InitForView()
 	{
-		// Evict stale shadow maps and clean the texture pool
-		Update();
+		// The settings this view goes by; evict stale shadow maps and clean the texture pool
+		Limits = ShadowLimits.Of( Host.Shadows );
+		cache.Update( FrameCount, Limits.MaxUpdatesPerFrame );
 
 		// Reset all our lists
 		GPUProjectedShadows.Clear();
@@ -135,13 +176,13 @@ internal partial class ShadowMapper
 			entry.RenderedFrame = 0;
 			if ( entry.StaticRenderedFrame != FrameCount ) continue;
 
-			ReleaseTexture( entry.StaticCache, entry.CurrentResolution, entry.IsCube );
+			cache.Release( entry.StaticCache, entry.CurrentResolution, entry.IsCube );
 			entry.StaticCache = null;
 			entry.StaticRenderedFrame = 0;
 		}
 
 		Drawn.Clear();
-		if ( LastCascades.Mapper == this ) LastCascades = default;
+		if ( cache.LastCascades.Mapper == this ) cache.LastCascades = default;
 		AbandonFarCascades();
 	}
 
@@ -181,9 +222,14 @@ internal partial class ShadowMapper
 	public class LightEntry
 	{
 		/// <summary>
-		/// The light this is for, held weakly like the <see cref="Cache"/> key.
+		/// The light this is for, held weakly like the <see cref="ShadowCache.Lights"/> key.
 		/// </summary>
 		internal WeakReference<object> Light;
+
+		/// <summary>
+		/// The render systems that drew it (<see cref="Owner"/>): it's freed once they've all left the cache.
+		/// </summary>
+		internal readonly List<object> Users = new( 1 );
 
 		public float LastFrame;
 
@@ -281,24 +327,10 @@ internal partial class ShadowMapper
 		internal GPUProjectedCubeShadow Cube;
 	}
 
-	static ulong FrameStamp;
-	static readonly List<LightEntry> Schedule = new();
-
 	/// <summary>
-	/// Higher refreshes sooner. Screen size enters exponentially, so a light near enough to fill part of the
-	/// view outranks a distant one by orders of magnitude instead of by their size ratio.
+	/// Shadow maps by light, of the current host's device's cache, for tests.
 	/// </summary>
-	static float Priority( LightEntry e ) => (FrameStamp - e.RenderedFrame) * MathF.Exp( 6f * e.ScreenSize );
-
-	/// <summary>
-	/// Shadow maps by light: the first of its maps, each for views with different tags (<see cref="LightEntry.NextFilter"/>).
-	/// </summary>
-	public static ConditionalWeakTable<object, LightEntry> Cache = new();
-
-	/// <summary>
-	/// Every entry in <see cref="Cache"/>, to walk each frame without allocating an enumerator.
-	/// </summary>
-	static readonly List<LightEntry> Entries = new();
+	internal static ConditionalWeakTable<object, LightEntry> Lights => ShadowCache.OfCurrent?.Lights;
 
 	/// <summary>
 	/// Get or create the cache entry for a light seen through <see cref="View"/>'s tags, handling resolution changes and
@@ -309,7 +341,7 @@ internal partial class ShadowMapper
 		// A map holds the casters its view's tags show, so views with other tags keep maps of their own
 		var renderTags = View.RenderTags ?? [];
 		uint[] excludeTags = View.IgnoreLocalExcludeTags ? [] : View.ExcludeTags ?? [];
-		Cache.TryGetValue( light.Key, out var first );
+		cache.Lights.TryGetValue( light.Key, out var first );
 		var entry = first;
 		while ( entry is not null && !(SameTags( entry.RenderTags, renderTags ) && SameTags( entry.ExcludeTags, excludeTags ) && entry.SubWorlds == View.SubWorlds) )
 			entry = entry.NextFilter;
@@ -345,7 +377,7 @@ internal partial class ShadowMapper
 			entry = new()
 			{
 				Light = new WeakReference<object>( light.Key ),
-				ShadowMap = AcquireTexture( desiredResolution, isCube ),
+				ShadowMap = cache.Acquire( desiredResolution, isCube, LocalShadowDepthFormat ),
 				CurrentResolution = desiredResolution,
 				IsCube = isCube,
 				DebugName = $"{light.Key}_Shadow",
@@ -357,7 +389,7 @@ internal partial class ShadowMapper
 
 			if ( first is null )
 			{
-				Cache.AddOrUpdate( light.Key, entry );
+				cache.Lights.AddOrUpdate( light.Key, entry );
 			}
 			else
 			{
@@ -365,24 +397,25 @@ internal partial class ShadowMapper
 				first.NextFilter = entry;
 			}
 
-			Entries.Add( entry );
+			cache.Entries.Add( entry );
 		}
 		else if ( entry.Type != light.Type || entry.Radius != light.Radius || (light.Type == ShadowLightType.Spot && entry.ConeOuter != light.ConeOuter) )
 		{
 			// A new kind, radius or cone is a new projection, which neither the map nor its static cache hold yet
 			entry.MovedStamp = SettledCasters.Now;
-			ReleaseTexture( entry.StaticCache, entry.CurrentResolution, entry.IsCube );
+			cache.Release( entry.StaticCache, entry.CurrentResolution, entry.IsCube );
 			entry.StaticCache = null;
 			entry.RenderedFrame = 0;
 
 			if ( entry.IsCube != isCube )
 			{
-				ReleaseTexture( entry.ShadowMap, entry.CurrentResolution, entry.IsCube );
-				entry.ShadowMap = AcquireTexture( entry.CurrentResolution, isCube );
+				cache.Release( entry.ShadowMap, entry.CurrentResolution, entry.IsCube );
+				entry.ShadowMap = cache.Acquire( entry.CurrentResolution, isCube, LocalShadowDepthFormat );
 				entry.IsCube = isCube;
 			}
 		}
 
+		if ( !entry.Users.Contains( Owner ) ) entry.Users.Add( Owner );
 		entry.Type = light.Type;
 		entry.Position = light.Position;
 		entry.Radius = light.Radius;
@@ -401,9 +434,9 @@ internal partial class ShadowMapper
 
 		if ( entry.CurrentResolution != desiredResolution && !DrawnInFlight( entry ) )
 		{
-			ReleaseTexture( entry.ShadowMap, entry.CurrentResolution, entry.IsCube );
-			ReleaseTexture( entry.StaticCache, entry.CurrentResolution, entry.IsCube );
-			entry.ShadowMap = AcquireTexture( desiredResolution, isCube );
+			cache.Release( entry.ShadowMap, entry.CurrentResolution, entry.IsCube );
+			cache.Release( entry.StaticCache, entry.CurrentResolution, entry.IsCube );
+			entry.ShadowMap = cache.Acquire( desiredResolution, isCube, LocalShadowDepthFormat );
 			entry.StaticCache = null;
 			entry.CurrentResolution = desiredResolution;
 			entry.UndersizedFrames = 0;
@@ -415,7 +448,7 @@ internal partial class ShadowMapper
 		{
 			entry.CachedTransformVersion = light.TransformVersion;
 			entry.MovedStamp = SettledCasters.Now;
-			ReleaseTexture( entry.StaticCache, entry.CurrentResolution, entry.IsCube );
+			cache.Release( entry.StaticCache, entry.CurrentResolution, entry.IsCube );
 			entry.StaticCache = null;
 			entry.RenderedFrame = 0;
 		}
@@ -440,9 +473,9 @@ internal partial class ShadowMapper
 	/// <summary>
 	/// Drop an entry's cache, which no longer holds what's there: it's drawn again with the map, now.
 	/// </summary>
-	static void DropCache( LightEntry entry )
+	void DropCache( LightEntry entry )
 	{
-		ReleaseTexture( entry.StaticCache, entry.CurrentResolution, entry.IsCube );
+		cache.Release( entry.StaticCache, entry.CurrentResolution, entry.IsCube );
 		entry.StaticCache = null;
 		entry.RenderedFrame = 0;
 	}
@@ -461,7 +494,7 @@ internal partial class ShadowMapper
 	/// submitted first), or casters drawn on top of it have settled, and it was drawn as long ago as they take to, so it
 	/// isn't drawn more often than they settle.
 	/// </summary>
-	static bool DrawsCache( in ShadowLight light, LightEntry entry, bool inFlight ) => CachesStatic( light, entry )
+	bool DrawsCache( in ShadowLight light, LightEntry entry, bool inFlight ) => CachesStatic( light, entry )
 		&& (entry.StaticCache is null || entry.StaticCacheBaked != light.Baked || (inFlight && entry.StaticRenderedFrame == FrameCount)
 			|| (entry.NewlySettled.Value > 0 && RealTime.Now - entry.StaticDrawnAt >= SettledCasters.Seconds));
 
@@ -469,9 +502,9 @@ internal partial class ShadowMapper
 	/// Make <paramref name="view"/> draw the light's cache, made if it has none: its static casters, but a baked light's,
 	/// whose lightmaps hold them, and the casters settled now.
 	/// </summary>
-	static void ToCache( in ShadowLight light, LightEntry entry, ref ShadowViewDesc view )
+	void ToCache( in ShadowLight light, LightEntry entry, ref ShadowViewDesc view )
 	{
-		entry.StaticCache ??= AcquireTexture( entry.CurrentResolution, entry.IsCube );
+		entry.StaticCache ??= cache.Acquire( entry.CurrentResolution, entry.IsCube, LocalShadowDepthFormat );
 		view.Name = entry.DebugName + "_StaticCache";
 		view.Target = entry.StaticCache;
 		view.StaticFilter = light.Baked ? StaticFilter.SettledNoStatic : StaticFilter.Settled;
@@ -524,177 +557,20 @@ internal partial class ShadowMapper
 	}
 
 	/// <summary>
-	/// Take an entry out of its light's list in <see cref="Cache"/>.
+	/// <see cref="ShadowCache.Update"/> for the current host's device, in its frame.
 	/// </summary>
-	static void Unlink( object light, LightEntry entry )
-	{
-		if ( !Cache.TryGetValue( light, out var first ) ) return;
-
-		if ( first == entry )
-		{
-			if ( entry.NextFilter is null ) Cache.Remove( light );
-			else Cache.AddOrUpdate( light, entry.NextFilter );
-			return;
-		}
-
-		for ( var previous = first; previous is not null; previous = previous.NextFilter )
-		{
-			if ( previous.NextFilter != entry ) continue;
-			previous.NextFilter = entry.NextFilter;
-			return;
-		}
-	}
-
-	struct PooledTexture
-	{
-		public ShadowMap Texture;
-		public float ReturnedAt;
-	}
-
-	record struct PoolKey( int Resolution, bool IsCube );
-
-	static readonly Dictionary<PoolKey, Queue<PooledTexture>> TexturePool = new();
+	public static void Update() => ShadowCache.OfCurrent?.UpdateFor( RenderHost.Current );
 
 	/// <summary>
-	/// How long a texture sits unused in the cache before being evicted and returned to the pool.
+	/// <see cref="ShadowCache.Reset"/> for the current host's device: for tests, so one test's lights going stale can't be
+	/// evicted in the middle of another's.
 	/// </summary>
-	const float CacheEvictionTime = 2.0f;
+	internal static void ResetCache() => ShadowCache.OfCurrent?.Reset();
 
 	/// <summary>
-	/// How long a texture sits unused in the pool before being disposed.
+	/// Called when a light is removed from the scene. Returns its shadow maps to the pool of the current host's device.
 	/// </summary>
-	const float PoolDisposeTime = 10.0f;
-
-	static ShadowMap AcquireTexture( int resolution, bool isCube )
-	{
-		var key = new PoolKey( resolution, isCube );
-		if ( TexturePool.TryGetValue( key, out var queue ) && queue.Count > 0 )
-			return queue.Dequeue().Texture;
-
-		return new ShadowMap( resolution, isCube, LocalShadowDepthFormat );
-	}
-
-	static void ReleaseTexture( ShadowMap texture, int resolution, bool isCube )
-	{
-		if ( texture is null )
-			return;
-
-		var key = new PoolKey( resolution, isCube );
-		if ( !TexturePool.TryGetValue( key, out var queue ) )
-		{
-			queue = new Queue<PooledTexture>();
-			TexturePool[key] = queue;
-		}
-
-		queue.Enqueue( new PooledTexture { Texture = texture, ReturnedAt = RealTime.Now } );
-	}
-
-	/// <summary>
-	/// Evict shadow maps from lights that haven't been rendered recently,
-	/// and dispose pooled textures that have sat idle for too long.
-	/// </summary>
-	public static void Update()
-	{
-		// Once per engine frame, not per view
-		if ( FrameStamp == FrameCount )
-			return;
-
-		FrameStamp = FrameCount;
-		float now = RealTime.Now;
-		SettledCasters.Tick( now );
-		EvictFarCascades( now );
-
-		// Evict stale cache entries, and those whose light is gone
-		for ( int i = Entries.Count - 1; i >= 0; i-- )
-		{
-			var entry = Entries[i];
-			var alive = entry.Light.TryGetTarget( out var light );
-			if ( alive && now - entry.LastFrame < CacheEvictionTime )
-				continue;
-
-			ReleaseTexture( entry.StaticCache, entry.CurrentResolution, entry.IsCube );
-			ReleaseTexture( entry.ShadowMap, entry.CurrentResolution, entry.IsCube );
-			entry.ShadowMap = null;
-			entry.StaticCache = null;
-			if ( alive ) Unlink( light, entry );
-
-			Entries[i] = Entries[^1];
-			Entries.RemoveAt( Entries.Count - 1 );
-		}
-
-		// Dispose pooled textures that have been idle for too long
-		foreach ( var kvp in TexturePool )
-		{
-			var queue = kvp.Value;
-			while ( queue.Count > 0 && now - queue.Peek().ReturnedAt >= PoolDisposeTime )
-			{
-				queue.Dequeue().Texture?.Dispose();
-			}
-		}
-
-		// Time slicing: the update budget goes to the lights that have waited longest, weighted by screen size,
-		// so big lights refresh often and small ones still get a turn. New and moved lights bypass the budget.
-		Schedule.Clear();
-		foreach ( var entry in Entries )
-		{
-			entry.Scheduled = false;
-			if ( entry.UsedFrame == FrameStamp - 1 )
-				Schedule.Add( entry );
-		}
-
-		Schedule.Sort( static ( a, b ) => Priority( b ).CompareTo( Priority( a ) ) );
-		for ( int i = 0; i < Schedule.Count && i < MaxUpdatesPerFrame; i++ )
-			Schedule[i].Scheduled = true;
-	}
-
-	/// <summary>
-	/// Drop every cached shadow map and pooled texture, and what the caches keep of the views and lights that drew them: when
-	/// the renderer that draws with them shuts down, and for tests, so one test's lights going stale can't be evicted in the
-	/// middle of another's.
-	/// </summary>
-	internal static void ResetCache()
-	{
-		foreach ( var entry in Entries )
-		{
-			entry.ShadowMap?.Dispose();
-			entry.StaticCache?.Dispose();
-			if ( entry.Light.TryGetTarget( out var light ) ) Cache.Remove( light );
-		}
-
-		foreach ( var queue in TexturePool.Values )
-		{
-			while ( queue.Count > 0 )
-				queue.Dequeue().Texture?.Dispose();
-		}
-
-		Entries.Clear();
-		Schedule.Clear();
-		LastCascades = default;
-		Array.Clear( LastCascadeMaps );
-		ResetFrozenFar();
-		ResetFarCascades();
-		SettledCasters.Reset();
-	}
-
-	/// <summary>
-	/// Called when a light is removed from the scene. Returns its shadow map to the pool.
-	/// </summary>
-	public static void OnLightRemoved( object light )
-	{
-		if ( !Cache.TryGetValue( light, out var first ) )
-			return;
-
-		for ( var entry = first; entry is not null; entry = entry.NextFilter )
-		{
-			ReleaseTexture( entry.ShadowMap, entry.CurrentResolution, entry.IsCube );
-			entry.ShadowMap = null;
-			ReleaseTexture( entry.StaticCache, entry.CurrentResolution, entry.IsCube );
-			entry.StaticCache = null;
-			Entries.Remove( entry );
-		}
-
-		Cache.Remove( light );
-	}
+	public static void OnLightRemoved( object light ) => ShadowCache.OfCurrent?.OnLightRemoved( light );
 
 	/// <summary>
 	/// Scale for rasterizer depth bias. Uses texel-to-depth ratio (tanθ / res),
@@ -719,7 +595,7 @@ internal partial class ShadowMapper
 		return !inFlight && (entry.RenderedFrame == FrameCount || (entry.RenderedFrame != 0 && !entry.Scheduled && entry.ScreenSize < 1f));
 	}
 
-	static ShadowViewDesc LocalView( in ShadowLight light, LightEntry entry, float halfAngle )
+	ShadowViewDesc LocalView( in ShadowLight light, LightEntry entry, float halfAngle )
 	{
 		var bias = ComputeBiasScale( halfAngle, entry.CurrentResolution );
 		return new ShadowViewDesc
@@ -750,7 +626,7 @@ internal partial class ShadowMapper
 		entry.UsedFrame = FrameCount;
 	}
 
-	static int GetDesiredResolution( float linearSize )
+	int GetDesiredResolution( float linearSize )
 	{
 		// Round down to nearest power of two
 		int desiredSize = 1 << BitOperations.Log2( (uint)Math.Max( linearSize, 1 ) );

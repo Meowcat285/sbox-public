@@ -43,28 +43,27 @@ internal sealed class OcclusionHistory : IDisposable
 	/// Settles what this frame's culls test against, from what was kept and the debug convars, so both culls agree on it.
 	/// <paramref name="debug"/> turns the debug view on while the host's is off, for the cull reasons view.
 	/// </summary>
-	public void BeginFrame( bool culling, Rect viewport, bool debug = false )
+	public void BeginFrame( bool culling, Rect viewport, in FrameSettings settings, bool debug = false )
 	{
 		var valid = culling && kept && chain is not null && chain.Width == (int)viewport.Width && chain.Height == (int)viewport.Height;
 		kept = false;
 
-		var host = RenderHost.Current;
-		BeginFreeze( culling && host.OcclusionFrozen, viewport );
+		BeginFreeze( culling && settings.OcclusionFrozen, settings.OcclusionFreezes, viewport );
 
-		var earlyCull = host.OcclusionEarlyCull;
+		var earlyCull = settings.OcclusionEarlyCull;
 		EarlyDepth = IsFrozen ? frozen
 			: valid && earlyCull != OcclusionEarlyCull.Off ? OcclusionDepth.FullResolution( chain, keptDepthRange, keptWorldToProjection )
 			: default;
 		RejectsEarly = earlyCull == OcclusionEarlyCull.RejectAll;
 
-		if ( !culling || (host.OcclusionDebugView == OcclusionDebugView.Off && !debug) )
+		if ( !culling || (settings.OcclusionDebugView == OcclusionDebugView.Off && !debug) )
 		{
 			Debug?.Dispose();
 			Debug = null;
 			return;
 		}
 
-		Debug ??= host.CreateOcclusionDebug();
+		Debug ??= RenderHost.Current.CreateOcclusionDebug();
 		Debug?.Resize( viewport );
 	}
 
@@ -78,18 +77,18 @@ internal sealed class OcclusionHistory : IDisposable
 		return OcclusionDepth.Quarter( target, viewport, depthRange, worldToProjection );
 	}
 
-	void BeginFreeze( bool freezing, Rect viewport )
+	void BeginFreeze( bool freezing, int freezes, Rect viewport )
 	{
 		// A frozen chain belongs to one freeze, at one size
 		var size = OcclusionDepth.QuarterSize( viewport );
-		var stale = frozenChain is not null && (freeze != RenderHost.Current.OcclusionFreezes || frozenChain.Width != size.x || frozenChain.Height != size.y);
+		var stale = frozenChain is not null && (freeze != freezes || frozenChain.Width != size.x || frozenChain.Height != size.y);
 		if ( !freezing || stale ) Thaw();
 
 		IsFrozen = freezing && frozen.Chain is not null;
 		if ( !freezing || IsFrozen ) return;
 
 		frozenChain ??= CreateChain( size.x, size.y, "Borealis occlusion freeze" );
-		freeze = RenderHost.Current.OcclusionFreezes;
+		freeze = freezes;
 	}
 
 	/// <summary>

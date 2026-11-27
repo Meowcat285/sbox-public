@@ -145,9 +145,8 @@ internal sealed class OcclusionCuller : IDisposable
 	/// </summary>
 	public const int StatCount = 9;
 
-	public void Begin()
+	public void Begin( FragmentOcclusion fragments )
 	{
-		var fragments = RenderHost.Current.FragmentOcclusion;
 		CullsFragments = fragments != FragmentOcclusion.Off;
 		wantsCompactFragments = fragments == FragmentOcclusion.Compact;
 		pendingStart = 0;

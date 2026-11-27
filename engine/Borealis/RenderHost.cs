@@ -6,10 +6,38 @@ namespace Borealis;
 /// </summary>
 public class RenderHost
 {
+	static RenderHost current = new();
+
+	// The host of the render system whose work this thread is doing (Rendering)
+	[ThreadStatic] static RenderHost rendering;
+
 	/// <summary>
-	/// The host every render system reads. Set it before rendering.
+	/// The host new render systems are made under. Set it before rendering. While a render system renders, on the threads
+	/// doing its work, it's that system's host, whatever was set since it was made.
 	/// </summary>
-	public static RenderHost Current { get; set; } = new();
+	public static RenderHost Current
+	{
+		get => rendering ?? current;
+		set => current = value;
+	}
+
+	/// <summary>
+	/// Until disposed, this thread works for a render system of <paramref name="host"/>'s: <see cref="Current"/> is it.
+	/// </summary>
+	internal static RenderingScope Rendering( RenderHost host )
+	{
+		var previous = rendering;
+		rendering = host;
+		return new RenderingScope( previous );
+	}
+
+	/// <summary>
+	/// Puts back the host a thread worked for before <see cref="Rendering"/>.
+	/// </summary>
+	internal readonly struct RenderingScope( RenderHost previous ) : IDisposable
+	{
+		public void Dispose() => rendering = previous;
+	}
 
 	/// <summary>
 	/// The graphics device to render with. A host that renders has to supply one.

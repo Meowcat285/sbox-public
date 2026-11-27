@@ -73,7 +73,7 @@ internal sealed class EarlyStageLayer : RenderLayer
 		Queue = queue;
 	}
 
-	public override bool IsNeeded( RenderFrame frame ) => RenderHost.Current.AsyncCompute && frame.Stages is not null && frame.Stages.HasEarlyPostProcess( Stage, Queue );
+	public override bool IsNeeded( RenderFrame frame ) => frame.Settings.AsyncCompute && frame.Stages is not null && frame.Stages.HasEarlyPostProcess( Stage, Queue );
 
 	public override FrameResources Reads( RenderFrame frame ) => FrameResources.DepthChain | FrameResources.IdsNormals;
 	public override FrameResources Writes => Queue == StageQueue.AsyncCompute ? FrameResources.AmbientOcclusion : FrameResources.Reflections;

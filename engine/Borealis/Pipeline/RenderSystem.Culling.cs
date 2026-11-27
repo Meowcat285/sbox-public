@@ -15,6 +15,7 @@ public sealed partial class RenderSystem
 	{
 		frame.World = world;
 		frame.View = view;
+		frame.Settings = FrameSettings.Of( Host );
 		// Not in a view rendered while another render of the world is under way (a child view's): its frame reads them
 		if ( world.Rendering <= 1 )
 		{
@@ -39,7 +40,7 @@ public sealed partial class RenderSystem
 		}
 
 		// Shadows, skyboxes and views without a prepass never use occlusion culling.
-		occlusionWanted = RenderHost.Current.OcclusionCulling && DepthPrepass && !isSkybox && !view.Capture;
+		occlusionWanted = frame.Settings.OcclusionCulling && DepthPrepass && !isSkybox && !view.Capture;
 
 		// Start the frame's transforms here if the GPU will cull the resident list instead of Collect.
 		collectedResident = CollectSkipsResident && !reasons && frame.DebugViews == DebugViews.None && !occlusionWanted;
@@ -121,6 +122,7 @@ public sealed partial class RenderSystem
 		chunkCull = (world, pass, candidates, inTree, inFrustum, typeFeatures);
 		JobDispatcher.For( chunks, this, static ( system, c ) =>
 		{
+			using var rendering = RenderHost.Rendering( system.Host );
 			var (world, pass, candidates, inTree, inFrustum, typeFeatures) = system.chunkCull;
 			var start = c * CullChunkCandidates;
 			var end = Math.Min( start + CullChunkCandidates, candidates.Count );

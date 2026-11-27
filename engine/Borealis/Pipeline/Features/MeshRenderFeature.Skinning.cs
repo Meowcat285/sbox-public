@@ -220,7 +220,11 @@ internal sealed partial class MeshRenderFeature
 
 		skinningContext ??= RenderHost.Current.Device.CreateContext( skinningFrame );
 		skinningStarted = true;
-		skinning = JobDispatcher.Begin( 1, this, static ( feature, _ ) => feature.RecordSkinningOnWorker() );
+		skinning = JobDispatcher.Begin( 1, this, static ( feature, _ ) =>
+		{
+			using var rendering = RenderHost.Rendering( feature.Renderer.Host );
+			feature.RecordSkinningOnWorker();
+		} );
 	}
 
 	void RecordSkinningOnWorker()
