@@ -724,15 +724,15 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 	/// <summary>Sun targets freed after no sun drew into them for <see cref="IdleTargetFrames"/>, for tests.</summary>
 	internal int TargetsIdled { get; private set; }
 
-	// This system's frames (Setup)
+	// This system's frames (Setup): what its own targets are stamped with while it prepares
 	ulong setups;
 
 	// Before the frame's maps are made: this frame's suns asked for theirs while preparing, so an idle one isn't this frame's
 	void FreeIdleTargets()
 	{
-		setups++;
 		FreeIdle( cascadeTargets, setups );
 		FreeIdle( extraSunTargets, setups );
+		setups++;
 		if ( Shared is { } shared )
 		{
 			FreeIdle( shared.Cascades, system.Host.FrameCount );
