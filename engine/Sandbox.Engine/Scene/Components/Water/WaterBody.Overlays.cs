@@ -19,19 +19,27 @@ public sealed partial class WaterBody
 		float nearest = float.MaxValue;
 		_surfaceQueries.Clear();
 		scene.GetAll( _surfaceQueries );
-		foreach ( var water in _surfaceQueries )
+		for ( int i = _surfaceQueries.Count - 1; i >= 0; i-- )
 		{
-			if ( !water.Active || !water.InFootprint( position ) )
-				continue;
-			if ( water.SurfaceDistance( position ) < -water.WorldDepth )
-				continue;
+			var water = _surfaceQueries[i];
+			if ( !water.Active || !water.InFootprint( position ) || water.SurfaceDistance( position ) < -water.WorldDepth )
+				_surfaceQueries.RemoveAt( i );
+		}
 
-			float distance = MathF.Abs( water.WaveDistance( position ) );
-			if ( distance > nearest || (distance == nearest && (water.Ocean || result is { Ocean: false })) )
-				continue;
+		// The wave solve is expensive and only needed to choose between overlapping surfaces.
+		if ( _surfaceQueries.Count == 1 )
+			result = _surfaceQueries[0];
+		else
+		{
+			foreach ( var water in _surfaceQueries )
+			{
+				float distance = MathF.Abs( water.WaveDistance( position ) );
+				if ( distance > nearest || (distance == nearest && (water.Ocean || result is { Ocean: false })) )
+					continue;
 
-			result = water;
-			nearest = distance;
+				result = water;
+				nearest = distance;
+			}
 		}
 		_surfaceQueries.Clear();
 		return result;
@@ -49,7 +57,8 @@ public sealed partial class WaterBody
 		for ( int i = _overlays.Count - 1; i >= 0; i-- )
 		{
 			var overlay = _overlays[i];
-			if ( !overlay.Active || !IsTexture2D( overlay.Texture ) || overlay.Tint.a <= 0 || overlay.Body != this )
+			// Footprint first: FindSurface only resolves to bodies containing the overlay, and Body runs wave solves.
+			if ( !overlay.Active || !IsTexture2D( overlay.Texture ) || overlay.Tint.a <= 0 || !InFootprint( overlay.WorldPosition ) || overlay.Body != this )
 				_overlays.RemoveAt( i );
 		}
 
