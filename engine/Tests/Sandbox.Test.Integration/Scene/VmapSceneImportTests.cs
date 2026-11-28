@@ -1,4 +1,4 @@
-using Editor.MapEditor;
+using Editor.VmapImport;
 using System;
 using System.Collections.Generic;
 using System.IO;

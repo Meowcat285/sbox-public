@@ -3,12 +3,12 @@ using Borealis.Source2.Materials;
 using Borealis.Source2.Models;
 using Borealis.Source2.Resources;
 using Borealis.Source2.World;
-using Editor.MapEditor;
+using Editor.VmapImport;
 using System;
 using System.Collections.Generic;
 using System.IO;
-using Node = Editor.MapEditor.MapSceneImporter.SourceNode;
-using NodeKind = Editor.MapEditor.MapSceneImporter.NodeKind;
+using Node = Editor.VmapImport.MapSceneImporter.SourceNode;
+using NodeKind = Editor.VmapImport.MapSceneImporter.NodeKind;
 
 namespace EditorTests;
 
@@ -83,15 +83,15 @@ public class VmapImportTests : SceneTests.SceneTest
 	internal static Flattened Flatten( string file, CompiledMaterials materials )
 	{
 		Node world;
-		var previous = (MapSceneImporter.MaterialLookup, Editor.FileSystem.Content);
-		MapSceneImporter.MaterialLookup = materials;
+		var previous = (MapSceneImporter.ResourceLookup, Editor.FileSystem.Content);
+		MapSceneImporter.ResourceLookup = materials;
 		// What the editor mounts as content: references outside the map's own folder resolve through it.
 		var content = new AggregateFileSystem();
 		foreach ( var root in new[] { "core", "addons/citizen/Assets", "addons/content/Assets" } )
 			if ( Directory.Exists( Path.Combine( Game, root ) ) ) content.Mount( new LocalFileSystem( Path.Combine( Game, root ) ) );
 		Editor.FileSystem.Content = content;
 		try { world = new MapSceneImporter.VmapReader().ReadWorld( file ); }
-		finally { (MapSceneImporter.MaterialLookup, Editor.FileSystem.Content) = previous; }
+		finally { (MapSceneImporter.ResourceLookup, Editor.FileSystem.Content) = previous; }
 
 		var result = new Flattened();
 		void Visit( Node node, Transform frame, bool underEntity, HashSet<Node> definitions )
@@ -267,10 +267,10 @@ public class VmapImportTests : SceneTests.SceneTest
 }
 
 /// <summary>
-/// Materials without the engine's resource system: a named stand-in per path, and the flags its compiled
-/// <c>.vmat_c</c> carries, read by Borealis.Source2.
+/// Resources without the engine's resource system: a named stand-in per material path, with the flags its compiled
+/// <c>.vmat_c</c> carries, read by Borealis.Source2. Other resources (models, textures, sounds) aren't loaded.
 /// </summary>
-internal sealed class CompiledMaterials( ContentFiles content ) : MapSceneImporter.MaterialSource
+internal sealed class CompiledMaterials( ContentFiles content ) : MapSceneImporter.ResourceSource
 {
 	readonly Dictionary<string, Material> materials = new( StringComparer.OrdinalIgnoreCase );
 	readonly Dictionary<Material, MaterialFile> files = new();
@@ -305,4 +305,12 @@ internal sealed class CompiledMaterials( ContentFiles content ) : MapSceneImport
 	public override Surface Surface( Material material ) => null;
 
 	public override Vector2Int? TextureSize( Material material, string name ) => null;
+
+	public override Resource LoadResource( Type type, string path ) => type == typeof( Material ) ? Load( path ) : null;
+
+	public override Texture LoadTexture( string path ) => null;
+
+	public override SoundEvent FindSound( string name ) => null;
+
+	public override T LoadGameResource<T>( string path ) => null;
 }

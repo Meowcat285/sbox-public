@@ -1,10 +1,10 @@
-using Editor.MapEditor;
+using Editor.VmapImport;
 using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using N = System.Numerics;
-using Element = Editor.MapEditor.MapSceneImporter.Element;
+using Element = Editor.VmapImport.MapSceneImporter.Element;
 
 namespace EditorTests;
 
