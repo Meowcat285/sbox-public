@@ -696,17 +696,84 @@ public sealed unsafe partial class Device
 	/// </summary>
 	ulong MakeGraphics( in GraphicsPipelineInfo info, PipelineParts parts, bool library, ulong layout, ulong* libraries, int libraryCount, uint flags )
 	{
-		// A shader isn't destroyed while a pipeline is made from it on another thread (Destroy( ShaderHandle ) waits)
-		var shaders = (parts & (PipelineParts.PreRasterization | PipelineParts.FragmentShader)) != 0;
-		if ( shaders ) shaderUse.EnterReadLock();
+		// One made whole waits while another thread makes one the driver sees as the same (WholeKey)
+		var whole = parts == PipelineParts.All && !library && libraryCount == 0;
+		var key = whole ? WholeKey( info, layout, flags ) : 0;
+		if ( whole ) EnterWhole( key );
 		try
 		{
-			return MakeGraphicsWithShaders( info, parts, library, layout, libraries, libraryCount, flags );
+			// A shader isn't destroyed while a pipeline is made from it on another thread (Destroy( ShaderHandle ) waits)
+			var shaders = (parts & (PipelineParts.PreRasterization | PipelineParts.FragmentShader)) != 0;
+			if ( shaders ) shaderUse.EnterReadLock();
+			try
+			{
+				return MakeGraphicsWithShaders( info, parts, library, layout, libraries, libraryCount, flags );
+			}
+			finally
+			{
+				if ( shaders ) shaderUse.ExitReadLock();
+			}
 		}
 		finally
 		{
-			if ( shaders ) shaderUse.ExitReadLock();
+			if ( whole ) ExitWhole( key );
 		}
+	}
+
+	// Whole pipelines being made, by WholeKey
+	readonly HashSet<ulong> wholeMaking = new();
+
+	/// <summary>
+	/// Wait until no other thread makes a whole pipeline with this <see cref="WholeKey"/>, then mark it as made here. Pipelines
+	/// that differ only in dynamic state (culling, front face, depth test, write and compare, depth bias, stencil) are one
+	/// pipeline to the driver: made after the first, the pipeline cache gives it at once, but made alongside it on another
+	/// builder, it was compiled again (cold Construct: 15 of 174 pipelines, 7 s of the processors, 0.5-1 s each). A key that
+	/// matches pipelines that differ otherwise only makes one wait for the other.
+	/// </summary>
+	void EnterWhole( ulong key )
+	{
+		lock ( wholeMaking )
+		{
+			while ( !wholeMaking.Add( key ) ) Monitor.Wait( wholeMaking );
+		}
+	}
+
+	void ExitWhole( ulong key )
+	{
+		lock ( wholeMaking )
+		{
+			wholeMaking.Remove( key );
+			Monitor.PulseAll( wholeMaking );
+		}
+	}
+
+	/// <summary>A hash of what a whole pipeline is made from that isn't dynamic state (<see cref="MakeGraphicsWithShaders"/>).</summary>
+	static ulong WholeKey( in GraphicsPipelineInfo info, ulong layout, uint flags )
+	{
+		var h = 14695981039346656037ul;
+		void Add( ulong value ) => h = (h ^ value) * 1099511628211ul;
+		void Shader( ShaderHandle shader, string entry, SpecializationConstant[] constants )
+		{
+			Add( ((ulong)shader.Generation << 32) | shader.Index );
+			Add( (ulong)(entry?.GetHashCode() ?? 0) );
+			if ( constants is null ) return;
+			Add( (ulong)constants.Length );
+			foreach ( var c in constants ) Add( ((ulong)c.Id << 32) | c.Value );
+		}
+
+		Shader( info.VertexShader, info.VertexEntry, info.VertexConstants );
+		Shader( info.FragmentShader, info.FragmentEntry, info.FragmentConstants );
+		Shader( info.MeshShader, info.MeshEntry, info.MeshConstants );
+		Shader( info.TaskShader, info.TaskEntry, info.TaskConstants );
+		Add( layout );
+		Add( flags );
+		Add( (ulong)info.Topology | (info.FragmentWave32 ? 1ul << 16 : 0) | (info.Wireframe ? 1ul << 17 : 0) | (info.DepthClamp ? 1ul << 18 : 0) | (info.AlphaToCoverage ? 1ul << 19 : 0) );
+		Add( ((ulong)(uint)info.Samples << 32) | (uint)info.DepthFormat );
+		foreach ( var buffer in info.VertexBuffers ?? [] ) Add( ((ulong)(uint)buffer.Stride << 32) | (uint)buffer.StepRate );
+		foreach ( var attribute in info.Attributes ?? [] ) Add( (ulong)attribute.GetHashCode() );
+		foreach ( var format in info.ColorFormats ?? [] ) Add( (uint)format );
+		foreach ( var blend in info.Blend ?? [] ) Add( (ulong)blend.GetHashCode() );
+		return h;
 	}
 
 	readonly ReaderWriterLockSlim shaderUse = new();
