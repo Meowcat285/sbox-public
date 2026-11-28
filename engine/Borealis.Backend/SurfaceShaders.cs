@@ -676,7 +676,8 @@ public sealed partial class SurfaceShaders : IDisposable
 	/// <summary>
 	/// Hotload: a change to any file a program was compiled from (its module, a module it imports, a core include) drops
 	/// the program, so the next draw of its materials compiles it again (from the cache when nothing it read changed).
-	/// The dropped program stays alive until the device is disposed: frames in flight may still draw with it.
+	/// The dropped program draws on while that compile runs, and goes (its pipelines and modules) once its file has had no
+	/// compile running for <see cref="RetireFrames"/> frames (<see cref="BeginFrame"/>): frames in flight may still draw with it.
 	/// </summary>
 	void Watch( string folder )
 	{
@@ -698,7 +699,8 @@ public sealed partial class SurfaceShaders : IDisposable
 
 	int hotloads;
 
-	void Changed( string path )
+	/// <summary>A file changed on disk (what the watchers call): the programs that read it are dropped.</summary>
+	internal void Changed( string path )
 	{
 		path = Path.GetFullPath( path );
 		SlangCompiler.SourceChanged();
@@ -723,6 +725,7 @@ public sealed partial class SurfaceShaders : IDisposable
 				if ( !program.Compiled.Dependencies.Contains( path, StringComparer.OrdinalIgnoreCase ) ) continue;
 				programs.Remove( file );
 				program.Stale = true;
+				program.QuietSince = 0;
 				retired.Add( program );
 				hotloads++;
 			}
@@ -831,8 +834,8 @@ public sealed partial class SurfaceShaders : IDisposable
 
 		var program = CompileInBackground ? Ready( material.Shader ) : Program( material.Shader );
 
-		// One a hotload dropped draws on while its source compiles again: it stays alive until the device is disposed
-		if ( program is null ) return known is not null && ReferenceEquals( known.Device, device ) && IsCompiling( material.Shader ) ? known : null;
+		// One a hotload dropped draws on while its source compiles again, until BeginFrame lets it go
+		if ( program is null ) return known is { Released: false } && ReferenceEquals( known.Device, device ) && IsCompiling( material.Shader ) ? known : null;
 		if ( program.LayoutHash != material.LayoutHash || program.Compiled.Material.Size != material.RecordSize )
 		{
 			if ( program.Mismatched.Add( material.GetType() ) ) Error?.Invoke( $"{material.Shader}: {material.GetType().Name} was generated for another layout of {program.Compiled.Material.Type}; regenerate it" );
@@ -989,6 +992,69 @@ public sealed partial class SurfaceShaders : IDisposable
 		} );
 	}
 
+	/// <summary>Frames a dropped program's file goes without a compile running before the program goes.</summary>
+	internal const int RetireFrames = 3;
+
+	long frame;
+	readonly List<Task> releasing = new();
+
+	/// <summary>
+	/// The start of a device frame, before anything records: programs a hotload dropped (or that a change made stale as they
+	/// compiled) go once their file has had no compile running for <see cref="RetireFrames"/> frames, so no draw takes them
+	/// up again (<see cref="For"/>) and no frame still recording has them; their pipelines' builders finish first, on a worker.
+	/// </summary>
+	internal void BeginFrame()
+	{
+		List<SurfaceProgram> going = null;
+		lock ( programs )
+		{
+			frame++;
+			for ( int i = retired.Count - 1; i >= 0; i-- )
+			{
+				var program = retired[i];
+				if ( program.SourceFile is { } file && compiling.ContainsKey( Key( file ) ) )
+				{
+					program.QuietSince = 0;
+					continue;
+				}
+
+				if ( program.QuietSince == 0 ) program.QuietSince = frame;
+				if ( frame - program.QuietSince < RetireFrames ) continue;
+				program.Released = true;
+				retired.RemoveAt( i );
+				(going ??= new()).Add( program );
+			}
+		}
+
+		if ( going is null ) return;
+		var task = Task.Run( () =>
+		{
+			foreach ( var program in going ) program.Dispose();
+		} );
+		lock ( releasing )
+		{
+			releasing.RemoveAll( t => t.IsCompleted );
+			releasing.Add( task );
+		}
+	}
+
+	/// <summary>Programs dropped and not yet gone (<see cref="BeginFrame"/>), for tests.</summary>
+	internal int Retired
+	{
+		get
+		{
+			lock ( programs ) return retired.Count;
+		}
+	}
+
+	/// <summary>Wait for the programs <see cref="BeginFrame"/> let go to be destroyed, for tests.</summary>
+	internal void WaitForReleased()
+	{
+		Task[] running;
+		lock ( releasing ) running = [.. releasing];
+		Task.WaitAll( running );
+	}
+
 	/// <summary>Destroy what was made, once the compiles in flight are done.</summary>
 	public void Dispose()
 	{
@@ -1013,6 +1079,8 @@ public sealed partial class SurfaceShaders : IDisposable
 		{
 			// Each one's failure was reported
 		}
+
+		WaitForReleased();
 
 		lock ( programs )
 		{
@@ -1098,6 +1166,21 @@ internal sealed class SurfaceProgram : IDisposable
 
 	bool stale;
 
+	// Its passes' vertex and pixel modules, one per stage however many passes share it: its own, destroyed with it
+	readonly Dictionary<CompiledStage, ShaderHandle> modules = new( ReferenceEqualityComparer.Instance );
+
+	/// <summary>Disposed, or about to be (<see cref="SurfaceShaders.BeginFrame"/>): no draw may take it up again.</summary>
+	public bool Released
+	{
+		get => System.Threading.Volatile.Read( ref released );
+		set => System.Threading.Volatile.Write( ref released, value );
+	}
+
+	bool released;
+
+	/// <summary>Dropped: the frame since which its file has had no compile running, or 0 (<see cref="SurfaceShaders.BeginFrame"/>, under its programs lock).</summary>
+	internal long QuietSince;
+
 	public SurfaceProgram( BackendDevice device, CompiledShader compiled )
 	{
 		this.device = device;
@@ -1106,7 +1189,6 @@ internal sealed class SurfaceProgram : IDisposable
 		PlacesVertices = compiled.Generated is { } source && source.Contains( "SurfaceStageVertex", StringComparison.Ordinal );
 		Displaces = PlacesVertices || compiled.Generated is { } generated && (generated.Contains( "SurfaceVertexDisplaced", StringComparison.Ordinal ) || generated.Contains( "SurfaceOutputDisplacedWith", StringComparison.Ordinal ));
 
-		var modules = new Dictionary<CompiledStage, ShaderHandle>();
 		ShaderHandle Module( CompiledStage stage )
 		{
 			if ( stage is null ) return default;
@@ -1729,6 +1811,7 @@ internal sealed class SurfaceProgram : IDisposable
 		System.Threading.Tasks.Task[] running;
 		lock ( pipelines )
 		{
+			if ( disposed ) return;
 			disposed = true;
 			running = builds.ToArray();
 		}
@@ -1753,6 +1836,10 @@ internal sealed class SurfaceProgram : IDisposable
 				pass.PixelWithoutOutputs.Clear();
 			}
 		}
+
+		// And its own modules (the device lets a pipeline being made from one finish first)
+		foreach ( var module in modules.Values ) device.Gpu.Destroy( module );
+		modules.Clear();
 	}
 }
 

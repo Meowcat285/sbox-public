@@ -906,6 +906,62 @@ public class SurfaceTests : GpuTest
 		}
 	}
 
+	/// <summary>
+	/// A program a hotload dropped goes, its modules with it, once its file has had no compile running for a few frames:
+	/// reloading a surface 50 times leaves as many shader modules alive as one load did.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void HotloadedProgramsLetTheirModulesGo()
+	{
+		Compiler();
+		var folder = Path.Combine( Path.GetTempPath(), "borealis-surface-reload-test-" + Guid.NewGuid().ToString( "N" ) );
+		Directory.CreateDirectory( folder );
+		try
+		{
+			var module = Path.GetFullPath( Path.Combine( folder, "reload_rock.shader" ) );
+			File.WriteAllText( module, File.ReadAllText( Path.Combine( Surfaces, "rock.shader" ) ).Replace( "public struct Rock", "public struct ReloadRock", StringComparison.Ordinal ) );
+			using var backend = new BackendDevice( Device );
+			backend.Surfaces.CacheFolder = Path.Combine( folder, "cache" );
+			backend.Surfaces.AddFolder( folder );
+
+			void Frames()
+			{
+				for ( int f = 0; f <= SurfaceShaders.RetireFrames; f++ ) backend.Surfaces.BeginFrame();
+				backend.Surfaces.WaitForReleased();
+			}
+
+			// Module destroys finish on the device's workers
+			int Settled( int most )
+			{
+				var clock = System.Diagnostics.Stopwatch.StartNew();
+				while ( Device.Shaders.Count > most && clock.Elapsed.TotalSeconds < 10 ) System.Threading.Thread.Sleep( 20 );
+				return Device.Shaders.Count;
+			}
+
+			var first = backend.Surfaces.Compile( "reload_rock.shader" );
+			Assert.IsNotNull( first );
+			Frames();
+			var loaded = Device.Shaders.Count;
+
+			for ( int i = 0; i < 50; i++ )
+			{
+				// The program goes as if its file changed (from the cache: a new program, new modules, the same source)
+				backend.Surfaces.Changed( module );
+				Assert.IsNotNull( backend.Surfaces.Compile( "reload_rock.shader" ) );
+				Frames();
+			}
+
+			Assert.IsTrue( backend.Surfaces.Hotloads >= 50, $"{backend.Surfaces.Hotloads} hotloads" );
+			Assert.AreEqual( 0, backend.Surfaces.Retired, "every dropped program went" );
+			Assert.IsTrue( Settled( loaded ) <= loaded, $"{Device.Shaders.Count} shader modules after 50 reloads, {loaded} after one load" );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
 	/// <summary>Hotload: changing a surface's module drops its program, and the next compile is a fresh one.</summary>
 	[TestMethod]
 	[TestCategory( "Slow" )]

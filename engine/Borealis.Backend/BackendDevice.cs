@@ -4255,6 +4255,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			FreeUnheldModels();
 			morphs?.BeginFrame();
 			surfaces?.Records.BeginFrame();
+			surfaces?.BeginFrame();
 			gpuDrivenTables?.BeginFrame();
 			if ( meshletStore is { } meshlets ) meshlets.Loading = Loading;
 			if ( lodStore is { } lods ) lods.Loading = Loading;
