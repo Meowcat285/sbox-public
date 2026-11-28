@@ -198,9 +198,17 @@ internal sealed partial class BackendContext
 			material = fallback;
 		}
 
-		return device.MaterialObjects
+		BackendMaterial.TakeCompiling();
+		var drawn = device.MaterialObjects
 			? DrawWithMaterialObject( material, shaderMode, mesh, draw, firstInstance, instances, depthBias, slopeScaledDepthBias, stripPixelShader, skinned, indirect )
 			: DrawByReflection( material, shaderMode, mesh, draw, firstInstance, instances, depthBias, slopeScaledDepthBias, stripPixelShader, skinned, indirect );
+
+		// A package material whose module is still compiling draws the standard surface in its place meanwhile
+#pragma warning disable CA2000 // The device keeps it with the material
+		if ( drawn || !BackendMaterial.TakeCompiling() || material is not BackendMaterial backend || device.StandInFor( backend ) is not { } standIn ) return drawn;
+#pragma warning restore CA2000
+		device.CountStandIn();
+		return DrawSurface( standIn, shaderMode, mesh, draw, firstInstance, instances, depthBias, slopeScaledDepthBias, stripPixelShader, indirect );
 	}
 
 	// The last draw's lookups, which the next draw of the same material the same way reuses

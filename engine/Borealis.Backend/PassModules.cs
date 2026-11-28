@@ -416,6 +416,20 @@ public sealed partial class PassModules : IShaderModules
 	/// <inheritdoc/>
 	public bool Has( ShaderFile shader ) => !Skipped( shader ) && ModuleOf( shader ) is not null;
 
+	/// <inheritdoc/>
+	/// <remarks>
+	/// A module made from a package shader's embedded source that includes the engine's model vertex and pixel shading
+	/// (<c>common/vertex.hlsl</c> and <c>common/pixel.hlsl</c>): Rust Legacy's lit, animal, bark, leaves, rocks and grass, not
+	/// its terrain (its own vertex input), sky or post-processing.
+	/// </remarks>
+	public bool StandsIn( ShaderFile shader )
+	{
+		if ( shader.Outdated is null || ModuleOf( shader ) is not { } module ) return false;
+		return standsIn.GetValue( module, static m => m.Text.Contains( "\"common/vertex.hlsl\"", StringComparison.Ordinal ) && m.Text.Contains( "\"common/pixel.hlsl\"", StringComparison.Ordinal ) ? m : null ) is not null;
+	}
+
+	readonly System.Runtime.CompilerServices.ConditionalWeakTable<PassModule, PassModule> standsIn = new();
+
 	/// <summary>
 	/// Shaders drawn from their <c>.shader_c</c> although they have a module, by file name without extension, for finding
 	/// which module a difference comes from: <c>-no-slang-pass a,b</c> on the command line, or set here.

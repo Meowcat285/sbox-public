@@ -59,6 +59,13 @@ public interface IShaderModules
 	/// file's variables say them: what values set by token are matched against. Empty without a module.
 	/// </summary>
 	IReadOnlyCollection<string> BindingNames( ShaderFile shader ) => [];
+
+	/// <summary>
+	/// Whether a shader's module is a model surface in the engine's standard layout (a package shader's embedded source that
+	/// takes the engine's vertex input and shading), which the standard shader can draw in its place while it compiles
+	/// (Borealis.Backend's <c>BackendDevice.StandInFor</c>).
+	/// </summary>
+	bool StandsIn( ShaderFile shader ) => false;
 }
 
 /// <summary>A shader's stages from its module, for one mode and combo values.</summary>

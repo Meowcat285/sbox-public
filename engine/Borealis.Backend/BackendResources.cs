@@ -1032,7 +1032,22 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 		bool pending;
 		using ( Zones.VariantLoad.Start() ) variant = library.Variant( shader, mode, features, combos, attributes, false, out pending );
 		if ( twoSided ) variant = variant?.TwoSided;
+		if ( pending && variant is null ) compilingOnThisThread = true;
 		return pending ? variant : Keep( ref variants, key, variant, loaded );
+	}
+
+	[ThreadStatic] static bool compilingOnThisThread;
+
+	/// <summary>
+	/// Whether a <see cref="Variant"/> asked for on this thread since the last call had nothing to draw because its shader's
+	/// module was still compiling (a package shader's, made from its embedded source); cleared by the call. A draw that drew
+	/// nothing asks, to draw the stand-in instead (<see cref="BackendDevice.StandInFor"/>).
+	/// </summary>
+	internal static bool TakeCompiling()
+	{
+		var was = compilingOnThisThread;
+		compilingOnThisThread = false;
+		return was;
 	}
 
 	Dictionary<string, ShaderVariant> gpuDrivenVariants = new();
