@@ -1,9 +1,8 @@
-﻿using System.Text.RegularExpressions;
-using static Facepunch.Constants;
+﻿using static Facepunch.Constants;
 
 namespace Facepunch.Steps;
 
-internal class BuildShaders( bool forced = false, bool seed = false )
+internal class BuildShaders( bool seed = false )
 {
 	internal ExitCode Run()
 	{
@@ -38,11 +37,8 @@ internal class BuildShaders( bool forced = false, bool seed = false )
 				return ExitCode.Failure;
 			}
 
-			var result = RunShaderCompiler( shaderCompilerPath, gameDir );
-			if ( result == ExitCode.Success ) result = CompileTestShaders( shaderCompilerPath, rootDir, gameDir ) ? ExitCode.Success : ExitCode.Failure;
-			if ( result == ExitCode.Success ) CompileSlang( shaderCompilerPath, gameDir );
-			if ( result == ExitCode.Success && !CheckShaderIncludes.Check( rootDir ) ) result = ExitCode.Failure;
-			return result;
+			CompileSlang( shaderCompilerPath, gameDir );
+			return CheckShaderIncludes.Check( rootDir ) ? ExitCode.Success : ExitCode.Failure;
 		}
 		catch ( Exception ex )
 		{
@@ -50,26 +46,6 @@ internal class BuildShaders( bool forced = false, bool seed = false )
 			return ExitCode.Failure;
 		}
 	} );
-
-	/// <summary>
-	/// The Borealis.Gpu tests' own .shader files (engine/Tests/Borealis.Gpu.Test/Content: engine shaders whose materials compile
-	/// from their Slang modules now, kept so the tests have compiled vfx shaders to read), mounted and compiled beside themselves
-	/// as a mount's are. Up-to-date ones are skipped.
-	/// </summary>
-	static bool CompileTestShaders( string shaderCompilerPath, string rootDir, string gameDir )
-	{
-		var content = Path.Combine( rootDir, "engine", "Tests", "Borealis.Gpu.Test", "Content" );
-		if ( !Directory.Exists( content ) || !Directory.EnumerateFiles( content, "*.shader", SearchOption.AllDirectories ).Any() ) return true;
-
-		BuildDisplay.Status( "Compile test shaders" );
-		if ( Utility.RunProcess( shaderCompilerPath, $"-assets \"{content}\"", gameDir, onDataReceived: ( sender, e ) =>
-		{
-			if ( e.Data != null && !BuildDisplay.IsActive ) Log.Info( e.Data );
-		} ) ) return true;
-
-		Log.Error( "The Borealis.Gpu tests' shaders failed to compile" );
-		return false;
-	}
 
 	/// <summary>
 	/// Borealis's Slang shaders compiled offline (<c>name.shader_c</c> beside each Slang <c>.shader</c>): every surface and pass module,
@@ -87,60 +63,5 @@ internal class BuildShaders( bool forced = false, bool seed = false )
 		} );
 
 		if ( !success ) Log.Warning( "Some Slang shaders didn't compile offline; Borealis.Gpu compiles those in game." );
-	}
-
-	private ExitCode RunShaderCompiler( string shaderCompilerPath, string workingDirectory )
-	{
-		// Build arguments - only include -f if forced is true
-		string arguments = "*";
-		if ( forced )
-		{
-			arguments += " -f";
-		}
-
-		var current = 0;
-		var total = 0;
-		var compiled = 0;
-		var upToDate = 0;
-		BuildDisplay.Status( "Compile shaders" );
-
-		bool success = Utility.RunProcess(
-			shaderCompilerPath,
-			arguments,
-			workingDirectory,
-			onDataReceived: ( sender, e ) =>
-			{
-				if ( e.Data != null )
-				{
-					if ( !BuildDisplay.IsActive ) Log.Info( e.Data );
-
-					var match = Regex.Match( e.Data, @"^\((\d+)/(\d+)\)\s*(.*)$" );
-					if ( match.Success && int.TryParse( match.Groups[1].Value, out current )
-						&& int.TryParse( match.Groups[2].Value, out total ) )
-					{
-						BuildDisplay.Detail( match.Groups[3].Value );
-						BuildDisplay.Progress( Math.Max( 0, current - 1 ), total );
-					}
-					else if ( e.Data.Contains( "Compiled successfully in" )
-						|| e.Data.Contains( "Skipped, up to date." )
-						|| e.Data.Contains( "Compile failed." ) )
-					{
-						if ( e.Data.Contains( "Compiled successfully in" ) ) compiled++;
-						else if ( e.Data.Contains( "Skipped, up to date." ) ) upToDate++;
-						BuildDisplay.Progress( current, total );
-					}
-				}
-			}
-		);
-
-		GitHubActions.Note( $"{compiled} compiled, {upToDate} up to date" );
-
-		if ( !success )
-		{
-			Log.Error( $"Shader compiler failed" );
-			return ExitCode.Failure;
-		}
-
-		return ExitCode.Success;
 	}
 }

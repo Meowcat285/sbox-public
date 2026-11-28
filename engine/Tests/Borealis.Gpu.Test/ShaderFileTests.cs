@@ -354,67 +354,34 @@ public class ShaderDrawTests : GpuTest
 	}
 
 	/// <summary>
-	/// In the engine's own content folder (the one with its pass headers) a VFX .shader beside a Slang file is left from an
-	/// older engine (a copy that never deleted it, as skin.shader was on bench-low): the compiled file beside it, built with no
-	/// source embedded, isn't loaded, and the module stands in its place. Elsewhere the VFX source still wins.
+	/// Every .shader is a module: a VFX one beside a vfx compile describes its shader as the standalone module it converts to,
+	/// in any content folder (the engine's too), and the compiled file beside it isn't read.
 	/// </summary>
 	[TestMethod]
-	public void VfxLeftoversInEngineContentDontHideTheModule()
+	public void VfxSourceIsItsShadersModuleWhereverItIs()
 	{
-		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-coreleftover-{Guid.NewGuid():N}" );
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-vfxmodule-{Guid.NewGuid():N}" );
 		var shaders = System.IO.Path.Combine( folder, "shaders" );
 		System.IO.Directory.CreateDirectory( System.IO.Path.Combine( shaders, "sbox" ) );
 		try
 		{
-			System.IO.File.WriteAllBytes( System.IO.Path.Combine( shaders, "leftover_test.shader_c" ), ShaderFileTests.Files.Read( "shaders/unlit.shader" ) );
-			// The module: a Slang compile from before shaders were .shader files (the only Slang file a VFX .shader_c can sit beside)
-			System.IO.File.WriteAllText( System.IO.Path.Combine( shaders, "leftover_test.slang_c" ), "SLGC" );
-			System.IO.File.WriteAllText( System.IO.Path.Combine( shaders, "leftover_test.shader" ), "MODES\n{\n\tDefault();\n}\nPS\n{\n}\n" );
-			using ( var backend = new Borealis.Backend.BackendDevice( Device ) )
-			{
-				backend.Content.Add( folder );
-				Assert.IsNotNull( backend.Shaders.Load( "shaders/leftover_test.shader" ), "outside the engine's content the VFX source wins" );
-			}
-
-			System.IO.File.WriteAllText( System.IO.Path.Combine( shaders, "sbox", "pass.slangh" ), "// the engine's pass header\n" );
-			Assert.IsTrue( Sandbox.ShaderCompiler.ShaderFormat.IsEngineContent( folder ) );
-			using ( var backend = new Borealis.Backend.BackendDevice( Device ) )
-			{
-				backend.Content.Add( folder );
-				Assert.IsNull( backend.Shaders.Load( "shaders/leftover_test.shader" ), "a VFX source left in the engine's content, beside a module" );
-			}
-		}
-		finally
-		{
-			System.IO.Directory.Delete( folder, true );
-		}
-	}
-
-	/// <summary>
-	/// A root looked at before the engine's pass headers are in it (a mount filling in, a hotload) counts as the engine's
-	/// once they are: a later shader's VFX leftover there no longer hides its module.
-	/// </summary>
-	[TestMethod]
-	public void EngineContentIsSeenOnceItsHeadersArrive()
-	{
-		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-lateengine-{Guid.NewGuid():N}" );
-		var shaders = System.IO.Path.Combine( folder, "shaders" );
-		System.IO.Directory.CreateDirectory( System.IO.Path.Combine( shaders, "sbox" ) );
-		try
-		{
-			foreach ( var name in new[] { "late_engine_a", "late_engine_b" } )
+			foreach ( var name in new[] { "vfx_module_a", "vfx_module_b" } )
 			{
 				System.IO.File.WriteAllBytes( System.IO.Path.Combine( shaders, name + ".shader_c" ), ShaderFileTests.Files.Read( "shaders/unlit.shader" ) );
-				System.IO.File.WriteAllText( System.IO.Path.Combine( shaders, name + ".slang_c" ), "SLGC" );
-				System.IO.File.WriteAllText( System.IO.Path.Combine( shaders, name + ".shader" ), "MODES\n{\n\tDefault();\n}\nPS\n{\n}\n" );
+				System.IO.File.WriteAllText( System.IO.Path.Combine( shaders, name + ".shader" ), "MODES\n{\n\tDefault();\n}\nPS\n{\n\tfloat4 MainPs() : SV_Target0 { return 1; }\n}\n" );
 			}
 
 			using var backend = new Borealis.Backend.BackendDevice( Device );
 			backend.Content.Add( folder );
-			Assert.IsNotNull( backend.Shaders.Load( "shaders/late_engine_a.shader" ), "before the headers the VFX source wins" );
+			var plain = backend.Shaders.Load( "shaders/vfx_module_a.shader" );
+			Assert.IsNotNull( plain );
+			Assert.IsTrue( plain.ModuleOnly, "described by its module, not the compile beside it" );
 
 			System.IO.File.WriteAllText( System.IO.Path.Combine( shaders, "sbox", "pass.slangh" ), "// the engine's pass header\n" );
-			Assert.IsNull( backend.Shaders.Load( "shaders/late_engine_b.shader" ), "the same root, now the engine's: its leftover doesn't load" );
+			Assert.IsTrue( Sandbox.ShaderCompiler.ShaderFormat.IsEngineContent( folder ) );
+			var engine = backend.Shaders.Load( "shaders/vfx_module_b.shader" );
+			Assert.IsNotNull( engine );
+			Assert.IsTrue( engine.ModuleOnly, "the engine's content too" );
 		}
 		finally
 		{

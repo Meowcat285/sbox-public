@@ -25,14 +25,14 @@ public sealed partial class PassModules : IShaderModules
 	{
 		if ( slangPaths.TryGetValue( compiledPath, out var known ) ) return known;
 
-		// x.shader when that's a Slang source rather than a VFX one (ShaderFormat)
+		// x.shader, Slang or VFX (a VFX one is the module it converts to: ShaderFormat.ModuleText)
 		var name = compiledPath;
 		if ( name.EndsWith( "_c", StringComparison.OrdinalIgnoreCase ) ) name = name[..^2];
-		var path = Path.GetFullPath( ShaderFormat.SlangSourceBeside( name ) ?? Path.ChangeExtension( name, ".shader" ) );
+		var path = Path.GetFullPath( ShaderFormat.ModuleSourceBeside( name ) ?? Path.ChangeExtension( name, ".shader" ) );
 
 		// Only its compiled file (a package's SLGC .shader_c, or a .slang_c from before shaders were .shader files): the
 		// source it embeds (CompiledAlone)
-		if ( !File.Exists( path ) || !ShaderFormat.IsSlangSourceFile( path ) )
+		if ( !File.Exists( path ) )
 		{
 			var older = Path.ChangeExtension( path, ".slang" );
 			var alone = ShaderFormat.IsSlangCompiledFile( SlangOutput.PathOf( path ) ) ? path : File.Exists( SlangOutput.PathOf( older ) ) ? older : null;
@@ -215,8 +215,21 @@ public sealed partial class PassModules : IShaderModules
 			}
 		}
 
-		// Read outside the lock: a worker reading ahead (Warm) holds no one up
-		var text = File.ReadAllText( path );
+		// Read outside the lock: a worker reading ahead (Warm) holds no one up. A VFX .shader is the module it converts to;
+		// one the converter refuses has none, and says why once
+		string text;
+		try
+		{
+			text = ShaderFormat.ModuleText( info.FullName, File.ReadAllText( path ) );
+		}
+		catch ( ShaderCompileException e )
+		{
+			bool first;
+			lock ( reported ) first = reported.Add( $"{path}|{e.Errors}" );
+			if ( first ) Error?.Invoke( $"{Path.GetFileName( path )}: {e.Errors}" );
+			text = "";
+		}
+
 		var module = text.Contains( "sbox/pass.slangh", StringComparison.Ordinal ) ? Kept( PassModule.FromText( info.FullName, text, [Path.Combine( Core, "shaders" )] ) ) : null;
 		module?.ReadDerived();
 		lock ( modules ) modules[path] = (info.LastWriteTimeUtc, now, module);
@@ -313,9 +326,8 @@ public sealed partial class PassModules : IShaderModules
 
 	/// <summary>
 	/// Whether a shader an older engine compiled (<see cref="ShaderFile.Outdated"/>, a package's) draws from a module made
-	/// from the source embedded in it (on), compiled here like any module, rather than being recompiled through the
-	/// ShaderCompiler (<see cref="ShaderLibrary.Upgrader"/>), which it falls back to when the module doesn't compile.
-	/// <c>-no-embedded-modules</c> turns it off, for comparisons.
+	/// from the source embedded in it (on), compiled here like any module; it draws the error shader when the module doesn't
+	/// compile, or with this off (<c>-no-embedded-modules</c>, for comparisons).
 	/// </summary>
 	public bool FromEmbeddedSource { get; set; } = !Environment.GetCommandLineArgs().Any( a => a.Equals( "-no-embedded-modules", StringComparison.OrdinalIgnoreCase ) );
 
@@ -504,7 +516,7 @@ public sealed partial class PassModules : IShaderModules
 		{
 			bool first;
 			lock ( reported ) first = reported.Add( $"{module.Path}|{e.Errors}" );
-			if ( first ) Error?.Invoke( $"{Path.GetFileName( module.Path )} doesn't compile, so {Path.GetFileName( shader.Name )} {(shader.Outdated is null ? "draws from its compiled programs" : "is recompiled through the ShaderCompiler")}: {e.Errors}" );
+			if ( first ) Error?.Invoke( $"{Path.GetFileName( module.Path )} doesn't compile, so {Path.GetFileName( shader.Name )} {(shader.Outdated is null ? "draws from its compiled programs" : "draws the error shader")}: {e.Errors}" );
 			return null;
 		}
 	}

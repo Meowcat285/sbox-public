@@ -275,10 +275,15 @@ public sealed partial class PassModule
 	public static PassModule Read( string path, IReadOnlyList<string> searchPaths = null ) => FromText( System.IO.Path.GetFullPath( path ), File.ReadAllText( path ), searchPaths );
 
 	/// <summary>
-	/// Read a module from text, reported as <paramref name="path"/>. A surface's text gets its generated material inputs
-	/// (<see cref="SurfaceDeclarations"/>) as its <c>MATERIAL_INPUTS</c> block.
+	/// Read a module from text, reported as <paramref name="path"/>. A VFX shader's text is the standalone module it converts
+	/// to (<see cref="ShaderFormat.ModuleText"/>: a <see cref="ShaderCompileException"/> with the reason for one it doesn't).
+	/// A surface's text gets its generated material inputs (<see cref="SurfaceDeclarations"/>) as its <c>MATERIAL_INPUTS</c> block.
 	/// </summary>
-	public static PassModule FromText( string path, string text, IReadOnlyList<string> searchPaths = null ) => new( path, SurfaceDeclarations.Append( path, text, searchPaths ), searchPaths );
+	public static PassModule FromText( string path, string text, IReadOnlyList<string> searchPaths = null )
+	{
+		text = ShaderFormat.ModuleText( path, text );
+		return new( path, SurfaceDeclarations.Append( path, text, searchPaths ), searchPaths );
+	}
 
 	IReadOnlyCollection<string> bindingNames;
 

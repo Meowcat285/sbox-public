@@ -68,8 +68,9 @@ public static class ShaderCompile
 		public List<Program> Programs { get; set; } = new List<Program>();
 
 		/// <summary>
-		/// The file was Slang (a Slang <c>.shader</c>, a <c>.slang</c> module or a header), which vfx doesn't compile: nothing was
-		/// written. Slang shaders compile through their own route (the editor's project compile, build-shaders' <c>-slang</c>).
+		/// Compiled by the Slang route, as every shader is: a <c>.shader</c> into its SLGC <c>.shader_c</c>, or a <c>.slang</c>
+		/// module or header, which compiles only through the shaders that use it (nothing written). The editor's project
+		/// compile follows it.
 		/// </summary>
 		internal bool Slang { get; init; }
 	}
@@ -124,47 +125,36 @@ public static class ShaderCompile
 	internal static IDisposable BeginIncludeCache( bool batch = false ) => new IncludeCacheScope( batch );
 
 	/// <summary>
-	/// Compile a shader from a filename ("/folder/file.shader")
+	/// Compile a shader from a filename ("/folder/file.shader"): every <c>.shader</c> compiles with Slang into its SLGC
+	/// <c>.shader_c</c> beside it (<see cref="Borealis.Backend.OfflineShaders.CompileGameShaderAsync"/>), a VFX one as the module
+	/// it converts to (<see cref="Sandbox.ShaderCompiler.ShaderFormat.ModuleText"/>; one the converter refuses fails with the
+	/// reason). Skipped when its compile is current. A <c>.slang</c> module or <c>.slangh</c> header compiles only through the
+	/// shaders that use it: nothing is written.
 	/// </summary>
 	internal static async Task<Results> Compile( string absoluteFilePath, string relativeFilePath, ShaderCompileOptions compileOptions, CancellationToken token )
 	{
-		// Only a VFX .shader is vfx's (Sandbox.ShaderCompiler.ShaderFormat, told by content): a Slang one has its own compile
-		if ( Sandbox.ShaderCompiler.ShaderFormat.Classify( absoluteFilePath ) is Sandbox.ShaderCompiler.ShaderFileKind.Slang or Sandbox.ShaderCompiler.ShaderFileKind.SlangModule or Sandbox.ShaderCompiler.ShaderFileKind.SlangHeader )
+		if ( !absoluteFilePath.EndsWith( ".shader", StringComparison.OrdinalIgnoreCase ) )
 			return new Results { Success = true, Skipped = true, Slang = true };
 
-		using var includeCache = BeginIncludeCache();
-
-		var shader = new ShaderSource();
-		shader.AbsolutePath = absoluteFilePath;
-		shader.RelativePath = relativeFilePath;
-
-		shader.Read();
-
-		bool dumping = !string.IsNullOrEmpty( compileOptions.SpirvDumpPath );
-		var output = compileOptions.GpuDriven ? GpuDrivenPath( shader.AbsolutePath ) : shader.AbsolutePath + "_c";
-
-		// The GPU-driven variant has no source hash of its own to check: it's up to date when it's newer than the classic file
-		// and than the wrapper vfx appends and the record offsets it reads (beside the core shaders)
-		var upToDate = compileOptions.GpuDriven
-			? !shader.IsOutOfDate && System.IO.File.Exists( output ) && GpuDrivenInputs( shader.AbsolutePath ).All( i => System.IO.File.GetLastWriteTimeUtc( output ) >= System.IO.File.GetLastWriteTimeUtc( i ) )
-			: !shader.IsOutOfDate;
-
-		if ( !compileOptions.ForceRecompile && !dumping && upToDate )
-			return new Results { Success = true, Skipped = true };
-
-		var results = await CompileShader( shader, compileOptions, token );
-		if ( results.CompiledShader is null || results.Success == false )
-			return results;
-
+		var program = new Results.Program { Name = "Slang" };
+		var game = System.IO.Path.GetFullPath( EngineFileSystem.Root.GetFullPath( "/" ) );
+		var outcome = await Borealis.Backend.OfflineShaders.CompileGameShaderAsync( game, absoluteFilePath, line =>
+		{
+			lock ( program ) program.Log( line );
+			if ( compileOptions.ConsoleOutput ) Console.WriteLine( line );
+		} );
 		token.ThrowIfCancellationRequested();
 
-		// The dump is the output; leave the checked in .shader_c alone
-		if ( dumping )
-			return results;
-
-		await System.IO.File.WriteAllBytesAsync( output, results.CompiledShader );
-
-		return results;
+		program.Success = outcome is not Sandbox.ShaderCompiler.OfflineResult.Failed;
+		var output = Sandbox.ShaderCompiler.SlangOutput.PathOf( absoluteFilePath );
+		return new Results
+		{
+			Success = program.Success,
+			Skipped = outcome is Sandbox.ShaderCompiler.OfflineResult.UpToDate or Sandbox.ShaderCompiler.OfflineResult.Skipped,
+			CompiledShader = outcome is Sandbox.ShaderCompiler.OfflineResult.Compiled && System.IO.File.Exists( output ) ? await System.IO.File.ReadAllBytesAsync( output, token ) : null,
+			Programs = [program],
+			Slang = true,
+		};
 	}
 
 	/// <summary>
@@ -189,104 +179,6 @@ public static class ShaderCompile
 
 	/// <summary>The compile flag that makes vfx_vulkan compile the GPU-driven variant (<c>VFX_COMPILE_SHADER_FLAGS_BOREALIS_GPU_DRIVEN</c>).</summary>
 	const uint GpuDrivenFlag = 0x8;
-
-	/// <summary>
-	/// Recompile a shader from an already-compiled <c>.shader_c</c>, using the per-program HLSL source embedded
-	/// in it. Published packages ship only <c>.shader_c</c> (no <c>.shader</c> source), but addon shaders embed
-	/// their masked + include-expanded source - so we can bring an outdated shader up to the current VCS version
-	/// without the original source file. Returns <see cref="Results.Success"/> false (no <see cref="Results.CompiledShader"/>)
-	/// if the shader has no embedded source or fails to load. The result's bytes are written by the caller.
-	/// </summary>
-	/// <summary>
-	/// How many combos <see cref="RecompileFromCompiled"/> compiles for this file, 0 if it can't recompile it
-	/// </summary>
-	internal static int CountRecompileCombos( string compiledFilePath )
-	{
-		var embedded = ShaderSource.ReadEmbeddedSource( compiledFilePath );
-		if ( embedded is null || embedded.Count == 0 )
-			return 0;
-
-		using var vfx = new VfxShader();
-		if ( !vfx.LoadCompiledForRecompile( compiledFilePath ) )
-			return 0;
-
-		var count = 0;
-
-		foreach ( var name in embedded.Keys )
-		{
-			if ( Enum.TryParse<ShaderProgramType>( name, out var programType ) )
-				count += vfx.GetProgram( programType ).EnumerateCombos( programType ).Count();
-		}
-
-		return count;
-	}
-
-	internal static async Task<Results> RecompileFromCompiled( string compiledFilePath, ShaderCompileOptions compileOptions, CancellationToken token )
-	{
-		using var includeCache = BeginIncludeCache();
-
-		var result = new Results();
-
-		var embedded = ShaderSource.ReadEmbeddedSource( compiledFilePath );
-		if ( embedded is null || embedded.Count == 0 )
-		{
-			// Core shaders don't embed source (and aren't published) - nothing we can do with just the .shader_c.
-			Log.Warning( $"No embedded source in {compiledFilePath} - can't recompile" );
-			return result;
-		}
-
-		using var vfx = new VfxShader();
-		if ( !vfx.LoadCompiledForRecompile( compiledFilePath ) )
-		{
-			Log.Warning( $"Failed to load compiled shader for recompile ({compiledFilePath})" );
-			return result;
-		}
-
-		// Re-build the program list from the embedded source. Each entry was originally one compiled program
-		// (the FEATURE pseudo-program isn't in here - Serialize writes it straight from the native vfx).
-		var shaderSource = new ShaderSource { AbsolutePath = compiledFilePath };
-
-		// Share one compile context across all programs so included files are only loaded once per shader.
-		using var context = GetSharedContext();
-
-		foreach ( var (name, source) in embedded )
-		{
-			if ( !Enum.TryParse<ShaderProgramType>( name, out var programType ) )
-			{
-				Log.Warning( $"Unknown shader program '{name}' in embedded source of {compiledFilePath}" );
-				return result;
-			}
-
-			var program = new ProgramSource { ProgramType = programType };
-			shaderSource.Programs.Add( program );
-
-			// Written against the includes of the engine that compiled it: adjusted to today's, as Borealis.Gpu's module is
-			var success = await program.RecompileFromMaskedSource( compileOptions, vfx, Sandbox.ShaderCompiler.EmbeddedCompatibility.ForRecompile( source, EngineFileSystem.Root.GetFullPath( "/core/shaders" ) ), context, result, token );
-			if ( !success )
-				return result;
-		}
-
-		token.ThrowIfCancellationRequested();
-
-		vfx.native.FinalizeCompile();
-		vfx.native.InitializeWrite();
-
-		// Re-embed the source so the output stays recompilable next time it goes out of date.
-		var bytes = shaderSource.Serialize( vfx, result, serializeSource: true );
-
-		// The source-equivalent name, whose "_c" is the file being replaced (its GUID is kept). The bytes are what matter;
-		// the caller writes them to the .shader_c path.
-		var sourceName = compiledFilePath.EndsWith( "_c", StringComparison.OrdinalIgnoreCase )
-			? compiledFilePath[..^2]
-			: compiledFilePath;
-
-		// Written without the resource compiler, even in tools mode: an upgraded package shader is a cache file nothing
-		// edits, and the resource compiler isn't loaded in every tools-mode app (SceneLab crashed in it)
-		result.CompiledShader = ShaderSource.WriteResourceFile( sourceName, bytes, ShaderTools.GetResourceVersion() );
-		result.Success = true;
-
-		return result;
-	}
 
 	// Mounted null in ShaderCompiler.exe, Assets doesn't contain all projects in editor
 	internal static BaseFileSystem FileSystem => EngineFileSystem.Mounted ?? EngineFileSystem.Assets;

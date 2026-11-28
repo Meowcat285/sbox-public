@@ -97,7 +97,7 @@ internal static partial class VfxIncludes
 	[GeneratedRegex( @"^[ \t]*#[ \t]*define[ \t]+(?<name>\w+)(?:\((?<arg>[ \t\w]*)\))?[ \t]+(?<body>[^\n]*?)[ \t]*$", RegexOptions.Multiline )]
 	private static partial Regex Define();
 
-	static readonly HashSet<string> annotationKeys = ["Attribute", "Default", "Default2", "Default3", "Default4", "SrgbRead", "Filter", "AddressU", "AddressV", "AddressW", "MaxAniso", "ComparisonFunc"];
+	static readonly HashSet<string> annotationKeys = ["Attribute", "Default", "Default1", "Default2", "Default3", "Default4", "SrgbRead", "Filter", "AddressU", "AddressV", "AddressW", "MaxAniso", "ComparisonFunc"];
 
 	/// <summary>
 	/// The file's macros that stand for annotations (a shader's own shorthand, such as <c>SRGB</c> or <c>Address( CLAMP )</c>,
@@ -149,7 +149,8 @@ internal static partial class VfxIncludes
 					result.Attribute = argument.Trim( '"', ' ' );
 					any = true;
 					break;
-				case "Default" or "Default2" or "Default3" or "Default4":
+				// Default1 is Default (system.fxc): Rust Legacy's ObjectFade had none, read as 0, and its clip() cut every pixel
+				case "Default" or "Default1" or "Default2" or "Default3" or "Default4":
 					result.Default = Floats( argument );
 					any = true;
 					break;

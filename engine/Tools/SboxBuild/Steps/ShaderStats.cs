@@ -182,7 +182,7 @@ internal class ShaderStats( string[] asics, string[] shaders )
 	}
 
 	/// <summary>
-	/// Compile through the native shader cache, so only changed combos cost anything, writing SPIR-V instead of .shader_c.
+	/// Compile every shader's stages with Slang (<c>ShaderCompiler -slang --dump-spirv</c>), writing SPIR-V instead of .shader_c.
 	/// </summary>
 	bool DumpSpirv( string game, string cache )
 	{
@@ -209,50 +209,12 @@ internal class ShaderStats( string[] asics, string[] shaders )
 			}
 		}
 
-		// VFX .shader files through vfx; Slang ones (told by content, Sandbox.ShaderCompiler.ShaderFormat) through their own
-		// compile, a combo per pass
-		static bool IsSlang( string x ) => Sandbox.ShaderCompiler.ShaderFormat.Classify( x ) == Sandbox.ShaderCompiler.ShaderFileKind.Slang;
-		var vfxTargets = targets.Where( x => !IsSlang( x ) ).ToArray();
-		var slangTargets = targets.Where( IsSlang ).ToArray();
-		var failed = new List<string>();
-		string current = null;
-		var success = true;
-		if ( targets.Length == 0 || vfxTargets.Length > 0 )
-		{
-			var files = targets.Length == 0 ? "*" : string.Join( ' ', vfxTargets.Select( x => $"\"{x}\"" ) );
-			BuildDisplay.Status( "Compile shaders and dump SPIR-V" );
-			success = Utility.RunProcess( compiler, $"{files} --dump-spirv \"{cache}\"", game, timeoutMs: 7_200_000,
-				onDataReceived: ( _, e ) =>
-				{
-					if ( e.Data is null ) return;
-					var match = Regex.Match( e.Data, @"^\((\d+)/(\d+)\)\s*(.*)$" );
-					if ( match.Success )
-					{
-						current = match.Groups[3].Value;
-						BuildDisplay.Progress( int.Parse( match.Groups[1].Value ) - 1, int.Parse( match.Groups[2].Value ), current );
-					}
-					else if ( e.Data.Contains( "Compile failed." ) && current is not null )
-					{
-						lock ( failed ) failed.Add( current );
-					}
-				} );
-		}
-
-		if ( targets.Length == 0 || slangTargets.Length > 0 )
-		{
-			BuildDisplay.Status( "Compile Slang surfaces and dump SPIR-V" );
-			var files = string.Join( ' ', slangTargets.Select( x => $"\"{x}\"" ) );
-			if ( !Utility.RunProcess( compiler, $"-slang --dump-spirv \"{cache}\" {files}", game, timeoutMs: 7_200_000 ) )
-				Log.Warning( "Some Slang shaders failed to compile and are missing from the stats." );
-		}
-
-		// A broken shader shouldn't hide the stats for the rest; build-shaders is what fails on it
-		foreach ( var shader in failed ) Log.Warning( $"{shader} failed to compile and is missing from the stats." );
-		if ( !success && failed.Count == 0 )
-		{
-			Log.Error( "ShaderCompiler failed." );
-			return false;
-		}
+		// Every .shader through its Slang compile (a VFX one as the module it converts to), a combo per pass. A broken shader
+		// shouldn't hide the stats for the rest; build-shaders is what fails on it
+		BuildDisplay.Status( "Compile Slang surfaces and dump SPIR-V" );
+		var files = string.Join( ' ', targets.Select( x => $"\"{x}\"" ) );
+		if ( !Utility.RunProcess( compiler, $"-slang --dump-spirv \"{cache}\" {files}", game, timeoutMs: 7_200_000 ) )
+			Log.Warning( "Some Slang shaders failed to compile and are missing from the stats." );
 
 		return true;
 	}

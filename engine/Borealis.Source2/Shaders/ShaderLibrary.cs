@@ -185,7 +185,7 @@ public sealed class ShaderLibrary : IDisposable
 
 			// A standalone module describes its shader itself: the compiled file beside it is only Source 2's renderer's
 			if ( !CompiledFirst && Modules?.DescribeStandalone( full ) is { } standalone ) return (standalone, true);
-			return (LoadOrUpgrade( full ), true);
+			return (LoadCompiled( full ), true);
 		}
 
 		// No compiled file: a shader with only a Slang module, where its .shader_c would be
@@ -196,9 +196,9 @@ public sealed class ShaderLibrary : IDisposable
 			if ( modules.Describe( Path.GetFullPath( compiled ) ) is { } described ) return (described, true);
 		}
 
-		// A game's own module (in its files, not a content folder): the .shader itself when it's Slang by content, as native decides
+		// A game's own module (in its files, not a content folder): the .shader itself, Slang or VFX (converted as it's read), as native decides
 		if ( shaderPath.EndsWith( ".shader", StringComparison.OrdinalIgnoreCase )
-			&& Files.FindSource( shaderPath ) is { } source && !IsVfxSource( source )
+			&& Files.FindSource( shaderPath ) is { } source
 			&& !Files.Roots.Any( r => source.StartsWith( r, StringComparison.OrdinalIgnoreCase ) )
 			&& modules.Describe( Path.ChangeExtension( source, ".shader_c" ) ) is { } game )
 			return (game, true);
@@ -207,10 +207,9 @@ public sealed class ShaderLibrary : IDisposable
 	}
 
 	/// <summary>
-	/// Whether no root has <paramref name="shader"/>'s source and one has a Slang file in its place, or in the place of the
-	/// shader it stands for (<see cref="ShaderAliases"/>: complex's is standard's). A VFX source in the engine's own content
-	/// folder doesn't count: the engine's shaders are all Slang, so one there is left from an older engine, and its compiled
-	/// file (no source embedded) can't be recompiled.
+	/// Whether a root has a module for <paramref name="shader"/>, or for the shader it stands for (<see cref="ShaderAliases"/>:
+	/// complex's is standard's): its <c>.shader</c>, Slang or VFX (every <c>.shader</c> is a module; a VFX one is converted as
+	/// it's read), or a Slang compile shipped alone. Then any vfx compiled file is a leftover.
 	/// </summary>
 	bool Leftover( string shader )
 	{
@@ -223,49 +222,11 @@ public sealed class ShaderLibrary : IDisposable
 		var module = false;
 		foreach ( var root in Files.Roots )
 		{
-			// A .shader is a VFX source or a Slang one, told by content: only a VFX one has compiled programs of its own
-			foreach ( var source in (ReadOnlySpan<string>)[Path.Combine( root, relative ), Path.Combine( root, standsFor )] )
-			{
-				if ( !File.Exists( source ) ) continue;
-				if ( IsVfxSource( source ) )
-				{
-					if ( IsEngineRoot( root ) ) continue;
-					return false;
-				}
-
-				module = true;
-			}
-
-			module |= File.Exists( Path.Combine( root, older ) ) || IsSlangCompiled( Path.Combine( root, standsFor + "_c" ) );
+			module |= File.Exists( Path.Combine( root, relative ) ) || File.Exists( Path.Combine( root, standsFor ) ) || File.Exists( Path.Combine( root, older ) ) || IsSlangCompiled( Path.Combine( root, standsFor + "_c" ) );
 		}
 
 		return module;
 	}
-
-	readonly HashSet<string> engineRoots = new( StringComparer.OrdinalIgnoreCase );
-
-	/// <summary>
-	/// Whether a root is the engine's own content folder (<c>game/core</c>): the one with the engine's pass headers. Only a
-	/// root found to be one is kept: any other is looked at again, so one whose headers arrive later (a hotload, a mount
-	/// filling in) counts from then on.
-	/// </summary>
-	bool IsEngineRoot( string root )
-	{
-		lock ( engineRoots )
-		{
-			if ( engineRoots.Contains( root ) ) return true;
-		}
-
-		if ( !File.Exists( Path.Combine( root, "shaders", "sbox", "pass.slangh" ) ) ) return false;
-		lock ( engineRoots ) engineRoots.Add( root );
-		return true;
-	}
-
-	/// <summary>
-	/// Whether the <c>.shader</c> at a path is a VFX source rather than a Slang one, by its content: every <c>.shader</c> is,
-	/// unless set (the device sets <c>ShaderFormat.IsVfxSourceFile</c>).
-	/// </summary>
-	public Func<string, bool> IsVfxSource { get; set; } = _ => true;
 
 	/// <summary>
 	/// Whether the compiled file at a path is a Slang compile (<c>SLGC</c>) rather than a vfx resource, by its content: one that
@@ -287,19 +248,6 @@ public sealed class ShaderLibrary : IDisposable
 			return false;
 		}
 	}
-
-	/// <summary>
-	/// Recompiles a shader an older engine compiled (<see cref="ShaderOutdatedException"/>, a package's) from the source
-	/// embedded in it: given its compiled file and where to write the new one, true once written. Null recompiles
-	/// nothing, and such a shader doesn't load: its materials draw the error shader rather than read bindings that moved.
-	/// </summary>
-	public Func<string, string, bool> Upgrader { get; set; }
-
-	/// <summary>The folder <see cref="Upgrader"/>'s shaders are cached in, by name, the old file's hash and <see cref="UpgraderVersion"/>.</summary>
-	public string UpgradeCache { get; set; }
-
-	/// <summary>What the cached shaders were recompiled by: a different version recompiles them.</summary>
-	public string UpgraderVersion { get; set; } = "";
 
 	/// <summary>
 	/// Told once for each shader that won't load (one an older engine compiled that nothing recompiles, or whose recompile
@@ -330,7 +278,7 @@ public sealed class ShaderLibrary : IDisposable
 		return null;
 	}
 
-	ShaderFile LoadOrUpgrade( string path )
+	ShaderFile LoadCompiled( string path )
 	{
 		try
 		{
@@ -353,102 +301,7 @@ public sealed class ShaderLibrary : IDisposable
 				if ( old is not null && modules.Has( old ) ) return old;
 			}
 
-			if ( Upgrader is null || string.IsNullOrEmpty( UpgradeCache ) ) return NotLoaded( path, $"{outdated.Message}, and nothing here recompiles shaders (no ShaderCompiler)" );
-		}
-
-		return Upgraded( path );
-	}
-
-	readonly Dictionary<ShaderFile, Task<ShaderFile>> upgradedOf = new( ReferenceEqualityComparer.Instance );
-
-	/// <summary>
-	/// Whether <see cref="UpgradedOf"/>'s recompiles run on a worker, the shader drawing nothing meanwhile (the game's), rather
-	/// than on the thread that first draws it: a package shader's took 9 s on the main thread.
-	/// </summary>
-	public bool UpgradeInBackground { get; set; }
-
-	/// <summary>
-	/// An outdated shader drawn from its embedded source whose module didn't compile: recompiled through
-	/// <see cref="Upgrader"/> after all, once; null when that can't be had either, or with <paramref name="pending"/> while it's
-	/// recompiling in the background (<see cref="UpgradeInBackground"/>).
-	/// </summary>
-	ShaderFile UpgradedOf( ShaderFile shader, out bool pending )
-	{
-		Task<ShaderFile> upgrade;
-		var made = false;
-		lock ( upgradedOf )
-		{
-			if ( !upgradedOf.TryGetValue( shader, out upgrade ) )
-			{
-				upgradedOf[shader] = upgrade = new Task<ShaderFile>( () => Upgrader is null || string.IsNullOrEmpty( UpgradeCache ) || !File.Exists( shader.Name )
-					? NotLoaded( shader.Name, $"{shader.Outdated}, its embedded source doesn't compile here and nothing here recompiles shaders (no ShaderCompiler)" )
-					: Upgraded( shader.Name ) );
-				made = true;
-			}
-		}
-
-		// Run outside the lock: a recompile takes seconds, and other shaders' are asked for meanwhile
-		if ( made )
-		{
-			if ( UpgradeInBackground ) upgrade.Start();
-			else upgrade.RunSynchronously();
-		}
-
-		pending = UpgradeInBackground && !upgrade.IsCompleted;
-		return pending ? null : upgrade.GetAwaiter().GetResult();
-	}
-
-	/// <summary>Wait for every recompile started in the background (<see cref="UpgradeInBackground"/>). For tests and tools.</summary>
-	public void WaitForUpgrades()
-	{
-		Task<ShaderFile>[] running;
-		lock ( upgradedOf ) running = [.. upgradedOf.Values];
-		Task.WaitAll( running );
-	}
-
-	/// <summary>An outdated shader file recompiled through <see cref="Upgrader"/> into <see cref="UpgradeCache"/>, or null.</summary>
-	ShaderFile Upgraded( string path )
-	{
-		// By name and contents, so a changed package shader recompiles
-		var hash = Convert.ToHexString( System.Security.Cryptography.SHA256.HashData( File.ReadAllBytes( path ) ), 0, 8 );
-		var version = Convert.ToHexString( System.Security.Cryptography.SHA256.HashData( System.Text.Encoding.UTF8.GetBytes( UpgraderVersion ) ), 0, 4 );
-		var name = System.Text.RegularExpressions.Regex.Replace( Path.GetFileNameWithoutExtension( path ), "[^a-zA-Z0-9_]", "_" );
-		var upgraded = Path.Combine( UpgradeCache, $"{name}.{hash}.{version}.shader_c" ).ToLowerInvariant();
-
-		// Failed with this compiler before: it stays unloaded
-		if ( !File.Exists( upgraded ) && !File.Exists( upgraded + ".failed" ) )
-		{
-			bool written;
-			try
-			{
-				Directory.CreateDirectory( UpgradeCache );
-				written = Upgrader( path, upgraded ) && File.Exists( upgraded );
-			}
-			catch ( Exception )
-			{
-				written = false;
-			}
-
-			if ( !written )
-			{
-				try
-				{
-					Directory.CreateDirectory( UpgradeCache );
-					File.WriteAllText( upgraded + ".failed", UpgraderVersion );
-				}
-				catch ( IOException )
-				{
-				}
-			}
-		}
-
-		try
-		{
-			return File.Exists( upgraded ) ? ShaderFile.Load( upgraded ) : NotLoaded( path, $"recompiling it from its embedded source failed (see {upgraded}.failed)" );
-		}
-		catch ( InvalidDataException invalid )
-		{
-			return NotLoaded( path, $"its recompiled copy {upgraded} doesn't load: {invalid.Message}" );
+			return NotLoaded( path, $"{outdated.Message}, and its embedded source makes no module here" );
 		}
 	}
 
@@ -458,63 +311,12 @@ public sealed class ShaderLibrary : IDisposable
 	/// </summary>
 	public const int GpuDrivenTextureRegister = 1024;
 
-	/// <summary>
-	/// The GPU-driven variant's form: what vfx_vulkan's rewrite (<c>src/vfx/vfx_vulkan/borealis_gpu_driven.cpp</c>) makes
-	/// of a shader. Raise it with any change there, so variants compiled at load and cached are compiled again.
-	/// </summary>
-	public const int GpuDrivenVersion = 6;
-
 	readonly Dictionary<ShaderFile, ShaderFile> gpuDriven = new( ReferenceEqualityComparer.Instance );
 
 	/// <summary>
-	/// Compiles a shader's GPU-driven variant when there's none beside it (a package's shader): given the shader's
-	/// compiled file and where to write the variant, true once written. Runs on a worker thread. Null compiles nothing.
-	/// </summary>
-	public Func<string, string, bool> GpuDrivenCompiler { get; set; }
-
-	/// <summary>
-	/// The folder <see cref="GpuDrivenCompiler"/>'s variants are cached in, by shader name, the shader file's hash and
-	/// <see cref="GpuDrivenCompilerVersion"/>.
-	/// </summary>
-	public string GpuDrivenCache { get; set; }
-
-	/// <summary>What the cached variants were compiled by: a different version compiles them again.</summary>
-	public string GpuDrivenCompilerVersion { get; set; } = "";
-
-	string GpuDrivenVersionTag => Convert.ToHexString( System.Security.Cryptography.SHA256.HashData( System.Text.Encoding.UTF8.GetBytes( GpuDrivenCompilerVersion ) ), 0, 4 ).ToLowerInvariant();
-
-	/// <summary>Delete <see cref="GpuDrivenCache"/>'s variants (and failure markers) from other compiler versions.</summary>
-	public void PruneGpuDrivenCache()
-	{
-		if ( string.IsNullOrEmpty( GpuDrivenCache ) || !Directory.Exists( GpuDrivenCache ) ) return;
-
-		var current = $".{GpuDrivenVersionTag}.gpudriven.shader_c";
-		foreach ( var file in Directory.EnumerateFiles( GpuDrivenCache, "*.gpudriven.shader_c*" ) )
-		{
-			if ( file.Contains( current, StringComparison.OrdinalIgnoreCase ) ) continue;
-			try
-			{
-				File.Delete( file );
-			}
-			catch ( IOException )
-			{
-				// Another process has it open: next time
-			}
-			catch ( UnauthorizedAccessException )
-			{
-			}
-		}
-	}
-
-	readonly Dictionary<ShaderFile, string> gpuDrivenCachePaths = new( ReferenceEqualityComparer.Instance );
-	readonly HashSet<ShaderFile> gpuDrivenPending = new( ReferenceEqualityComparer.Instance );
-	readonly HashSet<ShaderFile> gpuDrivenCompiled = new( ReferenceEqualityComparer.Instance );
-
-	/// <summary>
-	/// A shader's GPU-driven variant (<c>ShaderCompiler -gpudriven</c>): <c>name.gpudriven.shader_c</c> beside its
-	/// <c>.shader_c</c>, or one <see cref="GpuDrivenCompiler"/> made, loaded once; null when there's none. Without one
-	/// beside it, the first call starts compiling it and returns null until it's ready (<see cref="GpuDrivenPending"/>).
-	/// Same modes, features and combos as the shader.
+	/// A shader's GPU-driven variant: its module's GPU-driven form (<see cref="IShaderModules.HasGpuDriven"/>) for a shader with
+	/// only a module, else <c>name.gpudriven.shader_c</c> beside its <c>.shader_c</c> (an older engine's compile), loaded once;
+	/// null when there's none, and its draws are classic (a package's shader). Same modes, features and combos as the shader.
 	/// </summary>
 	public ShaderFile GpuDriven( ShaderFile shader )
 	{
@@ -529,115 +331,24 @@ public sealed class ShaderLibrary : IDisposable
 			if ( gpuDriven.TryGetValue( shader, out var cached ) ) return cached;
 		}
 
-		// Still compiling: nothing to look for on disk until it's done (draws ask every frame, for a minute or more)
-		lock ( gpuDrivenPending )
-		{
-			if ( gpuDrivenPending.Contains( shader ) && !gpuDrivenCompiled.Contains( shader ) ) return null;
-		}
-
 		ShaderFile variant = null;
 		const string suffix = ".shader_c";
 		if ( shader.Name.EndsWith( suffix, StringComparison.OrdinalIgnoreCase ) )
 		{
 			var path = shader.Name[..^suffix.Length] + ".gpudriven" + suffix;
-			if ( File.Exists( path ) )
+			try
 			{
-				variant = ShaderFile.Load( path );
+				if ( File.Exists( path ) ) variant = ShaderFile.Load( path );
 			}
-			else
+			catch ( InvalidDataException )
 			{
-				if ( !CompiledGpuDriven( shader, out var compiled ) ) return null;
-				if ( compiled is not null ) variant = ShaderFile.Load( compiled );
+				// An older engine's (ShaderOutdatedException): classic
 			}
 		}
 
 		lock ( gpuDriven ) gpuDriven[shader] = variant;
 		MakeRecordedModules( variant );
 		return variant;
-	}
-
-	/// <summary>Whether <paramref name="shader"/>'s GPU-driven variant is being compiled, so a null one isn't final yet.</summary>
-	public bool GpuDrivenPending( ShaderFile shader )
-	{
-		lock ( gpuDrivenPending ) return shader is not null && gpuDrivenPending.Contains( shader );
-	}
-
-	/// <summary>Raised each time a GPU-driven variant compiled in the background finishes, made or failed (<see cref="GpuDrivenPending"/>).</summary>
-	public int GpuDrivenReadyVersion => System.Threading.Volatile.Read( ref gpuDrivenReadyVersion );
-
-	int gpuDrivenReadyVersion;
-
-	/// <summary>
-	/// The cached compiled variant of a shader with none beside it, in <paramref name="path"/> (null when it can't be
-	/// had); false while it's compiling.
-	/// </summary>
-	bool CompiledGpuDriven( ShaderFile shader, out string path )
-	{
-		path = null;
-		if ( GpuDrivenCompiler is not { } compiler || string.IsNullOrEmpty( GpuDrivenCache ) || !File.Exists( shader.Name ) ) return true;
-
-		lock ( gpuDrivenPending )
-		{
-			// Pending until a lookup sees it finished, so nothing settles on null in between
-			if ( gpuDrivenPending.Contains( shader ) )
-			{
-				if ( !gpuDrivenCompiled.Remove( shader ) ) return false;
-				gpuDrivenPending.Remove( shader );
-			}
-			if ( !gpuDrivenCachePaths.TryGetValue( shader, out path ) )
-			{
-				// By name and contents, so a changed package shader compiles again
-				var hash = Convert.ToHexString( System.Security.Cryptography.SHA256.HashData( File.ReadAllBytes( shader.Name ) ), 0, 8 );
-				var version = GpuDrivenVersionTag;
-				var name = System.Text.RegularExpressions.Regex.Replace( Path.GetFileNameWithoutExtension( shader.Name ), "[^a-zA-Z0-9_]", "_" );
-				path = Path.Combine( GpuDrivenCache, $"{name}.{hash}.{version}.gpudriven.shader_c" ).ToLowerInvariant();
-				gpuDrivenCachePaths[shader] = path;
-			}
-
-			if ( File.Exists( path ) ) return true;
-
-			// Failed with this compiler before: classic it stays
-			if ( File.Exists( path + ".failed" ) )
-			{
-				path = null;
-				return true;
-			}
-
-			gpuDrivenPending.Add( shader );
-		}
-
-		var source = shader.Name;
-		var output = path;
-		Task.Run( () =>
-		{
-			var written = false;
-			try
-			{
-				written = compiler( source, output ) && File.Exists( output );
-			}
-			catch ( Exception )
-			{
-				written = false;
-			}
-
-			if ( !written )
-			{
-				try
-				{
-					Directory.CreateDirectory( Path.GetDirectoryName( output ) );
-					File.WriteAllText( output + ".failed", GpuDrivenCompilerVersion );
-				}
-				catch ( IOException )
-				{
-				}
-			}
-
-			lock ( gpuDrivenPending ) gpuDrivenCompiled.Add( shader );
-			System.Threading.Interlocked.Increment( ref gpuDrivenReadyVersion );
-		} );
-
-		path = null;
-		return false;
 	}
 
 	/// <summary>How many features a mode's fallback shader has, capped for the stack.</summary>
@@ -698,15 +409,13 @@ public sealed class ShaderLibrary : IDisposable
 			if ( shader.Outdated is not null || shader.ModuleOnly ) return null;
 		}
 
-		// An outdated shader's programs follow other bindings: one whose embedded source didn't compile here (or with modules
-		// off) is recompiled through the ShaderCompiler after all. Its GPU-driven variant is compiled from its file as any is
-		if ( shader.Outdated is not null && !gpuDriven )
+		// An outdated shader's programs follow other bindings: one whose module made from its embedded source doesn't compile
+		// here (or with modules off) draws the error shader, and has no GPU-driven form
+		if ( shader.Outdated is not null )
 		{
-			// Nothing drawn while it recompiles in the background, and not kept: it's asked again. One that won't load draws
-			// the error shader
-			var upgraded = UpgradedOf( shader, out var upgrading );
-			if ( upgrading ) pending = true;
-			return upgraded is not null ? Variant( upgraded, mode, features, dynamicCombos, attributes ) : upgrading ? null : ErrorVariant( dynamicCombos, attributes );
+			if ( gpuDriven ) return null;
+			NotLoaded( shader.Name, $"{shader.Outdated}, and the module made from its embedded source doesn't compile here" );
+			return ErrorVariant( dynamicCombos, attributes );
 		}
 
 		// A shader with only a module has no programs to fall back to (modules off, or its module doesn't compile); its
@@ -812,7 +521,7 @@ public sealed class ShaderLibrary : IDisposable
 
 	/// <summary>
 	/// <see cref="PixelState(ShaderFile, string, ReadOnlySpan{int})"/>, saying with <paramref name="pending"/> that the shader
-	/// is still recompiling in the background (<see cref="UpgradeInBackground"/>): null then, and asked again later.
+	/// is still compiling in the background: null then, and asked again later.
 	/// </summary>
 	public ShaderPipelineState PixelState( ShaderFile shader, string mode, ReadOnlySpan<int> features, out bool pending )
 	{
@@ -834,7 +543,7 @@ public sealed class ShaderLibrary : IDisposable
 			return Variant( shader, mode, features )?.State;
 		}
 
-		if ( shader.Outdated is not null ) return UpgradedOf( shader, out pending ) is { } upgraded ? PixelState( upgraded, mode, features, out pending ) : null;
+		if ( shader.Outdated is not null ) return ErrorVariant( null, null )?.State;
 		if ( shader.ModuleOnly ) return null;
 
 		var program = shader[ShaderProgramType.Pixel];

@@ -518,8 +518,8 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		}
 	}
 
-	// Surface programs and shaders' GPU-driven variants: either finishing can make a material GPU-driven
-	internal override int ProgramsVersion => (surfaces?.ReadyVersion ?? 0) + Shaders.GpuDrivenReadyVersion;
+	// Surface programs finishing can make a material GPU-driven
+	internal override int ProgramsVersion => surfaces?.ReadyVersion ?? 0;
 
 	internal override bool TakesResident( GpuMaterial material ) => material switch
 	{
@@ -706,10 +706,8 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		Shaders = new ShaderLibrary( gpu, Content );
 		Passes = new PassModules( this );
 		Shaders.Modules = Passes;
-		Shaders.IsVfxSource = Sandbox.ShaderCompiler.ShaderFormat.IsVfxSourceFile;
 		Shaders.IsSlangCompiled = Sandbox.ShaderCompiler.ShaderFormat.IsSlangCompiledFile;
 		SlangPasses = SlangPassesByDefault;
-		CompileGpuDrivenWithShaderCompiler();
 		Defaults = new ShaderDefaults( gpu );
 
 		// Bindless buffers shaders may read: nothing animated, no pipeline texture indices
@@ -1132,85 +1130,6 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// compiled programs, for comparisons.
 	/// </summary>
 	public static bool SlangPassesByDefault { get; } = !HasSwitch( "-no-slang-passes" ) && Environment.GetEnvironmentVariable( "BOREALIS_NO_SLANG_PASSES" ) != "1";
-
-	/// <summary>
-	/// Shaders without a GPU-driven variant beside them (a package's) get one compiled at load by the ShaderCompiler
-	/// beside the application, from the source embedded in their compiled file, into <c>game/.source2/borealisgpudriven</c>;
-	/// their draws stay classic until it's ready. One compiled by an older engine is recompiled the same way first, into
-	/// <c>game/.source2/borealisshaderupgrade</c>. Nothing when there's no ShaderCompiler or game folder.
-	/// </summary>
-	void CompileGpuDrivenWithShaderCompiler()
-	{
-		// Beside the application (BorealisLab, SceneLab), or beside this assembly when the application is elsewhere: the game's
-		// sbox.exe is in game/, its managed assemblies and the ShaderCompiler in game/bin/managed
-		var compiler = new[] { AppContext.BaseDirectory, Path.GetDirectoryName( typeof( BackendDevice ).Assembly.Location ) }
-			.Where( x => !string.IsNullOrEmpty( x ) ).Select( x => Path.Combine( x, EngineFolders.Executable( "ShaderCompiler" ) ) ).FirstOrDefault( File.Exists ) ?? "";
-		var core = Content.Roots.FirstOrDefault( x => File.Exists( Path.Combine( x, "shaders", "sbox", "gpu_driven.slangh" ) ) );
-		if ( !File.Exists( compiler ) || core is null ) return;
-
-		var game = Path.GetDirectoryName( core );
-		RuntimeShaderCompiles.AddEngineFolder( Path.Combine( core, "shaders" ) );
-		RuntimeShaderCompiles.AddEngineFolder( Path.Combine( game, "addons" ) );
-		Shaders.GpuDrivenCache = Path.Combine( game, ".source2", "borealisgpudriven" );
-		// The variant's form, the wrapper it appends and the vfx_vulkan that rewrites it: a stale variant from an older
-		// rewriter, whose record offsets may not be the ones the backend writes, can read a bindless index out of range
-		var wrapper = Convert.ToHexString( System.Security.Cryptography.SHA256.HashData( File.ReadAllBytes( Path.Combine( core, "shaders", "sbox", "gpu_driven.slangh" ) ) ), 0, 8 ) + RecordDefinitionsHash.Value[..8];
-		var vfx = new FileInfo( Path.Combine( AppContext.BaseDirectory, "..", EngineFolders.Native, EngineFolders.Library( "vfx_vulkan" ) ) );
-		var rewriter = vfx.Exists ? $".{vfx.Length:x}.{vfx.LastWriteTimeUtc.Ticks:x}" : "";
-		Shaders.GpuDrivenCompilerVersion = $"{ShaderLibrary.GpuDrivenVersion}.{wrapper}{rewriter}";
-		System.Threading.Tasks.Task.Run( Shaders.PruneGpuDrivenCache );
-		Shaders.GpuDrivenCompiler = ( source, output ) =>
-		{
-			// Core shaders embed no source: build-shaders makes theirs, and one without stays classic
-			if ( Path.GetFullPath( source ).StartsWith( core, StringComparison.OrdinalIgnoreCase ) ) return false;
-			return Timed( source, " GPU-driven variant (ShaderCompiler)", Sandbox.ShaderCompiler.RuntimeCompileCause.MissingVariant, () => RunShaderCompiler( compiler, game, ["--recompile", source, "-gpudriven", "-q", "--out", output] ) );
-		};
-
-		// A package shader an older engine compiled is recompiled from its embedded source as it loads, as the engine's
-		// ShaderUpgrade does when a package installs
-		Shaders.UpgradeCache = Path.Combine( game, ".source2", "borealisshaderupgrade" );
-		Shaders.UpgraderVersion = $"{File.GetLastWriteTimeUtc( compiler ).Ticks}";
-		Shaders.Upgrader = ( source, output ) => Timed( source, " (ShaderCompiler)", Sandbox.ShaderCompiler.RuntimeCompileCause.EmbeddedSource, () => RunShaderCompiler( compiler, game, ["--recompile", source, "-q", "--out", output] ) );
-
-		// In the game, on a worker: its materials draw nothing until it's done, rather than the frame waiting seconds for it
-		Shaders.UpgradeInBackground = SurfaceShaders.CompileInBackgroundByDefault;
-	}
-
-	/// <summary>A ShaderCompiler run for <paramref name="source"/> at run time, counted and logged (<see cref="RuntimeShaderCompiles"/>).</summary>
-	bool Timed( string source, string what, Sandbox.ShaderCompiler.RuntimeCompileCause cause, Func<bool> run )
-	{
-		var clock = Stopwatch.StartNew();
-		var compiled = run();
-		RuntimeShaderCompiles.Record( new Sandbox.ShaderCompiler.RuntimeCompile( Path.GetFileName( source ) + what, source, cause, clock.Elapsed.TotalMilliseconds, !compiled ), Passes.Info );
-		return compiled;
-	}
-
-	static bool RunShaderCompiler( string compiler, string workingDirectory, string[] arguments )
-	{
-		var info = new ProcessStartInfo( compiler ) { WorkingDirectory = workingDirectory, UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
-		foreach ( var argument in arguments ) info.ArgumentList.Add( argument );
-
-		using var process = Process.Start( info );
-		if ( process is null ) return false;
-
-		// Background work for a later frame: below the game's threads, so a first session's compiles don't take its frame time
-		try
-		{
-			process.PriorityClass = ProcessPriorityClass.BelowNormal;
-		}
-		catch ( Exception e ) when ( e is InvalidOperationException or System.ComponentModel.Win32Exception or PlatformNotSupportedException )
-		{
-		}
-
-		process.OutputDataReceived += static ( _, _ ) => { };
-		process.ErrorDataReceived += static ( _, _ ) => { };
-		process.BeginOutputReadLine();
-		process.BeginErrorReadLine();
-		if ( process.WaitForExit( TimeSpan.FromMinutes( 10 ) ) ) return process.ExitCode == 0;
-
-		process.Kill( true );
-		return false;
-	}
 
 	BackendTexture Placeholder( string name, bool cube )
 	{

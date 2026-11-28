@@ -18,11 +18,14 @@ static class Fixtures
 	public static string SurfaceCache => Path.Combine( Game, ".source2", "borealissurfaces" );
 
 	/// <summary>
-	/// The test project's own <c>.shader</c> files (<c>Content/shaders</c>: engine shaders whose materials now compile from
-	/// their Slang modules, kept here as compiled vfx shaders to read), compiled beside themselves by build-shaders. Null
-	/// outside a checkout.
+	/// The test project's own compiled vfx shaders (<c>Content/shaders/*.shader_c</c>: engine shaders from before they were
+	/// Slang, checked in as frozen test data for the reader package shaders need). Nothing compiles vfx any more. They sit
+	/// alone, as a package ships them: a <c>.shader</c> beside one would be its module. Null outside a checkout.
 	/// </summary>
 	public static string CompiledShaderRoot => Game is { } game ? Path.Combine( Path.GetDirectoryName( game ), "engine", "Tests", "Borealis.Gpu.Test", "Content" ) : null;
+
+	/// <summary>The VFX sources of <see cref="CompiledShaderRoot"/>'s compiles (<c>Content/vfx/*.shader</c>), kept as converter input. Null outside a checkout.</summary>
+	public static string VfxSourceRoot => CompiledShaderRoot is { } root ? Path.Combine( root, "vfx" ) : null;
 
 	/// <summary>
 	/// The game's content with <see cref="CompiledShaderRoot"/> searched first, so <c>shaders/line.shader</c> and the other
@@ -31,7 +34,7 @@ static class Fixtures
 	public static ContentFiles WithCompiledShaders()
 	{
 		var root = CompiledShaderRoot;
-		if ( root is null || !File.Exists( Path.Combine( root, "shaders", "line.shader_c" ) ) ) Missing.Content( "The test shaders aren't compiled (SboxBuild build-shaders)" );
+		if ( root is null || !File.Exists( Path.Combine( root, "shaders", "line.shader_c" ) ) ) Missing.Content( "The test shaders' compiled files aren't there (checked in under Content/shaders)" );
 		var game = ContentFiles.FindGame();
 		var files = new ContentFiles( [root, .. game.Roots] );
 		foreach ( var fallback in game.Fallbacks ) files.AddFallback( fallback );

@@ -162,6 +162,41 @@ public static class ShaderFormat
 	}
 
 	/// <summary>
+	/// The module sources in <paramref name="folder"/>: every <c>.shader</c>, Slang or VFX (a VFX one is the module it converts
+	/// to, <see cref="ModuleText"/>). A <c>.slang</c> is a module others import, compiled only through what imports it, so it
+	/// isn't one. Nothing when the folder doesn't exist.
+	/// </summary>
+	public static IEnumerable<string> ModuleSources( string folder, SearchOption option = SearchOption.TopDirectoryOnly )
+	{
+		if ( !Directory.Exists( folder ) ) return [];
+		return Directory.GetFiles( folder, "*.shader", option );
+	}
+
+	/// <summary>
+	/// The module a <c>.shader</c>'s text stands for: a Slang one's text as it is, a VFX one's as the standalone module it
+	/// converts to (<see cref="PassConverter.ConvertStandalone"/>), named for <paramref name="path"/>. Every route that reads a
+	/// <c>.shader</c> as a module reads it through here. Throws <see cref="ShaderCompileException"/> with
+	/// <see cref="PassConverter.Refuse"/>'s reason for a VFX one it doesn't convert.
+	/// </summary>
+	public static string ModuleText( string path, string text )
+	{
+		if ( !IsVfxSource( text ) ) return text;
+		if ( PassConverter.Refuse( text ) is { } why ) throw new ShaderCompileException( path, $"This VFX shader can't be compiled: {why}" );
+		return PassConverter.ConvertStandalone( text, Path.GetFileNameWithoutExtension( path ) );
+	}
+
+	/// <summary>
+	/// The module source of a shader named by any of its paths (<c>x.shader</c>, <c>x.shader_c</c>): its <c>.shader</c>, Slang
+	/// or VFX (<see cref="ModuleText"/>), when it's there; null otherwise. A <c>.slang</c> beside it is a module, never the shader.
+	/// </summary>
+	public static string ModuleSourceBeside( string path )
+	{
+		var name = path.EndsWith( "_c", StringComparison.OrdinalIgnoreCase ) ? path[..^2] : path;
+		var shader = Path.ChangeExtension( name, ".shader" );
+		return File.Exists( shader ) ? shader : null;
+	}
+
+	/// <summary>
 	/// The Slang shaders in <paramref name="folder"/>: every <c>.shader</c> that's Slang by content (<see cref="Classify"/>;
 	/// a VFX one isn't). A <c>.slang</c> is a module, compiled only through what imports it, so it isn't one. Nothing when
 	/// the folder doesn't exist.

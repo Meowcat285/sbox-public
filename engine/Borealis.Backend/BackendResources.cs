@@ -1075,8 +1075,6 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 			variant = null;
 		}
 
-		// Not while its variant is compiling: the batch draws classic until then
-		if ( variant is null && library.GpuDrivenPending( shader ) ) return null;
 		return Keep( ref gpuDrivenVariants, key, variant, loaded );
 	}
 

@@ -118,13 +118,13 @@ public static class OfflineShaders
 	}
 
 	/// <summary>
-	/// <see cref="CompileGameShaderAsync"/> for every Slang <c>.shader</c> under a game project's folder <paramref name="folder"/>
+	/// <see cref="CompileGameShaderAsync"/> for every <c>.shader</c> (Slang or VFX) under a game project's folder <paramref name="folder"/>
 	/// (its assets), a few at a time. Returns how many didn't fully compile.
 	/// </summary>
 	public static async Task<int> CompileGameShadersAsync( string game, string folder, Action<string> log, CancellationToken cancel = default )
 	{
 		if ( !Directory.Exists( folder ) ) return 0;
-		var sources = SlangSources( folder ).Where( f => !IsHidden( folder, f ) ).ToList();
+		var sources = ModuleSources( folder ).Where( f => !IsHidden( folder, f ) ).ToList();
 		RemoveStaleCompiles( sources.Select( Path.GetDirectoryName ), log );
 		var failed = 0;
 		using var gate = new SemaphoreSlim( Math.Max( 1, Environment.ProcessorCount / 4 ) );
@@ -168,7 +168,7 @@ public static class OfflineShaders
 		var described = new List<(string, string)>();
 		if ( !Directory.Exists( folder ) || GameCompiler( game ) is not { } compiler ) return described;
 		string folderFingerprint = null;
-		foreach ( var source in SlangSources( folder ).Where( f => !IsHidden( folder, f ) ).Order( StringComparer.Ordinal ) )
+		foreach ( var source in ModuleSources( folder ).Where( f => !IsHidden( folder, f ) ).Order( StringComparer.Ordinal ) )
 		{
 			var relative = Path.GetRelativePath( folder, source ).Replace( '\\', '/' );
 			string text;
@@ -234,8 +234,11 @@ public static class OfflineShaders
 	static bool IsHidden( string folder, string file ) =>
 		Path.GetRelativePath( folder, file ).Split( Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar ).SkipLast( 1 ).Any( d => d.StartsWith( '.' ) || d.Equals( "obj", StringComparison.OrdinalIgnoreCase ) );
 
-	/// <summary>The Slang shaders under a folder: every <c>.shader</c> that's Slang by content (<see cref="ShaderFormat"/>); a <c>.slang</c> is a module.</summary>
-	internal static IEnumerable<string> SlangSources( string folder ) => ShaderFormat.SlangSources( folder, SearchOption.AllDirectories );
+	/// <summary>
+	/// The shaders under a folder: every <c>.shader</c>, Slang or VFX (compiled as the module it converts to:
+	/// <see cref="ShaderFormat.ModuleText"/>); a <c>.slang</c> is a module others import.
+	/// </summary>
+	internal static IEnumerable<string> ModuleSources( string folder ) => ShaderFormat.ModuleSources( folder, SearchOption.AllDirectories );
 
 	/// <summary>
 	/// The Slang sources <see cref="CompileAll"/> compiles, each with where its offline compile goes (null: beside it): every
@@ -249,7 +252,7 @@ public static class OfflineShaders
 		var roots = ContentFiles.FindGame().Roots;
 		var library = Path.Combine( shaders, "sbox" ) + Path.DirectorySeparatorChar;
 		var sources = roots.Select( r => Path.Combine( r, "shaders" ) ).Prepend( shaders ).Distinct( StringComparer.OrdinalIgnoreCase ).Where( Directory.Exists )
-			.SelectMany( SlangSources )
+			.SelectMany( ModuleSources )
 			.Where( f => !Path.GetFullPath( f ).StartsWith( library, StringComparison.OrdinalIgnoreCase ) )
 			.Concat( AddonSources( game ) )
 			.Select( Path.GetFullPath )
@@ -277,7 +280,7 @@ public static class OfflineShaders
 		var addons = Path.Combine( game, "addons" );
 		if ( !Directory.Exists( addons ) ) return [];
 		return Directory.EnumerateDirectories( addons ).Select( a => Path.Combine( a, "Assets" ) ).Where( Directory.Exists )
-			.SelectMany( a => SlangSources( a ).Where( f => !IsHidden( a, f ) ) );
+			.SelectMany( a => ModuleSources( a ).Where( f => !IsHidden( a, f ) ) );
 	}
 
 	record struct DumpCombo( ulong Static, ulong Dynamic, string Name, string Spirv );

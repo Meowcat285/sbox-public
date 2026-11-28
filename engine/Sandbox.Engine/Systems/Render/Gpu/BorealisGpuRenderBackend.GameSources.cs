@@ -3,7 +3,8 @@ using System.IO;
 namespace Sandbox;
 
 /// <summary>
-/// A game's own shader sources (a <c>shaders/rock.shader</c> that's Slang by content, and the <c>.slang</c> modules and
+/// A game's own shader sources (a <c>shaders/rock.shader</c>, Slang or VFX: a VFX one is read as the module it converts to,
+/// and the <c>.slang</c> modules and
 /// headers it imports, with the offline compile the editor made beside it, <c>rock.shader_c</c>), found on
 /// disk for Borealis.Gpu (<see cref="Borealis.Source2.ContentFiles.ResolveSource"/>).
 /// A local project's are where they are. A package's are in the download cache, each named by its hash, so the folder
@@ -12,16 +13,19 @@ namespace Sandbox;
 /// </summary>
 internal sealed partial class BorealisGpuRenderBackend
 {
-	static readonly string[] SourceExtensions = [".slang", ".slangh", ".slang_c", ".hlsl"];
+	static readonly string[] SourceExtensions = [".slang", ".slangh", ".slang_c", ".hlsl", ".fxc"];
 	static readonly Dictionary<string, string> laidOut = new( StringComparer.OrdinalIgnoreCase );
 
-	/// <summary>A <c>.shader</c> or <c>.shader_c</c>: Slang or vfx, told by content (<see cref="IsSlangShader"/>).</summary>
+	/// <summary>A <c>.shader</c> or <c>.shader_c</c> (<see cref="IsModuleFile"/>).</summary>
 	static bool IsShaderFile( string name ) =>
 		name.EndsWith( ".shader", StringComparison.OrdinalIgnoreCase ) || name.EndsWith( ".shader_c", StringComparison.OrdinalIgnoreCase );
 
-	/// <summary>Whether a <c>.shader</c> on disk is Slang source, or a <c>.shader_c</c> a Slang compile (<c>SLGC</c>), by content.</summary>
-	static bool IsSlangShader( string full ) =>
-		full.EndsWith( "_c", StringComparison.OrdinalIgnoreCase ) ? Sandbox.ShaderCompiler.ShaderFormat.IsSlangCompiledFile( full ) : Sandbox.ShaderCompiler.ShaderFormat.IsSlangSourceFile( full );
+	/// <summary>
+	/// Whether a shader file on disk is something Borealis.Gpu reads: any <c>.shader</c> (a module source, Slang or VFX), or a
+	/// <c>.shader_c</c> that's a Slang compile (<c>SLGC</c>) by content; a vfx <c>.shader_c</c> isn't.
+	/// </summary>
+	static bool IsModuleFile( string full ) =>
+		!full.EndsWith( "_c", StringComparison.OrdinalIgnoreCase ) || Sandbox.ShaderCompiler.ShaderFormat.IsSlangCompiledFile( full );
 
 	internal static string MountedSource( string path )
 	{
@@ -69,8 +73,8 @@ internal sealed partial class BorealisGpuRenderBackend
 			var copy = Path.Combine( target, name );
 			if ( File.Exists( copy ) ) continue;
 
-			// A .shader or .shader_c is laid out only when it's Slang: told by content, read here once per new folder
-			if ( IsShaderFile( name ) && !IsSlangShader( full ) ) continue;
+			// A .shader_c is laid out only when it's a Slang compile: told by content, read here once per new folder
+			if ( IsShaderFile( name ) && !IsModuleFile( full ) ) continue;
 			Directory.CreateDirectory( Path.GetDirectoryName( copy ) );
 			File.Copy( full, copy + ".tmp", overwrite: true );
 			File.Move( copy + ".tmp", copy, overwrite: true );

@@ -8,7 +8,8 @@ namespace BorealisGpuTests;
 /// Every place that looks for Slang shaders in a folder finds a Slang <c>.shader</c> (told by content,
 /// <see cref="ShaderFormat"/>) and never a <c>.slang</c>, which is a module compiled only through what imports it; a Slang
 /// compile alone is an <c>SLGC</c> <c>.shader_c</c>, or a <c>.slang_c</c> from before shaders were <c>.shader</c> files
-/// unless what replaced it is beside it. A VFX <c>.shader</c> and a vfx <c>.shader_c</c> stay legacy.
+/// unless what replaced it is beside it. A vfx <c>.shader_c</c> stays legacy; a VFX <c>.shader</c> is a module source too,
+/// read as the module it converts to (<see cref="ShaderFormat.ModuleText"/>).
 /// </summary>
 [TestClass]
 public class ShaderScanTests
@@ -86,9 +87,27 @@ public class ShaderScanTests
 	}
 
 	[TestMethod]
-	public void OfflineShadersCompileTheRenamedSource()
+	public void OfflineShadersCompileEveryShaderSource()
 	{
-		CollectionAssert.AreEqual( new[] { "renamed.shader" }, Names( OfflineShaders.SlangSources( shaders ), shaders ) );
+		CollectionAssert.AreEqual( new[] { "legacy.shader", "renamed.shader" }, Names( OfflineShaders.ModuleSources( shaders ), shaders ) );
+	}
+
+	[TestMethod]
+	public void AVfxShaderIsTheModuleItConvertsTo()
+	{
+		CollectionAssert.AreEqual( new[] { "legacy.shader", "renamed.shader" }, Names( ShaderFormat.ModuleSources( package ), package ) );
+		Assert.AreEqual( Path.Combine( package, "legacy.shader" ), ShaderFormat.ModuleSourceBeside( Path.Combine( package, "legacy.shader_c" ) ) );
+		Assert.IsNull( ShaderFormat.ModuleSourceBeside( Path.Combine( package, "alone.shader_c" ) ) );
+
+		Assert.AreEqual( Surface, ShaderFormat.ModuleText( "renamed.shader", Surface ), "Slang text is the module as it is" );
+		var module = PassModule.Read( Path.Combine( package, "legacy.shader" ), [Path.Combine( Fixtures.Core, "shaders" )] );
+		Assert.IsTrue( module.Standalone, module.Text );
+		Assert.IsTrue( module.Has( StageKind.Pixel ) );
+		Assert.IsFalse( ShaderFormat.IsVfxSource( module.Text ) );
+
+		// A stage Borealis.Gpu doesn't draw: refused, with the converter's reason
+		var refused = Assert.ThrowsException<ShaderCompileException>( () => ShaderFormat.ModuleText( "geometry.shader", Vfx + "GS\n{\n}\n" ) );
+		StringAssert.Contains( refused.Errors, "geometry" );
 	}
 
 	[TestMethod]

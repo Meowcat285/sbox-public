@@ -1,4 +1,3 @@
-using Borealis.Source2.Shaders;
 using Sandbox.Engine.Shaders;
 using Sandbox.Tasks;
 using System;
@@ -9,9 +8,8 @@ using System.Linq;
 namespace EngineTests;
 
 /// <summary>
-/// Every <c>SpecializedConstant()</c> is a specialization constant, however many a stage declares: ids 64, 65, ... after the
-/// combos', with <c>SpecializedConstantsBaked</c> in the reserved ids above them (<c>VFX_SPECIALIZATION_RESERVED_FIRST_ID</c>).
-/// The engine's includes declare four of their own (DDGI, light modulators, shadow filtering, tools views), so a package
+/// Every <c>SpecializedConstant()</c> is a specialization constant, however many a stage declares, in a VFX shader compiled
+/// as the module it converts to. The engine's includes declare four of their own (DDGI, light modulators, shadow filtering, tools views), so a package
 /// shader with one more (meteorlab.veloxtech's <c>snow_cover</c>, <c>VtWinterOn</c>) has to compile and draw with five.
 /// </summary>
 [TestClass]
@@ -104,38 +102,8 @@ public class ShaderSpecializedConstantsTest
 		var output = string.Join( "\n", result.Programs.SelectMany( p => p.Output ?? [] ) );
 		Assert.IsTrue( result.Success, output );
 		Assert.IsTrue( result.Programs.All( p => p.Success ), output );
-		Assert.IsTrue( File.Exists( path + "_c" ), path + "_c" );
+		Assert.IsTrue( Sandbox.ShaderCompiler.ShaderFormat.IsSlangCompiledFile( path + "_c" ), path + "_c" );
 		return folder;
-	}
-
-	/// <summary>Each of the six gets a specialization constant, 64 to 69 in order, and the stage's SPIR-V has them and the baked switch.</summary>
-	[TestMethod]
-	public void SixCompileAsSpecializationConstants()
-	{
-		var folder = Compile();
-		try
-		{
-			var shader = ShaderFile.Load( Path.Combine( folder, "shaders", "specialized_constants_test.shader_c" ) );
-			Assert.AreEqual( ShaderFile.MaxVcsVersion, shader.VcsVersion );
-			var pixel = shader[Borealis.Source2.Shaders.ShaderProgramType.Pixel];
-			var dynamic = pixel.LoadCombo( 0 ).DynamicCombos[0];
-			var ids = dynamic.Variables
-				.Where( b => pixel.Variables[b.Variable].Register == RegisterType.Specialization )
-				.ToDictionary( b => pixel.Variables[b.Variable].Attribute, b => b.Offset );
-			for ( int i = 0; i < Names.Length; i++ )
-				Assert.AreEqual( 64 + i, ids.GetValueOrDefault( Names[i], -1 ), $"{Names[i]}'s specialization id ({string.Join( ", ", ids )})" );
-
-			var spirv = dynamic.Shader.Spirv ?? dynamic.Shader.Shared?.Spirv;
-			Assert.IsNotNull( spirv, "the pixel stage's SPIR-V" );
-			var specIds = SpirvReflection.Read( spirv ).SpecializationIds;
-			for ( int i = 0; i < Names.Length; i++ )
-				CollectionAssert.Contains( specIds.ToList(), (uint)(64 + i), $"SpecId {64 + i} ({string.Join( ", ", specIds )})" );
-			CollectionAssert.Contains( specIds.ToList(), ShaderStage.SpecializedConstantsBakedId, "SpecializedConstantsBaked" );
-		}
-		finally
-		{
-			Directory.Delete( folder, true );
-		}
 	}
 
 	/// <summary>

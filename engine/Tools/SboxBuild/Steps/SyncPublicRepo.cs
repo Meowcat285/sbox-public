@@ -154,8 +154,8 @@ internal class SyncPublicRepo( bool dryRun = false, string publicBranch = SyncPu
 		"game/core/shaders/visualize_quad_overdraw.shader",
 
 		// The Borealis.Gpu tests' copies of private shader sources deleted from core
-		"engine/Tests/Borealis.Gpu.Test/Content/shaders/sky.shader",
-		"engine/Tests/Borealis.Gpu.Test/Content/shaders/unlit.shader"
+		"engine/Tests/Borealis.Gpu.Test/Content/vfx/sky.shader",
+		"engine/Tests/Borealis.Gpu.Test/Content/vfx/unlit.shader"
 	};
 
 	private static readonly Dictionary<string, string> RepoFilterPathRenames = new()

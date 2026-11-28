@@ -163,16 +163,16 @@ internal class Program
 	{
 		var cmd = new Command( "build-shaders", "Build shaders" );
 		var forcedOption = new Option<bool>( "--forced",
-			description: "Force rebuild all shaders",
+			description: "Kept for scripts: Slang compiles are skipped only when every input is unchanged",
 			getDefaultValue: () => false );
 		var seedOption = new Option<bool>( "--seed",
 			description: "Start from the newest published compiled shaders, so only changed shaders compile",
 			getDefaultValue: () => false );
 		cmd.AddOption( forcedOption );
 		cmd.AddOption( seedOption );
-		cmd.SetHandler( ( bool forced, bool seed ) =>
+		cmd.SetHandler( ( bool _, bool seed ) =>
 		{
-			Environment.ExitCode = (int)new BuildShaders( forced, seed ).Run();
+			Environment.ExitCode = (int)new BuildShaders( seed ).Run();
 		}, forcedOption, seedOption );
 		rootCommand.Add( cmd );
 	}

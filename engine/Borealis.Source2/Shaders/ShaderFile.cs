@@ -4,8 +4,8 @@ using System.IO;
 namespace Borealis.Source2.Shaders;
 
 /// <summary>
-/// A compiled shader an older engine wrote, for another resource version or ABI epoch: readable, but it needs recompiling
-/// from its embedded source before this engine can bind it (<see cref="ShaderLibrary.Upgrader"/>).
+/// A compiled shader an older engine wrote, for another resource version or ABI epoch: readable, but this engine binds only
+/// the module made from its embedded source (<see cref="IShaderModules"/>).
 /// </summary>
 public sealed class ShaderOutdatedException( string message ) : IOException( message );
 

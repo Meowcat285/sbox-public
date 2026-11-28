@@ -11,14 +11,14 @@ namespace BorealisGpuTests;
 
 /// <summary>
 /// Shaders an older engine compiled (a package's, docs/reference/borealis-pass-modules.md): their stages come from a pass module made
-/// from the source embedded in the file, compiled here, not from a recompile through the ShaderCompiler; and the same
-/// variants come out as the recompiled file's.
+/// from the source embedded in the file, compiled here (nothing recompiles the file); and the same variants come out as the
+/// current file's.
 /// </summary>
 [TestClass]
 [DoNotParallelize]
 public class EmbeddedSourceTests : GpuTest
 {
-	// A pass shader kept as a .shader by the tests (unlit, a UI pass: Content/shaders), so there is a current .shader_c to compare with
+	// A pass shader kept as a .shader by the tests (unlit, a UI pass: Content/vfx, compiled in Content/shaders), so there is a current .shader_c to compare with
 	const string Shader = "shaders/unlit.shader";
 
 	/// <summary>
@@ -35,8 +35,6 @@ public class EmbeddedSourceTests : GpuTest
 			using var backend = Backend( folder, out var current );
 			var errors = new List<string>();
 			backend.Passes.Error = errors.Add;
-			backend.Shaders.UpgradeCache = Path.Combine( folder, "upgraded" );
-			backend.Shaders.Upgrader = ( _, _ ) => throw new AssertFailedException( "recompiled through the ShaderCompiler" );
 
 			Write( folder, Outdated( current, Embedded( File.ReadAllText( Source() ) ) ) );
 			var shader = backend.Shaders.Load( "shaders/package_vignette.shader" );
@@ -147,106 +145,9 @@ public class EmbeddedSourceTests : GpuTest
 	}
 
 	/// <summary>
-	/// An outdated shader whose embedded source doesn't compile, or that has none, is recompiled through the ShaderCompiler
-	/// as before, and draws from the recompiled file.
-	/// </summary>
-	[TestMethod]
-	public void OutdatedShaderWithoutUsableSourceIsRecompiled()
-	{
-		var folder = Folder();
-		try
-		{
-			using var backend = Backend( folder, out var current );
-			var errors = new List<string>();
-			backend.Passes.Error = errors.Add;
-			var unloaded = new List<string>();
-			backend.Shaders.Unloaded = unloaded.Add;
-			var recompiled = 0;
-			backend.Shaders.UpgradeCache = Path.Combine( folder, "upgraded" );
-			backend.Shaders.Upgrader = ( _, output ) =>
-			{
-				recompiled++;
-				File.WriteAllBytes( output, current );
-				return true;
-			};
-
-			// Source that doesn't compile: the module is tried, then the recompile
-			var broken = Embedded( File.ReadAllText( Source() ).Replace( "return o;", "return oo;" ) );
-			Write( folder, Outdated( current, broken ), "package_broken" );
-			var shader = backend.Shaders.Load( "shaders/package_broken.shader" );
-			Assert.IsNotNull( shader?.Outdated );
-			var variant = backend.Shaders.Variant( shader, "Default", [] );
-			Assert.IsTrue( variant is { FromModule: false }, $"drawn from the recompiled file (variant {(variant is null ? "none" : $"from module {variant.FromModule}")}, recompiled {recompiled}; {string.Join( "; ", errors.Concat( unloaded ) )})" );
-			Assert.AreEqual( 1, errors.Count, "the module's errors, once" );
-			Assert.AreEqual( 1, recompiled );
-			Assert.AreSame( variant, backend.Shaders.Variant( shader, "Default", [] ), "neither compiled nor recompiled again" );
-			Assert.AreEqual( 1, recompiled );
-
-			// No source at all: recompiled as it loads
-			Write( folder, Outdated( current, null ), "package_nosource" );
-			var bare = backend.Shaders.Load( "shaders/package_nosource.shader" );
-			Assert.IsNotNull( bare );
-			Assert.IsNull( bare.Outdated, "the recompiled file" );
-			Assert.AreEqual( 2, recompiled );
-		}
-		finally
-		{
-			Directory.Delete( folder, true );
-		}
-	}
-
-	/// <summary>
-	/// In the background (the game's), that recompile runs on a worker: the thread that draws the shader gets nothing and is
-	/// told it's pending, rather than waiting (a package shader's took 9 s on the main thread); once it's done the recompiled
-	/// file draws. Before, the first draw waited for the ShaderCompiler.
-	/// </summary>
-	[TestMethod]
-	public void OutdatedShaderRecompilesOffTheDrawingThread()
-	{
-		var folder = Folder();
-		using var release = new ManualResetEventSlim();
-		try
-		{
-			using var backend = Backend( folder, out var current );
-			backend.Passes.Error = _ => { };
-			var recompiled = 0;
-			backend.Shaders.UpgradeCache = Path.Combine( folder, "upgraded" );
-			backend.Shaders.UpgradeInBackground = true;
-			backend.Shaders.Upgrader = ( _, output ) =>
-			{
-				Assert.IsTrue( release.Wait( TimeSpan.FromSeconds( 30 ) ), "released" );
-				Interlocked.Increment( ref recompiled );
-				File.WriteAllBytes( output, current );
-				return true;
-			};
-
-			var broken = Embedded( File.ReadAllText( Source() ).Replace( "return o;", "return oo;" ) );
-			Write( folder, Outdated( current, broken ), "package_slow" );
-			var shader = backend.Shaders.Load( "shaders/package_slow.shader" );
-			Assert.IsNotNull( shader?.Outdated );
-
-			var watch = System.Diagnostics.Stopwatch.StartNew();
-			Assert.IsNull( backend.Shaders.Variant( shader, "Default", [], null, null, false, out var pending ), "nothing while it recompiles" );
-			Assert.IsTrue( pending, "pending, so it isn't kept" );
-			Assert.IsTrue( watch.Elapsed < TimeSpan.FromSeconds( 10 ), "didn't wait for the recompile" );
-
-			release.Set();
-			backend.Shaders.WaitForUpgrades();
-			var variant = backend.Shaders.Variant( shader, "Default", [], null, null, false, out pending );
-			Assert.IsFalse( pending );
-			Assert.IsTrue( variant is { FromModule: false }, "drawn from the recompiled file" );
-			Assert.AreEqual( 1, recompiled );
-		}
-		finally
-		{
-			release.Set();
-			Directory.Delete( folder, true );
-		}
-	}
-
-	/// <summary>
-	/// An outdated shader that neither its embedded source nor the recompile can bring back draws the error shader, as
-	/// native's material system draws a material whose shader won't load (Mouse Fishing's toon characters), not nothing.
+	/// An outdated shader whose embedded source doesn't compile draws the error shader, as native's material system draws a
+	/// material whose shader won't load (Mouse Fishing's toon characters), not nothing; one with no source doesn't load.
+	/// Nothing recompiles either.
 	/// </summary>
 	[TestMethod]
 	public void OutdatedShaderThatWontLoadDrawsTheErrorShader()
@@ -258,8 +159,6 @@ public class EmbeddedSourceTests : GpuTest
 			backend.Passes.Error = _ => { };
 			var unloaded = new List<string>();
 			backend.Shaders.Unloaded = unloaded.Add;
-			backend.Shaders.UpgradeCache = Path.Combine( folder, "upgraded" );
-			backend.Shaders.Upgrader = ( _, _ ) => false;
 
 			var broken = Embedded( File.ReadAllText( Source() ).Replace( "return o;", "return oo;" ) );
 			Write( folder, Outdated( current, broken ), "package_unloadable" );
@@ -269,7 +168,13 @@ public class EmbeddedSourceTests : GpuTest
 			var variant = backend.Shaders.Variant( shader, "Default", [] );
 			Assert.IsNotNull( variant, $"draws something ({string.Join( "; ", unloaded )})" );
 			StringAssert.Contains( variant.Shader.Name, "error" );
+			Assert.AreSame( variant, backend.Shaders.Variant( shader, "Default", [] ) );
 			Assert.AreEqual( 1, unloaded.Count, "said once" );
+
+			// No source at all: it doesn't load
+			Write( folder, Outdated( current, null ), "package_nosource" );
+			Assert.IsNull( backend.Shaders.Load( "shaders/package_nosource.shader" ) );
+			Assert.AreEqual( 2, unloaded.Count, string.Join( "; ", unloaded ) );
 		}
 		finally
 		{
@@ -428,8 +333,6 @@ public class EmbeddedSourceTests : GpuTest
 			using var backend = Backend( folder, out _ );
 			var errors = new List<string>();
 			backend.Passes.Error = errors.Add;
-			backend.Shaders.UpgradeCache = Path.Combine( folder, "upgraded" );
-			backend.Shaders.Upgrader = ( _, _ ) => throw new AssertFailedException( "recompiled through the ShaderCompiler" );
 			var current = File.ReadAllBytes( scope + "_c" );
 			Write( folder, Outdated( current, Embedded( File.ReadAllText( scope ) ) ), "package_scope" );
 			var shader = backend.Shaders.Load( "shaders/package_scope.shader" );
@@ -545,8 +448,14 @@ public class EmbeddedSourceTests : GpuTest
 
 	static string Source() => Source( Shader );
 
-	/// <summary>A .shader's source, from the first content root that has it (the test project's own shaders first).</summary>
-	static string Source( string shader ) => ShaderFileTests.Files.Roots.Select( r => Path.Combine( r, shader.Replace( '/', Path.DirectorySeparatorChar ) ) ).FirstOrDefault( File.Exists ) ?? throw Missing.ContentError( $"{shader} isn't there" );
+	/// <summary>
+	/// A .shader's source: the test project's own VFX source of its frozen compile (<see cref="Fixtures.VfxSourceRoot"/>) first,
+	/// then the first content root that has it.
+	/// </summary>
+	static string Source( string shader ) =>
+		new[] { Fixtures.VfxSourceRoot }.Where( r => r is not null ).Select( r => Path.Combine( r, Path.GetFileName( shader ) ) )
+			.Concat( ShaderFileTests.Files.Roots.Select( r => Path.Combine( r, shader.Replace( '/', Path.DirectorySeparatorChar ) ) ) )
+			.FirstOrDefault( File.Exists ) ?? throw Missing.ContentError( $"{shader} isn't there" );
 
 	BackendDevice Backend( string folder, out byte[] current )
 	{

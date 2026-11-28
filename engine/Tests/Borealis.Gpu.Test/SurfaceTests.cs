@@ -47,11 +47,13 @@ public class SurfaceTests : GpuTest
 			+ "CreateTexture3DWithoutSampler( g_tFogVolume ) : register( t11 ) < Attribute( \"FogVolume\" ); SrgbRead( false ); > ;\n"
 			+ "StructuredBuffer< TransformBufferData_t > g_TransformData  < Attribute( \"g_TransformBuffer\" ); >;\n"
 			+ "SamplerComparisonState ShadowDepthPCFSampler < Filter( COMPARISON_MIN_MAG_MIP_LINEAR ); AddressU( CLAMP ); ComparisonFunc( GREATER_EQUAL ); >;\n"
-			+ "int DDGIEnabled < Attribute( \"DDGI_Enabled\" ); Default( 0 ); SpecializedConstant(); >;\n", annotations );
+			+ "int DDGIEnabled < Attribute( \"DDGI_Enabled\" ); Default( 0 ); SpecializedConstant(); >;\n"
+			+ "float g_flObjectFade < Attribute( \"ObjectFade\" ); Default1( 1.0 ); >;\n", annotations );
 
 		Assert.IsTrue( text.StartsWith( "#define g_viewSet 5\n", StringComparison.Ordinal ), text );
 		Assert.AreEqual( "FogSunColor", annotations["FogSunColor"].Attribute );
 		CollectionAssert.AreEqual( new[] { 0.5f, 1, 0 }, annotations["FogSunColor"].Default );
+		CollectionAssert.AreEqual( new[] { 1f }, annotations["g_flObjectFade"].Default, "Default1 is Default" );
 		Assert.AreEqual( "FogVolume", annotations["g_tFogVolume"].Attribute );
 		Assert.AreEqual( "g_TransformBuffer", annotations["g_TransformData"].Attribute );
 

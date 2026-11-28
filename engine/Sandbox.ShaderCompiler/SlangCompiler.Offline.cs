@@ -33,7 +33,18 @@ public sealed partial class SlangCompiler
 	{
 		source = Path.GetFullPath( source );
 		output ??= SlangOutput.PathOf( source );
-		var text = File.ReadAllText( source );
+		// A VFX .shader compiles as the module it converts to; one the converter refuses fails with its reason
+		string text;
+		try
+		{
+			text = ShaderFormat.ModuleText( source, File.ReadAllText( source ) );
+		}
+		catch ( ShaderCompileException e )
+		{
+			log?.Invoke( $"{Path.GetFileName( source )}: {e.Errors}" );
+			return OfflineResult.Failed;
+		}
+
 		var pass = text.Contains( "sbox/pass.slangh", StringComparison.Ordinal );
 		var raw = !pass && IsRaw( text );
 		if ( !pass && !raw )
