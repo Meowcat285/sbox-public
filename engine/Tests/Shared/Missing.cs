@@ -39,6 +39,15 @@ public static class Missing
 	[DoesNotReturn]
 	public static void Content( string why ) => throw ContentError( why );
 
+	/// <summary>
+	/// What's tested only exists on Windows (a Windows executable, a Windows-only tool): inconclusive anywhere else, whatever
+	/// the run requires, since no runner there can have it.
+	/// </summary>
+	public static void Windows( string why )
+	{
+		if ( !OperatingSystem.IsWindows() ) throw new AssertInconclusiveException( $"Windows only: {why}" );
+	}
+
 	/// <summary><see cref="Gpu"/> as an exception, for throw expressions.</summary>
 	public static Exception GpuError( string why ) => GpuRequired
 		? new AssertFailedException( $"{why} ({Variable} requires a GPU here)" )

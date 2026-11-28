@@ -17,7 +17,8 @@ public class MapLoadingTests
 	[TestMethod]
 	public void MapLoadsWithoutADevice()
 	{
-		Assert.IsNotInstanceOfType<BorealisGpuRenderBackend>( RenderBackend.Default, "headless" );
+		// SBOX_TEST_GRAPHICS gives the process a device, and this is about loading without one
+		if ( RenderBackend.Default is BorealisGpuRenderBackend ) Assert.Inconclusive( "Headless runs only: the process draws on Borealis.Gpu" );
 
 		var world = new SceneWorld();
 		try
