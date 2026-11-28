@@ -855,7 +855,7 @@ public sealed unsafe partial class Device
 			var accepted = false;
 			try
 			{
-				list.End();
+				list.EndForSubmit();
 				ThrowIfLost( "vkQueueSubmit2" );
 
 				// A second submission for the same acquired image would wait for an acquire already waited for, and signal a present
@@ -1007,7 +1007,7 @@ public sealed unsafe partial class Device
 		var queue = QueueFor( list.Queue );
 		lock ( queue.SubmitLock )
 		{
-			list.End();
+			list.EndForSubmit();
 			PairScopes( queue, list );
 			var value = queue.Next();
 			Remember( queue, value, list, -1 );

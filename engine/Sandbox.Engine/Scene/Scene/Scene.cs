@@ -511,6 +511,9 @@ public partial class Scene : GameObject
 	/// <summary>The scene's dirty envmap probes, for the renderer to choose which to capture this frame.</summary>
 	internal SceneObjectQuery<EnvmapProbe> EnvmapProbes() => Query<EnvmapProbe>();
 
+	/// <summary>Whether the scene has active envmap probes, without enumerating them (the index holds only active ones).</summary>
+	internal bool HasEnvmapProbes => GetIndexSet( typeof( EnvmapProbe ) ) is { Count: > 0 };
+
 	/// <summary>
 	/// Cache all enabled and disabled cameras in the scene.
 	/// Registered/Deregistered in CameraComponent.OnAwake and OnDestroy.

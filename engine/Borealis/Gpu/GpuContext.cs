@@ -119,6 +119,13 @@ internal abstract class GpuContext : IDisposable
 	/// </summary>
 	internal virtual void PlanLayouts( int shape ) { }
 
+	/// <summary>
+	/// After a segment's recording, on the thread that recorded it, for a context of its own that nothing records into before
+	/// it's submitted: close its list now (its rendering scope, its timer, the driver's end of the command buffer) rather than
+	/// at <see cref="Submit"/>, which submits it as it is. A device that ends its lists only at submission ignores it.
+	/// </summary>
+	internal virtual void FinishRecording() { }
+
 	/// <summary>Submit after earlier work and end recording.</summary>
 	public abstract void Submit();
 

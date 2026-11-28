@@ -86,7 +86,7 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 
 			// Captures to come keep the faces' render systems and targets (rather than freeing them when idle and making them
 			// again, the driver's allocations, at the next capture)
-			if ( HasProbes( scene ) ) bridge.KeepCaptures();
+			if ( scene.HasEnvmapProbes ) bridge.KeepCaptures();
 		}
 
 		if ( !Enabled || camera is not { IsValid: true, SceneCamera: not null } || BorealisGpuRenderBackend.GameLoading( scene ) )
@@ -169,12 +169,6 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 	{
 		var budget = inDrawing ? DrawingBudgetMs : BudgetMs;
 		return LoadingScreen.SinceHidden < AfterLoadSeconds ? Math.Max( budget, AfterLoadBudgetMs ) : budget;
-	}
-
-	static bool HasProbes( Scene scene )
-	{
-		foreach ( var _ in scene.EnvmapProbes() ) return true;
-		return false;
 	}
 
 	/// <summary>Count <paramref name="envmap"/> as captured: its next capture is a refresh. For tests.</summary>

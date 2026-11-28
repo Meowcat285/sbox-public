@@ -92,6 +92,11 @@ public sealed partial class BackendDevice
 	readonly HashSet<string> madePaths = new( StringComparer.OrdinalIgnoreCase );
 	int madeCapacity;
 
+	// Model reads begun and models made or freed, counted; the count the last look at the reads saw, and whether a read was
+	// still going then. A look with nothing new to see is skipped: it walked every made model and every read each frame
+	int modelReadChanges, modelReadsSeen = -1;
+	bool modelReadsOpen;
+
 	/// <summary>
 	/// Let go of model reads nothing has made a model from for <see cref="ReadAheadSeconds"/>: a map left while its models were
 	/// still being made (328 MiB of Construct's vertices and indices stayed at the menu for good), or a model read for its file
@@ -101,13 +106,25 @@ public sealed partial class BackendDevice
 	void FreeUnmadeModelReads( long due )
 	{
 		if ( modelReads.IsEmpty && unmadeReads.Count == 0 ) return;
+
+		// Unchanged since the last look: no read began or ended, no model was made or freed, and none waits its time out
+		var changes = Volatile.Read( ref modelReadChanges );
+		if ( unmadeReads.Count == 0 && !modelReadsOpen && changes == modelReadsSeen ) return;
+		(modelReadsSeen, modelReadsOpen) = (changes, false);
+
 		madePaths.Clear();
 		foreach ( var key in streamedModels.Keys ) madePaths.Add( key.Path );
 
 		var now = Stopwatch.GetTimestamp();
 		foreach ( var (path, read) in modelReads )
 		{
-			if ( !read.IsCompleted || madePaths.Contains( path ) ) continue;
+			if ( !read.IsCompleted )
+			{
+				modelReadsOpen = true;
+				continue;
+			}
+
+			if ( madePaths.Contains( path ) ) continue;
 			if ( !unmadeReads.TryGetValue( path, out var since ) ) unmadeReads[path] = now;
 			else if ( since <= due ) modelReads.TryRemove( new KeyValuePair<string, Task<ModelFile>>( path, read ) );
 		}
@@ -367,6 +384,7 @@ public sealed partial class BackendDevice
 		// The made paths' set (FreeUnmadeModelReads) grows with the models, doubling, as a load makes them: grown in its first sweep
 		// after the load, it was a set the size of the map's models made in the frame the loading screen went
 		if ( streamedModels.Count > madeCapacity ) madeCapacity = madePaths.EnsureCapacity( streamedModels.Count * 2 );
+		Interlocked.Increment( ref modelReadChanges );
 		if ( made is not null )
 		{
 			lock ( modelLives ) modelLives[made] = new ModelLife { Key = (path, meshGroups), Model = made.Geometry as BackendModel, Pinned = pin };
@@ -506,6 +524,7 @@ public sealed partial class BackendDevice
 					}
 					else if ( streamedModels.Remove( life.Key, out var mesh ) && mesh is not null )
 					{
+						Interlocked.Increment( ref modelReadChanges );
 						modelLives.Remove( mesh );
 						freeing.Add( mesh );
 						(freedPaths ??= new( StringComparer.OrdinalIgnoreCase )).Add( life.Key.Path );
@@ -790,6 +809,7 @@ public sealed partial class BackendDevice
 	Task<ModelFile> StartRead( string path )
 	{
 		Interlocked.Increment( ref readsPending );
+		Interlocked.Increment( ref modelReadChanges );
 		QueueWorkItem();
 		return Read( () =>
 		{

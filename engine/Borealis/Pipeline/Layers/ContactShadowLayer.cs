@@ -17,6 +17,9 @@ internal sealed class ContactShadowLayer : RenderLayer
 	public override FrameResources Writes => FrameResources.ContactShadows;
 	public override bool SupportsAsyncCompute => true;
 
+	// Dispatches through its own context into the mask acquired before segments (MaskFor), as the depth chain before it does
+	public override bool RecordsOffMainThread => true;
+
 	public override void HandOff( RenderFrame frame, GpuContext rc ) => Render( frame, rc, ContactShadows.Steps.Prepare );
 
 	public override void TakeBack( RenderFrame frame, GpuContext rc ) => rc.BarrierComputeToPixelShaderRead( frame.ContactShadowMask );

@@ -251,6 +251,7 @@ public sealed unsafe class CommandList
 		skippingDraws = false;
 		skippedDraws = 0;
 		Submitted = default;
+		endedUnsubmitted = false;
 		draws = pipelines = setBinds = scopes = barriers = fullBarriers = resumed = 0;
 		barrierDetail = default;
 		workSinceBarrier = true;
@@ -266,6 +267,27 @@ public sealed unsafe class CommandList
 		device.Counters?.ListBegan( this );
 	}
 
+	// Ended by End and not submitted since: a submission takes it as it is
+	bool endedUnsubmitted;
+
+	/// <summary>
+	/// End it for a submission: now, or not at all where it was ended already (ended where it was recorded) and not submitted
+	/// since. A list submitted or discarded throws, as before.
+	/// </summary>
+	internal void EndForSubmit()
+	{
+		if ( recording ) End();
+		else if ( !endedUnsubmitted ) throw new InvalidOperationException( "This command list was already submitted or discarded" );
+		endedUnsubmitted = false;
+	}
+
+	/// <summary>
+	/// End its recording now, on the thread that recorded it, for a <see cref="Device.Submit"/> or
+	/// <see cref="Device.SubmitLater"/> later, which take it as it is: the driver's end of the command buffer is done here
+	/// rather than in turn with the queue's other submissions.
+	/// </summary>
+	public void Close() => End();
+
 	internal void End()
 	{
 		if ( !recording ) throw new InvalidOperationException( "This command list was already submitted or discarded" );
@@ -280,6 +302,7 @@ public sealed unsafe class CommandList
 			EndsSuspended = suspended;
 			vk.vkEndCommandBuffer( Handle ).Check( "vkEndCommandBuffer" );
 			recording = false;
+			endedUnsubmitted = true;
 		}
 		catch
 		{
@@ -296,7 +319,14 @@ public sealed unsafe class CommandList
 	{
 		lock ( device.QueueFor( Queue ).SubmitLock )
 		{
-			if ( !recording ) return;
+			// Ended already (closed where it was recorded, BackendContext.FinishRecording): only the gate is left to leave
+			if ( !recording )
+			{
+				endedUnsubmitted = false;
+				LeaveGate();
+				return;
+			}
+
 			device.Counters?.ListEnded( this );
 			if ( rendering ) vk.vkCmdEndRendering( Handle );
 			vk.vkEndCommandBuffer( Handle );

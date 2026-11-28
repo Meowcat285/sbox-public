@@ -31,6 +31,9 @@ internal sealed partial class BackendContext : GpuContext
 		/// <summary>Its list has gone to the device: <see cref="End"/> leaves it alone rather than discarding it.</summary>
 		public bool Submitted;
 
+		/// <summary>Its list was closed where it was recorded (<see cref="FinishRecording"/>): submission only submits it.</summary>
+		public bool Finished;
+
 		/// <summary>The device took its list: the layouts it moved hold. Until then <see cref="End"/> puts them back.</summary>
 		public bool Accepted;
 
@@ -76,6 +79,7 @@ internal sealed partial class BackendContext : GpuContext
 		{
 			List = list;
 			Started = System.Threading.Interlocked.Increment( ref started );
+			Finished = false;
 			Rendering = false;
 			Color = Depth = null;
 			Slice = 0;
@@ -233,6 +237,18 @@ internal sealed partial class BackendContext : GpuContext
 		CensusBegin();
 	}
 
+	internal override void FinishRecording()
+	{
+		// Not a list another context records into, or the census's (it counts at submission)
+		if ( recording is null || borrowed || Census || recording.Finished || !recording.List.IsRecording ) return;
+		if ( recording.Active is { } last && last != this && last.recording == recording ) return;
+
+		CloseScope();
+		device.PassTimer?.End( recording.List, recording.TimerScope );
+		recording.List.Close();
+		recording.Finished = true;
+	}
+
 	public override void Submit()
 	{
 		if ( recording is null ) return;
@@ -248,9 +264,13 @@ internal sealed partial class BackendContext : GpuContext
 				return;
 			}
 
-			if ( recording.Active is { } last && last != this && last.recording == recording ) last.FlushClears();
-			CloseScope();
-			device.PassTimer?.End( recording.List, recording.TimerScope );
+			// Closed where it was recorded (FinishRecording)
+			if ( !recording.Finished )
+			{
+				if ( recording.Active is { } last && last != this && last.recording == recording ) last.FlushClears();
+				CloseScope();
+				device.PassTimer?.End( recording.List, recording.TimerScope );
+			}
 			Span<SyncPoint> waits = stackalloc SyncPoint[1];
 			var waitCount = 0;
 			if ( wait.Handle != IntPtr.Zero ) waits[waitCount++] = device.PointOf( wait );

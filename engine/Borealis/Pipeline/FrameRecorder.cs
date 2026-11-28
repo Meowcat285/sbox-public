@@ -1009,6 +1009,10 @@ internal sealed partial class FrameRecorder : IDisposable
 
 			RecordSegment( ref segment, rc, frame, ref stats, layerCosts );
 			if ( segment.TailHandOff >= 0 ) RecordComputeHandOff( _computeBatches[segment.TailHandOff], frame, rc );
+
+			// A worker's list of its own is closed here, beside the others, rather than in turn at submission on this frame's
+			// thread; a list a later segment records into stays open
+			if ( SeparateContexts && Parallel && !segment.OnMainThread && segment.Borrows < 0 && !BorrowedLater( slot ) ) rc.FinishRecording();
 		}
 		finally
 		{
@@ -1020,6 +1024,17 @@ internal sealed partial class FrameRecorder : IDisposable
 		segment.EndedAt = Stopwatch.GetTimestamp();
 		segment.Thread = Environment.CurrentManagedThreadId;
 		segment.Ms = Stopwatch.GetElapsedTime( start, segment.EndedAt ).TotalMilliseconds;
+	}
+
+	// Whether a later segment records into segment slot's list
+	bool BorrowedLater( int slot )
+	{
+		for ( int i = slot + 1; i < segmentCount; i++ )
+		{
+			if ( segments[i].Borrows == slot ) return true;
+		}
+
+		return false;
 	}
 
 	void RecordComputeHandOff( ComputeBatch batch, RenderFrame frame, GpuContext shared )
