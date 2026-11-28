@@ -118,7 +118,9 @@ internal static class ClosedGameMemory
 
 	/// <summary>
 	/// The minute after a load leaves another GB or two the collector doesn't take back on its own (2 GB on a big editor
-	/// scene): a background collection makes it measurable, then <see cref="Return"/> compacts if it's worth it.
+	/// scene): a background collection makes it measurable, then, in the editor, <see cref="Return"/> compacts if it's worth
+	/// it. Not in a game: the compaction stops every thread while it moves what's live (1.3 s on Construct), a frozen frame a
+	/// minute into play; the background collection alone doesn't stop them.
 	/// </summary>
 	static async Task SettleAfterLoad( int load, Scene scene )
 	{
@@ -126,9 +128,14 @@ internal static class ClosedGameMemory
 		if ( load != loads || !scene.IsValid ) return;
 
 		GC.Collect( GC.MaxGeneration, GCCollectionMode.Forced, blocking: false );
+		if ( !SettleCompacts ) return;
+
 		await Task.Delay( TimeSpan.FromSeconds( StepSeconds ) );
 		if ( load != loads || !scene.IsValid ) return;
 
 		Return();
 	}
+
+	/// <summary>Whether the minute after a load ends with a compaction: in the editor only, where no game is playing.</summary>
+	internal static bool SettleCompacts => Application.IsEditor;
 }
