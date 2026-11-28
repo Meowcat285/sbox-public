@@ -244,10 +244,17 @@ internal sealed partial class GameWindow : IDisposable
 	}
 
 	/// <summary>
-	/// Let go of the engine texture the window's frames are drawn into, at shutdown once no frame
-	/// will be drawn, before the engine's leak check: the window itself goes later. A frame drawn after makes it again.
+	/// Let go of the engine texture the window's frames are drawn into, and the scene and cameras the last frame drew (the game's
+	/// scene, with its map's textures and models), at shutdown once no frame will be drawn, before the engine's leak check: the
+	/// window itself goes later. A frame drawn after makes them again.
 	/// </summary>
-	public void ReleaseFrameTarget() => borealis?.ReleaseTarget();
+	public void ReleaseFrameTarget()
+	{
+		JoinRenderThread();
+		drawnScene = null;
+		drawnCameras.Clear();
+		borealis?.ReleaseTarget();
+	}
 
 	public void Dispose()
 	{
