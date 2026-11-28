@@ -114,6 +114,7 @@ internal sealed partial class MapWorld : IDisposable
 		World.Lighting.SunShadowCascades = 3;
 
 		var level = LoadLevel( World, content, map, castShadows, aggregatesAsMeshes, bakedLighting, entities );
+		(mainMap, mainLevel) = (map, level);
 		var reference = entities ? level.Entities.FirstOrDefault( e => e.ClassName == "skybox_reference" ) : null;
 		var skyName = reference?.String( "targetMapName" ) is { Length: > 0 } target ? Path.ChangeExtension( target.Replace( '\\', '/' ), null ) : null;
 		if ( skyName is not null && skyName.StartsWith( "maps/", StringComparison.OrdinalIgnoreCase ) ) skyName = skyName["maps/".Length..];
@@ -135,6 +136,10 @@ internal sealed partial class MapWorld : IDisposable
 	}
 
 	readonly Stopwatch timer;
+
+	// The main map (not its 3D skybox), for the PVS census
+	readonly string mainMap;
+	readonly Level mainLevel;
 
 	void Phase( string name )
 	{

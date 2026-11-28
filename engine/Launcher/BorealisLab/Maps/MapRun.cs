@@ -89,7 +89,14 @@ internal static class MapRun
 		var warmup = Math.Max( Args.Int( "-warmup", 120 ), 1 );
 		var only = Args.String( "-variants" )?.Split( ',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries );
 		var variants = only is null ? Variants : Variants.Where( v => only.Contains( v.Name, StringComparer.OrdinalIgnoreCase ) ).ToArray();
-		var views = Args.String( "-camera-pos" ) is { } cameraPos ? [new MapView( Args.String( "-view" ) ?? "camera", Vector( cameraPos ), Args.String( "-camera-lookat" ) is { } at ? Vector( at ) : new V3( 0, 0, 30 ), Args.Float( "-camera-fov", 80 ) )]
+		// -spots "name=x,y,z@x,y,z/...": several named views, each a position and what it looks at
+		var views = Args.String( "-spots" ) is { } spots ? spots.Split( '/', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries ).Select( spot =>
+			{
+				var (name, rest) = (spot[..spot.IndexOf( '=' )], spot[(spot.IndexOf( '=' ) + 1)..]);
+				var parts = rest.Split( '@' );
+				return new MapView( name, Vector( parts[0] ), Vector( parts[1] ), Args.Float( "-camera-fov", 80 ) );
+			} ).ToArray()
+			: Args.String( "-camera-pos" ) is { } cameraPos ? [new MapView( Args.String( "-view" ) ?? "camera", Vector( cameraPos ), Args.String( "-camera-lookat" ) is { } at ? Vector( at ) : new V3( 0, 0, 30 ), Args.Float( "-camera-fov", 80 ) )]
 			: Args.String( "-view" ) is { } viewName ? ConstructViews.Where( v => v.Name.Equals( viewName, StringComparison.OrdinalIgnoreCase ) ).ToArray() : ConstructViews;
 		if ( views.Length == 0 )
 		{
