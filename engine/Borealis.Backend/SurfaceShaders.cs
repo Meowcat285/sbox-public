@@ -1574,6 +1574,15 @@ internal sealed class SurfaceProgram : IDisposable
 					return pipelines[key] = device.Gpu.CreateGraphicsPipeline( info );
 				}
 
+				// Behind a loading screen nobody sees the draws: the specialised one is made on the builders as the one they draw
+				// with, skipped until it's made as any pipeline then, rather than the unspecialised one first and this one after it.
+				// With empty caches each is a compile of most of a second: Construct's standard surfaces made 58 unspecialised
+				// pipelines and then 57 specialised ones, 21 s and 19 s of the processors in its load.
+				if ( device.Loading && !building.Contains( key ) )
+				{
+					using ( Zones.PipelineCreate.Start() ) return pipelines[key] = device.Gpu.CreateGraphicsPipeline( info );
+				}
+
 				var unspecialized = Pipeline( pass, layout, color, depth, samples, vertexConstants, pixelConstants, constantsKey, state, ids, opaqueFade, depthEqual, normals: normals, stencil: key.Stencil );
 				if ( !disposed && building.Add( key ) )
 				{
