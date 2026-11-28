@@ -33,8 +33,9 @@ internal sealed partial class AggregateRenderFeature
 		var device = RenderHost.Current?.Device;
 		if ( WorkerSize( device ) != 0 ) return TextureSizes.All;
 
-		// The frame's first main view, every few frames; while the last sizing is still running, the next frame tries again
-		if ( !pass.IsShadow && ReferenceEquals( pass.View, pass.Root ) && sizedGeneration != argGeneration )
+		// The frame's first main view, every few frames; while the last sizing is still running, the next frame tries again. A
+		// capture's views ask for nothing (TextureSizes), so they aren't sized
+		if ( !pass.IsShadow && !pass.Root.Capture && ReferenceEquals( pass.View, pass.Root ) && sizedGeneration != argGeneration )
 		{
 			sizedGeneration = argGeneration;
 			if ( sizes.TakeFailure() is { } failure )

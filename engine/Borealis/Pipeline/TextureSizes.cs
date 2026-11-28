@@ -7,7 +7,9 @@ namespace Borealis;
 /// view's pixels per world unit at the object's distance; one without asks for the object's screen size in pixels, scaled up
 /// (<see cref="RenderView.FallbackTextureLodScale"/>). Distance and screen size are the root view's, so a shadow view asks for
 /// what the camera sees; the pixels per world unit are the view's own. The bind passes the size to <c>MarkUsed</c> for every
-/// texture it binds, and streaming keeps each texture's largest.
+/// texture it binds, and streaming keeps each texture's largest. A capture's views (an envmap's faces) ask for nothing finer
+/// than a texture's tail, as native's cubemap views don't stream (<c>SVF_NO_TEXTURE_STREAMING</c>): after a load, probes
+/// close to everything they capture asked for full mips of most of the map, a few at a time for seconds.
 /// </summary>
 internal readonly struct TextureSizes
 {
@@ -31,8 +33,8 @@ internal readonly struct TextureSizes
 	public TextureSizes( RenderView view, RenderView root )
 	{
 		var width = (float)(int)view.Viewport.Width;
-		viewAreaScale = view.Orthographic ? -1 : width * root.TextureLodScale / (2.0f * MathF.Tan( view.FieldOfView.DegreeToRadian() * 0.5f ));
-		fallbackScale = width * root.FallbackTextureLodScale;
+		viewAreaScale = root.Capture ? 0 : view.Orthographic ? -1 : width * root.TextureLodScale / (2.0f * MathF.Tan( view.FieldOfView.DegreeToRadian() * 0.5f ));
+		fallbackScale = root.Capture ? 0 : width * root.FallbackTextureLodScale;
 
 		camera = root.Position;
 		tanHalfFov = MathF.Tan( root.FieldOfView.DegreeToRadian() * 0.5f );
