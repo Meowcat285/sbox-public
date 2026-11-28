@@ -133,17 +133,18 @@ public sealed partial class SceneWorld : IHandle
 
 	#region IHandle
 	//
-	// A pointer to the actual native object
+	// No native world stands behind it: a native tool's world is found by the index it was registered under (ToolHandle)
 	//
-	internal ISceneWorld native;
-
-	//
-	// IHandle implementation
-	//
-	void IHandle.HandleInit( IntPtr ptr ) => OnNativeInit( ptr );
-	void IHandle.HandleDestroy() => OnNativeDestroy();
-	bool IHandle.HandleValid() => !native.IsNull;
+	void IHandle.HandleInit( IntPtr ptr ) { }
+	void IHandle.HandleDestroy() => Destroy();
+	bool IHandle.HandleValid() => _alive;
 	#endregion
+
+	/// <summary>From made until deleted.</summary>
+	bool _alive;
+
+	/// <summary>The index a native tool keeps this world by (<see cref="ForTool"/>), else 0.</summary>
+	internal int ToolHandle { get; private set; }
 
 	/// <summary>
 	/// If a world is transient, it means it was created by game code, and should
@@ -158,11 +159,19 @@ public sealed partial class SceneWorld : IHandle
 	public SceneWorld()
 	{
 		IsTransient = true;
+		_alive = true;
+		All.Add( this );
+	}
 
-		using ( var h = IHandle.MakeNextHandle( this ) )
-		{
-			CSceneSystem.CreateWorld( "World Debug Name" );
-		}
+	/// <summary>
+	/// A native tool's world (<c>IToolSceneHost::CreateWorld</c>), kept by the index native code holds
+	/// (<see cref="ToolHandle"/>) until the tool destroys it (<see cref="Destroy"/>).
+	/// </summary>
+	internal static SceneWorld ForTool()
+	{
+		var world = new SceneWorld { IsTransient = false };
+		world.ToolHandle = HandleIndex.Register( world );
+		return world;
 	}
 
 	/// <summary>
@@ -171,7 +180,16 @@ public sealed partial class SceneWorld : IHandle
 	public void Delete()
 	{
 		if ( !IsTransient ) return;
-		if ( !native.IsValid ) return;
+		Destroy();
+	}
+
+	/// <summary>
+	/// Gone, with its maps and every object still in it: <see cref="Delete"/> for a world game code made, or a native tool
+	/// destroying its world.
+	/// </summary>
+	internal void Destroy()
+	{
+		if ( !_alive ) return;
 
 		// Delete rather than detach, a map outliving its scene world would later tear down objects that are already gone
 		foreach ( var map in InternalSceneMaps.ToArray() )
@@ -183,28 +201,15 @@ public sealed partial class SceneWorld : IHandle
 
 		RunQueuedDeletes();
 
-		// Objects managed code made go with the world here; native destroys the ones native code made with its world
+		// Its objects go with it
 		SceneObject[] remaining;
-		lock ( InternalSceneObjects ) remaining = InternalSceneObjects.Where( x => !x.HasNativeObject ).ToArray();
+		lock ( InternalSceneObjects ) remaining = InternalSceneObjects.ToArray();
 		foreach ( var sceneObject in remaining ) sceneObject.Destroyed();
 
 		Rendering.SceneRenderer.Forget( this );
-		CSceneSystem.DestroyWorld( this );
-		native = IntPtr.Zero;
-		All.Remove( this );
-		NotifyDestroyed();
-	}
-
-	internal void OnNativeInit( ISceneWorld ptr )
-	{
-		All.Add( this );
-		native = ptr;
-	}
-
-	internal void OnNativeDestroy()
-	{
-		Rendering.SceneRenderer.Forget( this );
-		native = IntPtr.Zero;
+		_alive = false;
+		if ( ToolHandle != 0 ) HandleIndex.Unregister( ToolHandle );
+		ToolHandle = 0;
 		All.Remove( this );
 		NotifyDestroyed();
 	}
@@ -222,8 +227,7 @@ public sealed partial class SceneWorld : IHandle
 	/// </summary>
 	public void DeletePendingObjects()
 	{
-		if ( !native.IsValid ) return;
-		native.DeleteEndOfFrameObjects();
+		if ( !_alive ) return;
 		RunQueuedDeletes();
 	}
 
@@ -237,8 +241,7 @@ public sealed partial class SceneWorld : IHandle
 	}
 
 	/// <summary>
-	/// Take the objects deleted since the last run out of this world and its renderer. A native object goes with native's
-	/// next end-of-frame deletes.
+	/// Take the objects deleted since the last run out of this world and its renderer.
 	/// </summary>
 	void RunQueuedDeletes()
 	{
@@ -294,14 +297,10 @@ public sealed partial class SceneWorld : IHandle
 	}
 
 	/// <summary>
-	/// Flush all system-wide queued scene object and world deletes.
+	/// Flush all system-wide queued scene object deletes.
 	/// Normally processed at the frame's end, but during shutdown no frame runs so we must flush manually.
 	/// </summary>
-	internal static void FlushQueuedDeletes()
-	{
-		RunEndOfFrameDeletes();
-		CSceneSystem.PerformEndOfFrameDeletes();
-	}
+	internal static void FlushQueuedDeletes() => RunEndOfFrameDeletes();
 
 	/// <summary>
 	/// Add a scenemap to this world

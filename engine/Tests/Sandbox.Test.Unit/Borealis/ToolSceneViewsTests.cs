@@ -80,7 +80,7 @@ public class ToolSceneViewsTests
 	[TestMethod]
 	public unsafe void HostTableMatchesNativeLayout()
 	{
-		Assert.AreEqual( 168, Marshal.SizeOf<ToolSceneHost.Table>() );
+		Assert.AreEqual( 192, Marshal.SizeOf<ToolSceneHost.Table>() );
 		Assert.AreEqual( 8, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.AddOverlay ) ) );
 		Assert.AreEqual( 16, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.RemoveOverlay ) ) );
 		Assert.AreEqual( 24, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.CreateMeshObject ) ) );
@@ -101,7 +101,10 @@ public class ToolSceneViewsTests
 		Assert.AreEqual( 144, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.CreateSky ) ) );
 		Assert.AreEqual( 152, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetSky ) ) );
 		Assert.AreEqual( 160, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.DeleteLighting ) ) );
-		Assert.AreEqual( 5, ToolSceneHost.Table.CurrentVersion );
+		Assert.AreEqual( 168, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.CreateWorld ) ) );
+		Assert.AreEqual( 176, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.DestroyWorld ) ) );
+		Assert.AreEqual( 184, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.EndFrame ) ) );
+		Assert.AreEqual( 6, ToolSceneHost.Table.CurrentVersion );
 
 		var table = ToolSceneHost.Get();
 		Assert.IsTrue( table == ToolSceneHost.Get() );
@@ -126,6 +129,9 @@ public class ToolSceneViewsTests
 		Assert.IsTrue( table->CreateSky != null );
 		Assert.IsTrue( table->SetSky != null );
 		Assert.IsTrue( table->DeleteLighting != null );
+		Assert.IsTrue( table->CreateWorld != null );
+		Assert.IsTrue( table->DestroyWorld != null );
+		Assert.IsTrue( table->EndFrame != null );
 	}
 
 	/// <summary>
@@ -315,6 +321,37 @@ public class ToolSceneViewsTests
 		table->SetMesh( 123456, null );
 		table->DeleteMeshObject( 123456 );
 		Assert.AreEqual( missed + 1, ToolSceneHost.MeshesMissed );
+	}
+
+	/// <summary>
+	/// A native tool's world is a managed one native code keeps by handle: made by the host, found by its handle (as the
+	/// views' requests carry it), destroyed with what's in it, and forgotten after.
+	/// </summary>
+	[TestMethod]
+	public unsafe void HostMakesAndDestroysToolWorlds()
+	{
+		var table = ToolSceneHost.Get();
+		var count = ToolSceneHost.WorldCount;
+		var name = System.Runtime.InteropServices.Marshal.StringToCoTaskMemUTF8( "test world" );
+		var handle = table->CreateWorld( name );
+		System.Runtime.InteropServices.Marshal.FreeCoTaskMem( name );
+		Assert.AreNotEqual( 0, handle );
+		Assert.AreEqual( count + 1, ToolSceneHost.WorldCount );
+
+		var world = Sandbox.HandleIndex.Get<SceneWorld>( handle );
+		Assert.IsNotNull( world );
+		Assert.IsTrue( world.IsValid() );
+		Assert.AreEqual( handle, world.ToolHandle );
+
+		table->EndFrame();
+		table->DestroyWorld( handle );
+		Assert.IsFalse( world.IsValid() );
+		Assert.AreEqual( count, ToolSceneHost.WorldCount );
+		Assert.IsNull( Sandbox.HandleIndex.Get<SceneWorld>( handle ) );
+
+		// Again, or a handle that was never a world: nothing
+		table->DestroyWorld( handle );
+		table->DestroyWorld( 123456 );
 	}
 
 	/// <summary>A native vertex as a tool lays it out: position, normal, a float2 texture coordinate, RGBA8 colour.</summary>

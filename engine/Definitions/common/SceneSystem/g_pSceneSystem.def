@@ -4,12 +4,4 @@
 native accessor g_pSceneSystem as NativeEngine.CSceneSystem
 {
     void DeleteSceneObjectAtFrameEnd( CSceneObject pObj );
-
-    ISceneWorld CreateWorld( string debugName );
-    void DestroyWorld( ISceneWorld world );
-
-    void PerformEndOfFrameDeletes();
-
-    // End a frame that renders no views: deletes and dirty objects
-    void FinishFrameWithoutViews();
 }

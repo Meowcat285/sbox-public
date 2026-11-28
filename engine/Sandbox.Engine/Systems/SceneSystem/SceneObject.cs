@@ -142,7 +142,7 @@ public partial class SceneObject : IHandle
 		native = ptr;
 		_alive = true;
 
-		World = native.GetWorld();
+		// No native object is made in a world any more (native tools make theirs through IToolSceneHost)
 		Assert.NotNull( World );
 
 		lock ( World.InternalSceneObjects )

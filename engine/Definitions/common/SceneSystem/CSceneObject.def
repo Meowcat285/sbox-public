@@ -37,8 +37,6 @@ native class CSceneObject as NativeEngine.CSceneObject
 	void ResetMeshGroups( ulong nMask );
 	ulong GetCurrentMeshGroupMask();
 
-	ISceneWorld GetWorld();
-
 	int GetCurrentLODLevel();
 
 	IModel GetModelHandle();

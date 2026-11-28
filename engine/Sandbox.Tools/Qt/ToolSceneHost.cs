@@ -16,7 +16,8 @@ namespace Editor;
 /// <c>CToolSceneModelObject</c> is a managed scene object native pushes its state, materials and pose to
 /// (<see cref="ToolModels"/>). Lighting objects: a native tool's lights, envmaps, light probe volumes and skies are managed
 /// scene objects made from a plain description (<see cref="Light"/>, <see cref="EnvMap"/>, <see cref="LightProbeVolume"/>,
-/// <see cref="Sky"/>; <see cref="ToolLighting"/>).
+/// <see cref="Sky"/>; <see cref="ToolLighting"/>). Worlds: a native tool's world is a managed <see cref="SceneWorld"/> it
+/// keeps by handle (<see cref="CreateWorld"/>), and its frame's end is one call (<see cref="EndFrame"/>).
 /// </summary>
 internal static unsafe class ToolSceneHost
 {
@@ -24,7 +25,7 @@ internal static unsafe class ToolSceneHost
 	[StructLayout( LayoutKind.Sequential )]
 	internal struct Table
 	{
-		public const int CurrentVersion = 5;
+		public const int CurrentVersion = 6;
 
 		public int Version;
 		public int Padding;
@@ -88,6 +89,15 @@ internal static unsafe class ToolSceneHost
 
 		/// <summary>A light's, envmap's, light probe volume's or sky's handle.</summary>
 		public delegate* unmanaged< int, void > DeleteLighting;
+
+		/// <summary>A debug name (UTF-8). Returns the new world's handle, never 0.</summary>
+		public delegate* unmanaged< IntPtr, int > CreateWorld;
+
+		/// <summary>A world's handle (<see cref="CreateWorld"/>'s).</summary>
+		public delegate* unmanaged< int, void > DestroyWorld;
+
+		/// <summary>The end of a tool frame.</summary>
+		public delegate* unmanaged< void > EndFrame;
 	}
 
 	/// <summary>
@@ -306,6 +316,9 @@ internal static unsafe class ToolSceneHost
 		made->CreateSky = &CreateSky;
 		made->SetSky = &SetSky;
 		made->DeleteLighting = &DeleteLighting;
+		made->CreateWorld = &CreateWorld;
+		made->DestroyWorld = &DestroyWorld;
+		made->EndFrame = &EndFrame;
 		table = made;
 		return table;
 	}
@@ -675,6 +688,85 @@ internal static unsafe class ToolSceneHost
 
 	static string Utf8( IntPtr text ) => text == IntPtr.Zero ? null : Marshal.PtrToStringUTF8( text );
 
+	/// <summary>The worlds native tools made (<see cref="CreateWorld"/>), by handle.</summary>
+	static readonly Dictionary<int, SceneWorld> worlds = new();
+
+	/// <summary>How many worlds native tools keep now.</summary>
+	internal static int WorldCount
+	{
+		get
+		{
+			lock ( worlds ) return worlds.Count;
+		}
+	}
+
+	[UnmanagedCallersOnly]
+	static int CreateWorld( IntPtr debugName )
+	{
+		try
+		{
+			lock ( Gate )
+			{
+				var world = SceneWorld.ForTool();
+				lock ( worlds ) worlds[world.ToolHandle] = world;
+				return world.ToolHandle;
+			}
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( e, $"Tool scene world: {e.Message}" );
+			return 0;
+		}
+	}
+
+	[UnmanagedCallersOnly]
+	static void DestroyWorld( int handle )
+	{
+		try
+		{
+			lock ( Gate )
+			{
+				SceneWorld world;
+				lock ( worlds )
+				{
+					if ( !worlds.Remove( handle, out world ) ) return;
+				}
+
+				// Overlays native left in it go with it
+				Overlays.Forget( world );
+				world.Destroy();
+			}
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( e, $"Tool scene world: {e.Message}" );
+		}
+	}
+
+	[UnmanagedCallersOnly]
+	static void EndFrame()
+	{
+		try
+		{
+			lock ( Gate )
+			{
+				EndToolFrame();
+			}
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( e, $"Tool scene frame: {e.Message}" );
+		}
+	}
+
+	/// <summary>The end of a tool frame: the objects deleted in native tools' worlds since the last leave them.</summary>
+	internal static void EndToolFrame()
+	{
+		SceneWorld[] made;
+		lock ( worlds ) made = worlds.Values.ToArray();
+		foreach ( var world in made ) world.DeletePendingObjects();
+	}
+
 	[UnmanagedCallersOnly]
 	static void RemoveOverlay( int handle )
 	{
@@ -770,6 +862,21 @@ internal sealed unsafe class OverlayRegistry
 			list.Removed++;
 			if ( list.Removed == list.Items.Count ) worlds.Remove( entry.World );
 			return true;
+		}
+	}
+
+	/// <summary>Forget every overlay in <paramref name="world"/> (it's gone).</summary>
+	public void Forget( object world )
+	{
+		lock ( Lock )
+		{
+			if ( world is null || !worlds.Remove( world, out var list ) ) return;
+
+			foreach ( var overlay in list.Items )
+			{
+				overlay.Removed = true;
+				handles.Remove( overlay.Handle );
+			}
 		}
 	}
 
