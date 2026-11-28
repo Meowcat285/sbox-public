@@ -59,6 +59,15 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 	// Probes captured at least once: their later captures (bounces, refreshes) wait behind first ones
 	readonly ConditionalWeakTable<EnvmapProbe, object> captured = new();
 
+	// Probes whose last capture was quick (SceneBridge.QuickCapture): each gets a full one once every probe has its first
+	readonly ConditionalWeakTable<EnvmapProbe, object> quick = new();
+
+	/// <summary>
+	/// Whether a probe's first capture after a load is quick (<see cref="SceneBridge.QuickCapture"/>: no small objects, no sun
+	/// shadows) and refined by a full one once every probe has its first.
+	/// </summary>
+	public static bool QuickFirstCaptures { get; set; } = true;
+
 	float credit;
 	float lastCost = 12;
 
@@ -130,26 +139,45 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 			if ( credit <= 0 ) return;
 		}
 
-		// Without a bridge (tests) a capture renders whole as it starts: one a frame
-		do
+		// While the faces waiting fit the credit. Without a bridge (tests) a capture renders whole as it starts: one a frame
+		while ( (bridge is null || bridge.QueuedFaces * bridge.FaceMs < credit) && Next( scene, camera ) is { } next )
 		{
-			if ( Next( scene, camera ) is not { } next ) break;
 			Capture( next, spread: true );
+			if ( bridge is null || credit <= 0 ) break;
 		}
-		while ( bridge is not null && credit > 0 && bridge.QueuedFaces * bridge.FaceMs < credit );
 
 		if ( inDrawing && bridge.CaptureSpread ) bridge.DrawingBudgetMs = credit;
 	}
 
 	/// <summary>
-	/// The dirty probe to capture next: the one <paramref name="camera"/> needs most (<see cref="Pick"/>) when that's its first
-	/// capture; else the nearest probe waiting for its first capture, seen or not; else the refresh the camera needs most.
+	/// The probe to capture next: the dirty one <paramref name="camera"/> needs most (<see cref="Pick"/>) when that's its first
+	/// capture; else the nearest dirty probe waiting for its first capture, seen or not; else the refresh the camera needs
+	/// most; else the nearest whose last capture was quick.
 	/// </summary>
 	internal EnvmapProbe Next( Scene scene, CameraComponent camera )
 	{
 		var seen = Pick( scene, camera );
 		if ( seen is not null && !captured.TryGetValue( seen, out _ ) ) return seen;
-		return NearestFirstCapture( scene, camera.WorldPosition ) ?? seen;
+		return NearestFirstCapture( scene, camera.WorldPosition ) ?? seen ?? NearestQuick( scene, camera.WorldPosition );
+	}
+
+	/// <summary>The probe nearest <paramref name="eye"/> whose last capture was quick, or null.</summary>
+	EnvmapProbe NearestQuick( Scene scene, Vector3 eye )
+	{
+		EnvmapProbe best = null;
+		var bestDistance = float.MaxValue;
+		var probes = scene.EnvmapProbeList;
+		var count = probes?.Count ?? 0;
+		for ( int i = 0; i < count; i++ )
+		{
+			if ( probes[i] is not EnvmapProbe envmap || !envmap.IsValid || !quick.TryGetValue( envmap, out _ ) ) continue;
+			var distance = eye.DistanceSquared( envmap.WorldPosition );
+			if ( distance >= bestDistance ) continue;
+			best = envmap;
+			bestDistance = distance;
+		}
+
+		return best;
 	}
 
 	/// <summary>The dirty probe nearest <paramref name="eye"/> that has never been captured, or null.</summary>
@@ -234,21 +262,37 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 	/// <summary>Count <paramref name="envmap"/> as captured: its next capture is a refresh. For tests.</summary>
 	internal void MarkCaptured( EnvmapProbe envmap ) => captured.AddOrUpdate( envmap, null );
 
+	/// <summary>Count <paramref name="envmap"/>'s last capture as quick: it's refined once every probe has its first. For tests.</summary>
+	internal void MarkQuick( EnvmapProbe envmap ) => quick.AddOrUpdate( envmap, null );
+
 	void Capture( EnvmapProbe envmap, bool spread = false )
 	{
 		var start = System.Diagnostics.Stopwatch.GetTimestamp();
-		if ( bridge is not null ) bridge.SpreadCaptureMs = spread && SpreadFaces ? Math.Max( credit, 0 ) : -1;
+		var spreads = spread && SpreadFaces;
+		var isQuick = bridge is not null && spreads && QuickFirstCaptures && !captured.TryGetValue( envmap, out _ );
+		if ( bridge is not null )
+		{
+			bridge.SpreadCaptureMs = spreads ? Math.Max( credit, 0 ) : -1;
+			bridge.QuickCapture = isQuick;
+		}
+
 		try
 		{
 			envmap.RenderCubemap();
 		}
 		finally
 		{
-			if ( bridge is not null ) bridge.SpreadCaptureMs = -1;
+			if ( bridge is not null )
+			{
+				bridge.SpreadCaptureMs = -1;
+				bridge.QuickCapture = false;
+			}
 		}
 
 		var ms = (float)System.Diagnostics.Stopwatch.GetElapsedTime( start ).TotalMilliseconds;
 		captured.AddOrUpdate( envmap, null );
+		if ( isQuick ) quick.AddOrUpdate( envmap, null );
+		else quick.Remove( envmap );
 		lastCost = ms;
 		credit -= ms;
 		Captures++;

@@ -70,7 +70,7 @@ internal sealed partial class SceneBridge
 			copy.Rotation = camera.Rotation;
 			copy.World = camera.World;
 			copy.ExcludeTags.SetFrom( camera.ExcludeTags );
-			queuedSpreads.Enqueue( new SpreadCapture( copy, target, capture, view, quality, size ) );
+			queuedSpreads.Enqueue( new SpreadCapture( copy, target, capture, view, quality, size, QuickCapture ) );
 			if ( !FacesInDrawing ) ContinueSpreadCapture( SpreadCaptureMs );
 			return;
 		}
@@ -125,8 +125,21 @@ internal sealed partial class SceneBridge
 	/// </summary>
 	internal double SpreadCaptureMs { get; set; } = -1;
 
-	/// <summary>A capture spread over frames: a copy of its camera, its cube and the next face to render.</summary>
-	sealed record SpreadCapture( SceneCamera Camera, GpuTexture Target, CubeCapture Capture, ViewSetup View, int? Filter, int Size )
+	/// <summary>
+	/// Set by the envmap scheduler around a probe's first capture: its faces leave out what's smaller than
+	/// <see cref="QuickSizeCull"/> of the face and the sun's shadows, for a cube that's there sooner, refined by a full capture
+	/// later. Only spread captures are quick.
+	/// </summary>
+	internal bool QuickCapture { get; set; }
+
+	/// <summary>
+	/// The screen size, as a fraction of a quick capture's face (<see cref="RenderView.SizeCullThreshold"/>), below which its
+	/// faces leave an object out: 3%, four texels of a 128-texel face, against the 0.25% every other view culls at.
+	/// </summary>
+	internal static float QuickSizeCull { get; set; } = 0.03f;
+
+	/// <summary>A capture spread over frames: a copy of its camera, its cube, whether it's quick and the next face to render.</summary>
+	sealed record SpreadCapture( SceneCamera Camera, GpuTexture Target, CubeCapture Capture, ViewSetup View, int? Filter, int Size, bool Quick )
 	{
 		public int Next { get; set; }
 	}
@@ -265,7 +278,7 @@ internal sealed partial class SceneBridge
 	void RenderSpreadFace( int i, ViewTarget faceTarget )
 	{
 		var s = spread;
-		RenderCaptureFace( MirrorContent.Gpu, s.Camera, s.View, s.Size, i, faceTarget, parallel: FacesInDrawing );
+		RenderCaptureFace( MirrorContent.Gpu, s.Camera, s.View, s.Size, i, faceTarget, parallel: FacesInDrawing, quick: s.Quick );
 	}
 
 	// The spread capture is done: its camera keeps no world alive meanwhile, and waits for the next
@@ -277,7 +290,7 @@ internal sealed partial class SceneBridge
 	}
 
 	/// <summary>One face of a capture: the camera's view turned to it, 90 degrees, no UI, into <paramref name="faceTarget"/>.</summary>
-	void RenderCaptureFace( BackendDevice device, SceneCamera camera, ViewSetup view, int size, int i, ViewTarget faceTarget, bool parallel = false )
+	void RenderCaptureFace( BackendDevice device, SceneCamera camera, ViewSetup view, int size, int i, ViewTarget faceTarget, bool parallel = false, bool quick = false )
 	{
 		var face = view;
 		face.Transform = new Transform( camera.Position, camera.Rotation * SceneCamera.CubeRotations[i] );
@@ -310,6 +323,8 @@ internal sealed partial class SceneBridge
 			(render, prepared) = Prepare( camera, face, new Vector2( size, size ), state );
 		prepared.View.Capture = true;
 		prepared.View.ToneMapScalar = 1;
+		if ( quick ) prepared.View.SizeCullThreshold = QuickSizeCull;
+		prepared.System.Shadows = !quick;
 		using ( new Drawing( this, prepared ) )
 			prepared.System.Render( render.World, prepared.View, faceTarget, null );
 	}

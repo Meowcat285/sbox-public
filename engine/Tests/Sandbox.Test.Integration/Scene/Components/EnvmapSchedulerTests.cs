@@ -95,6 +95,39 @@ public class EnvmapSchedulerTests
 		Assert.IsNull( scheduler.Next( scene, camera ) );
 	}
 
+	/// <summary>
+	/// A quick first capture (<see cref="SceneBridge.QuickCapture"/>) is refined by a full one once no probe waits for its first
+	/// and no seen probe for a refresh, nearest first, seen or not.
+	/// </summary>
+	[TestMethod]
+	public void QuickCapturesAreRefinedAfterFirstCaptures()
+	{
+		var scene = new Scene();
+		using var sceneScope = scene.Push();
+
+		var camera = scene.CreateObject().Components.Create<CameraComponent>();
+		camera.FieldOfView = 90;
+		camera.CustomSize = new Vector2( 800, 600 );
+
+		var seen = Probe( scene, new Vector3( 1100, 0, 0 ) );
+		var behindFar = Probe( scene, new Vector3( -5000, 0, 0 ) );
+		var behindNear = Probe( scene, new Vector3( -2000, 0, 0 ) );
+		var scheduler = new EnvmapScheduler( null );
+
+		// The two behind captured quickly, the seen one waiting for its first
+		foreach ( var probe in new[] { behindFar, behindNear } )
+		{
+			probe.Dirty = false;
+			scheduler.MarkCaptured( probe );
+			scheduler.MarkQuick( probe );
+		}
+
+		Assert.AreSame( seen, scheduler.Next( scene, camera ), "a first capture before any refinement" );
+		seen.Dirty = false;
+		scheduler.MarkCaptured( seen );
+		Assert.AreSame( behindNear, scheduler.Next( scene, camera ), "then the nearest quick one" );
+	}
+
 	/// <summary>While probes wait for their first capture a frame earns <see cref="EnvmapScheduler.FirstCaptureBudgetMs"/>.</summary>
 	[TestMethod]
 	public void FirstCapturesEarnMore()
