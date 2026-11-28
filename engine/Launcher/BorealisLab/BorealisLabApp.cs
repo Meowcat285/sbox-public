@@ -62,6 +62,7 @@ internal static class BorealisLabApp
 		// Package shaders through the converter: nothing of the engine starts
 		if ( PackageShaders.Requested ) return PackageShaders.Run();
 		if ( PackageMountCost.Requested ) return PackageMountCost.Run();
+		if ( PackageCompileTime.Requested ) return PackageCompileTime.Run();
 		if ( LocalShaders.Requested ) return LocalShaders.Run();
 
 		// Posing skinned presets and models takes the animation system, which only the longer list of native modules starts

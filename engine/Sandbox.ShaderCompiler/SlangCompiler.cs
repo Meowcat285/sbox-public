@@ -77,6 +77,14 @@ public sealed partial class SlangCompiler
 	bool Legacy( string path, string text = null ) => legacyFolder is not null && LegacyShaders.Sees( path, text, searchPaths );
 
 	/// <summary>
+	/// Pass modules (by path) whose stages compile without Slang's uniformity check (<c>-validate-uniformity</c>), with
+	/// <c>asDynamicUniform</c> as the identity it is in code: the same SPIR-V, without the check that took over 95% of a
+	/// package's lit pixel stage (Rust Legacy's legacy_lit: 70 s of a 71 s compile, 1.9 s without). The device sets it for
+	/// modules made from package shaders' embedded source, which their authors' compiler checked already; null checks every one.
+	/// </summary>
+	public Func<string, bool> Unvalidated { get; init; }
+
+	/// <summary>
 	/// Where compiled shaders are kept between runs (null: nowhere). An entry is used only while the compiler
 	/// (<see cref="Version"/>, its Slang and optimizer), the search paths, the source and every file the compile read are
 	/// as they were.
@@ -446,7 +454,7 @@ public sealed partial class SlangCompiler
 		return VfxIncludes.Rewrite( text, annotations );
 	}
 
-	SlangRequest Request( StageKind stage, IReadOnlyList<string> extraSearchPaths, ReadFiles read, IReadOnlyDictionary<string, string> extraDefines = null, bool legacy = false )
+	SlangRequest Request( StageKind stage, IReadOnlyList<string> extraSearchPaths, ReadFiles read, IReadOnlyDictionary<string, string> extraDefines = null, bool legacy = false, bool validateUniformity = true )
 	{
 		Dictionary<string, Annotations> annotations = null;
 		var defines = Defines( stage );
@@ -458,7 +466,7 @@ public sealed partial class SlangCompiler
 		{
 			read?.Add( Path.GetFullPath( path ), text );
 			return Rewrite( path, text, annotations );
-		} );
+		}, validateUniformity );
 		annotations = request.Annotations;
 		if ( Warning is not null )
 		{

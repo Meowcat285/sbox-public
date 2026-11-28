@@ -28,7 +28,7 @@ internal sealed unsafe class SlangRequest : IDisposable
 	/// searching <paramref name="searchPaths"/>. <paramref name="rewrite"/> gets each file's path and text and returns what
 	/// Slang compiles.
 	/// </summary>
-	public SlangRequest( string slangDirectory, IReadOnlyList<string> searchPaths, IReadOnlyDictionary<string, string> defines, bool vertex, bool optimizeAfter, Func<string, string, string> rewrite )
+	public SlangRequest( string slangDirectory, IReadOnlyList<string> searchPaths, IReadOnlyDictionary<string, string> defines, bool vertex, bool optimizeAfter, Func<string, string, string> rewrite, bool validateUniformity = true )
 	{
 		this.rewrite = rewrite;
 		using ( SlangCompiler.Zone( CompilePhase.Session ) ) session = SlangApi.Rent( slangDirectory );
@@ -37,7 +37,7 @@ internal sealed unsafe class SlangRequest : IDisposable
 		SlangApi.SetFileSystem( handle, files.Pointer );
 		try
 		{
-			Options( searchPaths, defines, vertex, optimizeAfter );
+			Options( searchPaths, defines, vertex, optimizeAfter, validateUniformity );
 		}
 		catch
 		{
@@ -46,9 +46,9 @@ internal sealed unsafe class SlangRequest : IDisposable
 		}
 	}
 
-	void Options( IReadOnlyList<string> searchPaths, IReadOnlyDictionary<string, string> defines, bool vertex, bool optimizeAfter )
+	void Options( IReadOnlyList<string> searchPaths, IReadOnlyDictionary<string, string> defines, bool vertex, bool optimizeAfter, bool validateUniformity )
 	{
-		var encoded = Arguments( searchPaths, defines, vertex, optimizeAfter ).Select( a => Marshal.StringToCoTaskMemUTF8( a ) ).ToArray();
+		var encoded = Arguments( searchPaths, defines, vertex, optimizeAfter, validateUniformity ).Select( a => Marshal.StringToCoTaskMemUTF8( a ) ).ToArray();
 		try
 		{
 			fixed ( IntPtr* pointers = encoded )
@@ -63,8 +63,11 @@ internal sealed unsafe class SlangRequest : IDisposable
 		}
 	}
 
-	/// <summary>The command line every request gets: vfx's options, then the search paths and defines.</summary>
-	internal static List<string> Arguments( IReadOnlyList<string> searchPaths, IReadOnlyDictionary<string, string> defines, bool vertex, bool optimizeAfter )
+	/// <summary>
+	/// The command line every request gets: vfx's options, then the search paths and defines. Without
+	/// <paramref name="validateUniformity"/>, Slang's uniformity check is left out (see <see cref="SlangCompiler.Unvalidated"/>).
+	/// </summary>
+	internal static List<string> Arguments( IReadOnlyList<string> searchPaths, IReadOnlyDictionary<string, string> defines, bool vertex, bool optimizeAfter, bool validateUniformity = true )
 	{
 		var args = new List<string>
 		{
@@ -83,6 +86,7 @@ internal sealed unsafe class SlangRequest : IDisposable
 
 		// As vfx: Slang's level picks nothing but the spirv-opt run its backend makes, so it's off when SpirvOptimizer runs
 		// the recipe after
+		if ( !validateUniformity ) args.Remove( "-validate-uniformity" );
 		if ( optimizeAfter ) args.Add( "-O0" );
 		if ( vertex ) args.Add( "-fvk-invert-y" );
 		foreach ( var path in searchPaths ) args.AddRange( ["-I", path] );

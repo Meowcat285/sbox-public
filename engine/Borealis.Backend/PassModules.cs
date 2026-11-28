@@ -153,6 +153,8 @@ public sealed partial class PassModules : IShaderModules
 				// A module made from a package shader's embedded source never has a _c: told as such
 				Compiled = compile => RuntimeShaderCompiles.Record( compile.Cause == RuntimeCompileCause.NoCompiled && IsEmbedded( compile.Path ) ? compile with { Cause = RuntimeCompileCause.EmbeddedSource } : compile, Info ),
 				Warning = message => Info?.Invoke( $"Borealis.Gpu: {message}" ),
+				// A package shader's module: its author's compiler checked it, and the check is most of its compile
+				Unvalidated = IsEmbedded,
 			};
 		}
 	}

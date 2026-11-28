@@ -83,9 +83,14 @@ public sealed partial class SlangCompiler
 		System.Threading.Interlocked.Increment( ref stages );
 		var directory = Path.GetDirectoryName( module.Path );
 		var read = new ReadFiles( module.Path, keepTexts: true );
-		using var request = Request( stage, [directory], read, defines, Legacy( module.Path, module.Text ) );
+		var validate = Unvalidated?.Invoke( module.Path ) != true;
+		using var request = Request( stage, [directory], read, defines, Legacy( module.Path, module.Text ), validate );
 		var source = VfxIncludes.Rewrite( module.Text, request.Annotations );
 		if ( stage == StageKind.Pixel ) source = ForwardNormalsEntry( source );
+
+		// Unchecked, Slang leaves asDynamicUniform's marker in the code and its SPIR-V emitter refuses it: the identity it
+		// stands for, defined before anything is included
+		if ( !validate ) source = Unchecked( source );
 
 		request.AddSource( module.Path, source );
 		var entry = PassModule.Entry( stage );
@@ -110,6 +115,9 @@ public sealed partial class SlangCompiler
 		using ( Zone( CompilePhase.Describe ) ) compiled = StageReflection.Describe( stage, entry, spirv, request.ReflectionJson(), request.Annotations );
 		return (AppendBuffers( compiled, request.Annotations ), read.Sorted());
 	}
+
+	/// <summary>A module's source compiled without the uniformity check: <c>asDynamicUniform</c> as the identity.</summary>
+	internal static string Unchecked( string source ) => "#define asDynamicUniform( x ) ( x )\n#line 1\n" + source;
 
 	/// <summary>
 	/// A lit pass module's pixel stage (its one <c>float4 MainPs</c> shades through <c>ShadingModelStandard::Shade</c>, as
