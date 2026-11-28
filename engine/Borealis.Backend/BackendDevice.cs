@@ -3147,6 +3147,12 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		public bool HiZWrote, HiZReadValid;
 
 		/// <summary>
+		/// The last GPU-driven frame a prepass call of the view was culled in two phases. Forward writes the visible bits (its
+		/// lists) only in a view that did this frame or the last; any other view's bits would never be read.
+		/// </summary>
+		public uint HiZUsedFrame;
+
+		/// <summary>
 		/// The Hi-Z: the farthest depth (reverse-Z: least) of each 4x4 pixels' samples at level 0, then each level half the last
 		/// (rounded up) of the farthest of 2x2, down to 2 texels a side, one after another as floats.
 		/// </summary>

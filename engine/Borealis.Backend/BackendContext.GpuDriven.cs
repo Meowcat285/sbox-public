@@ -813,6 +813,7 @@ internal sealed partial class BackendContext
 		}
 
 		var hiz = !meshTasks && HiZFor( cull, visibility, totalFragments ) && ids;
+		if ( hiz ) visibility.HiZUsedFrame = device.GpuDrivenFrame;
 		var hizFirstSlot = hiz ? slotCount : 0;
 		slotCount += hizFirstSlot;
 
@@ -1235,7 +1236,7 @@ internal sealed partial class BackendContext
 		var surfaceVisibility = lists;
 		// The opt-in Hi-Z/figure/whole-ids paths also expose this work to diagnostics.
 		ids &= idsBuckets || region.HiZ || device.IdsWhole || device.Figure is not null;
-		lists &= listBuckets || device.HiZOcclusion || device.Figure is not null;
+		lists &= listBuckets || HiZWritesBits( visibility ) || device.Figure is not null;
 		var meshletPass = computeMeshlets || taskMeshlets;
 
 		// Outside the rendering scope: the culling, the compaction, the meshlet pass and the ids' own rendering scope. A call
@@ -1252,7 +1253,7 @@ internal sealed partial class BackendContext
 			var lodTable = lods?.Table ?? (-1, 0u);
 
 			// Forward's compaction sets the visible bits of the view's next prepass (two-phase Hi-Z occlusion)
-			var hizBits = lists && device.HiZOcclusion && visibility is not null && visibility.HiZVisible[visibility.HiZCurrent].IsValid;
+			var hizBits = lists && HiZWritesBits( visibility ) && visibility.HiZVisible[visibility.HiZCurrent].IsValid;
 			if ( hizBits ) visibility.HiZWrote = true;
 			var fades = device.LodFades();
 			MemoryMarshal.Write( cullConstants, new GpuDrivenCullConstants
@@ -1753,6 +1754,14 @@ internal sealed partial class BackendContext
 	bool HiZFor( in GpuDrivenCull cull, BackendDevice.VisibilityView visibility, int fragments )
 		=> device.HiZOcclusion && fragments >= device.HiZMinFragments && !cull.Shadow && cull.Filter == ResidentFilter.None && !cull.KeepsOrder && device.MeshletIds is null && device.HiZShader is not null
 		&& visibility is not null && visibility.HiZVisible[0].IsValid && visibility.HiZVisible[1].IsValid && visibility.HiZ.IsValid && HiZBitsSlot( visibility ) != uint.MaxValue;
+
+	/// <summary>
+	/// Whether a view's forward lists its fragments to write the visible bits its next prepass reads (<see cref="BackendDevice.HiZOcclusion"/>):
+	/// where a prepass call of the view was culled in two phases this frame or the last (calls are recorded in parallel, so
+	/// forward can come before its prepass). Where it doesn't, a prepass that goes two-phase next draws everything first.
+	/// </summary>
+	bool HiZWritesBits( BackendDevice.VisibilityView visibility )
+		=> device.HiZOcclusion && visibility is { HiZUsedFrame: > 0 } && device.GpuDrivenFrame - visibility.HiZUsedFrame <= 1;
 
 	/// <summary>The bindless slot of the visible bits a view's prepass reads this frame: those its forward wrote last frame.</summary>
 	uint HiZBitsSlot( BackendDevice.VisibilityView visibility ) => Gpu.BindlessIndex( visibility.HiZVisible[visibility.HiZCurrent ^ 1] ) is >= 0 and var slot ? (uint)slot : uint.MaxValue;
