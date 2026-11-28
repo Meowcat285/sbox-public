@@ -170,8 +170,9 @@ void Copy( uint nJob, uint nThread )
 // A counting sort into SortBins between the run's nearest and farthest (on the depth's ordered float bits, so finer near):
 // near enough to front to back, in three passes over the commands. Only commands move: each names its own instance record
 // (as the resident squeeze moves them). The copy jobs buffer, free once the copy pass ran, holds them meanwhile. A
-// multi-draw of more than SortCommands stays as it is.
-static const uint SortCommands = 8192;
+// multi-draw of more than SortCommands stays as it is. The keys, bins and range fit in 32 KiB of shared memory, the most AMD and
+// Intel offer (8192 keys didn't)
+static const uint SortCommands = 7680;
 static const uint SortThreads = 512;
 static const uint SortBins = 256;
 groupshared uint gs_Key[SortCommands];
