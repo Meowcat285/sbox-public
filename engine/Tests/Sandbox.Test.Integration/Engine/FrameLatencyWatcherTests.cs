@@ -38,6 +38,7 @@ public class FrameLatencyWatcherTests
 	[TestMethod]
 	public void AForgottenDevicesWatcherEndsAndALaterDeviceIsWatched()
 	{
+		TestGraphics.Require();
 		if ( !BorealisGpuFrameLatency.Timing ) Assert.Inconclusive( "Latency timing is off in this process" );
 		if ( BorealisGpuFrameLatency.WatcherThread is not null ) Assert.Inconclusive( "Another device is watched in this process" );
 		BorealisGpuFrameLatency.ResetForTests();
