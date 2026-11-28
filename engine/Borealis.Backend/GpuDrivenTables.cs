@@ -1112,7 +1112,8 @@ internal sealed class GpuDrivenTables : IDisposable
 
 	/// <summary>Where this frame's visibility starts: aggregates' runs, which last, are below it, mesh draws' above.</summary>
 	public const int FrameVisibilityFragmentBase = MaxVisibilityFragments / 2;
-	public const long FrameVisibilityBitBase = 1L << 30;
+	// The whole mask fits the 128 MiB a storage buffer binding may be on some devices (Lavapipe, Intel)
+	public const long FrameVisibilityBitBase = (1L << 30) - (1L << 25);
 
 	readonly Dictionary<(int FirstInstance, object Mesh, int ModelMesh, int DrawCall), (uint First, uint VertexBase)> frameVisibility = new();
 	int frameVisibilityFragments;
