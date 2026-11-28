@@ -13,7 +13,9 @@ namespace Editor;
 /// native scene object hands over the CPU vertices and indices it draws (<see cref="Mesh"/>), which are copied into
 /// <see cref="ToolMeshes"/>; views draw them as models or tool lines. Model objects: a native
 /// <c>CToolSceneModelObject</c> is a managed scene object native pushes its state, materials and pose to
-/// (<see cref="ToolModels"/>).
+/// (<see cref="ToolModels"/>). Lighting objects: a native tool's lights, envmaps, light probe volumes and skies are managed
+/// scene objects made from a plain description (<see cref="Light"/>, <see cref="EnvMap"/>, <see cref="LightProbeVolume"/>,
+/// <see cref="Sky"/>; <see cref="ToolLighting"/>).
 /// </summary>
 internal static unsafe class ToolSceneHost
 {
@@ -21,7 +23,7 @@ internal static unsafe class ToolSceneHost
 	[StructLayout( LayoutKind.Sequential )]
 	internal struct Table
 	{
-		public const int CurrentVersion = 3;
+		public const int CurrentVersion = 4;
 
 		public int Version;
 		public int Padding;
@@ -55,6 +57,96 @@ internal static unsafe class ToolSceneHost
 
 		/// <summary>A model object's handle.</summary>
 		public delegate* unmanaged< int, void > DeleteModel;
+
+		/// <summary>World (managed handle) and a light's description. Returns its handle, 0 for none.</summary>
+		public delegate* unmanaged< int, Light*, int > CreateLight;
+
+		/// <summary>A light's handle and its description now.</summary>
+		public delegate* unmanaged< int, Light*, void > SetLight;
+
+		/// <summary>World (managed handle) and an envmap's description. Returns its handle, 0 for none.</summary>
+		public delegate* unmanaged< int, EnvMap*, int > CreateEnvMap;
+
+		/// <summary>World (managed handle) and a light probe volume's description. Returns its handle, 0 for none.</summary>
+		public delegate* unmanaged< int, LightProbeVolume*, int > CreateLightProbeVolume;
+
+		/// <summary>World (managed handle) and a sky's description (its material ours). Returns its handle, 0 for none.</summary>
+		public delegate* unmanaged< int, Sky*, int > CreateSky;
+
+		/// <summary>A sky's handle and its description now (its material ours).</summary>
+		public delegate* unmanaged< int, Sky*, void > SetSky;
+
+		/// <summary>A light's, envmap's, light probe volume's or sky's handle.</summary>
+		public delegate* unmanaged< int, void > DeleteLighting;
+	}
+
+	/// <summary>
+	/// <c>ToolSceneLight_t</c>: a native tool light's description, field for field <see cref="SceneLight.LightDescription"/>,
+	/// and whether it's on; valid during the call.
+	/// </summary>
+	[StructLayout( LayoutKind.Sequential )]
+	internal struct Light
+	{
+		public SceneLight.LightDescription Description;
+		public int RenderingEnabled;
+	}
+
+	/// <summary><c>ToolSceneEnvMap_t</c>: a native tool envmap, valid during the call.</summary>
+	[StructLayout( LayoutKind.Sequential )]
+	internal struct EnvMap
+	{
+		public Matrix3x4 Transform;
+		public Vector3 BoxProjectMins;
+		public Vector3 BoxProjectMaxs;
+		public Vector3 Color;
+		public float Feathering;
+		public int ProjectionMode;
+		public int RenderPriority;
+		public int InfiniteBounds;
+		public int RenderingEnabled;
+
+		/// <summary>Its cube's resource name (UTF-8), or null for a black cube.</summary>
+		public IntPtr Texture;
+	}
+
+	/// <summary><c>ToolSceneLightProbeVolume_t</c>: a native tool light probe volume, valid during the call.</summary>
+	[StructLayout( LayoutKind.Sequential )]
+	internal struct LightProbeVolume
+	{
+		public Matrix3x4 Transform;
+		public Vector3 BoxMins;
+		public Vector3 BoxMaxs;
+		public int Handshake;
+		public int RenderPriority;
+		public int RenderingEnabled;
+		public int LightGroupCount;
+
+		/// <summary>Its light groups' string tokens.</summary>
+		public uint* LightGroups;
+
+		/// <summary>Its textures' resource names (UTF-8), each null for black.</summary>
+		public IntPtr Texture, IndicesTexture, ScalarsTexture;
+
+		/// <summary>Whether it shows Hammer's selection checkerboard in these two RGBA8 colours.</summary>
+		public int SelectionTexture;
+		public uint SelectionChecker;
+		public uint SelectionBoard;
+		public int Padding;
+	}
+
+	/// <summary><c>ToolSceneSky_t</c>: a native tool sky, valid during the call.</summary>
+	[StructLayout( LayoutKind.Sequential )]
+	internal struct Sky
+	{
+		public Matrix3x4 Transform;
+		public Vector3 Tint;
+		public int FogType;
+		public float FogMinStart, FogMinEnd, FogMaxStart, FogMaxEnd;
+		public int RenderingEnabled;
+		public int Padding;
+
+		/// <summary>A new <c>HMaterialStrongCopyable</c>, ours to take, or null for none.</summary>
+		public IntPtr Material;
 	}
 
 	/// <summary><c>ToolSceneModelState_t</c>: a native model object's state, valid during the call.</summary>
@@ -162,6 +254,13 @@ internal static unsafe class ToolSceneHost
 			made->SetModelFlex = &SetModelFlex;
 			made->SetModelVertexStreams = &SetModelVertexStreams;
 			made->DeleteModel = &DeleteModel;
+			made->CreateLight = &CreateLight;
+			made->SetLight = &SetLight;
+			made->CreateEnvMap = &CreateEnvMap;
+			made->CreateLightProbeVolume = &CreateLightProbeVolume;
+			made->CreateSky = &CreateSky;
+			made->SetSky = &SetSky;
+			made->DeleteLighting = &DeleteLighting;
 			table = made;
 		}
 
@@ -325,6 +424,120 @@ internal static unsafe class ToolSceneHost
 			Log.Warning( e, $"Tool scene model: {e.Message}" );
 		}
 	}
+
+	[UnmanagedCallersOnly]
+	static int CreateLight( int world, Light* light )
+	{
+		try
+		{
+			var sceneWorld = Sandbox.HandleIndex.Get<SceneWorld>( world );
+			if ( sceneWorld is null || light is null ) return 0;
+
+			return ToolLighting.CreateLight( sceneWorld, *light );
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( e, $"Tool scene light: {e.Message}" );
+			return 0;
+		}
+	}
+
+	[UnmanagedCallersOnly]
+	static void SetLight( int handle, Light* light )
+	{
+		try
+		{
+			if ( light is not null ) ToolLighting.SetLight( handle, *light );
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( e, $"Tool scene light: {e.Message}" );
+		}
+	}
+
+	[UnmanagedCallersOnly]
+	static int CreateEnvMap( int world, EnvMap* envMap )
+	{
+		try
+		{
+			var sceneWorld = Sandbox.HandleIndex.Get<SceneWorld>( world );
+			if ( sceneWorld is null || envMap is null ) return 0;
+
+			return ToolLighting.CreateEnvMap( sceneWorld, *envMap, Utf8( envMap->Texture ) );
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( e, $"Tool scene envmap: {e.Message}" );
+			return 0;
+		}
+	}
+
+	[UnmanagedCallersOnly]
+	static int CreateLightProbeVolume( int world, LightProbeVolume* volume )
+	{
+		try
+		{
+			var sceneWorld = Sandbox.HandleIndex.Get<SceneWorld>( world );
+			if ( sceneWorld is null || volume is null ) return 0;
+
+			var groups = volume->LightGroups is null || volume->LightGroupCount <= 0 ? [] : new ReadOnlySpan<uint>( volume->LightGroups, volume->LightGroupCount ).ToArray();
+			var textures = (Utf8( volume->Texture ), Utf8( volume->IndicesTexture ), Utf8( volume->ScalarsTexture ));
+			return ToolLighting.CreateLightProbeVolume( sceneWorld, *volume, textures, groups );
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( e, $"Tool scene light probe volume: {e.Message}" );
+			return 0;
+		}
+	}
+
+	[UnmanagedCallersOnly]
+	static int CreateSky( int world, Sky* sky )
+	{
+		try
+		{
+			// Take the material whatever happens: native made a strong handle for us
+			var material = sky is null || sky->Material == IntPtr.Zero ? null : Material.FromNative( sky->Material );
+			var sceneWorld = Sandbox.HandleIndex.Get<SceneWorld>( world );
+			if ( sceneWorld is null || sky is null ) return 0;
+
+			return ToolLighting.CreateSky( sceneWorld, *sky, material );
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( e, $"Tool scene sky: {e.Message}" );
+			return 0;
+		}
+	}
+
+	[UnmanagedCallersOnly]
+	static void SetSky( int handle, Sky* sky )
+	{
+		try
+		{
+			var material = sky is null || sky->Material == IntPtr.Zero ? null : Material.FromNative( sky->Material );
+			if ( sky is not null ) ToolLighting.SetSky( handle, *sky, material );
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( e, $"Tool scene sky: {e.Message}" );
+		}
+	}
+
+	[UnmanagedCallersOnly]
+	static void DeleteLighting( int handle )
+	{
+		try
+		{
+			ToolLighting.Delete( handle );
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( e, $"Tool scene lighting: {e.Message}" );
+		}
+	}
+
+	static string Utf8( IntPtr text ) => text == IntPtr.Zero ? null : Marshal.PtrToStringUTF8( text );
 
 	[UnmanagedCallersOnly]
 	static void RemoveOverlay( int handle )

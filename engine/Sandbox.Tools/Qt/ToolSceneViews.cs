@@ -1001,11 +1001,12 @@ internal static partial class ToolSceneViews
 	}
 
 	/// <summary>
-	/// Managed stand-ins for the lights and skies native made in a view's worlds (a tool's lighting rig and environment).
-	/// Native makes lights through <c>CreateLight</c>, so their managed twins are plain <see cref="SceneLight"/>s, which
-	/// Borealis doesn't draw: it knows a light by its managed type, and a sun only from a main world. Each frame every native
-	/// light gets a <see cref="SceneDirectionalLight"/>, <see cref="ScenePointLight"/> or <see cref="SceneSpotLight"/> in the
-	/// view's own world, the camera's main world, with the native light's settings. Only the last directional light the
+	/// Managed stand-ins for the lights and skies native tools keep in a view's worlds (a tool's lighting rig and
+	/// environment, <see cref="ToolLighting"/>). A tool's light is a plain <see cref="SceneLight"/> made from its
+	/// <c>LightDesc_t</c> (<see cref="SceneLight.IsToolLight"/>), which Borealis doesn't draw: it knows a light by its managed
+	/// type, and a sun only from a main world. Each frame every tool light gets a <see cref="SceneDirectionalLight"/>,
+	/// <see cref="ScenePointLight"/> or <see cref="SceneSpotLight"/> in the view's own world, the camera's main world, with
+	/// the tool light's settings. Only the last directional light the
 	/// worlds have gets one, the sun, as native's binner keeps the last and skips the others (ModelDoc's default rig: the
 	/// preview map's <c>light_environment</c> lights, the rig's own "Sun" doesn't). Envmaps and probe volumes need none: the
 	/// extra worlds' light the views that draw them.
@@ -1031,7 +1032,7 @@ internal static partial class ToolSceneViews
 		}
 
 		/// <summary>
-		/// Stand-ins for <paramref name="world"/>'s native lights, made or brought up to date.
+		/// Stand-ins for <paramref name="world"/>'s tool lights and skies, made or brought up to date.
 		/// </summary>
 		public void Mirror( SceneWorld world )
 		{
@@ -1045,15 +1046,15 @@ internal static partial class ToolSceneViews
 						continue;
 					}
 
-					if ( sceneObject is not SceneLight light || light.GetType() != typeof( SceneLight ) || !light.lightNative.IsValid ) continue;
+					if ( sceneObject is not SceneLight light || light.GetType() != typeof( SceneLight ) || !light.IsToolLight ) continue;
 
-					MirrorLight( light, (ShadowLightType)light.lightNative.GetLightType() );
+					MirrorLight( light, (ShadowLightType)light.Description.Type );
 				}
 			}
 		}
 
 		/// <summary>
-		/// A stand-in for a native light of <paramref name="kind"/>, made or brought up to date; the sun's waits for
+		/// A stand-in for a tool light of <paramref name="kind"/>, made or brought up to date; the sun's waits for
 		/// <see cref="EndFrame"/>. Other kinds (envmaps, probes) have none.
 		/// </summary>
 		internal void MirrorLight( SceneLight light, ShadowLightType kind )
@@ -1083,7 +1084,7 @@ internal static partial class ToolSceneViews
 		}
 
 		/// <summary>
-		/// A stand-in for a native sky (the tool's environment world's): Borealis draws only the main world's sky.
+		/// A stand-in for a tool's sky (the tool's environment world's): Borealis draws only the main world's sky.
 		/// </summary>
 		void MirrorSky( SceneSkyBox sky )
 		{
@@ -1102,7 +1103,7 @@ internal static partial class ToolSceneViews
 			if ( proxy.RenderingEnabled != sky.RenderingEnabled ) proxy.RenderingEnabled = sky.RenderingEnabled;
 		}
 
-		// Stand-ins no native light has now, switched off
+		// Stand-ins no tool light has now, switched off
 		readonly List<SceneLight> spares = new();
 
 		SceneLight Spare( ShadowLightType kind )
@@ -1128,8 +1129,8 @@ internal static partial class ToolSceneViews
 			// Native's direction is the rotation's forward, negated for a directional light (SetWorldDirection)
 			var direction = from.WorldDirection;
 			if ( to is SceneDirectionalLight ) direction = -direction;
-			// A native light keeps its place in its light desc, not its scene object's transform (Hammer's lights, the worklight)
-			var position = from.lightNative.IsValid ? from.lightNative.GetWorldPosition() : from.Position;
+			// A tool light keeps its place in its light desc, not its transform (Hammer's lights, the worklight)
+			var position = from.IsToolLight ? from.Description.Position : from.Position;
 			var transform = new Transform( position, direction.LengthSquared < 1e-6f ? from.Rotation : Rotation.LookAt( direction ) );
 			if ( to.Transform != transform ) to.Transform = transform;
 			if ( to.LightColor != from.LightColor ) to.LightColor = from.LightColor;
@@ -1140,13 +1141,13 @@ internal static partial class ToolSceneViews
 			if ( to.ShadowsEnabled != from.ShadowsEnabled ) to.ShadowsEnabled = from.ShadowsEnabled;
 			if ( to.RenderingEnabled != from.RenderingEnabled ) to.RenderingEnabled = from.RenderingEnabled;
 
-			// Then the rest of how native lights it, as native has it now (native changes its lights: a light entity edited,
+			// Then the rest of how the tool lights it, as it has it now (tools change their lights: a light entity edited,
 			// Hammer's worklight following the camera): falloff, range, attenuation, cone, shadows
-			to.CopyNativeDescription( from );
+			to.CopyDescription( from );
 		}
 
 		/// <summary>
-		/// Switch off the stand-ins of native lights no world had this frame.
+		/// Switch off the stand-ins of tool lights no world had this frame.
 		/// </summary>
 		public void EndFrame()
 		{
@@ -1166,7 +1167,7 @@ internal static partial class ToolSceneViews
 				if ( !seen.Contains( light ) ) gone.Add( light );
 			}
 
-			// Kept switched off for the next native light of their kind rather than deleted: a read-back's temporary view makes
+			// Kept switched off for the next tool light of their kind rather than deleted: a read-back's temporary view makes
 			// its lights afresh each time, and a light deleted mid-frame lights on to the frame's end, as native's does
 			foreach ( var light in gone )
 			{

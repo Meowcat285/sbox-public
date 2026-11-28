@@ -215,6 +215,12 @@ public sealed class SceneCubemap : SceneLight
 	/// </summary>
 	void Calculate()
 	{
+		if ( infiniteBounds )
+		{
+			KeepFixedBounds( true );
+			return;
+		}
+
 		if ( envMap.IsNull )
 		{
 			if ( managed ) KeepBounds( TransformBounds( Transform, projectionBounds ) );
@@ -222,6 +228,17 @@ public sealed class SceneCubemap : SceneLight
 		}
 
 		envMap.CalculateBounds();
+	}
+
+	bool infiniteBounds;
+
+	/// <summary>
+	/// Reflect everywhere, not only in its box (a map's default envmap in a native tool, which native gave infinite bounds).
+	/// </summary>
+	internal void KeepInfiniteBounds()
+	{
+		infiniteBounds = true;
+		Calculate();
 	}
 
 	internal override void OnNativeInit( CSceneObject ptr )

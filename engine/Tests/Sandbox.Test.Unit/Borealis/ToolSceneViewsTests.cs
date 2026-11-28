@@ -80,7 +80,7 @@ public class ToolSceneViewsTests
 	[TestMethod]
 	public unsafe void HostTableMatchesNativeLayout()
 	{
-		Assert.AreEqual( 88, Marshal.SizeOf<ToolSceneHost.Table>() );
+		Assert.AreEqual( 144, Marshal.SizeOf<ToolSceneHost.Table>() );
 		Assert.AreEqual( 8, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.AddOverlay ) ) );
 		Assert.AreEqual( 16, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.RemoveOverlay ) ) );
 		Assert.AreEqual( 24, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetMesh ) ) );
@@ -91,7 +91,14 @@ public class ToolSceneViewsTests
 		Assert.AreEqual( 64, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetModelFlex ) ) );
 		Assert.AreEqual( 72, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetModelVertexStreams ) ) );
 		Assert.AreEqual( 80, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.DeleteModel ) ) );
-		Assert.AreEqual( 3, ToolSceneHost.Table.CurrentVersion );
+		Assert.AreEqual( 88, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.CreateLight ) ) );
+		Assert.AreEqual( 96, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetLight ) ) );
+		Assert.AreEqual( 104, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.CreateEnvMap ) ) );
+		Assert.AreEqual( 112, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.CreateLightProbeVolume ) ) );
+		Assert.AreEqual( 120, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.CreateSky ) ) );
+		Assert.AreEqual( 128, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetSky ) ) );
+		Assert.AreEqual( 136, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.DeleteLighting ) ) );
+		Assert.AreEqual( 4, ToolSceneHost.Table.CurrentVersion );
 
 		var table = ToolSceneHost.Get();
 		Assert.IsTrue( table == ToolSceneHost.Get() );
@@ -106,6 +113,106 @@ public class ToolSceneViewsTests
 		Assert.IsTrue( table->SetModelFlex != null );
 		Assert.IsTrue( table->SetModelVertexStreams != null );
 		Assert.IsTrue( table->DeleteModel != null );
+		Assert.IsTrue( table->CreateLight != null );
+		Assert.IsTrue( table->SetLight != null );
+		Assert.IsTrue( table->CreateEnvMap != null );
+		Assert.IsTrue( table->CreateLightProbeVolume != null );
+		Assert.IsTrue( table->CreateSky != null );
+		Assert.IsTrue( table->SetSky != null );
+		Assert.IsTrue( table->DeleteLighting != null );
+	}
+
+	/// <summary>
+	/// A tool light (<c>ToolSceneLight_t</c>: <c>LightDesc_t</c> field for field <see cref="SceneLight.LightDescription"/>,
+	/// then whether it's on), envmap (<c>ToolSceneEnvMap_t</c>), light probe volume (<c>ToolSceneLightProbeVolume_t</c>) and
+	/// sky (<c>ToolSceneSky_t</c>) are laid out as native lays them out (x64).
+	/// </summary>
+	[TestMethod]
+	public void LightingObjectsMatchNativeLayout()
+	{
+		Assert.AreEqual( 188, Marshal.SizeOf<SceneLight.LightDescription>() );
+		Assert.AreEqual( 116, (int)Marshal.OffsetOf<SceneLight.LightDescription>( nameof( SceneLight.LightDescription.LightSourceSize1 ) ) );
+		Assert.AreEqual( 128, (int)Marshal.OffsetOf<SceneLight.LightDescription>( nameof( SceneLight.LightDescription.Position ) ) );
+		Assert.AreEqual( 164, (int)Marshal.OffsetOf<SceneLight.LightDescription>( nameof( SceneLight.LightDescription.Flags ) ) );
+		Assert.AreEqual( 180, (int)Marshal.OffsetOf<SceneLight.LightDescription>( nameof( SceneLight.LightDescription.LightModulatorOffset ) ) );
+		Assert.AreEqual( 192, Marshal.SizeOf<ToolSceneHost.Light>() );
+		Assert.AreEqual( 188, (int)Marshal.OffsetOf<ToolSceneHost.Light>( nameof( ToolSceneHost.Light.RenderingEnabled ) ) );
+
+		Assert.AreEqual( 112, Marshal.SizeOf<ToolSceneHost.EnvMap>() );
+		Assert.AreEqual( 48, (int)Marshal.OffsetOf<ToolSceneHost.EnvMap>( nameof( ToolSceneHost.EnvMap.BoxProjectMins ) ) );
+		Assert.AreEqual( 72, (int)Marshal.OffsetOf<ToolSceneHost.EnvMap>( nameof( ToolSceneHost.EnvMap.Color ) ) );
+		Assert.AreEqual( 84, (int)Marshal.OffsetOf<ToolSceneHost.EnvMap>( nameof( ToolSceneHost.EnvMap.Feathering ) ) );
+		Assert.AreEqual( 88, (int)Marshal.OffsetOf<ToolSceneHost.EnvMap>( nameof( ToolSceneHost.EnvMap.ProjectionMode ) ) );
+		Assert.AreEqual( 96, (int)Marshal.OffsetOf<ToolSceneHost.EnvMap>( nameof( ToolSceneHost.EnvMap.InfiniteBounds ) ) );
+		Assert.AreEqual( 104, (int)Marshal.OffsetOf<ToolSceneHost.EnvMap>( nameof( ToolSceneHost.EnvMap.Texture ) ) );
+
+		Assert.AreEqual( 136, Marshal.SizeOf<ToolSceneHost.LightProbeVolume>() );
+		Assert.AreEqual( 48, (int)Marshal.OffsetOf<ToolSceneHost.LightProbeVolume>( nameof( ToolSceneHost.LightProbeVolume.BoxMins ) ) );
+		Assert.AreEqual( 72, (int)Marshal.OffsetOf<ToolSceneHost.LightProbeVolume>( nameof( ToolSceneHost.LightProbeVolume.Handshake ) ) );
+		Assert.AreEqual( 84, (int)Marshal.OffsetOf<ToolSceneHost.LightProbeVolume>( nameof( ToolSceneHost.LightProbeVolume.LightGroupCount ) ) );
+		Assert.AreEqual( 88, (int)Marshal.OffsetOf<ToolSceneHost.LightProbeVolume>( nameof( ToolSceneHost.LightProbeVolume.LightGroups ) ) );
+		Assert.AreEqual( 96, (int)Marshal.OffsetOf<ToolSceneHost.LightProbeVolume>( nameof( ToolSceneHost.LightProbeVolume.Texture ) ) );
+		Assert.AreEqual( 112, (int)Marshal.OffsetOf<ToolSceneHost.LightProbeVolume>( nameof( ToolSceneHost.LightProbeVolume.ScalarsTexture ) ) );
+		Assert.AreEqual( 120, (int)Marshal.OffsetOf<ToolSceneHost.LightProbeVolume>( nameof( ToolSceneHost.LightProbeVolume.SelectionTexture ) ) );
+		Assert.AreEqual( 124, (int)Marshal.OffsetOf<ToolSceneHost.LightProbeVolume>( nameof( ToolSceneHost.LightProbeVolume.SelectionChecker ) ) );
+		Assert.AreEqual( 128, (int)Marshal.OffsetOf<ToolSceneHost.LightProbeVolume>( nameof( ToolSceneHost.LightProbeVolume.SelectionBoard ) ) );
+
+		Assert.AreEqual( 96, Marshal.SizeOf<ToolSceneHost.Sky>() );
+		Assert.AreEqual( 48, (int)Marshal.OffsetOf<ToolSceneHost.Sky>( nameof( ToolSceneHost.Sky.Tint ) ) );
+		Assert.AreEqual( 60, (int)Marshal.OffsetOf<ToolSceneHost.Sky>( nameof( ToolSceneHost.Sky.FogType ) ) );
+		Assert.AreEqual( 64, (int)Marshal.OffsetOf<ToolSceneHost.Sky>( nameof( ToolSceneHost.Sky.FogMinStart ) ) );
+		Assert.AreEqual( 80, (int)Marshal.OffsetOf<ToolSceneHost.Sky>( nameof( ToolSceneHost.Sky.RenderingEnabled ) ) );
+		Assert.AreEqual( 88, (int)Marshal.OffsetOf<ToolSceneHost.Sky>( nameof( ToolSceneHost.Sky.Material ) ) );
+	}
+
+	/// <summary>
+	/// The host makes no lighting object in a world it doesn't know (a native world with no managed twin), as it makes no
+	/// overlay or model there.
+	/// </summary>
+	[TestMethod]
+	public unsafe void HostMakesNoLightingInAMissingWorld()
+	{
+		var table = ToolSceneHost.Get();
+		var light = new ToolSceneHost.Light { Description = SceneLight.NewDescription( SceneLight.TypePoint ), RenderingEnabled = 1 };
+		Assert.AreEqual( 0, table->CreateLight( -5, &light ) );
+		var envMap = new ToolSceneHost.EnvMap { RenderingEnabled = 1 };
+		Assert.AreEqual( 0, table->CreateEnvMap( -5, &envMap ) );
+		var volume = new ToolSceneHost.LightProbeVolume { RenderingEnabled = 1 };
+		Assert.AreEqual( 0, table->CreateLightProbeVolume( -5, &volume ) );
+		var sky = new ToolSceneHost.Sky { RenderingEnabled = 1 };
+		Assert.AreEqual( 0, table->CreateSky( -5, &sky ) );
+
+		// Unknown handles are ignored
+		table->SetLight( 123456, &light );
+		table->SetSky( 123456, &sky );
+		table->DeleteLighting( 123456 );
+	}
+
+	/// <summary>
+	/// Hammer's selection checkerboard for a probe volume alternates its two colours cell by cell in all three directions,
+	/// the same in each of its six ambient cube layers, as native's <c>LightProbeVolumeDebugColors</c> texture did.
+	/// </summary>
+	[TestMethod]
+	public void SelectionCheckerboardAlternatesCells()
+	{
+		const uint checker = 0x11223344, board = 0xAABBCCDD;
+		const int cells = 4;
+		var pixels = ToolLighting.SelectionPixels( checker, board, cells );
+		Assert.AreEqual( cells * cells * cells * 6 * 4, pixels.Length );
+
+		var texels = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>( pixels );
+		for ( int layer = 0; layer < 6; layer++ )
+			for ( int z = 0; z < cells; z++ )
+				for ( int y = 0; y < cells; y++ )
+					for ( int x = 0; x < cells; x++ )
+					{
+						var texel = texels[((layer * cells + z) * cells + y) * cells + x];
+						Assert.AreEqual( ((x + y + z) & 1) == 0 ? checker : board, texel );
+					}
+
+		// RGBA8 in memory order, as native's bytes
+		Assert.AreEqual( 0x44, pixels[0] );
+		Assert.AreEqual( 0x11, pixels[3] );
 	}
 
 	/// <summary>

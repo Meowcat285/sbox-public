@@ -25,7 +25,8 @@ internal class SceneLightProbe : SceneObject
 		int handshake,
 		int renderPriority,
 		float atlasZScale = 1.0f,
-		float atlasZOffset = 0.0f ) : base()
+		float atlasZOffset = 0.0f,
+		uint[] lightGroups = null ) : base()
 	{
 		Assert.IsValid( sceneWorld );
 
@@ -36,6 +37,7 @@ internal class SceneLightProbe : SceneObject
 		probeTexture = texture;
 		this.indicesTexture = indicesTexture;
 		this.scalarsTexture = scalarsTexture;
+		this.lightGroups = lightGroups;
 		made = (bounds.Mins, bounds.Maxs, handshake, renderPriority, Math.Max( atlasZScale, float.Epsilon ), atlasZOffset);
 
 		LocalBounds = bounds;
@@ -48,6 +50,9 @@ internal class SceneLightProbe : SceneObject
 	}
 
 	readonly Texture probeTexture, indicesTexture, scalarsTexture;
+
+	// The light groups it was made with (a native tool's volume), by token; null for the default group alone
+	readonly uint[] lightGroups;
 
 	// What managed code made it with; null for a volume native made (Hammer's), whose settings native keeps
 	readonly (Vector3 Mins, Vector3 Maxs, int Handshake, int Priority, float AtlasZScale, float AtlasZOffset)? made;
@@ -77,13 +82,15 @@ internal class SceneLightProbe : SceneObject
 	internal int RenderPriority => made?.Priority ?? (lightProbeVolume.IsValid ? lightProbeVolume.m_nRenderPriority : 0);
 
 	/// <summary>
-	/// The light groups it lights, by token: the default group ("", token 0) for one managed code made, as native's volume
-	/// object always has, so objects in no group of their own are lit by it; native's (Hammer's) otherwise.
+	/// The light groups it lights, by token: the ones it was made with (a native tool's), else the default group ("",
+	/// token 0), as native's volume object always has, so objects in no group of their own are lit by it; native's
+	/// (Hammer's) for one native made.
 	/// </summary>
 	internal uint[] LightGroups
 	{
 		get
 		{
+			if ( lightGroups is not null ) return lightGroups;
 			if ( made is not null || !lightProbeVolume.IsValid ) return [0];
 			var groups = new uint[lightProbeVolume.GetLightGroupCount()];
 			for ( int i = 0; i < groups.Length; i++ ) groups[i] = lightProbeVolume.GetLightGroup( i );
