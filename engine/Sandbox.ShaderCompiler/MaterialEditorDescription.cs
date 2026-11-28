@@ -15,14 +15,16 @@ namespace Sandbox.ShaderCompiler;
 public static partial class MaterialEditorDescription
 {
 	/// <summary>
-	/// The description of <paramref name="module"/> for these feature values: a <c>features</c> line holding its FEATURES
-	/// lines (tab-free, newlines as <c>\n</c>), then a line per UI variable the state uses and per literal attribute.
+	/// The description of <paramref name="module"/> for these feature values: a <c>featurelines</c> line holding its FEATURES
+	/// lines (tab-free, newlines as <c>\n</c>), the <c>feature</c> and <c>rule</c> records the editor lists them by
+	/// (<see cref="DescribeFeatures"/>), then a line per UI variable the state uses and per literal attribute.
 	/// </summary>
 	public static string Describe( PassModule module, IReadOnlyDictionary<string, int> features )
 	{
 		var inputs = MaterialInputs.Read( module, features );
 		var text = new StringBuilder();
 		text.Append( "featurelines\t" ).Append( inputs.FeatureLines.Replace( "\r", "" ).Replace( "\n", "\\n" ).Replace( "\t", " " ) ).Append( '\n' );
+		text.Append( DescribeFeatures( inputs.FeatureLines ) );
 
 		// The inputs of each texture the editor shows in this state, once each, then the parameters; written in name order,
 		// as vfx lists them (the first of a group the editor meets names the group's sort key)

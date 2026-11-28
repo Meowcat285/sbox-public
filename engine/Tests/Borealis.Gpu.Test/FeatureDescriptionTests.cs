@@ -1,4 +1,6 @@
+using Borealis.Source2;
 using Sandbox.ShaderCompiler;
+using System.IO;
 
 namespace BorealisGpuTests;
 
@@ -66,5 +68,42 @@ public class FeatureDescriptionTests
 			"rule\tAllow1 F_A=-1 F_B=-1\tmessage=A and B don't mix",
 			"rule\tRequires1 F_A=-1 F_B=2\tmessage=A needs B at 2",
 		}, records.Where( r => r.StartsWith( "rule\t", StringComparison.Ordinal ) ).ToArray() );
+	}
+
+	/// <summary>
+	/// A VFX shader read as the module it converts to (as the material compiler and the material editor read one) is
+	/// described with the feature and rule records of its FEATURES lines, which the material editor lists its features by.
+	/// </summary>
+	[TestMethod]
+	public void ConvertedVfxShaderDescribesItsFeatures()
+	{
+		var core = ContentFiles.FindGame().Roots.FirstOrDefault( r => File.Exists( Path.Combine( r, "shaders", "sbox", "pass.slangh" ) ) );
+		if ( core is null ) Missing.Content( "No core shaders" );
+
+		var vfx = """
+			HEADER { Description = "Feature description test"; }
+			MODES { Forward(); }
+			FEATURES
+			{
+				Feature( F_A, 0..1, "Group A" );
+				Feature( F_B, 0..2 ( 0 = "Off", 1 = "One", 2 = "Two" ) );
+				FeatureRule( Requires1( F_A, F_B == 2 ), "A needs B at 2" );
+			}
+			PS
+			{
+				float4 MainPs() : SV_Target0 { return 1; }
+			}
+			""";
+		var path = Path.Combine( Path.GetTempPath(), "feature_description_test.shader" );
+		var module = PassModule.FromText( path, PassConverter.ConvertStandalone( vfx, "feature_description_test" ), [Path.Combine( core, "shaders" )] );
+		var description = MaterialEditorDescription.Describe( module, new Dictionary<string, int>() ).Split( '\n', StringSplitOptions.RemoveEmptyEntries );
+
+		CollectionAssert.AreEqual( new[]
+		{
+			"feature\tF_A\tmin=0\tmax=1\tgroup=Group A\tstrings=\thidden=0\tnewdefault=-1",
+			"feature\tF_B\tmin=0\tmax=2\tgroup=\tstrings=Off|One|Two\thidden=0\tnewdefault=-1",
+			"rule\tRequires1 F_A=-1 F_B=2\tmessage=A needs B at 2",
+		}, description.Where( l => l.StartsWith( "feature\t", StringComparison.Ordinal ) || l.StartsWith( "rule\t", StringComparison.Ordinal ) ).ToArray() );
+		Assert.IsTrue( description[0].StartsWith( "featurelines\t", StringComparison.Ordinal ) );
 	}
 }
