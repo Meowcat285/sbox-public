@@ -33,6 +33,10 @@ public static class Launcher
 		if ( Lab.Args.Has( "-no-cascade-tiles" ) ) Borealis.Shadows.ShadowMapper.CascadeTiles = false;
 		if ( Lab.Args.Has( "-no-texel-cascades" ) ) Borealis.Shadows.ShadowMapper.TexelSizedCascades = false;
 
+		// -depth-sort / -no-depth-sort: depth-only multi-draws nearest first, or in the order culling left them (for A/B)
+		if ( Lab.Args.Has( "-depth-sort" ) ) Borealis.Backend.BackendContext.SortsDepthRuns = true;
+		if ( Lab.Args.Has( "-no-depth-sort" ) ) Borealis.Backend.BackendContext.SortsDepthRuns = false;
+
 		return BorealisLab.BorealisLabApp.Run();
 	}
 }

@@ -1743,9 +1743,11 @@ internal sealed partial class BackendContext
 	/// <summary>
 	/// Whether a depth-only call outside its rendering scope (a prepass drawing ids, a shadow view culling meshlets) draws each
 	/// multi-draw's commands nearest first, by their first instance's origin: the depth test then drops the leaves behind
-	/// the trees drawn before them instead of shading them (<see cref="SortRuns"/>).
+	/// the trees drawn before them instead of shading them (<see cref="SortRuns"/>). Off by default: the ids and shadow draws
+	/// are bound by their triangles, not their pixels, so on Construct and Flatgrass the sort's dispatches cost more than the
+	/// draws save (<c>borealislab -depth-sort</c> turns it on).
 	/// </summary>
-	internal static bool SortsDepthRuns { get; set; } = true;
+	internal static bool SortsDepthRuns { get; set; }
 
 	/// <summary>The sort pass's group size (<c>SortThreads</c> in <c>borealis_meshlet_cull_cs</c>): a group a multi-draw.</summary>
 	const int MeshletSortThreads = 512;
