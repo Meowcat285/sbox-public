@@ -357,42 +357,77 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// <summary>Prepass calls culled in two phases (<see cref="HiZOcclusion"/>), and those that tested against a Hi-Z.</summary>
 	internal long HiZCalls, HiZTested;
 
+	/// <summary>Cull regions made in host memory rather than video memory (an integrated GPU, the census, the figure), for tests.</summary>
+	internal long HostCullRegions;
+
 	/// <summary>Marks left out by <see cref="MergedMarks"/>: a resident call's ids marked with the next call's, for tests.</summary>
 	internal long MarksMerged;
 
-	readonly List<(uint Frame, BufferHandle Buffer, long Offset)> hizCounts = new();
+	/// <summary>Two-phase calls a frame whose counts are kept, and frames of them in <see cref="hizReadback"/>.</summary>
+	const int HiZCountCalls = 64, HiZCountFrames = 4;
 
-	/// <summary>A two-phase call's candidates' arguments, whose counts <see cref="HiZCounts"/> reads once its frame is done.</summary>
-	internal void CountHiZ( BufferHandle buffer, long offset, bool tested )
+	/// <summary>
+	/// Each two-phase call's candidates and occluded counts (two words), copied there after its Hi-Z cull: a slice of
+	/// <see cref="HiZCountCalls"/> calls for each of the last <see cref="HiZCountFrames"/> GPU-driven frames.
+	/// </summary>
+	BufferHandle hizReadback;
+	readonly uint[] hizCountFrame = new uint[HiZCountFrames];
+	readonly int[] hizCountCalls = new int[HiZCountFrames];
+	(long Candidates, long Occluded, uint Frame) hizLastCounts;
+
+	/// <summary>
+	/// A two-phase call (<see cref="HiZOcclusion"/>), counted: where its Hi-Z cull is to copy its candidates' count and how many
+	/// it occluded (8 bytes, for <see cref="HiZCounts"/>), or no buffer once the frame has <see cref="HiZCountCalls"/>.
+	/// </summary>
+	internal (BufferHandle Buffer, long Offset) CountHiZ( bool tested )
 	{
 		System.Threading.Interlocked.Increment( ref HiZCalls );
 		if ( tested ) System.Threading.Interlocked.Increment( ref HiZTested );
-		lock ( hizCounts )
+		lock ( hizCountFrame )
 		{
-			if ( hizCounts.Count > 0 && hizCounts[0].Frame != GpuDrivenFrame ) hizCounts.Clear();
-			hizCounts.Add( (GpuDrivenFrame, buffer, offset) );
+			if ( !hizReadback.IsValid ) hizReadback = Gpu.CreateBuffer( new BufferInfo { Size = HiZCountFrames * HiZCountCalls * 8, Usage = BufferUsage.CopyDestination, Memory = MemoryLocation.Readback, Name = "Borealis Hi-Z counts readback" } );
+			var at = (int)(GpuDrivenFrame % HiZCountFrames);
+			if ( hizCountFrame[at] != GpuDrivenFrame ) (hizCountFrame[at], hizCountCalls[at]) = (GpuDrivenFrame, 0);
+			if ( hizCountCalls[at] >= HiZCountCalls ) return default;
+			return (hizReadback, (at * HiZCountCalls + hizCountCalls[at]++) * 8L);
 		}
+	}
+
+	/// <summary>A GPU-driven frame's two-phase calls' counts, summed from the readback ring; nothing when it has none kept there.</summary>
+	(long Candidates, long Occluded) HiZCountsOf( uint frame )
+	{
+		var at = (int)(frame % HiZCountFrames);
+		if ( !hizReadback.IsValid || hizCountFrame[at] != frame ) return default;
+		var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>( Gpu.Map( hizReadback ).Slice( at * HiZCountCalls * 8, hizCountCalls[at] * 8 ) );
+		var (candidates, occluded) = (0L, 0L);
+		for ( int i = 0; i + 1 < words.Length; i += 2 ) (candidates, occluded) = (candidates + words[i], occluded + words[i + 1]);
+		return (candidates, occluded);
 	}
 
 	/// <summary>
 	/// The last GPU-driven frame's two-phase calls' candidates (fragments its prepasses left for the second phase) and how many
-	/// of them the Hi-Z culled, read from the frame's regions: only once the GPU is done with it, before the next frame.
+	/// of them the Hi-Z culled: only once the GPU is done with it, before the next frame.
 	/// </summary>
 	internal (long Candidates, long Occluded) HiZCounts()
 	{
-		var (candidates, occluded) = (0L, 0L);
-		lock ( hizCounts )
-		{
-			foreach ( var (frame, buffer, offset) in hizCounts )
-			{
-				if ( frame != GpuDrivenFrame ) continue;
-				var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>( Gpu.Map( buffer ).Slice( (int)offset, 32 ) );
-				candidates += words[3];
-				occluded += words[4];
-			}
-		}
+		lock ( hizCountFrame ) return HiZCountsOf( GpuDrivenFrame );
+	}
 
-		return (candidates, occluded);
+	/// <summary>
+	/// The counts of <see cref="HiZCounts"/> for the latest frame the GPU has surely finished (taken at a frame's start, from
+	/// <see cref="HiZCountFrames"/> - 1 frames before it), and which frame that was; 0 when it had no two-phase calls.
+	/// </summary>
+	internal (long Candidates, long Occluded, uint Frame) HiZLastCounts => hizLastCounts;
+
+	void TakeHiZCounts()
+	{
+		if ( GpuDrivenFrame < HiZCountFrames ) return;
+		lock ( hizCountFrame )
+		{
+			var frame = GpuDrivenFrame - (HiZCountFrames - 1);
+			var (candidates, occluded) = HiZCountsOf( frame );
+			hizLastCounts = (candidates, occluded, hizCountFrame[frame % HiZCountFrames] == frame ? frame : 0);
+		}
 	}
 
 	internal void CountResidentCull( int items, int views, long entries )
@@ -4262,6 +4297,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			meshletStore?.BeginFrame();
 			lodStore?.BeginFrame();
 			GpuDrivenFrame++;
+			TakeHiZCounts();
 			LodFadeNow = ((uint)(long)((LodFadeClock ?? clock.Elapsed.TotalSeconds) * 256) & 0x3fffu) | (GpuDrivenFrame & 0x3ffu) << 14;
 			MakeLodFades();
 			loadFrame++;
@@ -4332,6 +4368,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		else meshletStore?.Workers.Close();
 		lodStore?.Dispose();
 		cullStats?.Dispose();
+		if ( hizReadback.IsValid ) Gpu.Destroy( hizReadback );
 		if ( lodFade.IsValid ) Gpu.Destroy( lodFade );
 		gpuDrivenTables?.Dispose();
 		if ( settled )

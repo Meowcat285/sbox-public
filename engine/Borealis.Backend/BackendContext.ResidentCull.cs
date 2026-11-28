@@ -100,7 +100,12 @@ internal sealed partial class BackendContext
 	/// Write a region's Hi-Z tail at <paramref name="tail"/>: the second phase's multi-draws at <paramref name="firstSlot"/>
 	/// past the first phase's slots, with zeroed counts and both arguments with no groups. Returns the tail's offsets.
 	/// </summary>
-	static (int Runs2, int Listed2, int Candidates) WriteHiZTail( Span<byte> region, int tail, ReadOnlySpan<MultiDraw> runs, int firstSlot )
+	/// <remarks>
+	/// Staged for a device region (<paramref name="staged"/> the tail's offset in the region): written from
+	/// <paramref name="tail"/> of the staging, the candidates' arguments last (a device region copies <c>HiZTailBytes( runBytes, 0 )</c>
+	/// bytes of it), and the offsets returned are the region's.
+	/// </remarks>
+	static (int Runs2, int Listed2, int Candidates) WriteHiZTail( Span<byte> region, int tail, ReadOnlySpan<MultiDraw> runs, int firstSlot, int staged = -1 )
 	{
 		var runs2 = tail;
 		var runBytes = runs.Length * MultiDraw.Size;
@@ -110,7 +115,8 @@ internal sealed partial class BackendContext
 		for ( int i = 0; i < runs.Length; i++ ) second[i] = new MultiDraw { FirstSlot = runs[i].FirstSlot + (uint)firstSlot };
 		MemoryMarshal.Write( region.Slice( listed2, ListedArguments.Size ), new ListedArguments { GroupsY = 1, GroupsZ = 1 } );
 		MemoryMarshal.Write( region.Slice( candidates, HiZCandidates.Size ), new HiZCandidates { GroupsY = 1, GroupsZ = 1 } );
-		return (runs2, listed2, candidates);
+		var shift = staged < 0 ? 0 : staged - tail;
+		return (runs2 + shift, listed2 + shift, candidates + shift);
 	}
 
 	/// <summary>Whether this call's culls count what they let through into the device's <see cref="CullStats"/>.</summary>
@@ -466,18 +472,18 @@ internal sealed partial class BackendContext
 		var headerBytes = (residentItems.Count * ResidentItemBytes + group.Count * ResidentViewBytes + 15) & ~15;
 		var bytes = headerBytes;
 		var stagedBytes = headerBytes;
-		// Keep the host mapping for diagnostics that read Hi-Z's candidate counters.
-		var deviceRegion = DeviceCullRegions && !device.HiZOcclusion;
+		var deviceRegion = DeviceCullRegions;
 		foreach ( var work in group )
 		{
 			var ids = work.Plan.Key.Ids;
 			var listing = work.Lists || work.Plan.Key.Meshlets && (work.Visibility is not null || !ids);
 			var layout = ResidentRegion( work.Plan, ids, listing, work.HiZ );
 			bytes += layout.Bytes;
-			stagedBytes += layout.Listed + (listing ? ListedArguments.Size : 0) - (deviceRegion ? SeenBytes( work.Plan ) : 0);
+			stagedBytes += layout.Listed + (listing ? ListedArguments.Size : 0) - (deviceRegion ? SeenBytes( work.Plan ) : 0) + (work.HiZ ? HiZTailBytes( work.Plan.Runs.Length * MultiDraw.Size, 0 ) : 0);
 		}
 
 		var list = recording.List;
+		if ( !deviceRegion ) System.Threading.Interlocked.Increment( ref device.HostCullRegions );
 		var (buffer, slot, offset) = deviceRegion ? tables.AllocateDeviceCull( bytes ) : tables.Allocate( bytes );
 		var upload = deviceRegion ? list.AllocateUpload( stagedBytes, 16 ) : default;
 		var data = deviceRegion ? upload.Data : Gpu.Map( buffer ).Slice( (int)offset, bytes );
@@ -518,7 +524,10 @@ internal sealed partial class BackendContext
 
 			var runWords = plan.ResidentRunWords ??= ResidentRunWords( plan );
 			runWords.CopyTo( MemoryMarshal.Cast<byte, uint>( region.Slice( layout.Runs - shift, runWords.Length * 4 ) ) );
-			var hiz = work.HiZ ? WriteHiZTail( region, layout.HiZ, MemoryMarshal.Cast<uint, MultiDraw>( runWords.AsSpan() ), layout.HiZFirstSlot ) : default;
+			// A device region stages the Hi-Z tail's arguments after the rest of the view's input
+			var hizHeadBytes = work.HiZ ? HiZTailBytes( plan.Runs.Length * MultiDraw.Size, 0 ) : 0;
+			var hizRuns = MemoryMarshal.Cast<uint, MultiDraw>( runWords.AsSpan() );
+			var hiz = !work.HiZ ? default : deviceRegion ? WriteHiZTail( data.Slice( stagedAt + inputBytes, hizHeadBytes ), 0, hizRuns, layout.HiZFirstSlot, layout.HiZ ) : WriteHiZTail( region, layout.HiZ, hizRuns, layout.HiZFirstSlot );
 			WriteCullView( views[work.ViewIndex], region, plan.Key.NoColor, work.HiZ ? HiZBitsSlot( work.Visibility ) : uint.MaxValue, work.HiZ ? (uint)(regionOffset + hiz.Candidates) : 0 );
 			if ( !deviceRegion ) region.Slice( CullViewBytes, SeenBytes( plan ) ).Clear();
 
@@ -547,7 +556,8 @@ internal sealed partial class BackendContext
 
 				// Only views that count read the flags
 				if ( CountsOnDevice( views[work.ViewIndex] ) ) list.FillBuffer( buffer, 0, regionOffset + CullViewBytes, SeenBytes( plan ) );
-				stagedAt += inputBytes;
+				if ( work.HiZ ) list.CopyBuffer( upload.Buffer, upload.Offset + stagedAt + inputBytes, buffer, regionOffset + layout.HiZ, hizHeadBytes );
+				stagedAt += inputBytes + hizHeadBytes;
 			}
 			at += layout.Bytes;
 		}

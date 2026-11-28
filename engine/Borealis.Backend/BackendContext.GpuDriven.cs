@@ -832,11 +832,14 @@ internal sealed partial class BackendContext
 		// A prepass culled in two phases: the Hi-Z tail after the rest
 		var hizTail = (frameBytes + 15) & ~15;
 		if ( hiz ) frameBytes = hizTail + HiZTailBytes( runCapacity * MultiDraw.Size, totalFragments );
-		var deviceRegion = DeviceCullRegions && !hiz;
+		var deviceRegion = DeviceCullRegions;
+		if ( !deviceRegion ) System.Threading.Interlocked.Increment( ref device.HostCullRegions );
 		var (frameBuffer, frameSlot, frameOffset) = deviceRegion ? tables.AllocateDeviceCull( frameBytes ) : tables.Allocate( frameBytes );
 		var headBytes = listedOffset + (listing ? ListedArguments.Size : 0);
 		var tailBytes = instanceOffset - transformSlotsOffset;
-		var upload = deviceRegion ? r.List.AllocateUpload( headBytes + tailBytes, 16 ) : default;
+		// Staged for a device region: the head, the transform slots and moved words, and the Hi-Z tail's counts and arguments
+		var hizHeadBytes = hiz ? HiZTailBytes( runCapacity * MultiDraw.Size, 0 ) : 0;
+		var upload = deviceRegion ? r.List.AllocateUpload( headBytes + tailBytes + hizHeadBytes, 16 ) : default;
 		var data = deviceRegion ? upload.Data : Gpu.Map( frameBuffer ).Slice( (int)frameOffset, frameBytes );
 		var stagedTransforms = deviceRegion ? headBytes : transformSlotsOffset;
 		var firstInstance = (uint)((frameOffset + instanceOffset) / GpuDrivenTables.InstanceStride);
@@ -1177,15 +1180,16 @@ internal sealed partial class BackendContext
 		for ( int i = 0; i < runs.Length; i++ ) runs[i] = new MultiDraw { FirstSlot = (uint)cullRuns[i].First, Count = cullRuns[i].Count == TaskTail ? 1u : 0u };
 
 		// The view record, with the Hi-Z tail's candidates where the prepass is culled in two phases
-		var hizOffsets = hiz ? WriteHiZTail( data, hizTail, runs, hizFirstSlot ) : default;
+		var hizOffsets = !hiz ? default : deviceRegion ? WriteHiZTail( data.Slice( headBytes + tailBytes, hizHeadBytes ), 0, runs, hizFirstSlot, hizTail ) : WriteHiZTail( data, hizTail, runs, hizFirstSlot );
 		WriteCullView( cull, data, r.Color is null, hiz ? HiZBitsSlot( visibility ) : uint.MaxValue, hiz ? (uint)(frameOffset + hizOffsets.Candidates) : 0 );
 
 		if ( deviceRegion )
 		{
 			CloseScope( flushClears: false );
 			// The listed entries and output slots are GPU-written. Copy just the header and CPU inputs.
-			r.List.CopyBuffer( upload.Buffer, upload.Offset, frameBuffer, frameOffset, listing ? headBytes : upload.Data.Length );
+			r.List.CopyBuffer( upload.Buffer, upload.Offset, frameBuffer, frameOffset, listing ? headBytes : headBytes + tailBytes );
 			if ( listing && tailBytes != 0 ) r.List.CopyBuffer( upload.Buffer, upload.Offset + headBytes, frameBuffer, frameOffset + transformSlotsOffset, tailBytes );
+			if ( hiz ) r.List.CopyBuffer( upload.Buffer, upload.Offset + headBytes + tailBytes, frameBuffer, frameOffset + hizTail, hizHeadBytes );
 			BarrierCullInputs( r.List );
 		}
 
@@ -1194,7 +1198,7 @@ internal sealed partial class BackendContext
 		DrawCulledRegion( cull, region, batchCount, compact, shaders, visibility, ids, lists, meshlets, depth, samples, depthBias, slopeScaledDepthBias, resolver, totalFragments, dispatch: true );
 	}
 
-	// The census, figure and Hi-Z counts read regions back through the CPU's mapping.
+	// The census and figure read regions back through the CPU's mapping.
 	bool DeviceCullRegions => !Gpu.Adapter.Integrated && !Census && device.Figure is null;
 
 	static void BarrierCullInputs( CommandList list )
@@ -1516,6 +1520,15 @@ internal sealed partial class BackendContext
 		r.List.Marker( "end Hi-Z cull" );
 		timer?.End( r.List, cullScope );
 
+		// Its candidates and occluded counts, for the diagnostics (BackendDevice.HiZCounts): the region stays in video memory
+		var (counts, countsOffset) = device.CountHiZ( test );
+		if ( counts.IsValid )
+		{
+			r.List.Barrier( PipelineStage.ComputeShader, MemoryAccess.ShaderWrite, PipelineStage.Transfer, MemoryAccess.TransferRead );
+			r.List.CopyBuffer( region.Buffer, region.Offset + region.Candidates + HiZCandidates.CountOffset, counts, countsOffset, 8 );
+			r.List.Barrier( PipelineStage.Transfer, MemoryAccess.TransferWrite, PipelineStage.Host, MemoryAccess.HostRead );
+		}
+
 		// The second phase's listed fragments' meshlets, into its multi-draws
 		if ( computeMeshlets )
 		{
@@ -1524,7 +1537,6 @@ internal sealed partial class BackendContext
 		}
 
 		r.List.Barrier( PipelineStage.ComputeShader, MemoryAccess.ShaderWrite, PipelineStage.DrawIndirect | PipelineStage.VertexInput | PipelineStage.VertexShader | PipelineStage.FragmentShader, MemoryAccess.IndirectRead | MemoryAccess.IndexRead | MemoryAccess.ShaderRead );
-		device.CountHiZ( region.Buffer, region.Offset + region.Candidates, test );
 	}
 
 	/// <summary>

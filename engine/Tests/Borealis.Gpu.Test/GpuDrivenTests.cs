@@ -3375,6 +3375,7 @@ public class GpuDrivenTests : RenderGpuTest
 			// the turn back hides them again
 			Behind();
 			var tested = backend.HiZTested;
+			var hostRegions = backend.HostCullRegions;
 			for ( int i = 0; i < 3; i++ ) Frame( true );
 			var behindWith = Frame( true );
 			var behindCounts = backend.HiZCounts();
@@ -3386,6 +3387,7 @@ public class GpuDrivenTests : RenderGpuTest
 
 			Assert.AreEqual( 0, Device.ValidationErrors, "no validation errors" );
 			Assert.IsTrue( backend.HiZTested > tested, "prepasses tested candidates against a Hi-Z" );
+			if ( !Device.Adapter.Integrated ) Assert.AreEqual( hostRegions, backend.HostCullRegions, "the culls' regions stay in video memory with Hi-Z (its counts are copied out)" );
 			Assert.IsTrue( behindCounts.Occluded >= 5, $"the hidden trashcans were culled (candidates {behindCounts.Candidates}, occluded {behindCounts.Occluded})" );
 			Assert.AreEqual( 0, Different( behindWithout, behindAgain ), "frames without are the same each time" );
 			Assert.IsTrue( Same( behindWithout, behindWith, roundingError: 1f / 2048 ), $"and the frame is the same ({Differences( behindWithout, behindWith )})" );
