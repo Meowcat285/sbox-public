@@ -1180,6 +1180,15 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	// Released while the render thread drew (Release), and a copy walked as they're released
 	readonly List<object> deferredReleases = new(), releasing = new();
 
+	/// <summary>Resources released while the render thread drew, not released yet, for the tests.</summary>
+	internal int ReleasesDeferred
+	{
+		get
+		{
+			lock ( deferredReleases ) return deferredReleases.Count;
+		}
+	}
+
 	/// <summary>Release what was let go of while the render thread drew, now that it's done.</summary>
 	void ReleaseDeferred()
 	{

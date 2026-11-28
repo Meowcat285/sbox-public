@@ -79,4 +79,46 @@ public class RenderThreadFailureTests
 		Assert.IsTrue( harness.Window.AcquiredAhead, "the render thread acquired the next image" );
 		Assert.AreEqual( 0, backend.ValidationErrors );
 	}
+
+	/// <summary>
+	/// The frame's drawing throws on the render thread: the main thread's join says it rather than throwing it into whatever
+	/// used the device first, still releases what was released while it drew, and the next frame hands over and starts its
+	/// device frame as usual. Before, the join threw before any of the frame's end, and nothing did it later.
+	/// </summary>
+	[TestMethod]
+	public void ADrawThatThrowsStillEndsTheFrame()
+	{
+		using var harness = Harness.Create();
+		var backend = harness.Backend;
+		var pixels = new byte[16 * 16 * 4];
+		using var texture = Texture.Create( 16, 16, ImageFormat.RGBA8888 ).WithData( pixels ).Finish();
+		backend.ReadPixels( texture );
+
+		using var drawing = new ManualResetEventSlim();
+		using var go = new ManualResetEventSlim();
+		Assert.IsTrue( backend.HandOverRenderFrame( harness.Window, () =>
+		{
+			drawing.Set();
+			go.Wait( 5000 );
+			throw new InvalidOperationException( "the frame's drawing failed" );
+		} ), "handed over" );
+
+		Assert.IsTrue( drawing.Wait( 5000 ), "the render thread draws" );
+		RenderBackend.ReleaseEverywhere( texture );
+		Assert.AreEqual( 1, backend.ReleasesDeferred, "released after the drawing" );
+		go.Set();
+
+		var deviceFrame = backend.Device.FrameNumber;
+		backend.FollowFrame();
+		Assert.IsFalse( backend.FrameAhead, "joined" );
+		Assert.AreEqual( 1, backend.FramesFailedOnThread );
+		Assert.AreEqual( 0, backend.ReleasesDeferred, "what was released while it drew went at the join" );
+		Assert.AreEqual( deviceFrame, backend.Device.FrameNumber, "no device frame started behind the drawing that threw" );
+
+		// The next frame
+		Assert.IsTrue( backend.HandOverRenderFrame( harness.Window, () => { } ), "handed over again" );
+		backend.FollowFrame();
+		Assert.AreEqual( deviceFrame + 1, backend.Device.FrameNumber, "the next frame's device frame started on the render thread" );
+		Assert.AreEqual( 0, backend.ValidationErrors );
+	}
 }

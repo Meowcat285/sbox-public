@@ -357,6 +357,7 @@ internal sealed partial class BorealisGpuRenderBackend
 		// The window the thread acquires for stays its until the join is done: one that joins while the thread still draws
 		// mustn't take the acquire away from it
 		var window = aheadWindow;
+		Exception failed = null;
 		try
 		{
 			var joinStart = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -370,12 +371,32 @@ internal sealed partial class BorealisGpuRenderBackend
 			BorealisGpuDeviceLost.Check( gpu );
 			throw;
 		}
+		catch ( Exception e )
+		{
+			// The frame's drawing, the device frame's start or the acquire threw on the render thread: said below, once the
+			// frame's end is done, and the game goes on
+			failed = e;
+			FramesFailedOnThread++;
+		}
 		finally
 		{
 			aheadWindow = null;
+			FinishJoinedFrame();
 		}
 
-		frame = aheadFrame;
+		if ( failed is not null && BorealisGpuErrors.ShouldLog( failed ) ) Log.Warning( failed, $"The render thread's frame threw: {failed.Message}" );
+	}
+
+	/// <summary>Frames handed to the render thread whose work threw, for the tests and stats.</summary>
+	internal long FramesFailedOnThread { get; private set; }
+
+	// What the main thread finishes of a frame it joined, whatever the render thread's work did. A device frame the thread
+	// switched to is this engine frame's, and its start is finished here; one it never got to (the drawing threw first) starts
+	// on this thread at the frame's next use of the device (FollowFrame), as a frame drawn without the thread does
+	void FinishJoinedFrame()
+	{
+		var started = gpu.FrameNumber >= aheadDeviceFrame;
+		if ( started ) frame = aheadFrame;
 
 		// The buffer writes made meanwhile, what the frame it drew left to dispose of, and its render targets go now
 		// (EngineLoop.FrameEnd waited for it), and what was released meanwhile
@@ -384,6 +405,8 @@ internal sealed partial class BorealisGpuRenderBackend
 		ReleaseDeferred();
 		FreeModelGeometry();
 		FreeCollectedBackings();
+		if ( !started || gpu.IsLost ) return;
+
 		services.BeginFrameServices();
 		TimeFrame();
 		if ( frame % PipelineCacheSaveFrames == 0 ) SavePipelineCacheInBackground();
