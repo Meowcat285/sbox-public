@@ -85,6 +85,11 @@ public static partial class EmbeddedCompatibility
 
 		if ( turnsFaces ) body = "#define SBOX_TURNS_BACK_FACES\n" + body;
 
+		// Older engines' common/pixel.hlsl included Material.CommonInputs.hlsl unless the shader defined CUSTOM_MATERIAL_INPUTS,
+		// so a shader of then reads its textures, tint and sampler without including it; today's doesn't: it goes in before each
+		// (its include guard keeps one)
+		if ( UsesCommonInputs( body ) ) body = PixelInclude().Replace( body, m => $"{m.Groups["lead"].Value}#include \"common/utils/Material.CommonInputs.hlsl\" // common/pixel.hlsl's once\n{m.Value}" );
+
 		var end = new StringBuilder();
 		end.Append( '\n' );
 		if ( PcfDiscUse().IsMatch( body ) && !PcfDiscDeclaration().IsMatch( body ) ) end.Append( "#define SBOX_EMBEDDED_PCF_DISCS\n" );
@@ -94,9 +99,26 @@ public static partial class EmbeddedCompatibility
 			end.Append( "#define SBOX_EMBEDDED_EXTRA_DATA_FROM_INPUT\n" );
 		if ( !body.Contains( "g_nMorphTextureAtlasWidth", StringComparison.Ordinal ) ) end.Append( "#define SBOX_EMBEDDED_MORPH_ATLAS_WIDTH\n" );
 		if ( InvProjectPositionUse().IsMatch( body ) && !InvProjectPositionDeclaration().IsMatch( body ) ) end.Append( "#define SBOX_EMBEDDED_INV_PROJECT_POSITION\n" );
+		if ( MaterialFromSamples().IsMatch( body ) ) end.Append( "#define SBOX_EMBEDDED_MATERIAL_FROM_SAMPLES\n" );
 		end.Append( "#include \"sbox/embedded_end.slangh\"\n" );
 		return body + end;
 	}
+
+	/// <summary>Material.CommonInputs.hlsl's declarations, which older engines' common/pixel.hlsl made for every shader.</summary>
+	static readonly string[] CommonInputs = ["g_tColor", "g_tNormal", "g_tRma", "g_flTintColor"];
+
+	/// <summary>
+	/// Whether the text reads one of <see cref="CommonInputs"/> it doesn't declare, through common/pixel.hlsl without
+	/// Material.CommonInputs.hlsl or CUSTOM_MATERIAL_INPUTS.
+	/// </summary>
+	static bool UsesCommonInputs( string body )
+	{
+		if ( !PixelInclude().IsMatch( body ) || body.Contains( "Material.CommonInputs.hlsl", StringComparison.OrdinalIgnoreCase ) || body.Contains( "CUSTOM_MATERIAL_INPUTS", StringComparison.Ordinal ) ) return false;
+		return CommonInputs.Any( name => Regex.IsMatch( body, $@"\b{name}\b" ) && !Regex.IsMatch( body, $@"\b(?:Texture2D|float[34])\s+{name}\b|\bCreateTexture2D\w*\(\s*{name}\s*\)" ) );
+	}
+
+	[GeneratedRegex( @"(?<=^|\n)(?<lead>[ \t]*)#[ \t]*include[ \t]+""common/pixel\.hlsl""" )]
+	private static partial Regex PixelInclude();
 
 	/// <summary>
 	/// One program's text adjusted as <see cref="Apply"/> does, with <c>sbox/embedded.slangh</c>'s macros first, for vfx to
@@ -224,6 +246,10 @@ public static partial class EmbeddedCompatibility
 
 	[GeneratedRegex( @"\bfloat3\s+InvProjectPosition\s*\(" )]
 	private static partial Regex InvProjectPositionDeclaration();
+
+	// Material::From given its samples (an older engine's overload), not only the pixel input
+	[GeneratedRegex( @"\bMaterial::From\s*\(\s*\w+\s*," )]
+	private static partial Regex MaterialFromSamples();
 
 	[GeneratedRegex( @"\bTextureFiltering\b" )]
 	private static partial Regex TextureFilteringUse();

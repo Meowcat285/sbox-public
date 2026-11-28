@@ -267,6 +267,28 @@ extension DDGI
 }
 #endif
 
+// common/pixel.hlsl's Material::From with the samples given, from before it sampled Material.CommonInputs.hlsl's textures
+// itself (goback_material's older copies): as today's makes it from what it samples
+#if defined( SBOX_EMBEDDED_MATERIAL_FROM_SAMPLES ) && defined( COMMON_PIXEL_MATERIAL_H ) && defined( PixelInput )
+extension Material
+{
+	static Material From( PixelInput i, float4 vColor, float4 vNormalTs, float4 vRMA, float3 vTintColor = float3( 1.0, 1.0, 1.0 ), float3 vEmission = float3( 0.0, 0.0, 0.0 ) )
+	{
+		Material material = Material::Init( i );
+		material.Albedo = vColor.rgb * vTintColor.rgb;
+		material.Opacity = vColor.a;
+		material.Metalness = vRMA.g;
+		material.Roughness = vRMA.r;
+		material.AmbientOcclusion = vRMA.b;
+		material.Transmission = vRMA.a;
+		material.TintMask = vNormalTs.a;
+		material.Emission = vEmission;
+		material.Normal = TransformNormal( DecodeNormal( vNormalTs.xyz ), i.vNormalWs, i.vTangentUWs, i.vTangentVWs );
+		return material;
+	}
+}
+#endif
+
 // HLSL's min and max of float vectors of two sizes truncate the wider (a water shader's min( float4, float2 )); Slang's take
 // one size. These take the narrower through a conversion of its own, so they cost more than any built-in that applies
 // (the engine's min( float3, float ), say) and are picked only where none does
