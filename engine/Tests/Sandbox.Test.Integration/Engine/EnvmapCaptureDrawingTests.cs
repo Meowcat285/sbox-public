@@ -102,6 +102,69 @@ public class EnvmapCaptureDrawingTests
 		}
 	}
 
+	/// <summary>
+	/// A quick capture's faces overlapping (<see cref="SceneBridge.OverlapQuickFaces"/>: each left to finish after its workers
+	/// while the next records) make the cube they make one after another.
+	/// </summary>
+	[TestMethod]
+	public void OverlappedQuickFacesMakeTheCubeTheyMakeInTurn()
+	{
+		TestGraphics.Require();
+		var bridge = (SceneBridge)Sandbox.Rendering.SceneRenderer.Borealis;
+		var scene = new Scene();
+		using var scope = scene.Push();
+		using var inTurn = Cube();
+		using var overlapped = Cube();
+		var overlapBefore = SceneBridge.OverlapQuickFaces;
+		try
+		{
+			scene.CreateObject().Components.Create<AmbientLight>().Color = Color.White;
+			foreach ( var (position, material) in new[] { (new Vector3( 300, 60, 0 ), "materials/dev/primary_red.vmat"), (new Vector3( -40, 0, -300 ), "materials/dev/primary_white.vmat") } )
+			{
+				var box = scene.CreateObject().Components.Create<ModelRenderer>();
+				box.Model = Model.Load( "models/dev/box.vmdl" );
+				box.MaterialOverride = Material.Load( material );
+				box.WorldPosition = position;
+			}
+
+			scene.GameTick( 1.0 / 60 );
+			scene.PreRender();
+
+			var before = Pixels( inTurn );
+			foreach ( var (cube, overlap) in new[] { (inTurn, false), (overlapped, true) } )
+			{
+				SceneBridge.OverlapQuickFaces = overlap;
+				bridge.FacesInDrawing = true;
+				bridge.SpreadCaptureMs = 0;
+				bridge.QuickCapture = true;
+				try
+				{
+					CubemapRendering.Render( scene.SceneWorld, cube, Transform.Zero, 1, 4096, CubemapRendering.GGXFilterType.Fast );
+				}
+				finally
+				{
+					bridge.SpreadCaptureMs = -1;
+					bridge.QuickCapture = false;
+				}
+
+				bridge.DrawingBudgetMs = 10000;
+				bridge.DrawCaptures();
+				Assert.IsFalse( bridge.CaptureSpread );
+			}
+
+			var expected = Pixels( inTurn );
+			CollectionAssert.AreNotEqual( before, expected, "the capture drew something" );
+			CollectionAssert.AreEqual( expected, Pixels( overlapped ), "every face and mip as in turn" );
+		}
+		finally
+		{
+			SceneBridge.OverlapQuickFaces = overlapBefore;
+			bridge.FacesInDrawing = false;
+			bridge.DrawingBudgetMs = 0;
+			scene.Destroy();
+		}
+	}
+
 	/// <summary>A scene of two boxes captured whole, then spread with its faces in the drawings; their cubes compared. The scene's world.</summary>
 	static SceneWorld CaptureBothWays( SceneBridge bridge, Vector3 red, Vector3 white )
 	{

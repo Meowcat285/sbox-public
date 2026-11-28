@@ -36,7 +36,13 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 	/// captures start a frame when their faces fit it (<see cref="SceneBridge.FaceMs"/>), those the camera sees first, then
 	/// the rest, nearest first.
 	/// </summary>
-	public static float FirstCaptureBudgetMs { get; set; } = 16;
+	public static float FirstCaptureBudgetMs { get; set; } = 20;
+
+	/// <summary>
+	/// The frame time first captures fill frames up to (<see cref="FirstCaptureBudgetMs"/> at most, the usual budget at
+	/// least): the last frame's time less what its drawing spent on faces is what the frame takes without them.
+	/// </summary>
+	public static float FirstCaptureFrameMs { get; set; } = 25;
 
 	/// <summary>
 	/// Milliseconds of captures a frame takes while a loaded scene waits behind its loading screen for its probes' first captures
@@ -71,6 +77,10 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 	float credit;
 	float lastCost = 12;
 
+	// When the scheduler's last frame started, how long that frame took, and what its drawing spent on faces
+	long frameStart;
+	float frameMs, frameDrawnMs;
+
 	// The engine frame the scheduler last ran in: it runs once for each scene (Scene.RenderAllEnvmaps)
 	ulong ranFrame;
 
@@ -95,6 +105,10 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 			{
 				ranFrame = Application.FrameCount;
 				var drawn = (float)bridge.TakeDrawnMs();
+				var now = System.Diagnostics.Stopwatch.GetTimestamp();
+				frameMs = frameStart == 0 ? 0 : (float)System.Diagnostics.Stopwatch.GetElapsedTime( frameStart, now ).TotalMilliseconds;
+				frameStart = now;
+				frameDrawnMs = drawn;
 				credit -= drawn;
 				CaptureMs += drawn;
 				bridge.DrawingBudgetMs = 0;
@@ -126,7 +140,9 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 		// within the credit: what the last frame's drawing spent comes off it now the render thread has joined
 		var inDrawing = FacesInDrawing && SpreadFaces && bridge is not null && !Application.IsEditor && Sandbox.Engine.GameWindow.Current?.Borealis is not null;
 		if ( inDrawing ) bridge.FacesInDrawing = true;
-		var budget = FrameBudget( inDrawing, AwaitsFirstCapture( scene ) );
+		var firsts = AwaitsFirstCapture( scene );
+		var budget = FrameBudget( inDrawing, firsts );
+		if ( firsts ) budget = Math.Max( FrameBudget( inDrawing ), Math.Min( budget, FirstCaptureFit( frameMs, frameDrawnMs ) ) );
 		credit = inDrawing ? Math.Min( credit + budget, budget ) : Math.Min( credit + budget, Math.Max( budget, lastCost * 2 ) );
 		if ( credit <= 0 ) return;
 
@@ -258,6 +274,13 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 		if ( LoadingScreen.SinceHidden < AfterLoadSeconds ) budget = Math.Max( budget, AfterLoadBudgetMs );
 		return firstCaptures ? Math.Max( budget, FirstCaptureBudgetMs ) : budget;
 	}
+
+	/// <summary>
+	/// Milliseconds of first captures a frame has room for: <see cref="FirstCaptureFrameMs"/> less what the last frame took
+	/// without its faces (<paramref name="frameMs"/> less <paramref name="drawnMs"/>). Unbounded before the first frame's
+	/// time is known.
+	/// </summary>
+	internal static float FirstCaptureFit( float frameMs, float drawnMs ) => frameMs <= 0 ? float.MaxValue : FirstCaptureFrameMs - Math.Max( frameMs - drawnMs, 0 );
 
 	/// <summary>Count <paramref name="envmap"/> as captured: its next capture is a refresh. For tests.</summary>
 	internal void MarkCaptured( EnvmapProbe envmap ) => captured.AddOrUpdate( envmap, null );

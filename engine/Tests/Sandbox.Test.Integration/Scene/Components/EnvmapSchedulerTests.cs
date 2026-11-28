@@ -128,12 +128,19 @@ public class EnvmapSchedulerTests
 		Assert.AreSame( behindNear, scheduler.Next( scene, camera ), "then the nearest quick one" );
 	}
 
-	/// <summary>While probes wait for their first capture a frame earns <see cref="EnvmapScheduler.FirstCaptureBudgetMs"/>.</summary>
+	/// <summary>
+	/// While probes wait for their first capture a frame earns up to <see cref="EnvmapScheduler.FirstCaptureBudgetMs"/>, as much as
+	/// fills it to <see cref="EnvmapScheduler.FirstCaptureFrameMs"/>.
+	/// </summary>
 	[TestMethod]
 	public void FirstCapturesEarnMore()
 	{
 		Assert.AreEqual( EnvmapScheduler.FirstCaptureBudgetMs, EnvmapScheduler.FrameBudget( inDrawing: true, firstCaptures: true ) );
 		Assert.IsTrue( EnvmapScheduler.FrameBudget( inDrawing: true, firstCaptures: true ) > EnvmapScheduler.FrameBudget( inDrawing: true ) );
+
+		// What a frame has room for: a 10 ms frame that spent 4 on faces takes 6 without them
+		Assert.AreEqual( EnvmapScheduler.FirstCaptureFrameMs - 6, EnvmapScheduler.FirstCaptureFit( 10, 4 ) );
+		Assert.AreEqual( float.MaxValue, EnvmapScheduler.FirstCaptureFit( 0, 0 ), "before a frame's time is known" );
 	}
 
 	/// <summary>

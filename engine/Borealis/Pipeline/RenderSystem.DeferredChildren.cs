@@ -23,6 +23,9 @@ public sealed partial class RenderSystem
 		public RenderFrame SkyFrame;
 		public bool Window;
 		public RenderSystem Parent;
+
+		// Left by a top-level frame (FinishesWhenAsked): no parent finishes it
+		public bool Alone;
 	}
 
 	Unfinished unfinished;
@@ -39,8 +42,22 @@ public sealed partial class RenderSystem
 	/// </summary>
 	internal bool MayFinishLater { get; set; }
 
+	/// <summary>
+	/// Whether this system's top-level frames (none recording on the thread) are left to finish after their workers, until
+	/// <see cref="FinishLeft"/> or its next frame: its caller renders something else meanwhile (a cube capture's next face,
+	/// on its own system) and finishes them in the order they began, so they reach the GPU in that order.
+	/// </summary>
+	internal bool FinishesWhenAsked { get; set; }
+
 	/// <summary>Whether the frame being recorded is left to finish after its workers: a child view's, not a window's.</summary>
-	bool LeavesUnfinished( in RenderOutput output ) => LeaveChildrenUnfinished && MayFinishLater && recordingHere is not null && !output.Window;
+	bool LeavesUnfinished( in RenderOutput output ) => LeaveChildrenUnfinished && !output.Window
+		&& (MayFinishLater && recordingHere is not null || FinishesWhenAsked && recordingHere is null);
+
+	/// <summary>Finish the top-level frame this system left (<see cref="FinishesWhenAsked"/>): wait for its workers and submit it.</summary>
+	internal void FinishLeft()
+	{
+		if ( unfinished.World is not null && unfinished.Alone ) Finish();
+	}
 
 	/// <summary>Whether this system's last frame is still waiting for its workers.</summary>
 	internal bool IsUnfinished => unfinished.World is not null;

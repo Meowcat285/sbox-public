@@ -496,8 +496,16 @@ public sealed partial class RenderSystem : IDisposable
 		unfinished = new Unfinished { World = world, View = view, Stats = stats, Start = start, Collected = collected, Prepared = prepared, AllocStart = allocStart, AllocCollected = allocCollected, AllocPrepared = allocPrepared, Plan = plan, SkyFrame = skyFrame, Window = output.Window };
 		if ( LeavesUnfinished( output ) )
 		{
-			unfinished.Parent = recordingHere;
-			(recordingHere.deferredChildren ??= new()).Add( this );
+			if ( recordingHere is { } recording )
+			{
+				unfinished.Parent = recording;
+				(recording.deferredChildren ??= new()).Add( this );
+			}
+			else
+			{
+				unfinished.Alone = true;
+			}
+
 			return true;
 		}
 
@@ -516,10 +524,15 @@ public sealed partial class RenderSystem : IDisposable
 		var (world, view, stats, start, collected, prepared, skyFrame, plan) = (unfinished.World, unfinished.View, unfinished.Stats, unfinished.Start, unfinished.Collected, unfinished.Prepared, unfinished.SkyFrame, unfinished.Plan);
 		var (allocStart, allocCollected, allocPrepared, window) = (unfinished.AllocStart, unfinished.AllocCollected, unfinished.AllocPrepared, unfinished.Window);
 		var parent = unfinished.Parent;
+		var alone = unfinished.Alone;
 		unfinished = default;
 		if ( parent is not null )
 		{
 			parent.deferredChildren.Remove( this );
+			world.Rendering--;
+		}
+		else if ( alone )
+		{
 			world.Rendering--;
 		}
 

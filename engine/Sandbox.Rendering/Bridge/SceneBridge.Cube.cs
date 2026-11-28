@@ -245,6 +245,38 @@ internal sealed partial class SceneBridge
 		Gpu?.FollowFrame();
 		renderSpreadFace ??= RenderSpreadFace;
 		var rendered = false;
+		try
+		{
+			ContinueSpreadCaptures( start, ms, ref rendered );
+		}
+		finally
+		{
+			FinishLeftFace();
+		}
+
+		return System.Diagnostics.Stopwatch.GetElapsedTime( start ).TotalMilliseconds;
+	}
+
+	/// <summary>
+	/// Whether a quick capture's faces overlap (on): each face's frame is left to finish after its workers
+	/// (<see cref="RenderSystem.FinishesWhenAsked"/>) while the next face prepares and records, and is finished once the next
+	/// has begun, so the faces still reach the GPU in order. Only quick captures: they draw no shadows, and a face whose
+	/// cascades the face before it hasn't submitted draws its own.
+	/// </summary>
+	internal static bool OverlapQuickFaces { get; set; } = true;
+
+	// The face whose frame was left to finish after its workers (OverlapQuickFaces), until the next face has begun
+	RenderSystem leftFace;
+
+	void FinishLeftFace()
+	{
+		var face = leftFace;
+		leftFace = null;
+		face?.FinishLeft();
+	}
+
+	void ContinueSpreadCaptures( long start, double ms, ref bool rendered )
+	{
 		while ( spread is not null || queuedSpreads.TryDequeue( out spread ) )
 		{
 			var s = spread;
@@ -254,8 +286,8 @@ internal sealed partial class SceneBridge
 				continue;
 			}
 
-			// At least one face whatever the time, then faces while there's time
-			if ( rendered && System.Diagnostics.Stopwatch.GetElapsedTime( start ).TotalMilliseconds >= ms ) break;
+			// At least one face whatever the time, then faces while one more fits, as long as the recent ones took
+			if ( rendered && System.Diagnostics.Stopwatch.GetElapsedTime( start ).TotalMilliseconds + FaceMs > ms ) break;
 			s.Camera.OnPreRender( new Vector2( s.Size, s.Size ) );
 			while ( s.Next < 6 )
 			{
@@ -264,15 +296,14 @@ internal sealed partial class SceneBridge
 				s.Next++;
 				rendered = true;
 				FaceMs += (System.Diagnostics.Stopwatch.GetElapsedTime( faceStart ).TotalMilliseconds - FaceMs) * 0.1;
-				if ( System.Diagnostics.Stopwatch.GetElapsedTime( start ).TotalMilliseconds >= ms ) break;
+				if ( System.Diagnostics.Stopwatch.GetElapsedTime( start ).TotalMilliseconds + FaceMs > ms ) break;
 			}
 
 			if ( s.Next < 6 ) break;
+			FinishLeftFace();
 			s.Capture.FinishFaces( s.Target, s.Filter );
 			EndSpreadCapture();
 		}
-
-		return System.Diagnostics.Stopwatch.GetElapsedTime( start ).TotalMilliseconds;
 	}
 
 	void RenderSpreadFace( int i, ViewTarget faceTarget )
@@ -302,7 +333,11 @@ internal sealed partial class SceneBridge
 		// a frame, on the thread drawing the window, and records on workers as the window's frame does
 		// The faces' render systems draw one world: what they keep from a frame (lists, plans, tables) is that world's, and kept
 		// across a map change (KeepCaptures) it would point at the last map's freed buffers
-		if ( captureWorld != camera.World ) FreeCaptureFaces( camera.World );
+		if ( captureWorld != camera.World )
+		{
+			FinishLeftFace();
+			FreeCaptureFaces( camera.World );
+		}
 		var made = captureFaces[i] is null;
 		using var zone = (made ? Borealis.Zones.CaptureFaceMade : Borealis.Zones.CaptureFace).Start();
 		var state = captureFaces[i] ??= new CameraState( camera );
@@ -325,8 +360,14 @@ internal sealed partial class SceneBridge
 		prepared.View.ToneMapScalar = 1;
 		if ( quick ) prepared.View.SizeCullThreshold = QuickSizeCull;
 		prepared.System.Shadows = !quick;
+		// A quick face overlapping the next (OverlapQuickFaces) is left to finish once the next has begun: the one before it
+		// finishes now
+		var overlaps = quick && parallel && OverlapQuickFaces && state.System.ParallelRecording;
+		state.System.FinishesWhenAsked = overlaps;
 		using ( new Drawing( this, prepared ) )
 			prepared.System.Render( render.World, prepared.View, faceTarget, null );
+		FinishLeftFace();
+		if ( overlaps && state.System.IsUnfinished ) leftFace = state.System;
 	}
 
 	/// <summary>Free the capture faces and their copies and filters.</summary>
