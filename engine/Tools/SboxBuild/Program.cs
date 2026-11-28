@@ -26,6 +26,7 @@ internal class Program
 		AddTestCommand( rootCommand );
 		AddBuildShadersCommand( rootCommand );
 		AddCheckShaderIncludesCommand( rootCommand );
+		AddValveLinesCommand( rootCommand );
 		AddShaderCorpusCommand( rootCommand );
 		AddShaderStatsCommand( rootCommand );
 		AddBorealisRenderTestsCommand( rootCommand );
@@ -180,6 +181,15 @@ internal class Program
 	{
 		var cmd = new Command( "check-shader-includes", "Check that every shipped Slang shader's includes are in a player's install, and that none reaches Valve's headers" );
 		cmd.SetHandler( () => Environment.ExitCode = (int)CheckShaderIncludes.Run() );
+		rootCommand.Add( cmd );
+	}
+
+	private static void AddValveLinesCommand( RootCommand rootCommand )
+	{
+		var cmd = new Command( "valve-lines", "Count the lines of files with a Valve copyright header and fail unless the total matches the checked-in baseline" );
+		var updateOption = new Option<bool>( "--update", "Write the current count as the baseline" );
+		cmd.AddOption( updateOption );
+		cmd.SetHandler( ( bool update ) => Environment.ExitCode = (int)ValveLines.Run( update ), updateOption );
 		rootCommand.Add( cmd );
 	}
 

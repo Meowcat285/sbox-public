@@ -1,0 +1,148 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.RegularExpressions;
+using static Facepunch.Constants;
+
+namespace Facepunch.Steps;
+
+/// <summary>
+/// Counts the lines of every tracked file carrying a Valve copyright header and compares the total with the checked-in
+/// baseline (<see cref="BaselinePath"/>). The count can only go down: more lines than the baseline fails, and fewer fails
+/// too until the baseline is lowered with <c>--update</c>, so the next PR can't add back what this one removed.
+/// The Steamworks SDK (<c>src/public/steam</c>) and <c>src/thirdparty</c> aren't Source 2 and aren't counted.
+/// </summary>
+internal static partial class ValveLines
+{
+	/// <summary>Repo-relative path of the baseline: one number, the total.</summary>
+	internal const string BaselinePath = "engine/Tools/SboxBuild/valve-lines.txt";
+
+	static readonly string[] Excluded = ["src/thirdparty/", "src/public/steam/"];
+
+	internal static ExitCode Run( bool update ) => BuildDisplay.Run( "Valve lines", () => Check( Directory.GetCurrentDirectory(), update ) );
+
+	static ExitCode Check( string repoRoot, bool update )
+	{
+		var files = TrackedFiles( repoRoot );
+		if ( files is null )
+		{
+			Log.Error( "git ls-files failed" );
+			return ExitCode.Failure;
+		}
+
+		var count = Count( repoRoot, files, out var byFolder, out var fileCount );
+		foreach ( var (folder, lines) in byFolder.OrderByDescending( p => p.Value ).Take( 15 ) )
+			Log.Info( $"  {lines,9:N0}  {folder}" );
+		Log.Info( $"Valve lines: {count:N0} in {fileCount:N0} files" );
+
+		var baselineFile = Path.Combine( repoRoot, BaselinePath );
+		if ( update )
+		{
+			File.WriteAllText( baselineFile, $"{count}\n" );
+			Log.Info( $"Wrote {BaselinePath}" );
+			return ExitCode.Success;
+		}
+
+		if ( !File.Exists( baselineFile ) || !long.TryParse( File.ReadAllText( baselineFile ).Trim(), out var baseline ) )
+		{
+			Log.Error( $"{BaselinePath} is missing or isn't a number. Run `SboxBuild valve-lines --update` and commit it." );
+			return ExitCode.Failure;
+		}
+
+		if ( count > baseline )
+		{
+			Log.Error( $"This adds {count - baseline:N0} lines of Valve code ({count:N0}, baseline {baseline:N0}). Valve lines can only go down." );
+			GitHubActions.Note( $"Adds {count - baseline:N0} Valve lines" );
+			return ExitCode.Failure;
+		}
+
+		if ( count < baseline )
+		{
+			Log.Error( $"Valve lines went down by {baseline - count:N0} ({count:N0}, baseline {baseline:N0}). Lower the baseline: run `SboxBuild valve-lines --update` and commit {BaselinePath}." );
+			GitHubActions.Note( $"Removes {baseline - count:N0} Valve lines: update {BaselinePath}" );
+			return ExitCode.Failure;
+		}
+
+		Log.Info( $"Valve lines match the baseline ({baseline:N0})" );
+		return ExitCode.Success;
+	}
+
+	/// <summary>Every tracked path (repo-relative, forward slashes), or null when git fails.</summary>
+	static List<string> TrackedFiles( string repoRoot )
+	{
+		var info = new ProcessStartInfo( "git", "ls-files -z" )
+		{
+			WorkingDirectory = repoRoot,
+			RedirectStandardOutput = true,
+			UseShellExecute = false,
+			StandardOutputEncoding = Encoding.UTF8,
+		};
+		using var process = Process.Start( info );
+		var output = process.StandardOutput.ReadToEnd();
+		process.WaitForExit();
+		return process.ExitCode == 0 ? [.. output.Split( '\0', StringSplitOptions.RemoveEmptyEntries )] : null;
+	}
+
+	/// <summary>Total lines in the Valve files among <paramref name="files"/>, with the lines per top two folder levels.</summary>
+	internal static long Count( string repoRoot, IEnumerable<string> files, out Dictionary<string, long> byFolder, out int fileCount )
+	{
+		byFolder = new Dictionary<string, long>( StringComparer.Ordinal );
+		fileCount = 0;
+		long total = 0;
+		var buffer = new byte[64 * 1024];
+
+		foreach ( var file in files )
+		{
+			if ( Excluded.Any( e => file.StartsWith( e, StringComparison.Ordinal ) ) ) continue;
+
+			var path = Path.Combine( repoRoot, file );
+			if ( !File.Exists( path ) ) continue;
+
+			var lines = ValveFileLines( path, buffer );
+			if ( lines == 0 ) continue;
+
+			fileCount++;
+			total += lines;
+			var parts = file.Split( '/' );
+			var folder = parts.Length > 2 ? $"{parts[0]}/{parts[1]}" : parts[0];
+			byFolder[folder] = byFolder.GetValueOrDefault( folder ) + lines;
+		}
+
+		return total;
+	}
+
+	/// <summary>The file's line count when its header is Valve's copyright, otherwise 0. Binary files are never Valve's here.</summary>
+	static long ValveFileLines( string path, byte[] buffer )
+	{
+		using var stream = new FileStream( path, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.SequentialScan );
+		var read = stream.Read( buffer, 0, buffer.Length );
+		if ( read == 0 ) return 0;
+
+		var head = buffer.AsSpan( 0, read );
+		if ( head.Contains( (byte)0 ) ) return 0;
+		if ( !IsValveHeader( Encoding.Latin1.GetString( head[..Math.Min( read, HeaderBytes )] ) ) ) return 0;
+
+		long lines = 0;
+		var last = (byte)0;
+		while ( read > 0 )
+		{
+			var span = buffer.AsSpan( 0, read );
+			lines += span.Count( (byte)'\n' );
+			last = span[^1];
+			read = stream.Read( buffer, 0, buffer.Length );
+		}
+
+		return last == '\n' ? lines : lines + 1;
+	}
+
+	/// <summary>How far into a file its copyright header may be.</summary>
+	const int HeaderBytes = 600;
+
+	/// <summary>Valve's copyright headers vary (Valve Corporation, Valve LLC, Valve, L.L.C.), but each names Valve beside a copyright or rights notice.</summary>
+	internal static bool IsValveHeader( string head ) => ValveName().IsMatch( head ) && Notice().IsMatch( head );
+
+	[GeneratedRegex( @"\bValve\b" )]
+	private static partial Regex ValveName();
+
+	[GeneratedRegex( @"copyright|all rights reserved", RegexOptions.IgnoreCase )]
+	private static partial Regex Notice();
+}
