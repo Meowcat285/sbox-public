@@ -102,8 +102,8 @@ internal static class ReflectionUtility
 
 				try
 				{
-					// Direct match — null the field itself
-					if ( targetType.IsAssignableFrom( field.FieldType ) )
+					// Direct match — null the field itself. A Lazy<T> of one holds its value as strongly.
+					if ( targetType.IsAssignableFrom( field.FieldType ) || IsLazyOf( field.FieldType, targetType ) )
 					{
 						if ( field.IsInitOnly )
 						{
@@ -132,6 +132,9 @@ internal static class ReflectionUtility
 			}
 		}
 	}
+
+	static bool IsLazyOf( Type type, Type targetType ) =>
+		type.IsGenericType && type.GetGenericTypeDefinition() == typeof( Lazy<> ) && targetType.IsAssignableFrom( type.GetGenericArguments()[0] );
 
 	/// <summary>
 	/// If <paramref name="value"/> is a collection containing elements assignable to

@@ -250,7 +250,7 @@ public class AppSystem
 		PackageManager.UnmountAll();
 
 		// Release all cached stylesheets — their Styles hold Lazy<Texture> refs
-		UI.StyleSheet.ResetStyleSheets();
+		UI.StyleSheet.ReleaseAll();
 
 		// Null all static native-resource and Panel references across every assembly loaded
 		// in this AppDomain — catches engine, base addon, menu addon, game dlls, etc.
