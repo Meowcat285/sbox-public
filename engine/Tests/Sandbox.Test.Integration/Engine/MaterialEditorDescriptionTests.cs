@@ -89,7 +89,7 @@ public class MaterialEditorDescriptionTests
 		// Features and rules: the module's FEATURES lines, read as the editor reads them
 		var reference = snapshot[""];
 		var featureLines = MaterialEditorDescription.Describe( module, new Dictionary<string, int>() ).Split( '\n' ).First( l => l.StartsWith( "featurelines\t" ) )["featurelines\t".Length..].Replace( "\\n", "\n" );
-		var features = Records( CVfx.DescribeFeatureText( name, featureLines ) );
+		var features = Records( MaterialEditorDescription.DescribeFeatures( featureLines ) );
 		CollectionAssert.AreEquivalent( Lines( reference, "feature" ).Where( Offered ).ToList(), Lines( features, "feature" ), "features" );
 		CollectionAssert.AreEquivalent( Lines( reference, "rule" ).Where( Offered ).ToList(), Lines( features, "rule" ), "rules" );
 

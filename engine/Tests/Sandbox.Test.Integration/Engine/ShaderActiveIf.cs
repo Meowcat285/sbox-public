@@ -23,27 +23,14 @@ public class ShaderActiveIfTest
 	public void EditorUsesMaterialFeatureValues( string name, string feature, string input )
 	{
 		var shaders = System.IO.Path.Combine( Environment.GetEnvironmentVariable( "FACEPUNCH_ENGINE" ), "core", "shaders" );
-		var shader = new Sandbox.Engine.Shaders.VfxShader();
-		try
-		{
-			Func<string, string, int, bool> active;
-			if ( shader.LoadCompiledForRecompile( System.IO.Path.Combine( shaders, $"{name}.shader" ) ) )
-			{
-				active = ( variable, f, value ) => shader.native.IsUiVariableActive( variable, f, value );
-			}
-			else
-			{
-				var module = Sandbox.ShaderCompiler.PassModule.Read( System.IO.Path.Combine( shaders, $"{Borealis.Source2.Shaders.ShaderAliases.Resolve( name )}.shader" ), [shaders] );
-				active = ( variable, f, value ) => Sandbox.ShaderCompiler.MaterialEditorDescription.Describe( module, new Dictionary<string, int> { [f] = value } )
-					.Split( '\n' ).Any( l => l.StartsWith( $"variable\t{variable}\t", StringComparison.Ordinal ) );
-			}
+		var module = Sandbox.ShaderCompiler.PassModule.Read( System.IO.Path.Combine( shaders, $"{Borealis.Source2.Shaders.ShaderAliases.Resolve( name )}.shader" ), [shaders] );
+		bool active( string variable, string f, int value ) => Sandbox.ShaderCompiler.MaterialEditorDescription.Describe( module, new Dictionary<string, int> { [f] = value } )
+			.Split( '\n' ).Any( l => l.StartsWith( $"variable\t{variable}\t", StringComparison.Ordinal ) );
 
-			Assert.IsFalse( active( input, feature, 0 ), "Inactive texture input was visible." );
-			Assert.IsTrue( active( input, feature, 1 ), "Active texture input was hidden." );
-			Assert.IsTrue( active( "TextureColor", feature, 0 ), "Unconditional texture disappeared." );
-			Assert.IsFalse( active( input, feature, 0 ), "Toggling the feature did not hide the input again." );
-		}
-		finally { shader.Dispose(); }
+		Assert.IsFalse( active( input, feature, 0 ), "Inactive texture input was visible." );
+		Assert.IsTrue( active( input, feature, 1 ), "Active texture input was hidden." );
+		Assert.IsTrue( active( "TextureColor", feature, 0 ), "Unconditional texture disappeared." );
+		Assert.IsFalse( active( input, feature, 0 ), "Toggling the feature did not hide the input again." );
 	}
 
 	[TestMethod]
