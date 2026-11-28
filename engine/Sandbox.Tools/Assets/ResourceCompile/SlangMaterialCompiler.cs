@@ -11,10 +11,11 @@ using System.Runtime.InteropServices;
 namespace Editor;
 
 /// <summary>
-/// Materials of Slang shaders (a <c>.shader</c> that's Slang by content), which the native material compiler can't compile: it reads a shader's features, texture inputs and texture
-/// processing from its compiled <c>.shader_c</c>. Here they're read from the module (<see cref="MaterialInputs"/>) and the
-/// material is written as the native compiler writes one (<see cref="MaterialCompile"/>), its made textures compiled as
-/// children. Every other material returns false here, so the native compiler compiles it as before.
+/// Every material (<c>.vmat</c>). A shader's features, texture inputs and texture processing are read from its module
+/// (<see cref="MaterialInputs"/>): a Slang <c>.shader</c> is its own module, and a VFX one is read as the standalone module it
+/// converts to (<see cref="PassConverter.ConvertStandalone"/>). The material is written as the native compiler wrote one
+/// (<see cref="MaterialCompile"/>), its made textures compiled as children. There's no other material compiler: a material
+/// whose shader can't be found or converted fails, saying why.
 /// </summary>
 [Expose]
 [ResourceIdentity( "vmat" )]
@@ -27,10 +28,24 @@ internal class SlangMaterialCompiler : ResourceCompiler
 
 		var material = VmatSource.Parse( System.Text.Encoding.UTF8.GetString( bytes ) );
 		var shader = MaterialCompile.ShaderName( material.Shader );
-		if ( shader is null ) return false;
+		if ( shader is null )
+		{
+			Context.Fail( $"The material names no shader (\"{material.Shader}\")" );
+			return true;
+		}
 
 		var roots = Roots();
-		if ( ModuleOnly( shader, roots ) is not var (modulePath, standsFor) ) return false;
+		if ( (ModuleOnly( shader, roots ) ?? VfxSource( shader, roots )) is not var (modulePath, standsFor) )
+		{
+			Context.Fail( $"Cannot find the shader \"{shader}\" (a .shader source) in the game tree" );
+			return true;
+		}
+
+		if ( ShaderFormat.IsVfxSourceFile( modulePath ) && PassConverter.Refuse( File.ReadAllText( modulePath ) ) is { } refused )
+		{
+			Context.Fail( $"The shader \"{standsFor}\" can't be read as a module: {refused}" );
+			return true;
+		}
 
 		// A name standing for another shader (complex for standard) compiles as that one's material
 		shader = standsFor;
@@ -133,16 +148,51 @@ internal class SlangMaterialCompiler : ResourceCompiler
 		return roots.Select( r => ShaderFormat.SlangSourceBeside( Path.Combine( r, standsFor ) ) ).FirstOrDefault( p => p is not null ) is { } path ? (path, standsFor) : null;
 	}
 
+	/// <summary>
+	/// The VFX <c>.shader</c> of a shader no module describes, in a root that isn't the engine's (one there is left from an
+	/// older engine): where the shader would be or, for a name standing for another (<see cref="ShaderAliases"/>), where that
+	/// one would be. With it, the shader the material compiles for: the name the file is found under. Null when there's none.
+	/// </summary>
+	static (string Path, string Shader)? VfxSource( string shader, List<string> roots )
+	{
+		var standsFor = ShaderAliases.Resolve( shader );
+		foreach ( var root in roots.Where( r => !ShaderFormat.IsEngineContent( r ) ) )
+		{
+			foreach ( var name in new[] { shader, standsFor }.Distinct( StringComparer.OrdinalIgnoreCase ) )
+			{
+				var path = Path.Combine( root, name );
+				if ( ShaderFormat.IsVfxSourceFile( path ) ) return (path, name);
+			}
+		}
+
+		return null;
+	}
+
 	static readonly Dictionary<string, (DateTime Written, PassModule Module)> modules = new( StringComparer.OrdinalIgnoreCase );
 
-	/// <summary>A module read once while its file is unchanged (many materials share a shader), its includes found in the roots' shaders.</summary>
+	/// <summary>
+	/// A module read once while its file is unchanged (many materials share a shader), its includes found beside it and in
+	/// the roots' shaders. A VFX <c>.shader</c> is read as the standalone module it converts to.
+	/// </summary>
 	static PassModule Module( string path, List<string> roots )
 	{
 		var written = File.GetLastWriteTimeUtc( path );
 		lock ( modules )
 		{
 			if ( modules.TryGetValue( path, out var known ) && known.Written == written ) return known.Module;
-			var module = PassModule.Read( path, [.. roots.Select( r => Path.Combine( r, "shaders" ) ).Where( Directory.Exists )] );
+			var folders = roots.Select( r => Path.Combine( r, "shaders" ) ).Where( Directory.Exists ).ToList();
+			var text = File.ReadAllText( path );
+			PassModule module;
+			if ( ShaderFormat.IsVfxSource( text ) )
+			{
+				folders.Insert( 0, Path.GetDirectoryName( Path.GetFullPath( path ) ) );
+				module = PassModule.FromText( Path.GetFullPath( path ), PassConverter.ConvertStandalone( text, Path.GetFileNameWithoutExtension( path ) ), folders );
+			}
+			else
+			{
+				module = PassModule.Read( path, folders );
+			}
+
 			modules[path] = (written, module);
 			return module;
 		}

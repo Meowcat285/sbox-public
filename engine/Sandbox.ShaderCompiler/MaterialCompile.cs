@@ -163,6 +163,8 @@ public sealed class MaterialCompile
 		var floatAttributes = new List<(string, float)>();
 		var vectorAttributes = new List<(string, float[])>();
 		var stringAttributes = new List<(string, string)>();
+		// An int is an int attribute, and a float one too for the material's own (so "1" and "1.0" read the same); a system
+		// attribute that isn't an int is typed like any other (PhysicsSurfaceProperties is a string, Material.Surface's)
 		foreach ( var (block, system) in new[] { (material.Attributes, false), (material.SystemAttributes, true) } )
 		{
 			foreach ( var (key, value) in block )
@@ -171,11 +173,11 @@ public sealed class MaterialCompile
 				{
 					case VmatSource.Kind.Int:
 						intAttributes.Add( (key, int.Parse( value, CultureInfo.InvariantCulture )) );
-						if ( !system ) vectorAttributes.Add( (key, [.. Enumerable.Repeat( (float)int.Parse( value, CultureInfo.InvariantCulture ), 4 )]) );
+						if ( !system ) floatAttributes.Add( (key, int.Parse( value, CultureInfo.InvariantCulture )) );
 						break;
-					case VmatSource.Kind.Float when !system: floatAttributes.Add( (key, VmatSource.Float( value )) ); break;
-					case VmatSource.Kind.Vector when !system: vectorAttributes.Add( (key, VmatSource.Vector( value )) ); break;
-					case VmatSource.Kind.String when !system: stringAttributes.Add( (key, value) ); break;
+					case VmatSource.Kind.Float: floatAttributes.Add( (key, VmatSource.Float( value )) ); break;
+					case VmatSource.Kind.Vector: vectorAttributes.Add( (key, VmatSource.Vector( value )) ); break;
+					case VmatSource.Kind.String: stringAttributes.Add( (key, value) ); break;
 				}
 			}
 		}

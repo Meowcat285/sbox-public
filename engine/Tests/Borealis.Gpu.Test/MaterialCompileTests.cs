@@ -121,6 +121,22 @@ public class MaterialCompileTests
 		StringAssert.Contains( tools.Data, "m_shaderVersion = 0\n" );
 	}
 
+	/// <summary>
+	/// Attributes are typed as the native material compiler typed them: the material's own int is an int and a float
+	/// attribute, and a system attribute that isn't an int is kept (PhysicsSurfaceProperties, which Material.Surface reads).
+	/// </summary>
+	[TestMethod]
+	public void AttributesAreTypedAsTheNativeCompilerTypedThem()
+	{
+		var material = VmatSource.Parse( "Layer0 { shader \"shaders/tools_sprite.shader\" Attributes { eyes \"1\" } SystemAttributes { PhysicsSurfaceProperties \"flesh\" } }" );
+		var compiled = MaterialCompile.Compile( material, "materials/x.vmat", "shaders/tools_sprite.shader", MaterialInputs.Read( Module( "tools_sprite" ), material.Features ), _ => false );
+
+		StringAssert.Contains( compiled.Data, "{ m_name = \"eyes\" m_nValue = 1 }" );
+		StringAssert.Contains( compiled.Data, "{ m_name = \"eyes\" m_flValue = 1.0 }" );
+		StringAssert.Contains( compiled.Data, "m_stringAttributes = [ { m_name = \"PhysicsSurfaceProperties\" m_value = \"flesh\" } ]" );
+		StringAssert.Contains( compiled.Data, "m_vectorAttributes = [ ]" );
+	}
+
 	/// <summary>A compiled texture the material names for the variable is used as it is, read before the material compiles.</summary>
 	[TestMethod]
 	public void NamedCompiledTexturesAreKept()
