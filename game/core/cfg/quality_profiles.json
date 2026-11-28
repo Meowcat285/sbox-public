@@ -181,6 +181,7 @@
             "r.shadows.csm.distance": "4000",
             "r.shadows.quality": "1",
             "r.shadows.contact.enabled": "0",
+            "r.shadows.foliage": "0",
             "r.shadows.max": "16",
             "r.shadows.size_cull_threshold": "0.5"
         },
@@ -192,6 +193,7 @@
             "r.shadows.csm.distance": "8000",
             "r.shadows.quality": "2",
             "r.shadows.contact.enabled": "1",
+            "r.shadows.foliage": "1",
             "r.shadows.max": "64",
             "r.shadows.size_cull_threshold": "0.35"
         },
@@ -203,6 +205,7 @@
             "r.shadows.csm.distance": "15000",
             "r.shadows.quality": "3",
             "r.shadows.contact.enabled": "1",
+            "r.shadows.foliage": "1",
             "r.shadows.max": "256",
             "r.shadows.size_cull_threshold": "0.25"
         },
@@ -214,6 +217,7 @@
             "r.shadows.csm.distance": "20000",
             "r.shadows.quality": "3",
             "r.shadows.contact.enabled": "1",
+            "r.shadows.foliage": "1",
             "r.shadows.max": "256",
             "r.shadows.size_cull_threshold": "0.15"
         }

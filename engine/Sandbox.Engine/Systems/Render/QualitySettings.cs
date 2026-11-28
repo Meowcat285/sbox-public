@@ -24,4 +24,11 @@ internal static class QualitySettings
 	/// </summary>
 	[ConVar( "r.refraction.blur", Help = "Blur what's seen through rough glass. Off makes the frame copy refraction reads cheaper." )]
 	public static bool RefractionBlur { get; set; } = true;
+
+	/// <summary>
+	/// Whether foliage, and anything else whose vertices sway in its shader, casts shadows. Such casters are drawn into every
+	/// shadow map every frame; off leaves them out.
+	/// </summary>
+	[ConVar( "r.shadows.foliage", Help = "Swaying foliage (anything whose shader moves its vertices) casts shadows." )]
+	public static bool FoliageShadows { get; set; } = true;
 }

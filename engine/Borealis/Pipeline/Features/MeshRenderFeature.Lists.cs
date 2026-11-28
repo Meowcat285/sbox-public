@@ -186,7 +186,9 @@ internal sealed partial class MeshRenderFeature
 	}
 
 	/// <summary>
-	/// Only enabled casters without an exclusive layer match enter shadow maps.
+	/// Only enabled casters without an exclusive layer match enter shadow maps, and ones whose vertices sway only while
+	/// <see cref="Shadows.ShadowSettings.AnimatedCasters"/> is on.
 	/// </summary>
-	internal override bool CastsShadow( RenderObject obj ) => obj.LayerMatch == LayerMatch.None && obj is MeshObject { CastShadows: true } or CustomObject { CastShadows: true } or InstancedMeshObject { CastShadows: true };
+	internal override bool CastsShadow( RenderObject obj ) => obj.LayerMatch == LayerMatch.None && obj is MeshObject { CastShadows: true } or CustomObject { CastShadows: true } or InstancedMeshObject { CastShadows: true }
+		&& (!obj.AnimatesVertices || RenderHost.Current?.Shadows.AnimatedCasters != false);
 }

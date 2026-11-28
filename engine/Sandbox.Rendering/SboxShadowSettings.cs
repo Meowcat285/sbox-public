@@ -17,4 +17,5 @@ internal sealed class SboxShadowSettings : Borealis.Shadows.ShadowSettings
 	public override int DepthBias { get => ShadowMapper.ShadowDepthBias; set => ShadowMapper.ShadowDepthBias = value; }
 	public override float SlopeScale { get => ShadowMapper.ShadowSlopeScale; set => ShadowMapper.ShadowSlopeScale = value; }
 	public override float SizeCullThreshold { get => ShadowMapper.SizeCullThreshold; set => ShadowMapper.SizeCullThreshold = value; }
+	public override bool AnimatedCasters { get => QualitySettings.FoliageShadows; set => QualitySettings.FoliageShadows = value; }
 }

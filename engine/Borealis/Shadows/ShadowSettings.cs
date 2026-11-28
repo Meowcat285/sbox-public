@@ -40,4 +40,10 @@ public class ShadowSettings
 
 	/// <summary>Screen size, in percent, below which a spot light casts no shadow.</summary>
 	public virtual float SizeCullThreshold { get; set; } = 0.25f;
+
+	/// <summary>
+	/// Whether casters whose vertices move in their shaders (swaying foliage) cast shadows. No cache can hold them, so every
+	/// shadow view draws them every frame; off leaves them out of every shadow.
+	/// </summary>
+	public virtual bool AnimatedCasters { get; set; } = true;
 }

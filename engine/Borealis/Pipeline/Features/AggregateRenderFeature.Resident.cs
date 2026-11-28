@@ -571,6 +571,9 @@ internal sealed partial class AggregateRenderFeature
 
 	volatile bool overlaysStale;
 
+	// ShadowSettings.AnimatedCasters when the members were last marked
+	bool residentAnimatedCasters = true;
+
 	/// <summary>
 	/// Once a frame, before any view prepares: look for added and removed aggregates and changes to how each draws, put
 	/// every resident aggregate's arguments first in the frame's (at the same place every frame) and its transforms in the
@@ -591,10 +594,14 @@ internal sealed partial class AggregateRenderFeature
 			lock ( meshesLeft ) meshesLeft.Clear();
 		}
 
+		// Whether swaying casters cast (ShadowSettings.AnimatedCasters) decides which members cast
+		var animatedCasters = RenderHost.Current?.Shadows.AnimatedCasters ?? true;
+
 		if ( !ReferenceEquals( world, residentWorld ) || world.MeshStructure != residentStructure || meshesWanted != residentMeshes || overlaysWanted != residentOverlays || volumesKey != residentVolumesKey
-			|| meshesLeftChanged || overlaysStale || settled || programs != residentPrograms )
+			|| meshesLeftChanged || overlaysStale || settled || programs != residentPrograms || animatedCasters != residentAnimatedCasters )
 		{
 			residentPrograms = programs;
+			residentAnimatedCasters = animatedCasters;
 			Rescan( world );
 		}
 
@@ -1455,13 +1462,15 @@ internal sealed partial class AggregateRenderFeature
 	void AddMeshGroups( ResidentList list, ResidentCasters casters, uint mask, bool shadow )
 	{
 		var device = RenderHost.Current?.Device;
+		// Swaying casters only while they cast (ShadowSettings.AnimatedCasters)
+		var animated = RenderHost.Current?.Shadows.AnimatedCasters != false;
 		var groups = groupMembers;
 		for ( int m = 0; m < meshMemberCount; m++ )
 		{
 			ref readonly var member = ref meshMembers[m];
 			var obj = member.Mesh;
 			if ( member.Slot < 0 || member.Overlay || (mask & 1u << member.Class) == 0 ) continue;
-			if ( shadow ? !(obj.CastShadows && TakesCaster( casters, SplitsLods( casters ) ? obj.IsStatic : obj.CachesAsStatic )) : !obj.GameLayers ) continue;
+			if ( shadow ? !(obj.CastShadows && (animated || !obj.AnimatesVertices) && TakesCaster( casters, SplitsLods( casters ) ? obj.IsStatic : obj.CachesAsStatic )) : !obj.GameLayers ) continue;
 
 			// One that animates vertices never settles: the far cascade's cache leaves it to what's drawn over it, as the collect does
 			if ( LeavesOutAnimating( casters, obj ) ) continue;
@@ -1645,12 +1654,13 @@ internal sealed partial class AggregateRenderFeature
 	void AddInstancedGroups( ResidentList list, ResidentCasters casters, uint mask, bool shadow )
 	{
 		var settles = Settles( casters );
+		var animated = RenderHost.Current?.Shadows.AnimatedCasters != false;
 		for ( int m = 0; m < instancedMemberCount; m++ )
 		{
 			ref readonly var member = ref instancedMembers[m];
 			var obj = member.Object;
 			if ( member.Slot < 0 || (mask & 1u << member.Class) == 0 ) continue;
-			if ( shadow ? !(obj.CastShadows && TakesCaster( casters, SplitsLods( casters ) ? obj.IsStatic : obj.CachesAsStatic )) : !obj.GameLayers ) continue;
+			if ( shadow ? !(obj.CastShadows && (animated || !obj.AnimatesVertices) && TakesCaster( casters, SplitsLods( casters ) ? obj.IsStatic : obj.CachesAsStatic )) : !obj.GameLayers ) continue;
 
 			// As for meshes and aggregates: the far cascade's cache leaves out what animates, and what moved until it keeps still
 			if ( LeavesOutAnimating( casters, obj ) || (settles && !obj.IsStatic && restlessAggregates.ContainsKey( obj )) ) continue;
