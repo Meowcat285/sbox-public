@@ -76,6 +76,9 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 	// Probes whose last capture was quick (SceneBridge.QuickCapture): each gets a full one once every probe has its first
 	readonly ConditionalWeakTable<EnvmapProbe, object> quick = new();
 
+	// How many probes quick holds, at most (one destroyed drops out of it unseen): none, and there's no quick one to look for
+	int quickCount;
+
 	/// <summary>
 	/// Whether a probe's first capture after a load is quick (<see cref="SceneBridge.QuickCapture"/>: no small objects, no sun
 	/// shadows) and refined by a full one once every probe has its first.
@@ -150,7 +153,10 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 		// within the credit: what the last frame's drawing spent comes off it now the render thread has joined
 		var inDrawing = FacesInDrawing && SpreadFaces && bridge is not null && !Application.IsEditor && Sandbox.Engine.GameWindow.Current?.Borealis is not null;
 		if ( inDrawing ) bridge.FacesInDrawing = true;
-		var firsts = AwaitsFirstCapture( scene );
+
+		// Settled, nearly every frame: no probe dirty and none quick, so there's nothing to look for (one pass, not one per kind)
+		var anyDirty = AnyDirty( scene );
+		var firsts = anyDirty && AwaitsFirstCapture( scene );
 		var budget = FrameBudget( inDrawing, firsts );
 		if ( firsts ) budget = Math.Max( FrameBudget( inDrawing ), Math.Min( budget, FirstCaptureFit( frameMs, frameDrawnMs ) ) );
 		credit = inDrawing ? Math.Min( credit + budget, budget ) : Math.Min( credit + budget, Math.Max( budget, lastCost * 2 ) );
@@ -166,7 +172,7 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 		}
 
 		// While the faces waiting fit the credit. Without a bridge (tests) a capture renders whole as it starts: one a frame
-		while ( (bridge is null || bridge.QueuedFaces * bridge.FaceMs < credit) && Next( scene, camera ) is { } next )
+		while ( (anyDirty || quickCount > 0) && (bridge is null || bridge.QueuedFaces * bridge.FaceMs < credit) && Next( scene, camera ) is { } next )
 		{
 			Capture( next, spread: true );
 			if ( bridge is null || credit <= 0 ) break;
@@ -196,9 +202,23 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 		return NearestFirstCapture( scene, camera.WorldPosition ) ?? seen ?? NearestQuick( scene, camera.WorldPosition );
 	}
 
+	/// <summary>Whether any of <paramref name="scene"/>'s probes is dirty.</summary>
+	static bool AnyDirty( Scene scene )
+	{
+		var probes = scene.EnvmapProbeList;
+		var count = probes?.Count ?? 0;
+		for ( int i = 0; i < count; i++ )
+		{
+			if ( probes[i] is EnvmapProbe { Dirty: true } ) return true;
+		}
+
+		return false;
+	}
+
 	/// <summary>The probe nearest <paramref name="eye"/> whose last capture was quick, or null.</summary>
 	EnvmapProbe NearestQuick( Scene scene, Vector3 eye )
 	{
+		if ( quickCount == 0 ) return null;
 		EnvmapProbe best = null;
 		var bestDistance = float.MaxValue;
 		var probes = scene.EnvmapProbeList;
@@ -305,7 +325,18 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 	internal void MarkCaptured( EnvmapProbe envmap ) => captured.AddOrUpdate( envmap, null );
 
 	/// <summary>Count <paramref name="envmap"/>'s last capture as quick: it's refined once every probe has its first. For tests.</summary>
-	internal void MarkQuick( EnvmapProbe envmap ) => quick.AddOrUpdate( envmap, null );
+	internal void MarkQuick( EnvmapProbe envmap ) => SetQuick( envmap, true );
+
+	// Keep quickCount with quick
+	void SetQuick( EnvmapProbe envmap, bool isQuick )
+	{
+		if ( isQuick )
+		{
+			if ( !quick.TryGetValue( envmap, out _ ) ) quickCount++;
+			quick.AddOrUpdate( envmap, null );
+		}
+		else if ( quick.Remove( envmap ) && quickCount > 0 ) quickCount--;
+	}
 
 	void Capture( EnvmapProbe envmap, bool spread = false )
 	{
@@ -333,8 +364,7 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 
 		var ms = (float)System.Diagnostics.Stopwatch.GetElapsedTime( start ).TotalMilliseconds;
 		captured.AddOrUpdate( envmap, null );
-		if ( isQuick ) quick.AddOrUpdate( envmap, null );
-		else quick.Remove( envmap );
+		SetQuick( envmap, isQuick );
 		lastCost = ms;
 		credit -= ms;
 		Captures++;
