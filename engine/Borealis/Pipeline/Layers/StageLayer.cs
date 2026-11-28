@@ -32,7 +32,9 @@ internal sealed class StageLayer : RenderLayer
 		_ => $"Managed: {stage}"
 	};
 
-	public override bool IsNeeded( RenderFrame frame ) => frame.Stages is not null;
+	// AfterDepthPrepass stays: as the frame's first stage it may start its pipeline textures
+	public override bool IsNeeded( RenderFrame frame ) => frame.Stages is { } stages
+		&& (Stage == RenderStage.AfterDepthPrepass || !stages.RendersInsideFrame( Stage ) || stages.MayDrawAt( Stage ));
 
 	// A camera's command lists and effects read what native's hook layers could: the depth chain (Depth::Get), and bloom's
 	// objects (the bloom effect)

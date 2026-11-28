@@ -1,3 +1,4 @@
+using Borealis;
 using NumericVector3 = System.Numerics.Vector3;
 
 namespace Sandbox.BorealisLab.Maps;
@@ -62,5 +63,34 @@ internal sealed partial class MapWorld
 		var visibilityText = pvs is null ? "no compiled visibility" : pvs.IsEmpty ? "empty compiled visibility" : $"{pvs.ClusterCount} clusters, camera in cluster {cluster}{(all ? " (sees everything)" : "")}";
 		var culled = inFrustum - inPvs;
 		return $"PVS census {view.Name}: {total} pieces, {inFrustum} in the frustum, {inPvs} of them in the PVS ({culled} the PVS would cull, {(inFrustum == 0 ? 0 : 100.0 * culled / inFrustum):0.0}%); {visibilityText}";
+	}
+
+	readonly List<MeshObject> pvsLeftOut = new();
+
+	/// <summary>
+	/// <c>-pvs-apply</c>: take the main world's mesh objects the compiled visibility says can't be seen from
+	/// <paramref name="view"/> out of the world (those of the view before go back first), as native's PVS left them out of
+	/// its lists. Aggregates stay whole, so this cuts most with <c>-aggregates-as-meshes</c>, where each fragment is an
+	/// object. Returns how many it left out.
+	/// </summary>
+	public int ApplyPvs( MapView view )
+	{
+		foreach ( var o in pvsLeftOut ) World.Add( o );
+		pvsLeftOut.Clear();
+
+		var pvs = Visibility;
+		if ( pvs is null || pvs.IsEmpty ) return 0;
+		var seen = new uint[pvs.VisibilityWordCount];
+		if ( pvs.Gather( [view.Position], NumericVector3.Zero, seen ) ) return 0;
+
+		foreach ( var o in mainLevel.Meshes )
+		{
+			var box = o.LocalBounds.Transform( o.Transform );
+			if ( pvs.IsBoxVisibleFromRow( seen, new NumericVector3( box.Mins.x, box.Mins.y, box.Mins.z ), new NumericVector3( box.Maxs.x, box.Maxs.y, box.Maxs.z ), NumericVector3.Zero ) ) continue;
+			World.Remove( o );
+			pvsLeftOut.Add( o );
+		}
+
+		return pvsLeftOut.Count;
 	}
 }

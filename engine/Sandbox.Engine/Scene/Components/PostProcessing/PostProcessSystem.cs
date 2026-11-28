@@ -227,6 +227,11 @@ public sealed partial class PostProcessSystem : GameObjectSystem<PostProcessSyst
 		camera.DrawnPostProcess.OnRenderStage( stage );
 	}
 
+	// The view's own switches (DrawsStage) are only known inside its block: a layer left to draw is enough to say it may
+	bool Component.IRenderThread.DrawsAt( CameraComponent camera, Sandbox.Rendering.Stage stage ) => EnablePostProcess && camera.DrawnPostProcess.DrawsAt( stage );
+
+	void Component.IRenderThread.SkippedStage( CameraComponent camera, Sandbox.Rendering.Stage stage ) => camera.DrawnPostProcess.SkippedStage( stage );
+
 	/// <summary>
 	/// Whether the camera's output copy may draw the tonemap and the first run after post processing
 	/// (<see cref="PostProcessLayers.OutputPostProcess"/>); off, each draws in its own stage. For comparisons.

@@ -205,6 +205,14 @@ internal sealed partial class FrameRecorder
 			if ( !separate && segmentCount > 0 && segments[segmentCount - 1] is { Kind: SegmentKind.Layers, Async: false } last
 				&& last.Frame == planned.Frame && last.Index + last.Count == index && last.OnMainThread == onMain )
 				segments[segmentCount - 1].Count++;
+			// A pending compute join takes the layer after it wherever that records, as a shared layer's first draws do:
+			// its take-back is barriers through the segment's own context
+			else if ( !separate && segmentCount > 0 && segments[segmentCount - 1] is { Kind: SegmentKind.Layers, Async: false, Count: 0 } join
+				&& join.WaitFor >= 0 && join.Frame == planned.Frame && join.Index == index )
+			{
+				segments[segmentCount - 1].Count = 1;
+				segments[segmentCount - 1].OnMainThread = onMain;
+			}
 			else
 				AddSegment( SegmentKind.Layers, planned.Frame, index, onMain );
 		}

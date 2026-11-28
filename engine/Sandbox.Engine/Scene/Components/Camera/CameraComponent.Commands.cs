@@ -112,6 +112,20 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 			return commandlists.TryGetValue( stage, out var list ) && list.Count > 0;
 	}
 
+	/// <summary>
+	/// When nothing would draw at <paramref name="stage"/> (no command list there, and nothing that reacts to render stages
+	/// draws there), say so and leave done what running it would have: then the stage isn't run. On the render thread.
+	/// </summary>
+	bool TrySkipStage( Stage stage )
+	{
+		if ( MayDrawAt( stage ) ) return false;
+		Scene.RenderThreadEventSkipped( this, stage );
+		return true;
+	}
+
+	/// <summary>Whether a command list or something that reacts to render stages may draw at <paramref name="stage"/>.</summary>
+	bool MayDrawAt( Stage stage ) => HasCommandLists( stage ) || Scene.RenderThreadEventDrawsAt( this, stage );
+
 	static readonly ProfileScope _executeCommandList = new( "Camera.ExecuteCommandList" );
 
 	/// <summary>

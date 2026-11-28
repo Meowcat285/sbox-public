@@ -49,6 +49,26 @@ public partial class Scene : GameObject
 			}
 		}
 	}
+
+	/// <summary>
+	/// Whether anything that reacts to render stages (<see cref="RunRenderThreadEvent"/>) may draw at <paramref name="stage"/>
+	/// for <paramref name="camera"/>.
+	/// </summary>
+	internal bool RenderThreadEventDrawsAt( CameraComponent camera, Sandbox.Rendering.Stage stage )
+	{
+		foreach ( var c in renderThreadEventTargets )
+		{
+			if ( c.DrawsAt( camera, stage ) ) return true;
+		}
+
+		return false;
+	}
+
+	/// <summary>Tell what reacts to render stages that <paramref name="stage"/> wasn't run for <paramref name="camera"/>.</summary>
+	internal void RenderThreadEventSkipped( CameraComponent camera, Sandbox.Rendering.Stage stage )
+	{
+		foreach ( var c in renderThreadEventTargets ) c.SkippedStage( camera, stage );
+	}
 }
 
 /// <summary>

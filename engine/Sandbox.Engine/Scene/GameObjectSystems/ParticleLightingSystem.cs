@@ -123,6 +123,8 @@ internal sealed class ParticleLightingSystem : GameObjectSystem<ParticleLighting
 		return null;
 	}
 
+	bool Component.IRenderThread.DrawsAt( CameraComponent camera, Sandbox.Rendering.Stage stage ) => stage == Sandbox.Rendering.Stage.AfterOpaque && drawnBounds is not null;
+
 	void Component.IRenderThread.OnRenderStage( CameraComponent camera, Sandbox.Rendering.Stage stage )
 	{
 		// After the shadow maps and light clusters, before translucency

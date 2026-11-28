@@ -35,13 +35,17 @@ internal sealed class GpuCameraStages : IRenderStages, IDisposable
 		if ( !RendersInsideFrame( stage ) ) return;
 		if ( Camera is null || Frame is null || View is null ) return;
 
+		// A stage nothing draws at isn't lent the frame, unless it's the first, which starts the frame's pipeline textures
+		var first = stage == RenderStage.AfterDepthPrepass && !traced;
+		if ( !first && Camera.TrySkipStage( (Stage)stage ) ) return;
+
 		var layer = View.LayerType;
 		var outer = (drawing, drawingStage);
 		(drawing, drawingStage) = (Camera, (Stage)stage);
 		View.LayerType = stage == RenderStage.AfterDepthPrepass ? SceneLayerType.DepthPrepass : SceneLayerType.Opaque;
 		try
 		{
-			Frame.RunStage( target, System.Frame.Constants, View, first: stage == RenderStage.AfterDepthPrepass && !traced, drawStage ??= DrawStage );
+			Frame.RunStage( target, System.Frame.Constants, View, first, drawStage ??= DrawStage );
 		}
 		finally
 		{
@@ -63,6 +67,9 @@ internal sealed class GpuCameraStages : IRenderStages, IDisposable
 	/// </summary>
 	public bool HasEarlyPostProcess( RenderStage stage, StageQueue queue )
 		=> Camera is not null && Frame is not null && View is not null && Camera.HasEarlyPostProcess( (Stage)stage, (PostProcessQueue)queue );
+
+	public bool MayDrawAt( RenderStage stage )
+		=> Camera is not null && Frame is not null && View is not null && Camera.MayDrawAt( (Stage)stage );
 
 	/// <summary>
 	/// The camera has command lists at <paramref name="stage"/> (<see cref="CameraComponent.AddCommandList"/>).

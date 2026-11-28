@@ -31,6 +31,12 @@ internal interface IRenderStages
 	bool DrawsAt( RenderStage stage ) => false;
 
 	/// <summary>
+	/// Whether anything may draw at <paramref name="stage"/> this frame, asked as the frame is planned: a stage drawn inside
+	/// the frame (<see cref="RendersInsideFrame"/>, after the first) that nothing draws at isn't planned.
+	/// </summary>
+	bool MayDrawAt( RenderStage stage ) => true;
+
+	/// <summary>
 	/// Whether the camera renders screen-space reflections.
 	/// </summary>
 	bool HasScreenSpaceReflections => false;

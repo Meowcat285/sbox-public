@@ -113,6 +113,27 @@ public sealed partial class SceneCamera : IDisposable, IManagedCamera
 	internal bool HasCommandLists( Rendering.Stage stage ) => HasCommandListsHook?.Invoke( stage ) ?? false;
 
 	/// <summary>
+	/// Whether the camera component's stage hook would draw nothing at a stage, having left done what running it would.
+	/// </summary>
+	internal Func<Rendering.Stage, bool> TrySkipStageHook;
+
+	/// <summary>
+	/// Whether <paramref name="stage"/>'s hook (<see cref="OnRenderStageHook"/>) can go unrun this frame: there's none, or
+	/// nothing would draw there (and what running it leaves done is done). A stage hook set without this one always runs.
+	/// For the stages drawn inside the scene's frame, whose hook is all that runs there.
+	/// </summary>
+	internal bool TrySkipStage( Rendering.Stage stage ) => OnRenderStageHook is null || (TrySkipStageHook?.Invoke( stage ) ?? false);
+
+	/// <summary>Whether the camera component's stage hook may draw at a stage (no side effects).</summary>
+	internal Func<Rendering.Stage, bool> MayDrawAtHook;
+
+	/// <summary>
+	/// Whether <paramref name="stage"/>'s hook may draw this frame, asked as the frame is planned: false when there's none or
+	/// nothing would draw there. A stage hook set without this one may always draw. For the stages drawn inside the scene's frame.
+	/// </summary>
+	internal bool MayDrawAt( Rendering.Stage stage ) => OnRenderStageHook is not null && (MayDrawAtHook?.Invoke( stage ) ?? true);
+
+	/// <summary>
 	/// Whether the camera component's post processing this frame reads its motion.
 	/// </summary>
 	internal Func<bool> ReadsMotionVectorsHook;

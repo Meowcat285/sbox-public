@@ -84,6 +84,30 @@ internal partial class PostProcessLayers
 	}
 
 	/// <summary>
+	/// Whether <see cref="OnRenderStage"/> would draw a layer at <paramref name="stage"/>: one that hasn't run early and isn't
+	/// the output copy's. On the render thread, before the stage.
+	/// </summary>
+	public bool DrawsAt( Stage stage )
+	{
+		if ( !Layers.TryGetValue( stage, out var list ) ) return false;
+
+		foreach ( var entry in list )
+		{
+			if ( !entry.RanEarly && entry != _outputTonemap && entry != _outputRun ) return true;
+		}
+
+		return false;
+	}
+
+	/// <summary>The stage wasn't run (nothing drew there): the layers that ran early are ready to again, as running it leaves them.</summary>
+	public void SkippedStage( Stage stage )
+	{
+		if ( !Layers.TryGetValue( stage, out var list ) ) return;
+
+		foreach ( var entry in list ) entry.RanEarly = false;
+	}
+
+	/// <summary>
 	/// Whether a layer can run ahead of <paramref name="stage"/> on <paramref name="queue"/>.
 	/// </summary>
 	public bool HasEarlyPostProcess( Stage stage, PostProcessQueue queue )

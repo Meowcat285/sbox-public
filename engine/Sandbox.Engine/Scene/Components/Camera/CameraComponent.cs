@@ -401,6 +401,8 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 	Action<Stage, SceneCamera> executeCommandListsHook;
 	Func<Stage, PostProcessQueue, bool> hasEarlyPostProcessHook;
 	Func<Stage, bool> hasCommandListsHook;
+	Func<Stage, bool> trySkipStageHook;
+	Func<Stage, bool> mayDrawAtHook;
 	Func<bool> readsMotionVectorsHook;
 	Action<Stage, PostProcessQueue> renderEarlyPostProcessHook;
 	Func<bool, bool> deferTonemapHook;
@@ -527,6 +529,8 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 		camera.OnRenderStageHook = executeCommandListsHook ??= ExecuteCommandLists;
 		camera.HasEarlyPostProcessHook = hasEarlyPostProcessHook ??= HasEarlyPostProcess;
 		camera.HasCommandListsHook = hasCommandListsHook ??= HasCommandLists;
+		camera.TrySkipStageHook = trySkipStageHook ??= TrySkipStage;
+		camera.MayDrawAtHook = mayDrawAtHook ??= MayDrawAt;
 		camera.ReadsMotionVectorsHook = readsMotionVectorsHook ??= ReadsMotionVectors;
 		camera.RenderEarlyPostProcessHook = renderEarlyPostProcessHook ??= RenderEarlyPostProcess;
 		camera.DeferTonemapHook = deferTonemapHook ??= DeferTonemap;

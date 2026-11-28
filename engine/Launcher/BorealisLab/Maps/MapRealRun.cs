@@ -306,6 +306,7 @@ internal static class MapRealRun
 		foreach ( var view in options.Views )
 		{
 			if ( Args.Has( "-pvs-census" ) ) Console.WriteLine( map.PvsCensus( view, options.Width / (float)options.Height ) );
+			if ( Args.Has( "-pvs-apply" ) ) Console.WriteLine( $"PVS applied {view.Name}: {map.ApplyPvs( view )} mesh objects left out" );
 			foreach ( var variant in variants )
 			{
 				map.Backend.HiZOcclusion = hizSwitch || variant.HiZ;
