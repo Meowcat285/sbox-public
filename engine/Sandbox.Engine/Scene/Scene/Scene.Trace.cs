@@ -51,6 +51,9 @@ public partial class Scene : GameObject
 				var sceneResult = SceneTraceResult.From( this, result );
 				results.Add( sceneResult );
 			}
+
+			// The scratch outlives the trace on this thread: its hits' bodies would keep their scene alive after it's gone
+			physicsResults.Clear();
 		}
 
 		if ( trace.IncludeRenderMeshes && SceneWorld is not null )

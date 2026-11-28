@@ -218,6 +218,56 @@ public class GameDrawExtractTests
 	}
 
 	/// <summary>
+	/// The view the extract records drawings with is kept from one extract to the next, but nothing of the slot it last
+	/// recorded for: a slot's facts name the render world it was lit by, and holding that after a game closes kept the
+	/// game's render world, and through its objects its scene, alive.
+	/// </summary>
+	[TestMethod]
+	public void TheExtractKeepsNoRenderWorldBetweenDrawings()
+	{
+		ThreadSafe.MarkMainThread();
+		var material = Material.Load( "materials/dev/primary_white.vmat" );
+		var world = new SceneWorld();
+		try
+		{
+			var vertices = new Vertex[3];
+			var custom = new DrawnByTheGame( world );
+			custom.Flags.IsOpaque = true;
+			custom.Flags.IsTranslucent = false;
+			custom.Draw = () => Graphics.Draw( vertices.AsSpan(), 3, material );
+
+			using var camera = new SceneCamera( "extract world" ) { World = world, Position = new Vector3( -100, 0, 0 ) };
+			var cameras = new List<SceneCamera> { camera };
+			for ( int i = 0; i < 3; i++ ) GameDrawExtract.Extract( cameras, record: true );
+			Assert.IsTrue( custom.DrawSlots?.List.Count > 0, "slots learned" );
+
+			// As a frame that drew it leaves each slot: what its view was, the lighting world among it
+			var lighting = new Borealis.RenderWorld();
+			foreach ( var slot in custom.DrawSlots.List )
+			{
+				slot.Facts = new GameDrawExtract.ViewFacts
+				{
+					Known = true,
+					Viewport = new RenderViewport( new Rect( 0, 0, 64, 64 ), 0, 1 ),
+					CubeFace = -1,
+					ColorFormat = ImageFormat.RGBA16161616F,
+					LightingWorld = lighting
+				};
+			}
+
+			var recorded = GameDrawExtract.Recorded;
+			GameDrawExtract.Extract( cameras, record: true );
+			Assert.IsTrue( GameDrawExtract.Recorded > recorded, "recorded with the slots' facts" );
+			Assert.IsNull( GameDrawExtract.ViewFactsBetweenDrawings.LightingWorld, "the view lets go of the slot's render world" );
+		}
+		finally
+		{
+			GameDrawExtract.Extract( new List<SceneCamera>(), record: false );
+			world.Delete();
+		}
+	}
+
+	/// <summary>
 	/// A renderer drawn from a camera's command list (<see cref="CommandList.DrawRenderer"/>) is the engine drawing the
 	/// renderer's scene object again, which the render thread does too (it no longer keeps a frame on the main thread): drawn
 	/// there, from its render object's transform, the picture is the one the main thread draws, and the list did draw.

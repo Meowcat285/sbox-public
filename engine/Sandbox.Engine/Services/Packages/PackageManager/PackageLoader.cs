@@ -88,6 +88,12 @@ internal sealed partial class PackageLoader : IDisposable
 		// The runtime's cache of reflected generic instantiations would keep the contexts alive
 		ReflectionUtility.ForgetCollectibleMethodInstantiations();
 
+		// So would System.Text.Json's metadata for the game's types, cached in the engine's serializer options
+		ReflectionUtility.ForgetSerializerTypes();
+
+		// And the runtime's timers, for the games' plain delays still waiting
+		Tasks.ClosedGameDelays.Drop();
+
 		ILHotload?.Dispose();
 		ILHotload = null;
 

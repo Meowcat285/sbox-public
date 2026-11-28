@@ -137,6 +137,9 @@ internal static class GameDrawExtract
 	/// <summary>Whether a drawing is being recorded on this thread.</summary>
 	internal static bool IsRecording => Graphics.Recording is not null;
 
+	/// <summary>What the view drawings are recorded with answers between drawings: nothing of the last slot's.</summary>
+	internal static ViewFacts ViewFactsBetweenDrawings => view?.Facts ?? default;
+
 	/// <summary>
 	/// Whether this frame's game custom objects need no main thread: all recorded by its extract (or none). Null when they
 	/// do, with why (<see cref="RenderSync.GameDrawsInFrame"/>).
@@ -402,6 +405,9 @@ internal static class GameDrawExtract
 		{
 			backend.End();
 			view.Into = null;
+			// The view is kept between extracts: its facts name the slot's lighting world and targets, which would keep a closed
+			// game's render world, and through its objects its scene, alive
+			view.Facts = default;
 		}
 
 		slot.RecordedFrame = frame;
