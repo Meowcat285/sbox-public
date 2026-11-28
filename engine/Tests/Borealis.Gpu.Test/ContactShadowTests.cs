@@ -97,7 +97,8 @@ public class ContactShadowTests : RenderGpuTest
 
 			var view = new RenderView { Name = "Contact shadow test", FieldOfView = 60, ZNear = 4, ZFar = 4000, Viewport = new Rect( 0, 0, Width, Height ) };
 			view.Rotation = Rotation.From( 35, 90, 0 );
-			view.Position = -view.Rotation.Forward * 450;
+			// Near enough that a pixel covers under 0.75 units at this size: contact shadows fade out where pixels cover more
+			view.Position = -view.Rotation.Forward * 150;
 
 			backend.BeginFrame();
 			RenderHost.Current.NextFrame();
