@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.IO;
+using System.Numerics;
+using System.Runtime.CompilerServices;
 
 namespace Borealis.Source2.Compression;
 
@@ -9,7 +11,13 @@ namespace Borealis.Source2.Compression;
 /// which compiled models store their vertex and index buffers in. Vertex format versions 0 and 1 (headers
 /// <c>0xA0</c>, <c>0xA1</c>) and index format versions 0 and 1 (<c>0xE0</c>, <c>0xE1</c>), the scalar paths.
 /// </summary>
-public static class Meshopt
+/// <remarks>
+/// A map's load decodes every model's vertices on the read workers (Construct: about 2,000 models), so the vertex path is
+/// written for speed: a packed byte's codes come from a table (with which of them escape to a whole byte), and each
+/// channel's deltas run in a loop of their own, straight into the output. The loops are compiled optimized from their first
+/// call: a load's first reads ran them unoptimized, with profiling, on every read worker at once.
+/// </remarks>
+public static unsafe class Meshopt
 {
 	const int VertexBlockSizeBytes = 8192;
 	const int VertexBlockMaxSize = 256;
@@ -18,12 +26,46 @@ public static class Meshopt
 	const int TailMinSizeV0 = 32;
 	const int TailMinSizeV1 = 24;
 
-	static readonly int[] BitsV0 = [0, 2, 4, 8];
-	static readonly int[] BitsV1 = [0, 1, 2, 4, 8];
+	/// <summary>
+	/// Per packed byte, for 1, 2 and 4 bits a code (at <c>[bits / 2 * 256 + byte]</c>): its codes in order, a byte each from
+	/// the lowest, and in <see cref="Escapes"/> which of them are the largest code (an escape to the whole byte that follows
+	/// the group). 1-bit codes are stored with each byte's bits reversed.
+	/// </summary>
+	static readonly ulong[] Codes = MakeCodes( out Escapes );
+	static readonly byte[] Escapes;
+
+	static ulong[] MakeCodes( out byte[] escapes )
+	{
+		var codes = new ulong[3 * 256];
+		escapes = new byte[3 * 256];
+		foreach ( var bits in (ReadOnlySpan<int>)[1, 2, 4] )
+		{
+			var max = (1 << bits) - 1;
+			for ( int b = 0; b < 256; b++ )
+			{
+				var value = bits == 1 ? ReverseBits( (byte)b ) : b;
+				ulong packed = 0;
+				var escape = 0;
+				var n = 0;
+				for ( int shift = 8 - bits; shift >= 0; shift -= bits, n++ )
+				{
+					var code = (value >> shift) & max;
+					packed |= (ulong)code << (n * 8);
+					if ( code == max ) escape |= 1 << n;
+				}
+
+				codes[bits / 2 * 256 + b] = packed;
+				escapes[bits / 2 * 256 + b] = (byte)escape;
+			}
+		}
+
+		return codes;
+	}
 
 	/// <summary>
 	/// Decode <paramref name="count"/> vertices of <paramref name="stride"/> bytes (a multiple of 4, at most 256).
 	/// </summary>
+	[MethodImpl( MethodImplOptions.AggressiveOptimization )]
 	public static byte[] DecodeVertexBuffer( ReadOnlySpan<byte> source, int count, int stride )
 	{
 		if ( stride <= 0 || stride > 256 || stride % 4 != 0 ) throw new InvalidDataException( $"Vertex size {stride} can't be meshopt encoded" );
@@ -38,29 +80,34 @@ public static class Meshopt
 		var tailPadded = Math.Max( tailSize, version == 0 ? TailMinSizeV0 : TailMinSizeV1 );
 		if ( source.Length - 1 < tailPadded ) throw new InvalidDataException( "Meshopt vertex buffer is too short" );
 
-		var tail = source[^tailSize..];
-		Span<byte> lastVertex = stackalloc byte[256];
-		tail[..stride].CopyTo( lastVertex );
-		var channels = version == 0 ? default : tail.Slice( stride, stride / 4 );
-
-		var output = new byte[count * stride];
+		// Every byte of every vertex is written by its channel's deltas
+		var output = GC.AllocateUninitializedArray<byte>( count * stride );
 		var blockSize = Math.Min( (VertexBlockSizeBytes / stride) & ~(ByteGroupSize - 1), VertexBlockMaxSize );
 		var data = 1;
 		var end = source.Length;
-		var buffer = new byte[VertexBlockMaxSize * 4];
-		var transposed = new byte[VertexBlockSizeBytes];
 
-		for ( var offset = 0; offset < count; offset += blockSize )
+		// The block's byte planes, one of each vertex's bytes per plane, a plane's last group running into the next's start
+		var planes = stackalloc byte[VertexBlockMaxSize * 4 + ByteGroupSize];
+		var lastVertex = stackalloc byte[256];
+		source[^tailSize..][..stride].CopyTo( new Span<byte>( lastVertex, stride ) );
+
+		fixed ( byte* src = source )
+		fixed ( byte* outBytes = output )
 		{
-			var vertices = Math.Min( blockSize, count - offset );
-			data = DecodeVertexBlock( source, data, end, output.AsSpan( offset * stride, vertices * stride ), vertices, stride, lastVertex, channels, version, buffer, transposed );
+			var channels = version == 0 ? null : src + end - tailSize + stride;
+			for ( var offset = 0; offset < count; offset += blockSize )
+			{
+				var vertices = Math.Min( blockSize, count - offset );
+				data = DecodeVertexBlock( src, data, end, outBytes + (long)offset * stride, vertices, stride, lastVertex, channels, version, planes );
+			}
 		}
 
 		if ( end - data != tailPadded ) throw new InvalidDataException( "Meshopt vertex buffer has data left over" );
 		return output;
 	}
 
-	static int DecodeVertexBlock( ReadOnlySpan<byte> source, int data, int end, Span<byte> output, int count, int stride, Span<byte> lastVertex, ReadOnlySpan<byte> channels, int version, byte[] buffer, byte[] transposed )
+	[MethodImpl( MethodImplOptions.AggressiveOptimization )]
+	static int DecodeVertexBlock( byte* src, int data, int end, byte* output, int count, int stride, byte* lastVertex, byte* channels, int version, byte* planes )
 	{
 		var aligned = (count + ByteGroupSize - 1) & ~(ByteGroupSize - 1);
 		var controlSize = version == 0 ? 0 : stride / 4;
@@ -70,25 +117,25 @@ public static class Meshopt
 
 		for ( int k = 0; k < stride; k += 4 )
 		{
-			var controlByte = version == 0 ? 0 : source[control + k / 4];
+			var controlByte = version == 0 ? 0 : src[control + k / 4];
 			for ( int j = 0; j < 4; j++ )
 			{
 				var mode = (controlByte >> (j * 2)) & 3;
-				var target = buffer.AsSpan( j * count, count );
+				var target = planes + j * count;
 				if ( mode == 3 )
 				{
 					// Literal bytes
 					if ( end - data < count ) throw new InvalidDataException( "Meshopt vertex block is truncated" );
-					source.Slice( data, count ).CopyTo( target );
+					Buffer.MemoryCopy( src + data, target, count, count );
 					data += count;
 				}
 				else if ( mode == 2 )
 				{
-					target.Clear();
+					new Span<byte>( target, count ).Clear();
 				}
 				else
 				{
-					data = DecodeBytes( source, data, end, buffer.AsSpan( j * count ), aligned, version == 0 ? BitsV0 : BitsV1.AsSpan( mode ) );
+					data = DecodeBytes( src, data, end, target, aligned, version, mode );
 				}
 			}
 
@@ -96,119 +143,154 @@ public static class Meshopt
 			switch ( channel & 3 )
 			{
 				case 0:
-					DecodeDeltas( buffer, transposed.AsSpan( k ), count, stride, lastVertex[k..], 1, xor: false, 0 );
+					ByteDeltas( planes, output + k, count, stride, lastVertex + k );
 					break;
 				case 1:
-					DecodeDeltas( buffer, transposed.AsSpan( k ), count, stride, lastVertex[k..], 2, xor: false, 0 );
+					ShortDeltas( planes, output + k, count, stride, lastVertex + k );
 					break;
 				case 2:
-					DecodeDeltas( buffer, transposed.AsSpan( k ), count, stride, lastVertex[k..], 4, xor: true, (32 - (channel >> 4)) & 31 );
+					XorDeltas( planes, output + k, count, stride, lastVertex + k, (32 - (channel >> 4)) & 31 );
 					break;
 				default:
 					throw new InvalidDataException( $"Meshopt vertex channel {channel} isn't valid" );
 			}
 		}
 
-		transposed.AsSpan( 0, count * stride ).CopyTo( output );
-		transposed.AsSpan( stride * (count - 1), stride ).CopyTo( lastVertex );
+		Buffer.MemoryCopy( output + (long)stride * (count - 1), lastVertex, stride, stride );
 		return data;
 	}
 
 	/// <summary>
-	/// Byte groups of 16, each 0, 1, 2, 4 or 8 bits per byte (by a 2-bit header per group), with values at the largest
-	/// code escaping to a whole byte that follows the group.
+	/// Byte groups of 16, each 0, 1, 2, 4 or 8 bits per byte (by a 2-bit header per group: version 0 picks from 0, 2, 4 and
+	/// 8; version 1 from 0, 1, 2, 4 or, in mode 1, 1, 2, 4, 8), with values at the largest code escaping to a whole byte that
+	/// follows the group.
 	/// </summary>
-	static int DecodeBytes( ReadOnlySpan<byte> source, int data, int end, Span<byte> output, int size, ReadOnlySpan<int> bits )
+	[MethodImpl( MethodImplOptions.AggressiveOptimization )]
+	static int DecodeBytes( byte* src, int data, int end, byte* output, int size, int version, int mode )
 	{
 		var headerSize = (size / ByteGroupSize + 3) / 4;
 		if ( end - data < headerSize ) throw new InvalidDataException( "Meshopt byte groups are truncated" );
 		var header = data;
 		data += headerSize;
 
+		// Bits per byte by the header's 2 bits, a byte each: version 0's 0, 2, 4, 8; version 1's 0, 1, 2, 4 (mode 0) or 1, 2, 4, 8 (mode 1)
+		var bitsOf = version == 0 ? 0x08040200u : mode == 0 ? 0x04020100u : 0x08040201u;
 		for ( int i = 0; i < size; i += ByteGroupSize )
 		{
 			if ( end - data < ByteGroupDecodeLimit ) throw new InvalidDataException( "Meshopt byte groups are truncated" );
 			var group = i / ByteGroupSize;
-			var bitsIndex = (source[header + group / 4] >> ((group % 4) * 2)) & 3;
-			data = DecodeBytesGroup( source, data, output.Slice( i, ByteGroupSize ), bits[bitsIndex] );
+			var bits = (int)(bitsOf >> (((src[header + group / 4] >> ((group % 4) * 2)) & 3) * 8)) & 0xFF;
+			data = DecodeBytesGroup( src, data, output + i, bits );
 		}
 
 		return data;
 	}
 
-	static int DecodeBytesGroup( ReadOnlySpan<byte> source, int data, Span<byte> output, int bits )
+	[MethodImpl( MethodImplOptions.AggressiveInlining )]
+	static int DecodeBytesGroup( byte* src, int data, byte* output, int bits )
 	{
 		switch ( bits )
 		{
 			case 0:
-				output.Clear();
+				Unsafe.WriteUnaligned( output, 0ul );
+				Unsafe.WriteUnaligned( output + 8, 0ul );
 				return data;
 			case 8:
-				source.Slice( data, ByteGroupSize ).CopyTo( output );
+				Unsafe.WriteUnaligned( output, Unsafe.ReadUnaligned<ulong>( src + data ) );
+				Unsafe.WriteUnaligned( output + 8, Unsafe.ReadUnaligned<ulong>( src + data + 8 ) );
 				return data + ByteGroupSize;
 		}
 
-		// Packed values: high bits first within each byte; 1-bit groups store each byte's bits reversed
+		// Packed codes, high bits first within each byte; the escapes' bytes follow the packed ones, in order
+		var packed = src + data;
 		var packedBytes = ByteGroupSize * bits / 8;
-		var escape = data + packedBytes;
-		var max = (1 << bits) - 1;
-		var written = 0;
-		for ( int b = 0; b < packedBytes; b++ )
+		var escape = src + data + packedBytes;
+		var perByte = 8 / bits;
+		var table = bits / 2 * 256;
+		fixed ( ulong* codes = Codes )
+		fixed ( byte* escapes = Escapes )
 		{
-			int value = source[data + b];
-			if ( bits == 1 ) value = ReverseBits( (byte)value );
-			for ( int shift = 8 - bits; shift >= 0; shift -= bits )
+			for ( int b = 0; b < packedBytes; b++ )
 			{
-				var code = (value >> shift) & max;
-				output[written++] = code == max ? source[escape++] : (byte)code;
+				var value = packed[b];
+				var at = output + b * perByte;
+				var code = codes[table + value];
+				switch ( bits )
+				{
+					case 1: Unsafe.WriteUnaligned( at, code ); break;
+					case 2: Unsafe.WriteUnaligned( at, (uint)code ); break;
+					default: Unsafe.WriteUnaligned( at, (ushort)code ); break;
+				}
+
+				for ( uint mask = escapes[table + value]; mask != 0; mask &= mask - 1 )
+					at[BitOperations.TrailingZeroCount( mask )] = *escape++;
 			}
 		}
 
-		return escape;
+		return (int)(escape - src);
 	}
 
 	static byte ReverseBits( byte value ) => (byte)((((ulong)value * 0x80200802ul) & 0x0884422110ul) * 0x0101010101ul >> 32);
 
-	/// <summary>
-	/// Undo the deltas of one 4-byte column: as bytes, shorts (zigzag deltas) or a 32-bit xor of a rotated value.
-	/// </summary>
-	static void DecodeDeltas( byte[] buffer, Span<byte> output, int count, int stride, ReadOnlySpan<byte> lastVertex, int size, bool xor, int rotate )
+	/// <summary>A 4-byte column of byte deltas (zigzag), from its four planes.</summary>
+	[MethodImpl( MethodImplOptions.AggressiveOptimization )]
+	static void ByteDeltas( byte* planes, byte* output, int count, int stride, byte* last )
 	{
-		var source = 0;
-		for ( int k = 0; k < 4; k += size )
+		for ( int j = 0; j < 4; j++ )
 		{
-			uint previous = 0;
-			for ( int j = 0; j < size; j++ ) previous |= (uint)lastVertex[k + j] << (8 * j);
-
-			var vertex = k;
-			for ( int i = 0; i < count; i++ )
+			var plane = planes + j * count;
+			var previous = last[j];
+			var at = output + j;
+			for ( int i = 0; i < count; i++, at += stride )
 			{
-				uint value = 0;
-				for ( int j = 0; j < size; j++ ) value |= (uint)buffer[source + i + count * j] << (8 * j);
-
-				if ( xor )
-				{
-					value = ((value << rotate) | (value >> ((32 - rotate) & 31))) ^ previous;
-				}
-				else
-				{
-					var mask = size == 4 ? uint.MaxValue : (1u << (size * 8)) - 1;
-					value = ((0 - (value & 1)) ^ (value >> 1)) + previous;
-					value &= mask;
-				}
-
-				for ( int j = 0; j < size; j++ ) output[vertex + j] = (byte)(value >> (j * 8));
-				previous = value;
-				vertex += stride;
+				var value = plane[i];
+				previous = (byte)(((byte)-(value & 1) ^ (value >> 1)) + previous);
+				*at = previous;
 			}
+		}
+	}
 
-			source += count * size;
+	/// <summary>A 4-byte column of two 16-bit deltas (zigzag), from its four planes.</summary>
+	[MethodImpl( MethodImplOptions.AggressiveOptimization )]
+	static void ShortDeltas( byte* planes, byte* output, int count, int stride, byte* last )
+	{
+		for ( int j = 0; j < 4; j += 2 )
+		{
+			var low = planes + j * count;
+			var high = low + count;
+			var previous = Unsafe.ReadUnaligned<ushort>( last + j );
+			var at = output + j;
+			for ( int i = 0; i < count; i++, at += stride )
+			{
+				var value = (uint)(low[i] | (high[i] << 8));
+				previous = (ushort)(((0 - (value & 1)) ^ (value >> 1)) + previous);
+				Unsafe.WriteUnaligned( at, previous );
+			}
+		}
+	}
+
+	/// <summary>A 4-byte column as one 32-bit value rotated left and xored with the vertex before, from its four planes.</summary>
+	[MethodImpl( MethodImplOptions.AggressiveOptimization )]
+	static void XorDeltas( byte* planes, byte* output, int count, int stride, byte* last, int rotate )
+	{
+		var p0 = planes;
+		var p1 = planes + count;
+		var p2 = planes + count * 2;
+		var p3 = planes + count * 3;
+		var previous = Unsafe.ReadUnaligned<uint>( last );
+		var at = output;
+		for ( int i = 0; i < count; i++, at += stride )
+		{
+			var value = p0[i] | ((uint)p1[i] << 8) | ((uint)p2[i] << 16) | ((uint)p3[i] << 24);
+			previous = BitOperations.RotateLeft( value, rotate ) ^ previous;
+			Unsafe.WriteUnaligned( at, previous );
 		}
 	}
 
 	/// <summary>
 	/// Decode a triangle list of <paramref name="count"/> indices, each <paramref name="indexSize"/> bytes (2 or 4).
 	/// </summary>
+	[MethodImpl( MethodImplOptions.AggressiveOptimization )]
 	public static byte[] DecodeIndexBuffer( ReadOnlySpan<byte> source, int count, int indexSize )
 	{
 		if ( count % 3 != 0 ) throw new InvalidDataException( $"Meshopt index buffers hold triangles; {count} indices isn't" );
