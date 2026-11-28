@@ -105,9 +105,14 @@ public class ShaderScanTests
 		Assert.IsTrue( module.Has( StageKind.Pixel ) );
 		Assert.IsFalse( ShaderFormat.IsVfxSource( module.Text ) );
 
-		// A stage Borealis.Gpu doesn't draw: refused, with the converter's reason
-		var refused = Assert.ThrowsException<ShaderCompileException>( () => ShaderFormat.ModuleText( "geometry.shader", Vfx + "GS\n{\n}\n" ) );
-		StringAssert.Contains( refused.Errors, "geometry" );
+		// A geometry stage, which Borealis.Gpu doesn't draw, is dropped with a note; no pixel or compute stage is refused,
+		// with the converter's reason
+		var geometry = ShaderFormat.ModuleText( "geometry.shader", Vfx + "GS\n{\n\tvoid MainGs() {}\n}\n" );
+		Assert.IsFalse( geometry.Contains( "MainGs", StringComparison.Ordinal ), geometry );
+		StringAssert.Contains( PassConverter.Notes( geometry ).Single(), "geometry stage (GS) is dropped" );
+		Assert.IsTrue( PassModule.FromText( "geometry.shader", geometry, [Path.Combine( Fixtures.Core, "shaders" )] ).Has( StageKind.Pixel ) );
+		var refused = Assert.ThrowsException<ShaderCompileException>( () => ShaderFormat.ModuleText( "vertex.shader", Vfx.Replace( "PS\n{", "VS\n{", StringComparison.Ordinal ) ) );
+		StringAssert.Contains( refused.Errors, "no pixel or compute stage" );
 	}
 
 	[TestMethod]

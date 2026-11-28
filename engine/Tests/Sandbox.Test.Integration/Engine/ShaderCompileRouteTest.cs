@@ -73,11 +73,11 @@ public class ShaderCompileRouteTest
 	[TestMethod]
 	public void RefusedVfxShaderFailsWithTheReason()
 	{
-		var result = Compile( "route_geometry.shader", Vfx + "GS\n{\n}\n", out var path );
+		var result = Compile( "route_vertex_only.shader", Vfx.Replace( "PS\n{", "VS\n{" ), out var path );
 		try
 		{
 			Assert.IsFalse( result.Success );
-			StringAssert.Contains( Output( result ), "geometry" );
+			StringAssert.Contains( Output( result ), "no pixel or compute stage" );
 			Assert.IsFalse( File.Exists( path + "_c" ) );
 		}
 		finally

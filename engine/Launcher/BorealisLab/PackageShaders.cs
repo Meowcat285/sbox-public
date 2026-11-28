@@ -28,7 +28,7 @@ internal static class PackageShaders
 
 	sealed record Row( string Path, string Root, string Name )
 	{
-		public string Abi = "", Programs = "", Kind = "", Today = "", Convert = "", Surface = "", Picture = "", Notes = "";
+		public string Abi = "", Programs = "", Kind = "", Today = "", Convert = "", Surface = "", Picture = "", Drawn = "", Notes = "";
 		public string SurfacePath;
 	}
 
@@ -87,9 +87,10 @@ internal static class PackageShaders
 		} );
 
 		if ( Args.Has( "-package-draw" ) ) Draw( rows, folder );
+		if ( Args.Has( "-package-draw-modules" ) ) DrawModules( rows, folder );
 
-		var lines = new List<string> { "path\tname\tabi\tprograms\tkind\ttoday\tconvert\tsurface\tpicture\tnotes" };
-		lines.AddRange( rows.Select( r => string.Join( '\t', r.Path, r.Name, r.Abi, r.Programs, r.Kind, r.Today, r.Convert, r.Surface, r.Picture, r.Notes ) ) );
+		var lines = new List<string> { "path\tname\tabi\tprograms\tkind\ttoday\tconvert\tsurface\tpicture\tdrawn\tnotes" };
+		lines.AddRange( rows.Select( r => string.Join( '\t', r.Path, r.Name, r.Abi, r.Programs, r.Kind, r.Today, r.Convert, r.Surface, r.Picture, r.Drawn, r.Notes ) ) );
 		File.WriteAllLines( Path.Combine( folder, "results.tsv" ), lines );
 		Console.WriteLine( $"Package shaders: {rows.Count} files, results in {folder}" );
 		return 0;
@@ -231,6 +232,82 @@ internal static class PackageShaders
 				}
 
 				Console.WriteLine( $"{row.Name}\tpicture\t{row.Picture}" );
+			}
+		}
+		finally
+		{
+			gpu.WaitIdle();
+			RenderHost.Current = previous;
+		}
+	}
+
+	/// <summary>
+	/// Each file whose module compiled, drawn the way the game draws it (a material on the <c>.shader_c</c>, which loads as an
+	/// outdated shader and draws from its module, waited for) on a sphere and the ground, beside the same scene with the error
+	/// shader: "draws" when the picture is neither that nor one flat colour.
+	/// </summary>
+	static void DrawModules( List<Row> rows, string folder )
+	{
+		var pictures = Path.Combine( folder, "drawn" );
+		Directory.CreateDirectory( pictures );
+
+		using var gpu = GpuDevice.Create( new DeviceOptions
+		{
+			ApplicationName = "Borealis Lab package shader modules",
+			Validation = Args.Has( "-validation" ),
+			Presentation = false,
+			Message = m => { if ( m.Severity == MessageSeverity.Error ) Console.WriteLine( $"Borealis.Gpu: {m.Severity} {m.Text}" ); },
+		} );
+
+		var previous = RenderHost.Current;
+		try
+		{
+			foreach ( var row in rows.Where( r => r.Today.StartsWith( "compiles", StringComparison.Ordinal ) ) )
+			{
+				try
+				{
+					var name = $"{Regex.Replace( row.Name, "[^a-zA-Z0-9_]", "_" )}_{Hash( row.Path )}";
+					var stage = Path.Combine( folder, "content", name );
+					var relative = Path.GetRelativePath( row.Root, row.Path ).Replace( '\\', '/' );
+					relative = Regex.Replace( relative, @"\.[0-9a-f]{12,16}\.shader_c$", ".shader_c" );
+					Directory.CreateDirectory( Path.GetDirectoryName( Path.Combine( stage, relative ) ) );
+					File.Copy( row.Path, Path.Combine( stage, relative ), true );
+
+#pragma warning disable CA2000 // Disposed at the end of the iteration (the analyzer loses it through the render host)
+					using var device = new BackendDevice( gpu );
+#pragma warning restore CA2000
+					device.Content.Add( stage );
+					device.Passes.CompileInBackground = false;
+					string error = null;
+					device.Passes.Error = m => error ??= m;
+					device.Shaders.Unloaded = m => error ??= m;
+					RenderHost.Current = new BackendRenderHost( device );
+
+					var material = (BackendMaterial)((Borealis.GpuDevice)device).CreateMaterial( row.Name, Path.ChangeExtension( relative, ".shader" ) );
+					if ( material.Shader is null )
+					{
+						row.Drawn = "doesn't load: " + Flat( error ?? "" );
+						continue;
+					}
+
+					var color = SurfaceParity.Rope( device ).Color;
+					foreach ( var variable in material.Shader.Programs.Where( p => p is not null ).SelectMany( p => p.Variables ).Where( v => v.Name.StartsWith( "g_t", StringComparison.Ordinal ) ).Select( v => v.Name ).Distinct() )
+						material.SetTexture( variable, (BackendTexture)device.LoadTexture( color ) );
+
+					var drawn = SurfaceParity.Render( device, material );
+					var errorShader = (BackendMaterial)((Borealis.GpuDevice)device).CreateMaterial( "error", ShaderLibrary.ErrorShader );
+					var reference = SurfaceParity.Render( device, errorShader );
+					SurfaceParity.Save( drawn, Path.Combine( pictures, name + ".png" ) );
+					var (mean, _, _, _) = SurfaceParity.Compare( drawn, reference );
+					var flat = drawn.All( p => p.r == drawn[0].r && p.g == drawn[0].g && p.b == drawn[0].b );
+					row.Drawn = error is not null ? "error: " + Flat( error ) : flat ? "blank" : mean < 0.5 ? "as the error shader" : "draws";
+				}
+				catch ( Exception e )
+				{
+					row.Drawn = $"failed: {e.GetType().Name}: {Flat( e.Message )}";
+				}
+
+				Console.WriteLine( $"{row.Name}\tdrawn\t{row.Drawn}" );
 			}
 		}
 		finally

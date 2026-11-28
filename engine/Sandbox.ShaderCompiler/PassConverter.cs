@@ -14,14 +14,37 @@ public static partial class PassConverter
 {
 	static readonly string[] Programs = ["VS", "PS", "CS", "GS", "HS", "DS"];
 
-	/// <summary>Why a shader isn't converted, or null when it is.</summary>
+	/// <summary>
+	/// Why a shader isn't converted, or null when it is: only one with no pixel or compute stage. A geometry or tessellation
+	/// stage is dropped with a note (<see cref="Notes"/>), as Borealis.Gpu draws none: the vertex stage's output goes to the
+	/// pixel stage.
+	/// </summary>
 	public static string Refuse( string shader )
 	{
 		var blocks = Blocks( shader );
-		if ( blocks.Exists( b => b.Name is "GS" or "HS" or "DS" ) ) return "it has a geometry or tessellation stage, which Borealis.Gpu doesn't draw";
 		if ( !blocks.Exists( b => b.Name is "PS" or "CS" ) ) return "it has no pixel or compute stage";
 		return null;
 	}
+
+	/// <summary>
+	/// A converted module's lines starting with this say what the conversion left out or stubbed, for the routes that read
+	/// the module to log (<see cref="Notes"/>).
+	/// </summary>
+	public const string NotePrefix = "// compat: ";
+
+	/// <summary>The notes (<see cref="NotePrefix"/>) a converted module carries, in order.</summary>
+	public static IEnumerable<string> Notes( string module ) => NoteLine().Matches( module ?? "" ).Select( m => m.Groups["note"].Value.TrimEnd( '\r' ) );
+
+	[GeneratedRegex( @"^// compat: (?<note>[^\n]*)", RegexOptions.Multiline )]
+	private static partial Regex NoteLine();
+
+	/// <summary>The note for a dropped geometry or tessellation program.</summary>
+	static string DroppedNote( string program ) => NotePrefix + program switch
+	{
+		"GS" => "the geometry stage (GS) is dropped: Borealis.Gpu draws the vertex stage's primitives as they are",
+		"HS" => "the hull stage (HS) is dropped: Borealis.Gpu draws without tessellation",
+		_ => "the domain stage (DS) is dropped: Borealis.Gpu draws without tessellation",
+	} + "\n";
 
 	/// <summary>The pass module for <paramref name="shader"/>'s text, named <paramref name="name"/> in its comments.</summary>
 	public static string Convert( string shader, string name )
@@ -55,6 +78,11 @@ public static partial class PassConverter
 					}
 
 					text.Append( block.Body );
+					break;
+				case "GS":
+				case "HS":
+				case "DS":
+					text.Append( DroppedNote( block.Name ) );
 					break;
 				default:
 					var program = block.Name;
@@ -132,12 +160,12 @@ public static partial class PassConverter
 
 	/// <summary>
 	/// Why a compiled shader's embedded source (each program's text, by <c>VFX_PROGRAM_*</c> name) isn't converted by
-	/// <see cref="FromEmbedded"/>, or null when it is.
+	/// <see cref="FromEmbedded"/>, or null when it is. A geometry or tessellation program is dropped, as <see cref="Refuse"/>
+	/// drops its block.
 	/// </summary>
 	public static string RefuseEmbedded( IReadOnlyDictionary<string, string> programs )
 	{
 		if ( programs is null || programs.Count == 0 ) return "it has no embedded source";
-		if ( programs.Keys.Any( p => p is "VFX_PROGRAM_GS" or "VFX_PROGRAM_HS" or "VFX_PROGRAM_DS" ) ) return "it has a geometry or tessellation stage, which Borealis.Gpu doesn't draw";
 		if ( !programs.ContainsKey( "VFX_PROGRAM_PS" ) && !programs.ContainsKey( "VFX_PROGRAM_CS" ) ) return "it has no pixel or compute stage";
 		return null;
 	}
@@ -156,6 +184,12 @@ public static partial class PassConverter
 		text.Append( "#include \"sbox/pass.slangh\"\n" );
 		text.Append( "#include \"sbox/embedded.slangh\"\n" );
 		foreach ( var (feature, min, max) in features ?? [] ) text.Append( "Feature( " ).Append( feature ).Append( ", " ).Append( min ).Append( ".." ).Append( max ).Append( ", \"\" );\n" );
+
+		// A geometry or tessellation program is left out: the other programs' text has its block blanked already
+		foreach ( var program in new[] { "GS", "HS", "DS" } )
+		{
+			if ( programs.ContainsKey( "VFX_PROGRAM_" + program ) ) text.Append( DroppedNote( program ) );
+		}
 
 		foreach ( var (key, program) in new[] { ("VFX_PROGRAM_VS", "VS"), ("VFX_PROGRAM_PS", "PS"), ("VFX_PROGRAM_CS", "CS") } )
 		{

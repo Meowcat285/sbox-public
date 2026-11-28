@@ -86,14 +86,25 @@ public class GameShaderConversionTests
 		Assert.IsTrue( ShaderFormat.IsSlangCompiledFile( source + "_c" ), "Not compiled by Slang" );
 	}
 
+	/// <summary>A VFX shader with a geometry stage compiles without it, its vertex stage feeding its pixel stage.</summary>
+	[TestMethod]
+	public void GeometryStageIsDropped()
+	{
+		var geometry = Vfx.ReplaceLineEndings( "\n" ).Replace( "PS\n{", "GS\n{\n\t[maxvertexcount( 3 )] void MainGs() {}\n}\n\nPS\n{" );
+		Assert.AreNotEqual( Vfx.ReplaceLineEndings( "\n" ), geometry );
+
+		AsyncPump.RunSynchronously( () => GameShaders.CompileSource( "tests/geometry_vfx", geometry, default ) );
+		Assert.IsTrue( ShaderFormat.IsSlangCompiledFile( Cached( "geometry_vfx" ) + "_c" ), "Not compiled by Slang" );
+	}
+
 	/// <summary>A VFX shader the converter doesn't take fails its compile with the converter's reason.</summary>
 	[TestMethod]
 	public void RefusedVfxSourceSaysWhy()
 	{
-		var geometry = Vfx.ReplaceLineEndings( "\n" ).Replace( "PS\n{", "GS\n{\n}\n\nPS\n{" );
-		Assert.AreNotEqual( Vfx.ReplaceLineEndings( "\n" ), geometry );
+		var vertexOnly = Vfx.ReplaceLineEndings( "\n" ).Replace( "PS\n{", "XS\n{" );
+		Assert.AreNotEqual( Vfx.ReplaceLineEndings( "\n" ), vertexOnly );
 
-		var e = Assert.ThrowsException<Sandbox.ShaderCompileException>( () => AsyncPump.RunSynchronously( () => GameShaders.CompileSource( "tests/refused_vfx", geometry, default ) ) );
-		StringAssert.Contains( string.Join( "\n", e.Errors ), "geometry" );
+		var e = Assert.ThrowsException<Sandbox.ShaderCompileException>( () => AsyncPump.RunSynchronously( () => GameShaders.CompileSource( "tests/refused_vfx", vertexOnly, default ) ) );
+		StringAssert.Contains( string.Join( "\n", e.Errors ), "no pixel or compute stage" );
 	}
 }

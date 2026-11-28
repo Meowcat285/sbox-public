@@ -43,10 +43,12 @@ public class EmbeddedCompatibilityTests
 	static string Module( string pixel, string name ) => PassConverter.FromEmbedded(
 		new Dictionary<string, string> { ["VFX_PROGRAM_VS"] = Vertex, ["VFX_PROGRAM_PS"] = pixel }, [("F_TEXTURE_FILTERING", 0, 4)], name );
 
-	static void Compiles( string pixel, string name, Dictionary<string, int> values = null )
+	static void Compiles( string pixel, string name, Dictionary<string, int> values = null ) => ModuleCompiles( Module( pixel, name ), name, values );
+
+	static void ModuleCompiles( string text, string name, Dictionary<string, int> values = null )
 	{
 		var (compiler, shaders) = Compiler();
-		var module = PassModule.FromText( Path.Combine( Path.GetTempPath(), name + ".shader" ), Module( pixel, name ), [shaders] );
+		var module = PassModule.FromText( Path.Combine( Path.GetTempPath(), name + ".shader" ), text, [shaders] );
 		values ??= [];
 		foreach ( var stage in new[] { StageKind.Vertex, StageKind.Pixel } )
 		{
@@ -59,6 +61,33 @@ public class EmbeddedCompatibilityTests
 				Assert.Fail( $"{stage}: {e.Errors}" );
 			}
 		}
+	}
+
+	/// <summary>
+	/// A package shader with a geometry stage (sandbox_highlight's outline, which pushes copies of each triangle out) is
+	/// converted without it, saying so: its vertex stage's output goes to its pixel stage, and both compile.
+	/// </summary>
+	[TestMethod]
+	public void GeometryStageIsDroppedWithANote()
+	{
+		const string geometry = """
+			#include "system.fxc"
+			struct PS_INPUT { float4 vPositionPs : SV_Position; float3 vPositionWs : TEXCOORD1; float2 vUv : TEXCOORD0; };
+			[maxvertexcount( 3 )]
+			void MainGs( triangle in PS_INPUT v[3], inout TriangleStream<PS_INPUT> stream ) { stream.Append( v[0] ); }
+			""";
+		const string pixel = """
+			#include "system.fxc"
+			struct PS_INPUT { float4 vPositionPs : SV_Position; float3 vPositionWs : TEXCOORD1; float2 vUv : TEXCOORD0; };
+			float4 MainPs( PS_INPUT i ) : SV_Target0 { return float4( i.vUv, 0, 1 ); }
+			""";
+		var programs = new Dictionary<string, string> { ["VFX_PROGRAM_VS"] = Vertex, ["VFX_PROGRAM_GS"] = geometry, ["VFX_PROGRAM_PS"] = pixel };
+		Assert.IsNull( PassConverter.RefuseEmbedded( programs ) );
+
+		var text = PassConverter.FromEmbedded( programs, [], "embedded_geometry" );
+		Assert.IsFalse( text.Contains( "MainGs", StringComparison.Ordinal ), text );
+		StringAssert.Contains( PassConverter.Notes( text ).Single(), "geometry stage (GS) is dropped" );
+		ModuleCompiles( text, "embedded_geometry" );
 	}
 
 	/// <summary>

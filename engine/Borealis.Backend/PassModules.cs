@@ -231,6 +231,7 @@ public sealed partial class PassModules : IShaderModules
 		}
 
 		var module = text.Contains( "sbox/pass.slangh", StringComparison.Ordinal ) ? Kept( PassModule.FromText( info.FullName, text, [Path.Combine( Core, "shaders" )] ) ) : null;
+		ReportNotes( Path.GetFileName( path ), text );
 		module?.ReadDerived();
 		lock ( modules ) modules[path] = (info.LastWriteTimeUtc, now, module);
 		return module;
@@ -371,10 +372,25 @@ public sealed partial class PassModules : IShaderModules
 		}
 
 		lock ( embeddedPaths ) embeddedPaths.Add( Path.GetFullPath( path ) );
+		ReportNotes( Path.GetFileName( shader.Name ), text );
 		return Kept( PassModule.FromText( path, text, [Path.Combine( Core, "shaders" )] ) );
 	}
 
 	readonly HashSet<string> embeddedPaths = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>
+	/// What converting an older shader left out or stubbed (<see cref="PassConverter.Notes"/>: a dropped geometry stage), said
+	/// once per shader and note.
+	/// </summary>
+	void ReportNotes( string name, string module )
+	{
+		foreach ( var note in PassConverter.Notes( module ) )
+		{
+			bool first;
+			lock ( reported ) first = reported.Add( $"{name}|{note}" );
+			if ( first ) Info?.Invoke( $"Borealis.Gpu: {name}: {note}" );
+		}
+	}
 
 	/// <summary>Whether the module at <paramref name="path"/> was made from a shader's embedded source (<see cref="MakeEmbedded"/>).</summary>
 	bool IsEmbedded( string path )
