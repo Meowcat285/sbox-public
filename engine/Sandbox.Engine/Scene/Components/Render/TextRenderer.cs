@@ -440,6 +440,9 @@ public sealed class TextRenderer : Renderer, Component.ExecuteInEditor, ISpriteR
 			Flags.IsTranslucent = true;
 		}
 
+		// CalculateBounds measures the text: culled by its bounds and screen size like a model
+		internal override bool BoundsExact => true;
+
 		static readonly Matrix PanelMatrix = Matrix.CreateRotation( Rotation.From( 0, -90, 90 ) );
 
 		public void BuildCommandList()

@@ -128,6 +128,12 @@ public class SceneCustomObject : SceneObject
 
 	internal override bool OwnsRenderObject => true;
 
+	/// <summary>
+	/// Whether this object's bounds are the extent of what it draws, so Borealis may cull it by its bounds and screen size
+	/// like a model (<see cref="Borealis.CustomObject.BoundsExact"/>). Most custom objects draw anywhere, so it's off.
+	/// </summary>
+	internal virtual bool BoundsExact => false;
+
 	internal override Borealis.RenderObject MakeRenderObject( Rendering.ISceneWorldRender render ) => new Rendering.BridgeCustomObject( this );
 
 	internal override void WriteRender( Borealis.RenderObject obj, Rendering.SceneObjectChange change, Rendering.ISceneWorldRender render )

@@ -65,9 +65,15 @@ public abstract class CustomObject : RenderObject
 	internal int RenderOrder { get; set; }
 
 	/// <summary>
-	/// Skip size culling because custom bounds may be absent or huge.
+	/// Whether the object's bounds are the extent of what it draws (world text measures its own), so it can be culled by
+	/// the spatial tree and by screen size like a mesh. Set when it's made, before it joins a world.
 	/// </summary>
-	internal override bool SizeCulled => false;
+	internal bool BoundsExact { get; init; }
+
+	/// <summary>
+	/// Skip the spatial tree and size culling unless <see cref="BoundsExact"/>: custom bounds may be absent or huge.
+	/// </summary>
+	internal override bool SizeCulled => BoundsExact;
 
 	/// <summary>
 	/// Draw with frame targets bound. Targets are restored afterward.

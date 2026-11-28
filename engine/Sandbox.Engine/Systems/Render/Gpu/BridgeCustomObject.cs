@@ -14,6 +14,7 @@ internal sealed class BridgeCustomObject : CustomObject
 	public BridgeCustomObject( SceneCustomObject source )
 	{
 		Source = source;
+		BoundsExact = source.BoundsExact;
 	}
 
 	// The source's draw as a delegate, made once rather than every draw
