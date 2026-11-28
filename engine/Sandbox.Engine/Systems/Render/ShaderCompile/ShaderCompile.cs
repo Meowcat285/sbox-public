@@ -206,7 +206,7 @@ public static class ShaderCompile
 		if ( embedded is null || embedded.Count == 0 )
 			return 0;
 
-		var vfx = new Shader();
+		using var vfx = new VfxShader();
 		if ( !vfx.LoadCompiledForRecompile( compiledFilePath ) )
 			return 0;
 
@@ -235,7 +235,7 @@ public static class ShaderCompile
 			return result;
 		}
 
-		var vfx = new Shader();
+		using var vfx = new VfxShader();
 		if ( !vfx.LoadCompiledForRecompile( compiledFilePath ) )
 		{
 			Log.Warning( $"Failed to load compiled shader for recompile ({compiledFilePath})" );
@@ -294,7 +294,7 @@ public static class ShaderCompile
 	static async Task<Results> CompileShader( ShaderSource s, ShaderCompileOptions compileOptions, CancellationToken token )
 	{
 		var result = new Results();
-		var vfx = new Shader();
+		using var vfx = new VfxShader();
 		if ( !vfx.LoadFromSource( s.AbsolutePath ) )
 		{
 			Log.Warning( $"Failed to load shader file ({s.AbsolutePath}) - is it in an assets folder?" );
@@ -351,7 +351,7 @@ public static class ShaderCompile
 		}
 	}
 
-	internal static CompiledCombo CompileSingleCombo( Shader vfx, ProgramSource program, ulong staticCombo, ulong dynamicCombo, ShaderCompileContext context, bool useShaderCache, bool gpuDriven = false )
+	internal static CompiledCombo CompileSingleCombo( VfxShader vfx, ProgramSource program, ulong staticCombo, ulong dynamicCombo, ShaderCompileContext context, bool useShaderCache, bool gpuDriven = false )
 	{
 		var result = native.CompileShader( context.GetNative(), staticCombo, dynamicCombo, vfx.native, NativeEngine.VfxCompileTarget_t.SM_6_0_VULKAN, program.ProgramType, useShaderCache, gpuDriven ? GpuDrivenFlag : 0 );
 		return new CompiledCombo( result, program, staticCombo, dynamicCombo );

@@ -25,7 +25,7 @@ public class SharedShaderStorageTest
 		try
 		{
 			Assert.IsTrue( material.IsValid );
-			Assert.AreEqual( path, material.Shader.native.GetFilename(), "Shader fell back to error.shader." );
+			Assert.AreEqual( path, material.Shader.ResourcePath, "Shader fell back to error.shader." );
 			material.SetFeature( feature, value );
 			Assert.AreEqual( value, material.GetFeature( feature ) );
 			material.SetFeature( feature, 0 );

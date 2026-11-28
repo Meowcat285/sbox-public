@@ -36,7 +36,7 @@ class ShaderSource
 	/// </summary>
 	void CheckOutOfDate()
 	{
-		var vfx = new Shader();
+		using var vfx = new VfxShader();
 
 		bool loaded = vfx.LoadFromCompiledUnlessOutOfDate( AbsolutePath );
 
@@ -94,7 +94,7 @@ class ShaderSource
 	/// <summary>
 	/// Serialize to the correct format
 	/// </summary>
-	internal byte[] Serialize( Shader vfx, ShaderCompile.Results results, bool serializeSource )
+	internal byte[] Serialize( VfxShader vfx, ShaderCompile.Results results, bool serializeSource )
 	{
 		ProgramHeader_t[] programHeaders = new ProgramHeader_t[(int)ShaderProgramType.VFX_PROGRAM_MAX];
 		var headerSize = Marshal.SizeOf<ProgramHeader_t>() * (int)(ShaderProgramType.VFX_PROGRAM_MAX);

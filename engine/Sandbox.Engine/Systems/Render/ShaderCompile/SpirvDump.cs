@@ -21,7 +21,7 @@ static class SpirvDump
 	public record struct Combo( ulong Static, ulong Dynamic, string Name, string Spirv );
 	public record class Program( string Shader, string Stage, List<Combo> Combos );
 
-	internal static void Write( string root, string shaderPath, Shader vfx, ShaderProgramType programType, IEnumerable<CompiledCombo> combos )
+	internal static void Write( string root, string shaderPath, VfxShader vfx, ShaderProgramType programType, IEnumerable<CompiledCombo> combos )
 	{
 		var spirvDir = Path.Combine( root, "spirv" );
 		var programDir = Path.Combine( root, "programs" );

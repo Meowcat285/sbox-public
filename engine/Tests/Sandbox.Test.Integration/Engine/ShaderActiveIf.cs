@@ -23,7 +23,7 @@ public class ShaderActiveIfTest
 	public void EditorUsesMaterialFeatureValues( string name, string feature, string input )
 	{
 		var shaders = System.IO.Path.Combine( Environment.GetEnvironmentVariable( "FACEPUNCH_ENGINE" ), "core", "shaders" );
-		var shader = new Shader();
+		var shader = new Sandbox.Engine.Shaders.VfxShader();
 		try
 		{
 			Func<string, string, int, bool> active;
@@ -43,7 +43,7 @@ public class ShaderActiveIfTest
 			Assert.IsTrue( active( "TextureColor", feature, 0 ), "Unconditional texture disappeared." );
 			Assert.IsFalse( active( input, feature, 0 ), "Toggling the feature did not hide the input again." );
 		}
-		finally { shader.Destroy(); }
+		finally { shader.Dispose(); }
 	}
 
 	[TestMethod]
@@ -82,7 +82,7 @@ public class ShaderActiveIfTest
 				try
 				{
 					Assert.IsTrue( material.IsValid );
-					Assert.AreEqual( $"shaders/{name}.shader", material.Shader.native.GetFilename() );
+					Assert.AreEqual( $"shaders/{name}.shader", material.Shader.ResourcePath );
 					Assert.IsFalse( material.native.HasParam( "g_tBentNormal" ), "Fixture must omit optional textures." );
 					material.SetFeature( "F_USE_BENT_NORMALS", 0 );
 					if ( name == "skin" ) material.SetFeature( "F_AGE_TEXTURE", 0 );

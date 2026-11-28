@@ -277,9 +277,9 @@ public sealed class ShaderProgram
 		}
 
 		var name = reader.Fixed( 64 );
-		reader.Fixed( 64 );
-		reader.Int();
-		reader.Float();
+		var uiGroup = reader.Fixed( 64 );
+		var uiType = reader.Int();
+		var uiStep = reader.Float();
 		var attribute = reader.Fixed( 64 );
 		var source = (VariableSource)reader.Int();
 		byte[] expression = null;
@@ -293,10 +293,15 @@ public sealed class ShaderProgram
 		var renderState = reader.Int();
 		var defaultTexture = reader.Fixed( 64 );
 		var intDefault = new[] { reader.Int(), reader.Int(), reader.Int(), reader.Int() };
-		reader.Skip( 32 );
+		var intMin = new[] { reader.Int(), reader.Int(), reader.Int(), reader.Int() };
+		var intMax = new[] { reader.Int(), reader.Int(), reader.Int(), reader.Int() };
 		var floatDefault = new[] { reader.Float(), reader.Float(), reader.Float(), reader.Float() };
+		var floatMin = new[] { reader.Float(), reader.Float(), reader.Float(), reader.Float() };
+		var floatMax = new[] { reader.Float(), reader.Float(), reader.Float(), reader.Float() };
+		// Output format, channel count and channel processors, input colour space and precision
+		reader.Skip( 4 + 4 + 16 + 4 + 4 );
+		var textureEnding = reader.Fixed( 32 );
 		reader.Skip( 32 );
-		reader.Skip( 4 + 4 + 16 + 4 + 4 + 32 + 32 );
 
 		return new ShaderVariable
 		{
@@ -312,6 +317,14 @@ public sealed class ShaderProgram
 			IntDefault = intDefault,
 			FloatDefault = floatDefault,
 			Expression = expression,
+			UiGroup = uiGroup,
+			UiType = uiType,
+			UiStep = uiStep,
+			IntMin = intMin,
+			IntMax = intMax,
+			FloatMin = floatMin,
+			FloatMax = floatMax,
+			TextureEnding = textureEnding,
 		};
 	}
 

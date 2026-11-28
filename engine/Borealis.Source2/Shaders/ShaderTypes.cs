@@ -199,6 +199,30 @@ public sealed class ShaderVariable
 	/// <summary>Default for floats.</summary>
 	public float[] FloatDefault { get; init; }
 
+	/// <summary>The material editor's group (<c>UiGroup</c>).</summary>
+	public string UiGroup { get; init; }
+
+	/// <summary>The material editor's widget (<c>VfxUiType_t</c>: 1 slider, 2 colour, 3 texture, 4 vector text, 5 check box).</summary>
+	public int UiType { get; init; }
+
+	/// <summary>A slider's step (<c>UiStep</c>).</summary>
+	public float UiStep { get; init; }
+
+	/// <summary>The smallest value an int variable takes (<c>Range</c>).</summary>
+	public int[] IntMin { get; init; }
+
+	/// <summary>The largest value an int variable takes (<c>Range</c>).</summary>
+	public int[] IntMax { get; init; }
+
+	/// <summary>The smallest value a float variable takes (<c>Range</c>).</summary>
+	public float[] FloatMin { get; init; }
+
+	/// <summary>The largest value a float variable takes (<c>Range</c>).</summary>
+	public float[] FloatMax { get; init; }
+
+	/// <summary>An input texture's file ending (<c>_color</c>).</summary>
+	public string TextureEnding { get; init; }
+
 	/// <summary>Its compiled expression, for expression sources.</summary>
 	public byte[] Expression { get; init; }
 

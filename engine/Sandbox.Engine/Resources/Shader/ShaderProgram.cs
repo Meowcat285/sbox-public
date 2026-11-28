@@ -1,15 +1,16 @@
 using NativeEngine;
+using Sandbox.Engine.Shaders;
 
 namespace Sandbox;
 
 internal class ShaderProgram
 {
-	Shader shader;
+	VfxShader shader;
 	ShaderProgramType programtype;
 
 	public ShaderProgramType ProgramType => programtype;
 
-	public ShaderProgram( Shader shader, ShaderProgramType program )
+	public ShaderProgram( VfxShader shader, ShaderProgramType program )
 	{
 		this.shader = shader;
 		this.programtype = program;

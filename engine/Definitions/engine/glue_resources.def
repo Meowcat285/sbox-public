@@ -40,5 +40,4 @@ native static class Glue.Resources as NativeGlue.Resources
 	HAnimGraph2 CreateBuiltAnimGraph2( string name, AnimationGraphBuilder builder, int rootNodeIndex );
 	HAnimSkeleton GetAnimSkeleton( string name, Guid guid );
 	HAnimClip GetAnimClip( string name, Guid guid );
-	CVfx GetShader( string name, Guid guid );
 }

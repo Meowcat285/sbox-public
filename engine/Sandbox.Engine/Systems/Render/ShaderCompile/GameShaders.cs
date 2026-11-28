@@ -160,20 +160,7 @@ internal static partial class GameShaders
 		if ( RenderBackend.TakesCompiledShaders )
 			RenderBackend.ShaderCompiledEverywhere( resourceName, compiled );
 
-		var shader = Shader.FromNative( CreateNative( resourceName, compiled ), resourceName );
-		if ( shader is null )
-			throw new ShaderCompileException( relativePath, ["Compiled, but the shader didn't load"] );
-
-		shader.IsAnonymous = true;
-		return shader;
-	}
-
-	static unsafe NativeEngine.CVfx CreateNative( string name, byte[] compiled )
-	{
-		fixed ( byte* data = compiled )
-		{
-			return NativeEngine.CVfx.CreateAnonymous( name, (IntPtr)data, compiled.Length );
-		}
+		return new Shader( resourceName ) { Compiled = compiled, IsAnonymous = true };
 	}
 
 	static BaseFileSystem SourceFileSystem( string path, string source )

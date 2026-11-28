@@ -73,6 +73,31 @@ public class ShaderFileTests
 		Assert.IsTrue( ReadPixelCombos( pixel ) > 0 );
 	}
 
+	/// <summary>
+	/// What the material editor shows of a variable, which <c>Shader.Schema</c> gives code: its group, widget, range and an
+	/// input texture's file ending, read from where vfx wrote them.
+	/// </summary>
+	[TestMethod]
+	public void MaterialEditorFieldsRead()
+	{
+		var shader = ShaderFile.Read( Files.Read( "shaders/surface_test_rock.shader" ), "surface_test_rock" );
+		var variables = shader.Features.Variables;
+
+		var color = variables.Single( v => v.Name == "TextureColor" );
+		Assert.AreEqual( "color", color.TextureEnding ); // vfx keeps the source's "_color" without its underscore
+		Assert.AreEqual( "Color,10/10", color.UiGroup );
+
+		var tint = variables.Single( v => v.Name == "g_vTint" );
+		Assert.AreEqual( 2, tint.UiType ); // a colour
+		Assert.AreEqual( "Color,10/40", tint.UiGroup );
+
+		var roughness = variables.Single( v => v.Name == "g_flRoughnessScale" );
+		Assert.AreEqual( 0f, roughness.FloatMin[0] );
+		Assert.AreEqual( 2f, roughness.FloatMax[0] );
+		Assert.AreEqual( 1f, roughness.FloatDefault[0] );
+		Assert.AreEqual( "Roughness,10/50", roughness.UiGroup );
+	}
+
 	/// <summary>Every pixel shader combo of a program read, and each distinct module reflected.</summary>
 	static int ReadPixelCombos( ShaderProgram pixel )
 	{

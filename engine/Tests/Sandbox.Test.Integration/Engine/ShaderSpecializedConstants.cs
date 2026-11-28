@@ -155,7 +155,7 @@ public class ShaderSpecializedConstantsTest
 		var material = Material.Create( "specialized_constants_test", "shaders/specialized_constants_test.shader" );
 		try
 		{
-			Assert.AreEqual( "shaders/specialized_constants_test.shader", material.Shader.native.GetFilename(), "fell back to another shader" );
+			Assert.AreEqual( "shaders/specialized_constants_test.shader", material.Shader.ResourcePath, "fell back to another shader" );
 
 			// The colour each attribute adds at value 1 (Source's MainPs)
 			Vector3[] unit = [new( 0.25f, 0, 0 ), new( 0.5f, 0, 0 ), new( 0, 0.25f, 0 ), new( 0, 0.5f, 0 ), new( 0, 0, 0.25f ), new( 0, 0, 0.5f )];

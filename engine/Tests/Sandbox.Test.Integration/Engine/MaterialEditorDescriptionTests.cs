@@ -171,7 +171,7 @@ public class MaterialEditorDescriptionTests
 			if ( !File.Exists( referenceStem + ".shader_c" ) ) Assert.Fail( $"{referenceStem}.shader_c isn't there to take the snapshot from" );
 			if ( ShaderFormat.IsSlangCompiledFile( referenceStem + ".shader_c" ) ) Assert.Fail( $"{referenceStem}.shader_c is a Slang compile: the snapshot is taken from a vfx compile" );
 
-			var shader = new Shader();
+			var shader = new Sandbox.Engine.Shaders.VfxShader();
 			try
 			{
 				Assert.IsTrue( shader.LoadCompiledForRecompile( referenceStem + ".shader" ), $"vfx didn't load {referenceStem}.shader_c" );
@@ -204,7 +204,7 @@ public class MaterialEditorDescriptionTests
 				File.WriteAllText( path, string.Join( "\r\n", text ) + "\r\n" );
 				return Read( path );
 			}
-			finally { shader.Destroy(); }
+			finally { shader.Dispose(); }
 		}
 	}
 

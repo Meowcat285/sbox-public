@@ -23,7 +23,7 @@ class ProgramSource
 	/// <summary>
 	/// Compile a single program on this shader
 	/// </summary>
-	internal async Task<bool> Compile( ShaderCompileOptions options, Shader vfx, string source, ShaderCompileContext context, ShaderCompile.Results result, CancellationToken token, string absolutePath, string relativePath )
+	internal async Task<bool> Compile( ShaderCompileOptions options, VfxShader vfx, string source, ShaderCompileContext context, ShaderCompile.Results result, CancellationToken token, string absolutePath, string relativePath )
 	{
 		context.MaskedSource = ShaderTools.MaskShaderSource( source, ProgramType, false );
 
@@ -38,7 +38,7 @@ class ProgramSource
 	/// in a compiled <c>.shader_c</c>. Skips the mask + preprocess steps <see cref="Compile"/> runs on raw
 	/// <c>.shader</c> source, because that source isn't available when recompiling from a published package.
 	/// </summary>
-	internal async Task<bool> RecompileFromMaskedSource( ShaderCompileOptions options, Shader vfx, string maskedSource, ShaderCompileContext context, ShaderCompile.Results result, CancellationToken token )
+	internal async Task<bool> RecompileFromMaskedSource( ShaderCompileOptions options, VfxShader vfx, string maskedSource, ShaderCompileContext context, ShaderCompile.Results result, CancellationToken token )
 	{
 		context.MaskedSource = maskedSource;
 
@@ -48,7 +48,7 @@ class ProgramSource
 	/// <summary>
 	/// Compiles every combo for this program using the source already set on <paramref name="context"/>.
 	/// </summary>
-	async Task<bool> CompileCore( ShaderCompileOptions options, Shader vfx, ShaderCompile.Results result, ShaderCompileContext context, CancellationToken token, string relativePath = null )
+	async Task<bool> CompileCore( ShaderCompileOptions options, VfxShader vfx, ShaderCompile.Results result, ShaderCompileContext context, CancellationToken token, string relativePath = null )
 	{
 		bool nonInteractiveConsole = Console.IsOutputRedirected || Console.IsInputRedirected || Console.IsErrorRedirected;
 
@@ -205,7 +205,7 @@ class ProgramSource
 		return true;
 	}
 
-	public byte[] BuildCompiledShader( Shader vfx )
+	public byte[] BuildCompiledShader( VfxShader vfx )
 	{
 		// Step 1. Copy all our compiled shaders into a CVfxByteCodeManager
 		using var buffer = CUtlBuffer.Create();
