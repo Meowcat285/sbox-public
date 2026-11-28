@@ -50,6 +50,14 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 	/// </summary>
 	public static float RevealBudgetMs { get; set; } = 50;
 
+	/// <summary>
+	/// Whether probes capture behind a loading screen once its scene has loaded, while the screen waits for the scene's first
+	/// frames (off, unless the screen waits for the captures too: <see cref="BorealisGpuRenderBackend.RevealCaptureSeconds"/>).
+	/// No probe's load waits for them then, and the game window captures every probe in its first seconds after the screen
+	/// goes; captured behind it they only made the load's last frames longer (Construct: two, 0.2-0.7 s).
+	/// </summary>
+	public static bool CapturesBehindLoadedScreen { get; set; }
+
 	/// <summary>Off: native's order (the first dirty probe every frame, seen or not). For comparisons.</summary>
 	public static bool Enabled { get; set; } = true;
 
@@ -122,6 +130,8 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 
 		if ( !Enabled || camera is not { IsValid: true, SceneCamera: not null } || BorealisGpuRenderBackend.GameLoading( scene ) )
 		{
+			if ( WaitsForScreen( scene ) ) return;
+
 			// Loaded and waiting behind the screen for its first frames and these captures (BorealisGpuRenderBackend.Revealing):
 			// as many as fit RevealBudgetMs, the screen's frames having nothing else to do
 			var revealing = Enabled && BorealisGpuRenderBackend.Revealing == scene;
@@ -164,6 +174,15 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 
 		if ( inDrawing && bridge.CaptureSpread ) bridge.DrawingBudgetMs = credit;
 	}
+
+	/// <summary>
+	/// Whether <paramref name="scene"/>'s probes wait for its loading screen to go (<see cref="CapturesBehindLoadedScreen"/>):
+	/// the scene has loaded, so no probe's load waits for a capture, the screen doesn't wait for them, and the game window
+	/// captures them in its drawing once it's gone.
+	/// </summary>
+	internal bool WaitsForScreen( Scene scene ) => Enabled && !CapturesBehindLoadedScreen && LoadingScreen.IsVisible && !scene.IsLoading
+		&& BorealisGpuRenderBackend.RevealCaptureSeconds <= 0 && FacesInDrawing && SpreadFaces && bridge is not null && !Application.IsEditor
+		&& Sandbox.Engine.GameWindow.Current?.Borealis is not null;
 
 	/// <summary>
 	/// The probe to capture next: the dirty one <paramref name="camera"/> needs most (<see cref="Pick"/>) when that's its first
