@@ -16,19 +16,16 @@ internal sealed class SteamRichPresenceSystem : IRichPresenceSystem
 		if ( _values.TryGetValue( key, out var oldValue ) && oldValue == value )
 			return;
 
-		var friends = Steam.SteamFriends();
-		if ( friends.IsValid )
-			friends.SetRichPresence( key, value );
+		SteamNative.Friends.SetRichPresence( key, value );
 
 		_values[key] = value;
 	}
 
 	void Clear()
 	{
-		var friends = Steam.SteamFriends();
-		if ( friends.IsValid )
+		if ( SteamNative.Friends.IsAvailable() )
 		{
-			friends.ClearRichPresence();
+			SteamNative.Friends.ClearRichPresence();
 		}
 
 		_values.Clear();
@@ -36,7 +33,7 @@ internal sealed class SteamRichPresenceSystem : IRichPresenceSystem
 
 	void IRichPresenceSystem.Poll()
 	{
-		if ( !Steam.SteamFriends().IsValid )
+		if ( !SteamNative.Friends.IsAvailable() )
 			return;
 
 		// Friends' menus group everyone sharing a party_id, and use the rest to label it "X's party 2/16"
