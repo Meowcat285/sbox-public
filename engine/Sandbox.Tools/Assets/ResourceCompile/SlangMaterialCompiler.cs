@@ -70,7 +70,10 @@ internal class SlangMaterialCompiler : ResourceCompiler
 			return true;
 		}
 
+		// Every generated texture, even after one fails: a build that didn't know this material's generated textures learns
+		// them all from one compile
 		var root = roots[0];
+		var texturesCompiled = true;
 		foreach ( var texture in compiled.Generated )
 		{
 			var child = Context.CreateChild( Path.Combine( root, texture.Path ) );
@@ -81,9 +84,11 @@ internal class SlangMaterialCompiler : ResourceCompiler
 			if ( !await child.CompileAsync() )
 			{
 				Context.Fail( $"Couldn't compile {texture.Path} for {shader}" );
-				return true;
+				texturesCompiled = false;
 			}
 		}
+
+		if ( !texturesCompiled ) return true;
 
 		foreach ( var texture in compiled.Textures ) Context.AddRuntimeReference( texture );
 
