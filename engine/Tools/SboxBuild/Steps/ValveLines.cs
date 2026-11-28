@@ -137,11 +137,14 @@ internal static partial class ValveLines
 	/// <summary>How far into a file its copyright header may be.</summary>
 	const int HeaderBytes = 600;
 
-	/// <summary>Valve's copyright headers vary (Valve Corporation, Valve LLC, Valve, L.L.C.), but each names Valve beside a copyright or rights notice.</summary>
-	internal static bool IsValveHeader( string head ) => ValveName().IsMatch( head ) && Notice().IsMatch( head );
+	/// <summary>
+	/// Valve's copyright headers vary (Corporation, LLC, L.L.C., Software), but one line of each names the company beside a
+	/// copyright or rights notice. Requiring both on one line keeps files that only mention Valve, like this one, out.
+	/// </summary>
+	internal static bool IsValveHeader( string head ) => head.Split( '\n' ).Any( line => Company().IsMatch( line ) && Notice().IsMatch( line ) );
 
-	[GeneratedRegex( @"\bValve\b" )]
-	private static partial Regex ValveName();
+	[GeneratedRegex( @"\bValve,? (Corporation|Software|LLC|L\.L\.C)" )]
+	private static partial Regex Company();
 
 	[GeneratedRegex( @"copyright|all rights reserved", RegexOptions.IgnoreCase )]
 	private static partial Regex Notice();
