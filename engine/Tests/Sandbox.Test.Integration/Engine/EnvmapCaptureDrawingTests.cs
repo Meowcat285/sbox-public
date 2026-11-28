@@ -37,6 +37,71 @@ public class EnvmapCaptureDrawingTests
 		Assert.AreSame( second, bridge.CaptureFacesWorld, "the faces are the new world's" );
 	}
 
+	/// <summary>
+	/// Two spread captures started in one frame: the second waits behind the first, and a drawing with time for both renders
+	/// all twelve faces, each cube the one its whole capture makes. Before, a capture started while another was spread
+	/// finished that one where it started, all its faces at once.
+	/// </summary>
+	[TestMethod]
+	public void QueuedCapturesFinishInOneDrawing()
+	{
+		TestGraphics.Require();
+		var bridge = (SceneBridge)Sandbox.Rendering.SceneRenderer.Borealis;
+		var scene = new Scene();
+		using var scope = scene.Push();
+		using var wholeA = Cube();
+		using var wholeB = Cube();
+		using var spreadA = Cube();
+		using var spreadB = Cube();
+		var at = new Transform( new Vector3( 0, 0, 0 ) );
+		var atB = new Transform( new Vector3( 150, -100, 50 ) );
+		try
+		{
+			scene.CreateObject().Components.Create<AmbientLight>().Color = Color.White;
+			foreach ( var (position, material) in new[] { (new Vector3( 300, 60, 0 ), "materials/dev/primary_red.vmat"), (new Vector3( -40, 0, -300 ), "materials/dev/primary_white.vmat") } )
+			{
+				var box = scene.CreateObject().Components.Create<ModelRenderer>();
+				box.Model = Model.Load( "models/dev/box.vmdl" );
+				box.MaterialOverride = Material.Load( material );
+				box.WorldPosition = position;
+			}
+
+			scene.GameTick( 1.0 / 60 );
+			scene.PreRender();
+
+			CubemapRendering.Render( scene.SceneWorld, wholeA, at, 1, 4096, CubemapRendering.GGXFilterType.Fast );
+			CubemapRendering.Render( scene.SceneWorld, wholeB, atB, 1, 4096, CubemapRendering.GGXFilterType.Fast );
+
+			bridge.FacesInDrawing = true;
+			bridge.SpreadCaptureMs = 0;
+			try
+			{
+				CubemapRendering.Render( scene.SceneWorld, spreadA, at, 1, 4096, CubemapRendering.GGXFilterType.Fast );
+				CubemapRendering.Render( scene.SceneWorld, spreadB, atB, 1, 4096, CubemapRendering.GGXFilterType.Fast );
+			}
+			finally
+			{
+				bridge.SpreadCaptureMs = -1;
+			}
+
+			Assert.AreEqual( 12, bridge.QueuedFaces, "both wait for the drawing" );
+			bridge.DrawingBudgetMs = 10000;
+			bridge.DrawCaptures();
+			Assert.IsFalse( bridge.CaptureSpread, "one drawing renders both" );
+
+			var expectedA = Pixels( wholeA );
+			CollectionAssert.AreNotEqual( expectedA, Pixels( wholeB ), "the two places see different things" );
+			CollectionAssert.AreEqual( expectedA, Pixels( spreadA ), "the first as its whole capture" );
+			CollectionAssert.AreEqual( Pixels( wholeB ), Pixels( spreadB ), "the second as its whole capture" );
+		}
+		finally
+		{
+			bridge.FacesInDrawing = false;
+			bridge.DrawingBudgetMs = 0;
+			scene.Destroy();
+		}
+	}
+
 	/// <summary>A scene of two boxes captured whole, then spread with its faces in the drawings; their cubes compared. The scene's world.</summary>
 	static SceneWorld CaptureBothWays( SceneBridge bridge, Vector3 red, Vector3 white )
 	{

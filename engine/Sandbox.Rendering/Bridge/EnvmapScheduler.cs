@@ -31,6 +31,14 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 	public static float AfterLoadBudgetMs { get; set; } = 6;
 
 	/// <summary>
+	/// The budget a frame earns while any of the scene's probes waits for its first capture, any other's when larger: a load
+	/// leaves every probe to capture (Construct's 141), and until each has been, the reflections it lights are black. Several
+	/// captures start a frame when their faces fit it (<see cref="SceneBridge.FaceMs"/>), those the camera sees first, then
+	/// the rest, nearest first.
+	/// </summary>
+	public static float FirstCaptureBudgetMs { get; set; } = 16;
+
+	/// <summary>
 	/// Milliseconds of captures a frame takes while a loaded scene waits behind its loading screen for its probes' first captures
 	/// (<see cref="BorealisGpuRenderBackend.RevealWhenDrawn(Scene)"/>): captures start until it's spent, rather than one a frame.
 	/// </summary>
@@ -109,27 +117,71 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 		// within the credit: what the last frame's drawing spent comes off it now the render thread has joined
 		var inDrawing = FacesInDrawing && SpreadFaces && bridge is not null && !Application.IsEditor && Sandbox.Engine.GameWindow.Current?.Borealis is not null;
 		if ( inDrawing ) bridge.FacesInDrawing = true;
-		var budget = FrameBudget( inDrawing );
+		var budget = FrameBudget( inDrawing, AwaitsFirstCapture( scene ) );
 		credit = inDrawing ? Math.Min( credit + budget, budget ) : Math.Min( credit + budget, Math.Max( budget, lastCost * 2 ) );
 		if ( credit <= 0 ) return;
 
-		// A capture spread over frames goes on before another starts: its faces wait in the targets the next would draw into
-		if ( bridge is { CaptureSpread: true } )
+		// Captures spread over frames go on first, here or in the drawing; others start behind them while their faces fit the credit
+		if ( bridge is { CaptureSpread: true } && !inDrawing )
 		{
-			if ( inDrawing )
-			{
-				bridge.DrawingBudgetMs = credit;
-				return;
-			}
-
 			var ms = (float)bridge.ContinueSpreadCapture( credit );
 			credit -= ms;
 			CaptureMs += ms;
-			return;
+			if ( credit <= 0 ) return;
 		}
 
-		if ( Pick( scene, camera ) is { } best ) Capture( best, spread: true );
+		// Without a bridge (tests) a capture renders whole as it starts: one a frame
+		do
+		{
+			if ( Next( scene, camera ) is not { } next ) break;
+			Capture( next, spread: true );
+		}
+		while ( bridge is not null && credit > 0 && bridge.QueuedFaces * bridge.FaceMs < credit );
+
 		if ( inDrawing && bridge.CaptureSpread ) bridge.DrawingBudgetMs = credit;
+	}
+
+	/// <summary>
+	/// The dirty probe to capture next: the one <paramref name="camera"/> needs most (<see cref="Pick"/>) when that's its first
+	/// capture; else the nearest probe waiting for its first capture, seen or not; else the refresh the camera needs most.
+	/// </summary>
+	internal EnvmapProbe Next( Scene scene, CameraComponent camera )
+	{
+		var seen = Pick( scene, camera );
+		if ( seen is not null && !captured.TryGetValue( seen, out _ ) ) return seen;
+		return NearestFirstCapture( scene, camera.WorldPosition ) ?? seen;
+	}
+
+	/// <summary>The dirty probe nearest <paramref name="eye"/> that has never been captured, or null.</summary>
+	EnvmapProbe NearestFirstCapture( Scene scene, Vector3 eye )
+	{
+		EnvmapProbe best = null;
+		var bestDistance = float.MaxValue;
+		var probes = scene.EnvmapProbeList;
+		var count = probes?.Count ?? 0;
+		for ( int i = 0; i < count; i++ )
+		{
+			if ( probes[i] is not EnvmapProbe { Dirty: true } envmap || !envmap.IsValid || captured.TryGetValue( envmap, out _ ) ) continue;
+			var distance = eye.DistanceSquared( envmap.WorldPosition );
+			if ( distance >= bestDistance ) continue;
+			best = envmap;
+			bestDistance = distance;
+		}
+
+		return best;
+	}
+
+	/// <summary>Whether any of <paramref name="scene"/>'s probes is dirty and has never been captured.</summary>
+	bool AwaitsFirstCapture( Scene scene )
+	{
+		var probes = scene.EnvmapProbeList;
+		var count = probes?.Count ?? 0;
+		for ( int i = 0; i < count; i++ )
+		{
+			if ( probes[i] is EnvmapProbe { Dirty: true } envmap && envmap.IsValid && !captured.TryGetValue( envmap, out _ ) ) return true;
+		}
+
+		return false;
 	}
 
 	/// <summary>
@@ -168,11 +220,15 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 		return best;
 	}
 
-	/// <summary>Milliseconds of capturing a frame earns: in the window's drawing or not, more just after a load.</summary>
-	internal static float FrameBudget( bool inDrawing )
+	/// <summary>
+	/// Milliseconds of capturing a frame earns: in the window's drawing or not, more just after a load, and more while
+	/// probes wait for their first capture (<paramref name="firstCaptures"/>).
+	/// </summary>
+	internal static float FrameBudget( bool inDrawing, bool firstCaptures = false )
 	{
 		var budget = inDrawing ? DrawingBudgetMs : BudgetMs;
-		return LoadingScreen.SinceHidden < AfterLoadSeconds ? Math.Max( budget, AfterLoadBudgetMs ) : budget;
+		if ( LoadingScreen.SinceHidden < AfterLoadSeconds ) budget = Math.Max( budget, AfterLoadBudgetMs );
+		return firstCaptures ? Math.Max( budget, FirstCaptureBudgetMs ) : budget;
 	}
 
 	/// <summary>Count <paramref name="envmap"/> as captured: its next capture is a refresh. For tests.</summary>

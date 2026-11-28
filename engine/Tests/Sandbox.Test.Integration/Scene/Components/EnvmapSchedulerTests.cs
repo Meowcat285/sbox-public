@@ -57,6 +57,53 @@ public class EnvmapSchedulerTests
 	}
 
 	/// <summary>
+	/// Every probe gets its first capture, not only those the camera sees: the seen ones first, then the rest nearest first,
+	/// and only then refreshes. Before, a probe the camera never looked at stayed black (Construct: 35 of 141 after 30 s).
+	/// </summary>
+	[TestMethod]
+	public void FirstCapturesReachProbesTheCameraDoesNotSee()
+	{
+		var scene = new Scene();
+		using var sceneScope = scene.Push();
+
+		var camera = scene.CreateObject().Components.Create<CameraComponent>();
+		camera.FieldOfView = 90;
+		camera.CustomSize = new Vector2( 800, 600 );
+
+		var seen = Probe( scene, new Vector3( 1100, 0, 0 ) );
+		var behindFar = Probe( scene, new Vector3( -5000, 0, 0 ) );
+		var behindNear = Probe( scene, new Vector3( -2000, 0, 0 ) );
+		var scheduler = new EnvmapScheduler( null );
+
+		void Captured( EnvmapProbe probe )
+		{
+			probe.Dirty = false;
+			scheduler.MarkCaptured( probe );
+		}
+
+		Assert.AreSame( seen, scheduler.Next( scene, camera ), "the one the camera sees first" );
+		Captured( seen );
+		Assert.AreSame( behindNear, scheduler.Next( scene, camera ), "then the nearest it doesn't" );
+		Captured( behindNear );
+
+		// A refresh of the seen one waits behind the last first capture
+		seen.Dirty = true;
+		Assert.AreSame( behindFar, scheduler.Next( scene, camera ), "a first capture before a refresh" );
+		Captured( behindFar );
+		Assert.AreSame( seen, scheduler.Next( scene, camera ), "then the refresh" );
+		Captured( seen );
+		Assert.IsNull( scheduler.Next( scene, camera ) );
+	}
+
+	/// <summary>While probes wait for their first capture a frame earns <see cref="EnvmapScheduler.FirstCaptureBudgetMs"/>.</summary>
+	[TestMethod]
+	public void FirstCapturesEarnMore()
+	{
+		Assert.AreEqual( EnvmapScheduler.FirstCaptureBudgetMs, EnvmapScheduler.FrameBudget( inDrawing: true, firstCaptures: true ) );
+		Assert.IsTrue( EnvmapScheduler.FrameBudget( inDrawing: true, firstCaptures: true ) > EnvmapScheduler.FrameBudget( inDrawing: true ) );
+	}
+
+	/// <summary>
 	/// Just after a loading screen goes, captures earn more time a frame: the load left every probe's bounces to capture, and
 	/// the view settled seconds after native's while they trickled in at the usual budget (Construct: 2.4-4.3 s on bench-low).
 	/// </summary>

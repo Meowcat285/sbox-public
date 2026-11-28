@@ -46,8 +46,10 @@ internal sealed partial class SceneBridge
 		// Captures run first in the engine's frame: its device frame starts before the faces record, not inside one
 		Gpu.FollowFrame();
 
-		// A capture spread over frames is finished first: its faces wait in the targets this one would draw into
-		ContinueSpreadCapture( double.MaxValue );
+		// Captures spread over frames are finished first, their faces waiting in the targets this one would draw into, unless
+		// this one is spread too: it then waits its turn behind them
+		var spreads = SpreadCaptureMs >= 0 && !hooked;
+		if ( !spreads || spreadCameras.Count == 0 && SpreadCameraMade() is null ) ContinueSpreadCapture( double.MaxValue );
 
 		camera.OnPreRender( new Vector2( size, size ) );
 		var view = setup;
@@ -57,18 +59,18 @@ internal sealed partial class SceneBridge
 
 		// The envmap scheduler's: faces while its time lasts, the rest in later frames, the cube keeping its last capture meanwhile.
 		// With the faces left for the frame's drawing (FacesInDrawing) none renders here
-		if ( SpreadCaptureMs >= 0 && !hooked )
+		if ( spreads )
 		{
-			// The camera the spread capture renders from, kept for every spread capture: it's made and let go of only on the
-			// main thread, and its faces may render on the render thread
-			var copy = spreadCamera ??= new SceneCamera( "Spread cube capture" ) { FieldOfView = 90 };
+			// The camera the spread capture renders from, one of a few kept for every spread capture: made only on the main
+			// thread, and its faces may render on the render thread
+			var copy = spreadCameras.Pop();
 			copy.ZNear = camera.ZNear;
 			copy.ZFar = camera.ZFar;
 			copy.Position = camera.Position;
 			copy.Rotation = camera.Rotation;
 			copy.World = camera.World;
 			copy.ExcludeTags.SetFrom( camera.ExcludeTags );
-			spread = new SpreadCapture( copy, target, capture, view, quality, size );
+			queuedSpreads.Enqueue( new SpreadCapture( copy, target, capture, view, quality, size ) );
 			if ( !FacesInDrawing ) ContinueSpreadCapture( SpreadCaptureMs );
 			return;
 		}
@@ -129,14 +131,42 @@ internal sealed partial class SceneBridge
 		public int Next { get; set; }
 	}
 
+	// The spread capture whose faces render now, and those waiting behind it in the order they started: one at a time, as
+	// captures of a size share their face targets
 	SpreadCapture spread;
+	readonly Queue<SpreadCapture> queuedSpreads = new();
 
-	// The spread captures' camera (RenderToCube), and the delegate their faces render through, which reads the capture
-	SceneCamera spreadCamera;
+	// The spread captures' cameras not in use (RenderToCube), and the delegate their faces render through, which reads the capture
+	readonly Stack<SceneCamera> spreadCameras = new( MaxSpreadCaptures );
 	Action<int, ViewTarget> renderSpreadFace;
 
+	/// <summary>The most spread captures under way and waiting at once: each holds a camera of its own.</summary>
+	const int MaxSpreadCaptures = 8;
+
+	// Every spread capture camera made, kept until shutdown
+	readonly SceneCamera[] spreadCameraPool = new SceneCamera[MaxSpreadCaptures];
+
+	/// <summary>A new spread capture camera, free for a capture, or null when <see cref="MaxSpreadCaptures"/> are made.</summary>
+	SceneCamera SpreadCameraMade()
+	{
+		var i = Array.IndexOf( spreadCameraPool, null );
+		if ( i < 0 ) return null;
+		spreadCameraPool[i] = new SceneCamera( "Spread cube capture" ) { FieldOfView = 90 };
+		spreadCameras.Push( spreadCameraPool[i] );
+		return spreadCameraPool[i];
+	}
+
 	/// <summary>Whether a capture is spread over frames and not finished.</summary>
-	internal bool CaptureSpread => spread is not null;
+	internal bool CaptureSpread => spread is not null || queuedSpreads.Count > 0;
+
+	/// <summary>The faces the spread captures still have to render: the one under way's and those waiting.</summary>
+	internal int QueuedFaces => (spread is null ? 0 : 6 - spread.Next) + 6 * queuedSpreads.Count;
+
+	/// <summary>
+	/// Milliseconds a spread capture's face takes, as the last ones took on average: for the scheduler, to start as many
+	/// captures as its time fits.
+	/// </summary>
+	internal double FaceMs { get; private set; } = 3;
 
 	/// <summary>
 	/// Whether a spread capture's faces wait for the game window's drawing (<see cref="DrawCaptures"/>, on the render thread
@@ -166,7 +196,7 @@ internal sealed partial class SceneBridge
 	{
 		var budget = DrawingBudgetMs;
 		DrawingBudgetMs = 0;
-		if ( spread is null || budget <= 0 ) return;
+		if ( !CaptureSpread || budget <= 0 ) return;
 
 		// A face that throws drops its capture, not the window's frame drawn after it
 		var start = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -190,31 +220,41 @@ internal sealed partial class SceneBridge
 	bool warnedDrawnCapture;
 
 	/// <summary>
-	/// Render the spread capture's next faces for up to <paramref name="ms"/> milliseconds (at least one), and once it has all
-	/// six, copy them into its cube and filter it. Its milliseconds.
+	/// Render the spread captures' next faces for up to <paramref name="ms"/> milliseconds (at least one), in the order they
+	/// started; once one has all six, copy them into its cube and filter it, and go on to the next while time is left. Its
+	/// milliseconds.
 	/// </summary>
 	internal double ContinueSpreadCapture( double ms )
 	{
-		if ( spread is not { } s || MirrorContent.Gpu is null ) return 0;
-		if ( !s.Target.IsValid || s.Camera.World is null )
-		{
-			EndSpreadCapture();
-			return 0;
-		}
+		if ( !CaptureSpread || MirrorContent.Gpu is null ) return 0;
 
 		var start = System.Diagnostics.Stopwatch.GetTimestamp();
 		Gpu?.FollowFrame();
-		s.Camera.OnPreRender( new Vector2( s.Size, s.Size ) );
 		renderSpreadFace ??= RenderSpreadFace;
-		while ( s.Next < 6 )
+		var rendered = false;
+		while ( spread is not null || queuedSpreads.TryDequeue( out spread ) )
 		{
-			s.Capture.RenderFace( s.Next, renderSpreadFace );
-			s.Next++;
-			if ( System.Diagnostics.Stopwatch.GetElapsedTime( start ).TotalMilliseconds >= ms ) break;
-		}
+			var s = spread;
+			if ( !s.Target.IsValid || s.Camera.World is null )
+			{
+				EndSpreadCapture();
+				continue;
+			}
 
-		if ( s.Next == 6 )
-		{
+			// At least one face whatever the time, then faces while there's time
+			if ( rendered && System.Diagnostics.Stopwatch.GetElapsedTime( start ).TotalMilliseconds >= ms ) break;
+			s.Camera.OnPreRender( new Vector2( s.Size, s.Size ) );
+			while ( s.Next < 6 )
+			{
+				var faceStart = System.Diagnostics.Stopwatch.GetTimestamp();
+				s.Capture.RenderFace( s.Next, renderSpreadFace );
+				s.Next++;
+				rendered = true;
+				FaceMs += (System.Diagnostics.Stopwatch.GetElapsedTime( faceStart ).TotalMilliseconds - FaceMs) * 0.1;
+				if ( System.Diagnostics.Stopwatch.GetElapsedTime( start ).TotalMilliseconds >= ms ) break;
+			}
+
+			if ( s.Next < 6 ) break;
 			s.Capture.FinishFaces( s.Target, s.Filter );
 			EndSpreadCapture();
 		}
@@ -228,10 +268,11 @@ internal sealed partial class SceneBridge
 		RenderCaptureFace( MirrorContent.Gpu, s.Camera, s.View, s.Size, i, faceTarget, parallel: FacesInDrawing );
 	}
 
-	// The spread capture is done: its camera keeps no world alive meanwhile
+	// The spread capture is done: its camera keeps no world alive meanwhile, and waits for the next
 	void EndSpreadCapture()
 	{
 		spread.Camera.World = null;
+		spreadCameras.Push( spread.Camera );
 		spread = null;
 	}
 
@@ -312,7 +353,7 @@ internal sealed partial class SceneBridge
 	/// <summary>Release the capture faces' render systems and targets once they go idle.</summary>
 	void FreeIdleCaptures( ulong frame )
 	{
-		if ( spread is not null || lastCaptureFace == 0 || !CaptureIdlePolicy.Expired( frame, lastCaptureFace, lastCaptureFaceTicks ) ) return;
+		if ( CaptureSpread || lastCaptureFace == 0 || !CaptureIdlePolicy.Expired( frame, lastCaptureFace, lastCaptureFaceTicks ) ) return;
 		lastCaptureFace = 0;
 		FreeCaptureFaces( null );
 		foreach ( var (_, capture) in cubeCaptures ) capture.Dispose();
@@ -331,8 +372,13 @@ internal sealed partial class SceneBridge
 	void ShutdownCaptures()
 	{
 		spread = null;
-		spreadCamera?.Dispose();
-		spreadCamera = null;
+		queuedSpreads.Clear();
+		spreadCameras.Clear();
+		for ( int i = 0; i < spreadCameraPool.Length; i++ )
+		{
+			spreadCameraPool[i]?.Dispose();
+			spreadCameraPool[i] = null;
+		}
 		FreeCaptureFaces( null );
 		foreach ( var (_, capture) in cubeCaptures ) capture.Dispose();
 		cubeCaptures.Clear();
