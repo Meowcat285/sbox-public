@@ -60,6 +60,14 @@ public class VmapLightProbeBakeTests
 			using var import = new MapSceneImporter.InMemoryImport( Path.Combine( game, "core", map + ".vmap" ), assets.FullName );
 			var scene = import.Scene;
 			var volumes = scene.Components.GetAll<IndirectLightVolume>( FindMode.EverythingInSelfAndDescendants ).ToArray();
+
+			// A map whose lights ask for baked light is lit by a lightmap, its DDGI volumes off (MapSceneImporter.ApplyLighting).
+			// Switched to IBL, as a mapper would for DDGI, they bake as any other map's
+			if ( scene.LightingMode == SceneLightingMode.Lightmap )
+			{
+				scene.LightingMode = SceneLightingMode.IBL;
+				foreach ( var v in volumes ) v.Enabled = true;
+			}
 			Assert.IsTrue( volumes.Length > 0, "the map's probe volumes are indirect light volumes" );
 			Assert.AreEqual( 0, scene.Components.GetAll<LightProbeVolume>( FindMode.EverythingInSelfAndDescendants ).Count(), "nothing reads Hammer's bake" );
 

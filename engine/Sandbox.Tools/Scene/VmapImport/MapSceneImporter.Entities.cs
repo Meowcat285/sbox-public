@@ -410,7 +410,16 @@ static partial class MapSceneImporter
 			warnings.Add( $"Imported {entry.TypeName} '{target.Name}' as a {light.GetType().Name}. Its emitter shape has no scene component." );
 		else
 			light.ShadowHardness = 0.5f;
-		light.Enabled = data.Enabled;
+		// Hammer's direct light: 0 none (bounce only), 1 baked, 2 dynamic, 3 stationary (baked, with realtime shadows from
+		// dynamic objects only). A baked light is a static one, which a lightmap bake takes in; castshadows decides whether
+		// its shadows are baked, and stationary ones keep realtime shadows for what moves.
+		bool baked = data.DirectLight is 1 or 3;
+		target.IsStatic = baked;
+		if ( data.DirectLight == 0 && data.Enabled )
+			warnings.Add( $"Light '{target.Name}' gives only bounced light in Hammer (Direct Lighting None). Scene lights can't, so it was imported disabled." );
+		if ( baked && !data.BakedLightIndexing )
+			warnings.Add( $"Light '{target.Name}' turns off Baked Light Indexing. A lightmap bake indexes every light it takes, so its direct light keeps per-pixel specular." );
+		light.Enabled = data.Enabled && data.DirectLight != 0;
 		light.MixedShadows = data.DirectLight == 3;
 		light.BakeLightIndex = data.BakedLightIndexing && data.DirectLight is 1 or 3 && data.BakeLightIndex is >= 0 and < 255
 			? data.BakeLightIndex : -1;

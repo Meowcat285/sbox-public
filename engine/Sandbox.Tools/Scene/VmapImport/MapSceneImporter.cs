@@ -8,7 +8,7 @@ namespace Editor.VmapImport;
 /// <summary>Converts Hammer source geometry and its authoring hierarchy into editable scene assets.</summary>
 internal static partial class MapSceneImporter
 {
-	public sealed record ImportResult( SceneFile Scene, IReadOnlyList<string> Prefabs, IReadOnlyList<string> Warnings );
+	public sealed record ImportResult( SceneFile Scene, IReadOnlyList<string> Prefabs, IReadOnlyList<string> Warnings, LightingChoice Lighting );
 
 	/// <summary>Reads the VMAP source from its project or mounted content and converts it.</summary>
 	public static async Task<ImportResult> ImportAsync( Asset source, string scenePath )
@@ -76,9 +76,11 @@ internal static partial class MapSceneImporter
 		using ( scene.Push() )
 			new WorldConversion( conversion, world, scene ).Convert();
 		conversion.FinalizeSkyboxes( scene );
+		var lighting = ChooseLighting( scene );
+		ApplyLighting( scene, lighting );
 		var file = scene.CreateSceneFile();
 		conversion.Save( file );
-		return new ImportResult( file, conversion.Prefabs.Keys.ToArray(), conversion.Warnings.Distinct().ToArray() );
+		return new ImportResult( file, conversion.Prefabs.Keys.ToArray(), conversion.Warnings.Distinct().ToArray(), lighting );
 	}
 
 	/// <summary>
@@ -106,6 +108,8 @@ internal static partial class MapSceneImporter
 				using ( Scene.Push() )
 					new WorldConversion( conversion, world, Scene ).Convert();
 				conversion.FinalizeSkyboxes( Scene );
+				Lighting = ChooseLighting( Scene );
+				ApplyLighting( Scene, Lighting );
 			}
 			catch
 			{
@@ -119,6 +123,7 @@ internal static partial class MapSceneImporter
 		}
 
 		public Scene Scene { get; }
+		public LightingChoice Lighting { get; }
 		public IReadOnlyList<string> Warnings => conversion.Warnings;
 		public IReadOnlyCollection<string> Prefabs => conversion.Prefabs.Keys;
 
