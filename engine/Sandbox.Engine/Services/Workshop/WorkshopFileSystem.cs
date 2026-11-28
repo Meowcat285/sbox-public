@@ -98,7 +98,6 @@ internal sealed class WorkshopFileSystem : AggregateFileSystem, IDisposable
 					AssetDownloadCache.Mount( redirect, path, file );
 				}
 
-				await Engine.Shaders.ShaderUpgrade.UpgradeAsync( redirect, title, token );
 				token.ThrowIfCancellationRequested();
 				lock ( mounted ) return new WorkshopFileSystem( item );
 			}
