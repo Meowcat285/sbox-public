@@ -5,9 +5,6 @@ public partial class SceneObject
 	/// <summary>Where an object's world bounds come from.</summary>
 	enum BoundsKind : byte
 	{
-		/// <summary>Read from native each time: native moves them itself (animated objects, lights, decals, a map's).</summary>
-		Native,
-
 		/// <summary>
 		/// Kept here, changed only by <see cref="Bounds"/>: custom and dynamic objects, whose bounds don't follow their transform,
 		/// and scene models on an animation instance, whose pose sets them.
@@ -27,7 +24,7 @@ public partial class SceneObject
 	/// <summary>
 	/// The world bounds as native keeps them, infinite ones included (<see cref="Bounds"/> collapses those to a point).
 	/// </summary>
-	internal BBox WorldBounds => _boundsKind == BoundsKind.Native ? native.GetBounds() : _bounds;
+	internal BBox WorldBounds => _bounds;
 
 	/// <summary>Keep bounds here from now on: a custom or dynamic object starting with infinite ones.</summary>
 	internal void KeepFixedBounds( bool infinite )
@@ -49,13 +46,7 @@ public partial class SceneObject
 	/// <summary>Keep a rigid model's bounds here from now on, worked out from its mesh instances as native's transform does.</summary>
 	void KeepRigidBounds()
 	{
-		// A scene model starts as a rigid one, as native's were, until its pose sets them; one native code made keeps native's
-		if ( !ResolvesDraws || (this is SceneModel && HasNativeObject) )
-		{
-			_boundsKind = BoundsKind.Native;
-			return;
-		}
-
+		// A scene model starts as a rigid one, as native's were, until its pose sets them
 		_boundsKind = BoundsKind.Rigid;
 		UpdateRigidBounds();
 	}
@@ -72,7 +63,6 @@ public partial class SceneObject
 	/// <summary>Bounds set from outside, quantised as native's <c>CSceneSystem::SetObjectBounds</c> keeps them; invalid ones are ignored.</summary>
 	void SetKeptBounds( in BBox bounds )
 	{
-		if ( _boundsKind == BoundsKind.Native ) return;
 		if ( !Finite( bounds.Mins ) || !Finite( bounds.Maxs ) ) return;
 		_bounds = new BBox( new Vector3( MathF.Floor( bounds.Mins.x ), MathF.Floor( bounds.Mins.y ), MathF.Floor( bounds.Mins.z ) ),
 			new Vector3( MathF.Ceiling( bounds.Maxs.x ), MathF.Ceiling( bounds.Maxs.y ), MathF.Ceiling( bounds.Maxs.z ) ) );

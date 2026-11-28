@@ -79,14 +79,14 @@ public class SceneDynamicObject : SceneObject
 
 	public void Clear()
 	{
-		WritesNativeObject( "Reset" );
+		ThrowIfDeleted( "Reset" );
 		ForWriting( clearing: true ).Vertices.Clear();
 	}
 
 	[MethodImpl( MethodImplOptions.AggressiveInlining )]
 	public void AddVertex( in Vertex v )
 	{
-		WritesNativeObject( "AddVertex" );
+		ThrowIfDeleted( "AddVertex" );
 		ForWriting().Vertices.Add( v );
 	}
 
@@ -100,7 +100,7 @@ public class SceneDynamicObject : SceneObject
 
 	internal unsafe void AddVertex( in Vertex* ptr, int count )
 	{
-		WritesNativeObject( "AddVertexRange" );
+		ThrowIfDeleted( "AddVertexRange" );
 		ForWriting().Vertices.AddRange( new ReadOnlySpan<Vertex>( ptr, count ) );
 	}
 
@@ -116,7 +116,7 @@ public class SceneDynamicObject : SceneObject
 	void Begin( Graphics.PrimitiveType type, int vertices )
 	{
 		ThrowIfUndefined( type );
-		WritesNativeObject( "Begin" );
+		ThrowIfDeleted( "Begin" );
 		var drawn = ForWriting( clearing: true );
 		drawn.Vertices.Clear();
 		drawn.PrimitiveType = type;

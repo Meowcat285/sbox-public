@@ -24,7 +24,6 @@ namespace Sandbox
 		{
 			readonly SceneObject SceneObject;
 			readonly List<uint> tokens = new();
-			bool read;
 
 			internal SceneObjectTags( SceneObject sceneObject )
 			{
@@ -36,13 +35,6 @@ namespace Sandbox
 			{
 				get
 				{
-					if ( !read && SceneObject.HasNativeObject )
-					{
-						read = true;
-						var count = SceneObject.native.GetTagCount();
-						for ( var i = 0; i < count; i++ ) tokens.Add( SceneObject.native.GetTagAt( i ) );
-					}
-
 					return tokens;
 				}
 			}
@@ -53,7 +45,6 @@ namespace Sandbox
 				var token = StringToken.FindOrCreate( tag );
 				if ( Tokens.Contains( token ) ) return;
 				tokens.Add( token );
-				if ( SceneObject.HasNativeObject ) SceneObject.native.AddTag( token );
 				SceneObject.TagsChanged();
 			}
 
@@ -109,16 +100,13 @@ namespace Sandbox
 				if ( !SceneObject.IsValid() ) return;
 				var token = StringToken.FindOrCreate( tag );
 				if ( !Tokens.Remove( token ) ) return;
-				if ( SceneObject.HasNativeObject ) SceneObject.native.RemoveTag( token );
 				SceneObject.TagsChanged();
 			}
 
 			public override void RemoveAll()
 			{
 				if ( !SceneObject.IsValid() ) return;
-				read = true;
 				tokens.Clear();
-				if ( SceneObject.HasNativeObject ) SceneObject.native.RemoveAllTags();
 				SceneObject.TagsChanged();
 			}
 		}

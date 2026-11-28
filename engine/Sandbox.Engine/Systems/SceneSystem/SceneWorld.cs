@@ -154,8 +154,6 @@ public sealed partial class SceneWorld : IHandle
 	/// </summary>
 	internal bool IsTransient { get; set; }
 
-	internal SceneWorld( HandleCreationData _ ) { }
-
 	public SceneWorld()
 	{
 		IsTransient = true;

@@ -69,7 +69,7 @@ public partial class SceneObject
 	/// The layer match id as a string token (<c>CSceneObject::m_nLayerMatchID</c>): set with <see cref="RenderLayer"/>, or read
 	/// once from native for an object native code made.
 	/// </summary>
-	internal uint LayerMatchToken => _layerMatch ??= HasNativeObject ? native.GetLayerMatchIDValue() : 0;
+	internal uint LayerMatchToken => _layerMatch ??= 0;
 
 	/// <summary>
 	/// For a layer to draw this object, the target layer must match (or be unset)
@@ -102,33 +102,29 @@ public partial class SceneObject
 
 	void SetLayerMatch( StringToken token )
 	{
-		WritesNativeObject( "SetLayerMatchID" );
+		ThrowIfDeleted( "SetLayerMatchID" );
 		_layerMatch = token.Value;
 	}
 
 	static readonly StringToken LightGroupName = new( "LightGroup" );
 	static readonly StringToken RenderOrderName = new( "RenderOrder" );
-	int? _nativeLightGroup, _nativeRenderOrder;
+
 
 	/// <summary>
 	/// The light group the object is lit by (its <c>LightGroup</c> attribute, as <c>CSceneObject::GetIntValue</c> reads it).
 	/// </summary>
-	internal int LightGroup => ObjectInt( LightGroupName, ref _nativeLightGroup );
+	internal int LightGroup => ObjectInt( LightGroupName );
 
 	/// <summary>
 	/// The order a static overlay draws in (its <c>RenderOrder</c> attribute).
 	/// </summary>
-	internal int RenderOrder => ObjectInt( RenderOrderName, ref _nativeRenderOrder );
+	internal int RenderOrder => ObjectInt( RenderOrderName );
 
-	/// <summary>
-	/// An integer attribute of the object's: the managed set's value, else what native code gave an object it made when it
-	/// made it, read from native once, else 0.
-	/// </summary>
-	int ObjectInt( StringToken name, ref int? fromNative )
+	/// <summary>An integer attribute of the object's: the managed set's value, else 0.</summary>
+	int ObjectInt( StringToken name )
 	{
 		if ( _attributes?.Managed?.GetFloats( name ) is { Length: > 0 } value ) return (int)value[0];
-		if ( native.IsNull ) return fromNative ?? 0;
-		return fromNative ??= native.GetIntValue( name, 0 );
+		return 0;
 	}
 
 

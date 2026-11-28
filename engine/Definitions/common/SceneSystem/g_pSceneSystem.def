@@ -1,7 +1,0 @@
-
-#include "scenesystem/iscenesystem.h"
-
-native accessor g_pSceneSystem as NativeEngine.CSceneSystem
-{
-    void DeleteSceneObjectAtFrameEnd( CSceneObject pObj );
-}

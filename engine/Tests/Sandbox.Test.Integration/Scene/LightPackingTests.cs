@@ -174,7 +174,6 @@ public class LightPackingTests
 			Assert.AreEqual( 250.0f, packed.Radius );
 			Assert.AreEqual( Color.Green, light.LightColor );
 			Assert.AreEqual( 0.75f, light.FogStrength );
-			Assert.IsTrue( light.native.IsNull, "no native light" );
 		}
 		finally
 		{

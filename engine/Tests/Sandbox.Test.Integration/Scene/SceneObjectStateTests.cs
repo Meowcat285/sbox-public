@@ -212,7 +212,6 @@ public class SceneObjectStateTests
 			{
 				var so = make( world );
 				Assert.IsTrue( so.IsValid(), $"{name}: valid" );
-				Assert.IsTrue( so.native.IsNull, $"{name}: no native object" );
 				Assert.IsNull( HandleIndex.nextObject, $"{name}: no scope left open" );
 			}
 

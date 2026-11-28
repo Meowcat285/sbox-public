@@ -327,10 +327,4 @@ internal sealed class TerrainClipmapSceneObject : SceneCustomObject
 
 		_tiers = [];
 	}
-
-	internal override void OnNativeDestroy()
-	{
-		DisposeBuffers();
-		base.OnNativeDestroy();
-	}
 }

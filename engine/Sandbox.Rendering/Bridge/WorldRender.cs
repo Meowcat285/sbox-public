@@ -699,11 +699,6 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 		if ( (change & SceneObjectChange.Transform) != 0 )
 			mesh.Transform = sceneObject.Transform;
 
-		// Local lighting origins move with the object.
-		// Only a map's objects have one (worldnode.cpp), so one managed code made isn't asked
-		if ( (change & (SceneObjectChange.Transform | SceneObjectChange.Flags | Draws)) != 0 )
-			mesh.LightingOrigin = !sceneObject.ResolvesDraws && sceneObject.HasNativeObject && sceneObject.native.HasLightingOrigin() ? sceneObject.native.GetLightingOrigin() : null;
-
 		// Track mutable attributes, read when a view draws the object (Refresh)
 		if ( (change & SceneObjectChange.Attributes) != 0 )
 		{

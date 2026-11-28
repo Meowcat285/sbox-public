@@ -59,7 +59,6 @@ public class SceneModelAnimationInstanceTests
 		try
 		{
 			var model = new SceneModel( world, Model.Load( "models/dev/box.vmdl" ), Placement );
-			Assert.IsTrue( model.native.IsNull, "no native object" );
 			Assert.IsTrue( model.animNative.HasInstance, "animates on its own instance" );
 
 			model.Model = Human;

@@ -139,10 +139,6 @@ namespace Sandbox
 		{
 			// No auto create, should already be waiting in NextObject
 
-			if ( type == Types.SceneWorld ) return New<SceneWorld>( ptr, ( h ) => new SceneWorld( h ) );
-			if ( type == Types.SceneObject ) return New<SceneObject>( ptr, ( h ) => new SceneObject( h ) );
-			if ( type == Types.SceneAnimatableObject ) return New<SceneModel>( ptr, ( h ) => new SceneModel( h ) );
-
 			if ( type == Types.PhysicsWorld ) return New<PhysicsWorld3d>( ptr, ( h ) => new PhysicsWorld3d( h ) );
 			if ( type == Types.PhysicsBody ) return New<PhysicsBody3d>( ptr, ( h ) => new PhysicsBody3d( h ) );
 			if ( type == Types.PhysicsShape ) return New<PhysicsShape3d>( ptr, ( h ) => new PhysicsShape3d( h ) );

@@ -21,7 +21,6 @@ public class SceneMeshObjectTests
 			var bounds = new BBox( Vector3.Zero, new Vector3( 10, 10, 0 ) );
 			var so = SceneMeshObject.Create( world, material, Graphics.PrimitiveType.Lines, Line.AsSpan(), new[] { 0, 1, 1, 2 }.AsSpan(), bounds );
 			Assert.IsTrue( so.IsValid() );
-			Assert.IsTrue( so.native.IsNull, "no native object" );
 			Assert.IsTrue( so.OwnsRenderObject, "drawn as a custom object" );
 			Assert.AreEqual( 3, so.VertexCount );
 			Assert.AreEqual( 4, so.IndexCount );

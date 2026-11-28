@@ -11,7 +11,6 @@ public sealed partial class SceneModel : SceneObject
 	internal SceneModelAnimation animNative;
 
 	internal SceneModel() { }
-	internal SceneModel( HandleCreationData _ ) { }
 
 	public SceneModel( SceneWorld sceneWorld, string model, Transform transform ) : this( sceneWorld, Model.Load( model ), transform ) { }
 

@@ -37,7 +37,7 @@ public partial class SceneObject
 	/// with, or worked out at creation), then set through <see cref="Flags"/> and worked out again here when materials change
 	/// (for an object whose draws are worked out here, <see cref="ResolvesDraws"/>; others read native again).
 	/// </summary>
-	internal ObjectFlags CurrentFlags => _flags ??= native.IsNull ? ObjectFlags.None : native.GetFlags() & ~InternalFlags;
+	internal ObjectFlags CurrentFlags => _flags ??= ObjectFlags.None;
 
 	/// <summary>
 	/// Whether it's drawn into shadow maps: both shadow flags, as native's shadow layers require them
@@ -57,7 +57,7 @@ public partial class SceneObject
 		// Internal flags aren't kept here, so a change to one always goes through
 		if ( (mask & InternalFlags) == 0 && (CurrentFlags & mask) == value ) return;
 
-		if ( WritesNativeObject( "ChangeFlags" ) ) native.ChangeFlags( value, mask );
+		ThrowIfDeleted( "ChangeFlags" );
 		_flags = (CurrentFlags & ~mask) | (value & ~InternalFlags);
 		NotifyChanged( Rendering.SceneObjectChange.Flags );
 	}
@@ -108,13 +108,11 @@ public partial class SceneObject
 		if ( !ResolvesDraws || model is null )
 		{
 			_flags = null;
-			NativeTranslucencyFromMaterials( model );
 			return;
 		}
 
 		_instanceFlags = created;
 		_flags = UpdateFlagsFromMaterials( ComputeTranslucency( ModelDraws.For( model ).Translucency, created ) & ~InternalFlags );
-		TranslucencyToNative();
 	}
 
 	/// <summary>
@@ -126,7 +124,6 @@ public partial class SceneObject
 		if ( !ResolvesDraws || model is null )
 		{
 			_flags = null;
-			NativeTranslucencyFromMaterials( model );
 			return;
 		}
 
@@ -136,34 +133,6 @@ public partial class SceneObject
 		var computed = ComputeTranslucency( ModelDraws.For( model ).Translucency, _instanceFlags );
 		var flags = UpdateFlagsFromMaterials( current );
 		_flags = (flags & ~TranslucencyFlags) | (computed & TranslucencyFlags & ~InternalFlags);
-		TranslucencyToNative();
-	}
-
-	/// <summary>
-	/// Without Source 2's device native gave the object the translucency of its meshes' compiled types, where managed code
-	/// works it out from their materials as a device does (<see cref="ModelDraws.Translucency"/>): a native object native code
-	/// made gets the same flags.
-	/// </summary>
-	void TranslucencyToNative()
-	{
-		if ( _flags is not { } flags || native.IsNull ) return;
-		if ( ((native.GetFlags() ^ flags) & TranslucencyFlags) != 0 ) native.ChangeFlags( flags & TranslucencyFlags, TranslucencyFlags );
-	}
-
-	/// <summary>
-	/// An object whose draws native's stand for (<see cref="ResolvesDraws"/> false: a map's model) keeps native's flags, but
-	/// without Source 2's device those carry its meshes' compiled translucency: the translucency flags are worked out from the
-	/// model's materials (<see cref="ModelDraws.Translucency"/>), as a device does at load, on both. A map's door with glass
-	/// panes in it is opaque and translucent, as on native.
-	/// </summary>
-	void NativeTranslucencyFromMaterials( Model model )
-	{
-		if ( model is null || model.native.IsNull || native.IsNull ) return;
-
-		var current = CurrentFlags;
-		var computed = ComputeTranslucency( ModelDraws.For( model ).Translucency, current );
-		_flags = (current & ~TranslucencyFlags) | (computed & TranslucencyFlags & ~InternalFlags);
-		TranslucencyToNative();
 	}
 
 	/// <summary>

@@ -528,35 +528,14 @@ internal static partial class ToolSceneViews
 		overlays.PlaceScreenSpace( camera, new Vector2( request.Width, request.Height ) );
 	}
 
-	/// <summary>Frames between re-reading a native-authored object's model and materials.</summary>
-	const ulong ModelPollFrames = 30;
-
 	/// <summary>
-	/// Native moves, animates and edits a tool world's objects without telling managed code, so before a frame each
-	/// object reports what can change cheaply (placement, pose, visibility, tint, light settings), and its model and
-	/// materials every <see cref="ModelPollFrames"/> frames. Tool worlds hold tens of objects.
+	/// A native tool's world is written by the views that draw it, as they draw it: native pushes its objects' changes
+	/// through the host (<see cref="ToolSceneHost"/>) between frames, and may delete objects at any point of one.
 	/// </summary>
 	static void Poll( SceneWorld world )
 	{
-		var change = SceneObjectChange.Transform | SceneObjectChange.Bones | SceneObjectChange.Visibility | SceneObjectChange.Tint
-			| SceneObjectChange.Settings | SceneObjectChange.Bounds;
-		if ( frame % ModelPollFrames == 0 ) change |= SceneObjectChange.Model | SceneObjectChange.Material | SceneObjectChange.Flags;
-
 		// Written by this view as it draws, not at the sync point, where native may have destroyed objects since
 		world.WrittenByItsViews = true;
-		var listening = world.Render is not null;
-		lock ( world.InternalSceneObjects )
-		{
-			foreach ( var sceneObject in world.InternalSceneObjects )
-			{
-				// A tool's model object is managed: native pushes its changes (ToolModels)
-				if ( !sceneObject.HasNativeObject ) continue;
-
-				// Visibility and tint as native has them now, not as they were first read
-				sceneObject.ForgetNativeState();
-				if ( listening ) sceneObject.NotifyChanged( change );
-			}
-		}
 	}
 
 	/// <summary>
