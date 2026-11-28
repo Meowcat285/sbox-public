@@ -165,13 +165,34 @@ internal sealed class BorealisGpuFrameThread : IDisposable
 			}
 
 			// Until the next hand-over, which ends the wait at once
-			if ( idle is not null )
+			if ( idle is not null ) Idle();
+		}
+	}
+
+	// What the thread does between a hand-over's work and the next. One that throws is said once and stops until the next
+	// hand-over: the thread lives on, so the next join doesn't wait for a thread that's gone
+	void Idle()
+	{
+		try
+		{
+			var wait = idle();
+			while ( wait >= TimeSpan.Zero && !stopping && !go.Wait( wait ) ) wait = idle();
+		}
+		catch ( Exception e )
+		{
+			IdleFailures++;
+			if ( !warnedIdle )
 			{
-				var wait = idle();
-				while ( wait >= TimeSpan.Zero && !stopping && !go.Wait( wait ) ) wait = idle();
+				warnedIdle = true;
+				Log.Warning( e, $"The {thread.Name} thread's idle work threw: {e.Message}" );
 			}
 		}
 	}
+
+	bool warnedIdle;
+
+	/// <summary>Times the idle work threw, for the tests.</summary>
+	public long IdleFailures { get; private set; }
 
 	/// <summary>
 	/// Stop the thread, waiting at most <see cref="StopTimeout"/> for the work it's doing, without the caller's synchronization

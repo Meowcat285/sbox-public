@@ -113,6 +113,51 @@ public class FrameThreadTests
 		}
 	}
 
+	/// <summary>
+	/// Idle work that throws (the window's present again) is said and stops until the next hand-over; the thread lives on, and
+	/// the next hand-over's work runs and is joined. Before, the throw ended the thread and the next join waited for ever.
+	/// </summary>
+	[TestMethod]
+	public void IdleThatThrowsLeavesTheThreadWorking()
+	{
+		var idles = 0;
+		var worked = 0;
+		var thread = new Sandbox.BorealisGpuFrameThread( () => Interlocked.Increment( ref worked ), timed: false, idle: () =>
+		{
+			if ( Interlocked.Increment( ref idles ) == 1 ) throw new InvalidOperationException( "the present again failed" );
+			return Timeout.InfiniteTimeSpan;
+		} );
+
+		try
+		{
+			thread.HandOver();
+			thread.Join();
+			var clock = System.Diagnostics.Stopwatch.StartNew();
+			while ( Volatile.Read( ref idles ) < 1 && clock.Elapsed < TimeSpan.FromSeconds( 5 ) ) Thread.Sleep( 1 );
+			Thread.Sleep( 50 );
+
+			// Joined on another thread, so a join that never returns fails the test instead of hanging it
+			var next = new Thread( () =>
+			{
+				thread.HandOver();
+				thread.Join();
+			} )
+			{ IsBackground = true };
+			next.Start();
+			Assert.IsTrue( next.Join( TimeSpan.FromSeconds( 5 ) ), "the next hand-over was joined" );
+			Assert.AreEqual( 2, Volatile.Read( ref worked ), "its work ran" );
+			Assert.AreEqual( 1, thread.IdleFailures );
+
+			clock.Restart();
+			while ( Volatile.Read( ref idles ) < 2 && clock.Elapsed < TimeSpan.FromSeconds( 5 ) ) Thread.Sleep( 1 );
+			Assert.AreEqual( 2, Volatile.Read( ref idles ), "idle again after the next hand-over" );
+		}
+		finally
+		{
+			thread.Dispose();
+		}
+	}
+
 	[TestMethod]
 	public void StoppingWaitsNoLongerThanTheTimeout()
 	{
