@@ -285,9 +285,10 @@ public sealed class SlangOutput
 		}
 
 		var read = dependencies.Distinct().OrderBy( d => d.Name, StringComparer.Ordinal ).ToList();
-		var temporary = path + ".tmp";
-		using ( var w = new BinaryWriter( File.Create( temporary ) ) )
+		var temporary = TemporaryFor( path );
+		try
 		{
+			using var w = new BinaryWriter( File.Create( temporary ) );
 			w.Write( Magic );
 			w.Write( Format );
 			w.Write( ShaderBinary.Format );
@@ -327,9 +328,41 @@ public sealed class SlangOutput
 				w.Write( source );
 			}
 
+			w.Dispose();
+			Replace( temporary, path );
 		}
+		finally
+		{
+			File.Delete( temporary );
+		}
+	}
 
-		File.Move( temporary, path, overwrite: true );
+	/// <summary>A temporary file beside <paramref name="path"/> no other writer uses, for writing it whole before it replaces <paramref name="path"/>.</summary>
+	static string TemporaryFor( string path ) => $"{path}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+
+	/// <summary>
+	/// Put <paramref name="temporary"/> in <paramref name="path"/>'s place in one step, so a reader sees the old file or the
+	/// new one, never part of either. Another writer replacing it or a reader holding it open at that moment (on Windows) is
+	/// waited for a few times; when it stays held, the other writer's file is left, as both were written from the same compile.
+	/// </summary>
+	static void Replace( string temporary, string path )
+	{
+		for ( int attempt = 1; ; attempt++ )
+		{
+			try
+			{
+				File.Move( temporary, path, overwrite: true );
+				return;
+			}
+			catch ( Exception e ) when ( (e is IOException or UnauthorizedAccessException) && e is not FileNotFoundException and not DirectoryNotFoundException && attempt < ReadTries )
+			{
+				Thread.Sleep( RetryMilliseconds * attempt );
+			}
+			catch ( Exception e ) when ( (e is IOException or UnauthorizedAccessException) && e is not FileNotFoundException and not DirectoryNotFoundException && File.Exists( path ) )
+			{
+				return;
+			}
+		}
 	}
 
 	/// <summary>Compiled files whose embedded source was written out (<see cref="SourceOf"/>), by the module's path there.</summary>
@@ -382,9 +415,16 @@ public sealed class SlangOutput
 				var file = Path.Combine( place, name );
 				Directory.CreateDirectory( Path.GetDirectoryName( file ) );
 				if ( File.Exists( file ) && File.ReadAllText( file ) == text ) continue;
-				var temporary = file + ".tmp";
-				File.WriteAllText( temporary, text );
-				File.Move( temporary, file, overwrite: true );
+				var temporary = TemporaryFor( file );
+				try
+				{
+					File.WriteAllText( temporary, text );
+					Replace( temporary, file );
+				}
+				finally
+				{
+					File.Delete( temporary );
+				}
 			}
 
 			var module = Path.Combine( place, output.sources[0].Name );

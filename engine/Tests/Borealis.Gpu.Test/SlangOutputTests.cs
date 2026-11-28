@@ -1,12 +1,13 @@
 using Sandbox.ShaderCompiler;
 using System.IO;
+using System.Threading.Tasks;
 
 namespace BorealisGpuTests;
 
 /// <summary>
 /// The compiled file a <c>.slang</c> ships as (<see cref="SlangOutput"/>): what's kept read in memory stays within a budget
 /// and a failed read isn't remembered; a file compiled for a shader API level this engine doesn't support is never used and
-/// never current.
+/// never current; writers of the same file don't collide.
 /// </summary>
 [TestClass]
 [DoNotParallelize]
@@ -102,5 +103,18 @@ public class SlangOutputTests
 			Assert.IsNull( SlangOutput.SourceOf( path, Path.Combine( folder, "out" ), out var problem ) );
 			Assert.AreEqual( ShaderApi.LevelReason( level ), problem );
 		}
+	}
+
+	[TestMethod]
+	public void WritersOfOneFileDontCollide()
+	{
+		var path = Path.Combine( folder, "shared.slang_c" );
+		var entries = new[] { new KeyValuePair<string, byte[]>( "stage", Entry( 64 << 10 ) ) };
+		Parallel.For( 0, 64, new ParallelOptions { MaxDegreeOfParallelism = 16 }, _ => SlangOutput.Write( path, "test", Text, true, [], entries, null, [("shared.slang", Text)] ) );
+
+		Assert.IsTrue( SlangOutput.At( path ) is { Problem: null, Count: 1 } output && output.TryGet( "stage", out _ ), "the file is whole" );
+		CollectionAssert.AreEqual( new[] { "shared.slang_c" }, Directory.GetFiles( folder ).Select( Path.GetFileName ).ToArray(), "no temporary file is left" );
+
+		Parallel.For( 0, 16, i => Assert.IsNotNull( SlangOutput.SourceOf( path, Path.Combine( folder, "out" ), out _ ) ) );
 	}
 }
