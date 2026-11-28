@@ -44,6 +44,15 @@ public class RenderHost
 	/// </summary>
 	public virtual GpuDevice Device => throw new InvalidOperationException( "This RenderHost has no graphics device: set RenderHost.Current to one that does" );
 
+	// Whether this host's type supplies a device (overrides Device), worked out on first use
+	bool? suppliesDevice;
+
+	/// <summary>
+	/// <see cref="Device"/>, or null for a host that supplies none, such as the default host before anything renders and
+	/// after it stops.
+	/// </summary>
+	internal GpuDevice DeviceIfAny => (suppliesDevice ??= GetType().GetProperty( nameof( Device ) )?.DeclaringType != typeof( RenderHost )) ? Device : null;
+
 	/// <summary>
 	/// Allow contact shadows and AO to run on the async compute queue beside graphics work.
 	/// </summary>

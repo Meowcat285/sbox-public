@@ -54,6 +54,36 @@ public class OwnershipTests
 	}
 
 	/// <summary>
+	/// With a host that has no device current (the default host, as an application has after its last render system is
+	/// gone), the shadow calls that act on the current device's cache do nothing rather than throw, so shutting down can
+	/// reset it.
+	/// </summary>
+	[TestMethod]
+	public void ShadowCacheCallsWithoutADeviceDoNothing()
+	{
+		var previous = RenderHost.Current;
+		try
+		{
+			RenderHost.Current = new RenderHost();
+
+			Assert.IsNull( ShadowCache.OfCurrent );
+			ShadowMapper.ResetCache();
+			ShadowMapper.Update();
+			ShadowMapper.OnLightRemoved( new object() );
+			Assert.AreEqual( 0, ShadowMapper.FarCaches.Count );
+
+			// A host that supplies a device still has its cache
+			var host = new Host( new HeadlessDevice() );
+			RenderHost.Current = host;
+			Assert.AreSame( host.Device.ShadowCache, ShadowCache.OfCurrent );
+		}
+		finally
+		{
+			RenderHost.Current = previous;
+		}
+	}
+
+	/// <summary>
 	/// A system made under one host draws its shadow maps into its own device's cache while another host is current, and
 	/// keeps going by its own host's frames.
 	/// </summary>

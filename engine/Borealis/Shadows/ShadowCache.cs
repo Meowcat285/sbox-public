@@ -47,7 +47,7 @@ internal sealed class ShadowCache
 	/// <summary>
 	/// The current host's device's cache, or null without a device: for tests, tools and the bridge, which have one device.
 	/// </summary>
-	internal static ShadowCache OfCurrent => RenderHost.Current.Device?.ShadowCache;
+	internal static ShadowCache OfCurrent => RenderHost.Current.DeviceIfAny?.ShadowCache;
 
 	/// <summary>
 	/// The device its maps' textures are made on.
