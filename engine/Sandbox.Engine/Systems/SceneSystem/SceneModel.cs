@@ -15,15 +15,18 @@ public sealed partial class SceneModel : SceneObject
 
 	public SceneModel( SceneWorld sceneWorld, string model, Transform transform ) : this( sceneWorld, Model.Load( model ), transform ) { }
 
-	public SceneModel( SceneWorld sceneWorld, Model model, Transform transform )
+	public SceneModel( SceneWorld sceneWorld, Model model, Transform transform ) : this( sceneWorld, model, transform, Rendering.SceneObjectFlags.CastShadows | Rendering.SceneObjectFlags.IsLoaded )
+	{
+	}
+
+	/// <summary>Made from <paramref name="model"/> with <paramref name="flags"/>, as SceneObject's: it animates on its own instance.</summary>
+	internal SceneModel( SceneWorld sceneWorld, Model model, Transform transform, Rendering.SceneObjectFlags flags )
 	{
 		Assert.IsValid( sceneWorld );
 		Assert.NotNull( model );
 
 		if ( !model.HasRenderMeshes() ) model = Model.Error;
 
-		// Made as SceneObject's: it animates on its own instance
-		var flags = Rendering.SceneObjectFlags.CastShadows | Rendering.SceneObjectFlags.IsLoaded;
 		MakeManaged( sceneWorld, model );
 		_keptModel = model;
 		StartResolvingDraws( model );

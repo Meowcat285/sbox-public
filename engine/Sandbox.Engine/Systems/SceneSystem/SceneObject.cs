@@ -73,13 +73,17 @@ public partial class SceneObject : IHandle
 	{
 	}
 
-	public SceneObject( SceneWorld sceneWorld, Model model, Transform transform ) : this()
+	public SceneObject( SceneWorld sceneWorld, Model model, Transform transform ) : this( sceneWorld, model, transform, Rendering.SceneObjectFlags.CastShadows | Rendering.SceneObjectFlags.IsLoaded )
+	{
+	}
+
+	/// <summary>Made from <paramref name="model"/> with <paramref name="flags"/>, as native's <c>CreateSceneObject</c> made one.</summary>
+	internal SceneObject( SceneWorld sceneWorld, Model model, Transform transform, Rendering.SceneObjectFlags flags ) : this()
 	{
 		Assert.IsValid( sceneWorld );
 
 		if ( !model.HasRenderMeshes() ) model = Model.Error;
 
-		var flags = Rendering.SceneObjectFlags.CastShadows | Rendering.SceneObjectFlags.IsLoaded;
 		MakeManaged( sceneWorld, model );
 		_keptModel = model;
 		StartResolvingDraws( model );
@@ -344,6 +348,9 @@ public partial class SceneObject : IHandle
 	/// </summary>
 	internal void ForgetNativeState()
 	{
+		// Kept here only for an object managed code made
+		if ( !HasNativeObject ) return;
+
 		_renderingEnabled = null;
 		_tint = null;
 	}

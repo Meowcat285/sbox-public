@@ -11,7 +11,9 @@ namespace Editor;
 /// is kept here by world, and the world's views pull its geometry and text each frame
 /// (<see cref="ToolSceneViews.ToolOverlays.GatherOverlays(SceneWorld, ToolSceneViews.ToolSelection)"/>). Mesh objects: a
 /// native scene object hands over the CPU vertices and indices it draws (<see cref="Mesh"/>), which are copied into
-/// <see cref="ToolMeshes"/>; views draw them as models or tool lines.
+/// <see cref="ToolMeshes"/>; views draw them as models or tool lines. Model objects: a native
+/// <c>CToolSceneModelObject</c> is a managed scene object native pushes its state, materials and pose to
+/// (<see cref="ToolModels"/>).
 /// </summary>
 internal static unsafe class ToolSceneHost
 {
@@ -19,7 +21,7 @@ internal static unsafe class ToolSceneHost
 	[StructLayout( LayoutKind.Sequential )]
 	internal struct Table
 	{
-		public const int CurrentVersion = 2;
+		public const int CurrentVersion = 3;
 
 		public int Version;
 		public int Padding;
@@ -32,6 +34,75 @@ internal static unsafe class ToolSceneHost
 
 		/// <summary>A scene object (managed handle) and what it draws (<see cref="Mesh"/>), or null for nothing.</summary>
 		public delegate* unmanaged< int, Mesh*, void > SetMesh;
+
+		/// <summary>World (managed handle), model (a new <c>HModelStrong</c>, ours), animated, state. Returns its handle, 0 for none.</summary>
+		public delegate* unmanaged< int, IntPtr, int, ModelState*, int > CreateModel;
+
+		/// <summary>A model object's handle and its state now.</summary>
+		public delegate* unmanaged< int, ModelState*, void > SetModelState;
+
+		/// <summary>Handle, the whole object's override, a count and that many overrides by material index (each null or ours).</summary>
+		public delegate* unmanaged< int, IntPtr, int, IntPtr*, void > SetModelMaterials;
+
+		/// <summary>Handle, a count and that many object-space bones (<c>CTransform</c>, <see cref="Bone"/>).</summary>
+		public delegate* unmanaged< int, int, Bone*, void > SetModelBones;
+
+		/// <summary>Handle, a count and that many flex controller weights.</summary>
+		public delegate* unmanaged< int, int, float*, void > SetModelFlex;
+
+		/// <summary>Handle, a count and that many extra vertex streams (<see cref="VertexStream"/>).</summary>
+		public delegate* unmanaged< int, int, VertexStream*, void > SetModelVertexStreams;
+
+		/// <summary>A model object's handle.</summary>
+		public delegate* unmanaged< int, void > DeleteModel;
+	}
+
+	/// <summary><c>ToolSceneModelState_t</c>: a native model object's state, valid during the call.</summary>
+	[StructLayout( LayoutKind.Sequential )]
+	internal struct ModelState
+	{
+		/// <summary>Its <c>matrix3x4_t</c>, row by row.</summary>
+		public Matrix3x4 Transform;
+		public ulong Flags;
+		public ulong MeshGroupMask;
+
+		/// <summary>Linear colour and alpha.</summary>
+		public Vector4 Tint;
+		public Vector3 LightingOrigin;
+		public int HasLightingOrigin;
+		public uint LayerMatchId;
+		public int Lod;
+		public int RenderingEnabled;
+		public int Batchable;
+
+		/// <summary>The material group's name (UTF-8), or null.</summary>
+		public IntPtr MaterialGroup;
+	}
+
+	/// <summary><c>CTransform</c>: position and uniform scale, then rotation.</summary>
+	[StructLayout( LayoutKind.Sequential )]
+	internal struct Bone
+	{
+		public Vector3 Position;
+		public float Scale;
+		public Rotation Rotation;
+
+		public readonly Transform ToTransform() => new( Position, Rotation, Scale );
+	}
+
+	/// <summary><c>ToolSceneVertexStream_t</c>: an extra vertex stream of a draw, valid during the call.</summary>
+	[StructLayout( LayoutKind.Sequential )]
+	internal struct VertexStream
+	{
+		public int Mesh;
+		public int DrawCall;
+
+		/// <summary>Its name's string token.</summary>
+		public uint Name;
+		public int PrimitiveFlags;
+		public int VertexSize;
+		public int VertexCount;
+		public IntPtr Vertices;
 	}
 
 	/// <summary>
@@ -84,6 +155,13 @@ internal static unsafe class ToolSceneHost
 			made->AddOverlay = &AddOverlay;
 			made->RemoveOverlay = &RemoveOverlay;
 			made->SetMesh = &SetMesh;
+			made->CreateModel = &CreateModel;
+			made->SetModelState = &SetModelState;
+			made->SetModelMaterials = &SetModelMaterials;
+			made->SetModelBones = &SetModelBones;
+			made->SetModelFlex = &SetModelFlex;
+			made->SetModelVertexStreams = &SetModelVertexStreams;
+			made->DeleteModel = &DeleteModel;
 			table = made;
 		}
 
@@ -128,6 +206,123 @@ internal static unsafe class ToolSceneHost
 		catch ( Exception e )
 		{
 			Log.Warning( e, $"Tool scene mesh: {e.Message}" );
+		}
+	}
+
+	[UnmanagedCallersOnly]
+	static int CreateModel( int world, IntPtr model, int animated, ModelState* state )
+	{
+		try
+		{
+			// Take the model whatever happens: native made a strong handle for us
+			var taken = model == IntPtr.Zero ? null : Model.FromNative( model );
+			var sceneWorld = Sandbox.HandleIndex.Get<SceneWorld>( world );
+			if ( sceneWorld is null || taken is null || state is null ) return 0;
+
+			return ToolModels.Create( sceneWorld, taken, animated != 0, *state );
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( e, $"Tool scene model: {e.Message}" );
+			return 0;
+		}
+	}
+
+	[UnmanagedCallersOnly]
+	static void SetModelState( int handle, ModelState* state )
+	{
+		try
+		{
+			if ( state is not null ) ToolModels.SetState( handle, *state );
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( e, $"Tool scene model: {e.Message}" );
+		}
+	}
+
+	[UnmanagedCallersOnly]
+	static void SetModelMaterials( int handle, IntPtr whole, int count, IntPtr* overrides )
+	{
+		try
+		{
+			// Take every material native made a strong handle for, whatever happens
+			var wholeMaterial = whole == IntPtr.Zero ? null : Material.FromNative( whole );
+			var byIndex = new Material[Math.Max( count, 0 )];
+			for ( int i = 0; i < byIndex.Length; i++ )
+				byIndex[i] = overrides[i] == IntPtr.Zero ? null : Material.FromNative( overrides[i] );
+
+			ToolModels.SetMaterials( handle, wholeMaterial, byIndex );
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( e, $"Tool scene model: {e.Message}" );
+		}
+	}
+
+	[UnmanagedCallersOnly]
+	static void SetModelBones( int handle, int count, Bone* bones )
+	{
+		try
+		{
+			if ( count <= 0 || bones is null ) return;
+
+			var local = new Transform[count];
+			for ( int i = 0; i < count; i++ ) local[i] = bones[i].ToTransform();
+			ToolModels.SetBones( handle, local );
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( e, $"Tool scene model: {e.Message}" );
+		}
+	}
+
+	[UnmanagedCallersOnly]
+	static void SetModelFlex( int handle, int count, float* weights )
+	{
+		try
+		{
+			if ( count > 0 && weights is not null ) ToolModels.SetFlex( handle, new ReadOnlySpan<float>( weights, count ) );
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( e, $"Tool scene model: {e.Message}" );
+		}
+	}
+
+	[UnmanagedCallersOnly]
+	static void SetModelVertexStreams( int handle, int count, VertexStream* streams )
+	{
+		try
+		{
+			var copied = new ToolModels.VertexStream[streams is null ? 0 : Math.Max( count, 0 )];
+			for ( int i = 0; i < copied.Length; i++ )
+			{
+				ref readonly var stream = ref streams[i];
+				var bytes = stream.Vertices == IntPtr.Zero || stream.VertexSize <= 0 || stream.VertexCount <= 0
+					? Array.Empty<byte>()
+					: new ReadOnlySpan<byte>( (void*)stream.Vertices, stream.VertexSize * stream.VertexCount ).ToArray();
+				copied[i] = new ToolModels.VertexStream( stream.Mesh, stream.DrawCall, stream.Name, stream.PrimitiveFlags, stream.VertexSize, bytes );
+			}
+
+			ToolModels.SetVertexStreams( handle, copied );
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( e, $"Tool scene model: {e.Message}" );
+		}
+	}
+
+	[UnmanagedCallersOnly]
+	static void DeleteModel( int handle )
+	{
+		try
+		{
+			ToolModels.Delete( handle );
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( e, $"Tool scene model: {e.Message}" );
 		}
 	}
 

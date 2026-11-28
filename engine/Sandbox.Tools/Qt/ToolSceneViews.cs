@@ -549,6 +549,9 @@ internal static partial class ToolSceneViews
 		{
 			foreach ( var sceneObject in world.InternalSceneObjects )
 			{
+				// A tool's model object is managed: native pushes its changes (ToolModels)
+				if ( !sceneObject.HasNativeObject ) continue;
+
 				// Visibility and tint as native has them now, not as they were first read
 				sceneObject.ForgetNativeState();
 				if ( listening ) sceneObject.NotifyChanged( change );

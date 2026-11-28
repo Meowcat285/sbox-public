@@ -97,9 +97,10 @@ internal static partial class ToolSceneViews
 			{
 				foreach ( var sceneObject in world.InternalSceneObjects )
 				{
-					if ( sceneObject.native.IsNull || !sceneObject.RenderingEnabled ) continue;
+					if ( !sceneObject.RenderingEnabled ) continue;
 
-					var flags = (ulong)sceneObject.native.GetFlags();
+					// A native object's as native has them now; a tool's model object's as native pushed them (ToolModels)
+					var flags = sceneObject.HasNativeObject ? (ulong)sceneObject.native.GetFlags() : (ulong)sceneObject.CurrentFlags;
 					if ( (flags & SelectionFlag) != 0 ) selected.Add( sceneObject );
 					else if ( (flags & PrefabFlag) != 0 ) prefabs.Add( sceneObject );
 					if ( activeInstance && (flags & EnabledFlag) != 0 ) enabled.Add( sceneObject );

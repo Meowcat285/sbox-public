@@ -80,11 +80,18 @@ public class ToolSceneViewsTests
 	[TestMethod]
 	public unsafe void HostTableMatchesNativeLayout()
 	{
-		Assert.AreEqual( 32, Marshal.SizeOf<ToolSceneHost.Table>() );
+		Assert.AreEqual( 88, Marshal.SizeOf<ToolSceneHost.Table>() );
 		Assert.AreEqual( 8, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.AddOverlay ) ) );
 		Assert.AreEqual( 16, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.RemoveOverlay ) ) );
 		Assert.AreEqual( 24, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetMesh ) ) );
-		Assert.AreEqual( 2, ToolSceneHost.Table.CurrentVersion );
+		Assert.AreEqual( 32, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.CreateModel ) ) );
+		Assert.AreEqual( 40, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetModelState ) ) );
+		Assert.AreEqual( 48, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetModelMaterials ) ) );
+		Assert.AreEqual( 56, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetModelBones ) ) );
+		Assert.AreEqual( 64, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetModelFlex ) ) );
+		Assert.AreEqual( 72, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetModelVertexStreams ) ) );
+		Assert.AreEqual( 80, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.DeleteModel ) ) );
+		Assert.AreEqual( 3, ToolSceneHost.Table.CurrentVersion );
 
 		var table = ToolSceneHost.Get();
 		Assert.IsTrue( table == ToolSceneHost.Get() );
@@ -92,6 +99,67 @@ public class ToolSceneViewsTests
 		Assert.IsTrue( table->AddOverlay != null );
 		Assert.IsTrue( table->RemoveOverlay != null );
 		Assert.IsTrue( table->SetMesh != null );
+		Assert.IsTrue( table->CreateModel != null );
+		Assert.IsTrue( table->SetModelState != null );
+		Assert.IsTrue( table->SetModelMaterials != null );
+		Assert.IsTrue( table->SetModelBones != null );
+		Assert.IsTrue( table->SetModelFlex != null );
+		Assert.IsTrue( table->SetModelVertexStreams != null );
+		Assert.IsTrue( table->DeleteModel != null );
+	}
+
+	/// <summary>
+	/// A model object's state (<c>ToolSceneModelState_t</c>), its bones (<c>CTransform</c>) and extra vertex streams
+	/// (<c>ToolSceneVertexStream_t</c>) are laid out as native lays them out (x64).
+	/// </summary>
+	[TestMethod]
+	public void ModelObjectMatchesNativeLayout()
+	{
+		Assert.AreEqual( 120, Marshal.SizeOf<ToolSceneHost.ModelState>() );
+		Assert.AreEqual( 48, (int)Marshal.OffsetOf<ToolSceneHost.ModelState>( nameof( ToolSceneHost.ModelState.Flags ) ) );
+		Assert.AreEqual( 56, (int)Marshal.OffsetOf<ToolSceneHost.ModelState>( nameof( ToolSceneHost.ModelState.MeshGroupMask ) ) );
+		Assert.AreEqual( 64, (int)Marshal.OffsetOf<ToolSceneHost.ModelState>( nameof( ToolSceneHost.ModelState.Tint ) ) );
+		Assert.AreEqual( 80, (int)Marshal.OffsetOf<ToolSceneHost.ModelState>( nameof( ToolSceneHost.ModelState.LightingOrigin ) ) );
+		Assert.AreEqual( 92, (int)Marshal.OffsetOf<ToolSceneHost.ModelState>( nameof( ToolSceneHost.ModelState.HasLightingOrigin ) ) );
+		Assert.AreEqual( 96, (int)Marshal.OffsetOf<ToolSceneHost.ModelState>( nameof( ToolSceneHost.ModelState.LayerMatchId ) ) );
+		Assert.AreEqual( 100, (int)Marshal.OffsetOf<ToolSceneHost.ModelState>( nameof( ToolSceneHost.ModelState.Lod ) ) );
+		Assert.AreEqual( 104, (int)Marshal.OffsetOf<ToolSceneHost.ModelState>( nameof( ToolSceneHost.ModelState.RenderingEnabled ) ) );
+		Assert.AreEqual( 108, (int)Marshal.OffsetOf<ToolSceneHost.ModelState>( nameof( ToolSceneHost.ModelState.Batchable ) ) );
+		Assert.AreEqual( 112, (int)Marshal.OffsetOf<ToolSceneHost.ModelState>( nameof( ToolSceneHost.ModelState.MaterialGroup ) ) );
+
+		Assert.AreEqual( 32, Marshal.SizeOf<ToolSceneHost.Bone>() );
+		Assert.AreEqual( 12, (int)Marshal.OffsetOf<ToolSceneHost.Bone>( nameof( ToolSceneHost.Bone.Scale ) ) );
+		Assert.AreEqual( 16, (int)Marshal.OffsetOf<ToolSceneHost.Bone>( nameof( ToolSceneHost.Bone.Rotation ) ) );
+
+		Assert.AreEqual( 32, Marshal.SizeOf<ToolSceneHost.VertexStream>() );
+		Assert.AreEqual( 8, (int)Marshal.OffsetOf<ToolSceneHost.VertexStream>( nameof( ToolSceneHost.VertexStream.Name ) ) );
+		Assert.AreEqual( 20, (int)Marshal.OffsetOf<ToolSceneHost.VertexStream>( nameof( ToolSceneHost.VertexStream.VertexCount ) ) );
+		Assert.AreEqual( 24, (int)Marshal.OffsetOf<ToolSceneHost.VertexStream>( nameof( ToolSceneHost.VertexStream.Vertices ) ) );
+	}
+
+	/// <summary>
+	/// A native <c>matrix3x4_t</c> (axes in its columns, position in the last) becomes the transform it places by: position,
+	/// rotation and per-axis scale, a mirrored one with its x scale negative.
+	/// </summary>
+	[TestMethod]
+	public void ModelTransformFromNativeMatrix()
+	{
+		var expected = new Transform( new Vector3( 10, -20, 30 ), Rotation.From( 10, 70, -30 ), new Vector3( 2, 3, 4 ) );
+		var matrix = Matrix3x4.From( expected );
+		var transform = ToolModels.ToTransform( matrix );
+		Assert.AreEqual( 0, transform.Position.Distance( expected.Position ), 1e-3f );
+		Assert.AreEqual( 0, transform.Scale.Distance( expected.Scale ), 1e-3f );
+		Assert.AreEqual( 0, transform.Rotation.Distance( expected.Rotation ), 0.1f );
+
+		var point = new Vector3( 1, 2, 3 );
+		Assert.AreEqual( 0, transform.PointToWorld( point ).Distance( expected.PointToWorld( point ) ), 1e-3f );
+
+		var mirrored = new Transform( Vector3.Zero, Rotation.Identity, new Vector3( -1, 1, 1 ) );
+		var back = ToolModels.ToTransform( Matrix3x4.From( mirrored ) );
+		Assert.AreEqual( 0, back.PointToWorld( point ).Distance( mirrored.PointToWorld( point ) ), 1e-3f );
+
+		var empty = ToolModels.ToTransform( default );
+		Assert.AreEqual( Vector3.Zero, empty.Position );
 	}
 
 	/// <summary>
