@@ -50,7 +50,6 @@ native class CVfx as NativeEngine.CVfx
 		return new CVfxComboIterator( self, program );
 	}
 
-	CUtlBuffer Serialize();
 	bool HasShaderProgram( ShaderProgramType programType );
 
 	bool InitializeWrite();
@@ -161,17 +160,6 @@ native static class ShaderTools
 		return VFX_ABI_CURRENT_VERSION;
 	}
 
-	inline static string GetShaderSource( string pShaderFile )
-	{
-		CUtlBuffer shaderFileBuf;
-		if ( !ReadVfxFile( pShaderFile, shaderFileBuf) )
-		{
-			return "";
-		}
-
-		return shaderFileBuf.Base();
-	}
-
 	inline static string MaskShaderSource( string sourcecode, ShaderProgramType program, bool bIsForCrc )
 	{
 		CUtlBuffer shaderFileBuf;
@@ -193,11 +181,9 @@ native class CVfxComboIterator
 
 	ulong InvalidIndex();
 
-	ulong SetStaticCombo( ulong c );
 	ulong FirstStaticCombo();
 	ulong NextStaticCombo();
 
-	ulong SetDynamicCombo( ulong c );
 	ulong FirstDynamicCombo();
 	ulong NextDynamicCombo();
 }
@@ -216,7 +202,6 @@ native class IVfx
 		return result;
 	}
 
-	void ClearShaderCache();
 	IShaderCompileContext CreateSharedContext();
 }
 
@@ -250,21 +235,4 @@ native class CVfxByteCodeManager
 
 	void OnStaticCombo( ulong id );
 	void OnDynamicCombo( VfxCompiledShaderInfo_t data );
-	void Reset();
-}
-
-native class CVfxCombo
-{
-	inline string GetName()
-	{
-		return self->m_szName;
-	}	
-
-	inline string GetGroup()
-	{
-		return self->m_szUiGroup;
-	}
-
-	byte m_nMin;
-	byte m_nMax;
 }

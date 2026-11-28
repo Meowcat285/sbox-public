@@ -45,8 +45,6 @@ public partial class Shader : Resource
 	}
 
 	const int VFX_CHECK_MD5_AGAINST_SOURCE = (1 << 0);
-	const int VFX_LOAD_STATIC_COMBO_DATA = (1 << 1);
-	const int VFX_LOAD_FEATURES_ONLY = (1 << 2);
 	const int VFX_COMPUTE_MD5_CHECKSUMS = (1 << 4);
 	const int VFX_ALLOW_OTHER_ABI = (1 << 5);
 
@@ -60,11 +58,6 @@ public partial class Shader : Resource
 	}
 
 
-	internal bool LoadFromCompiled( string filename )
-	{
-		return native.CreateFromResourceFile( filename, NativeEngine.VfxCompileTarget_t.SM_6_0_VULKAN, VFX_CHECK_MD5_AGAINST_SOURCE | VFX_LOAD_STATIC_COMBO_DATA, true );
-	}
-
 	/// <summary>
 	/// Loads the shader from an already-compiled <c>.shader_c</c> so it can be recompiled, WITHOUT loading the per-static-combo compiled data.
 	/// Programs from an older ABI epoch load too, since bringing them up to date is the point.
@@ -72,14 +65,6 @@ public partial class Shader : Resource
 	internal bool LoadCompiledForRecompile( string filename )
 	{
 		return native.CreateFromResourceFile( filename, NativeEngine.VfxCompileTarget_t.SM_6_0_VULKAN, VFX_ALLOW_OTHER_ABI, true );
-	}
-
-	/// <summary>
-	/// Loads all shader programs from the shader source file, except those that are already loaded (from above, assumably)
-	/// </summary>
-	internal bool LoadFromSourceChecksums( string filename )
-	{
-		return native.CreateFromShaderFile( filename, NativeEngine.VfxCompileTarget_t.SM_6_0_VULKAN, VFX_COMPUTE_MD5_CHECKSUMS );
 	}
 
 	/// <summary>
@@ -99,9 +84,4 @@ public partial class Shader : Resource
 	{
 		return native.HasShaderProgram( program );
 	}
-
-	//internal byte[] Serialize()
-	//{
-	//	native.Serialize();
-	//}
 }
