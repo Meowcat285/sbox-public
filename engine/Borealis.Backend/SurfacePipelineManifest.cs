@@ -27,8 +27,11 @@ internal sealed class SurfacePipelineManifest
 	/// <summary>Beside a pipeline cache file, or null without one.</summary>
 	public static string PathBeside( string pipelineCachePath ) => string.IsNullOrEmpty( pipelineCachePath ) ? null : Path.Combine( Path.GetDirectoryName( pipelineCachePath ) ?? "", "surface-pipelines.txt" );
 
-	/// <summary>What a pipeline was asked for with (<see cref="SurfaceProgram.Pipeline"/>'s arguments, unspecialised).</summary>
-	public readonly record struct Request( PassObjects Pass, VertexLayout Layout, Format Color, Format Depth, int Samples, SpecializationConstant[] VertexConstants, SpecializationConstant[] PixelConstants, ulong ConstantsKey, SurfaceRenderState State, bool Ids, bool OpaqueFade, bool DepthEqual, bool Normals, OverlayStencil Stencil = OverlayStencil.None );
+	/// <summary>
+	/// What a pipeline was asked for with (<see cref="SurfaceProgram.Pipeline"/>'s arguments): unspecialised, or specialised
+	/// for a material's feature values (<see cref="Features"/>, <see cref="SurfaceProgram.FeaturesOf"/>).
+	/// </summary>
+	public readonly record struct Request( PassObjects Pass, VertexLayout Layout, Format Color, Format Depth, int Samples, SpecializationConstant[] VertexConstants, SpecializationConstant[] PixelConstants, ulong ConstantsKey, SurfaceRenderState State, bool Ids, bool OpaqueFade, bool DepthEqual, bool Normals, OverlayStencil Stencil = OverlayStencil.None, int[] Features = null );
 
 	readonly string path;
 	readonly object gate = new();
@@ -159,7 +162,8 @@ internal sealed class SurfacePipelineManifest
 		}
 	}
 
-	// One line: file, pass, layout, colour, depth, samples, constants key, vertex and pixel constants, render state, flags, optional overlay stencil
+	// One line: file, pass, layout, colour, depth, samples, constants key, vertex and pixel constants, render state, flags, optional
+	// overlay stencil, then the feature values (F and the values) of a specialised pipeline
 	static string Write( string file, in Request r )
 	{
 		if ( r.Pass?.Pass is not { } pass || r.Layout is null ) return null;
@@ -174,7 +178,8 @@ internal sealed class SurfacePipelineManifest
 			s.DepthBias.ToString( "R", CultureInfo.InvariantCulture ), s.SlopeDepthBias.ToString( "R", CultureInfo.InvariantCulture ),
 			Flag( s.TwoSided ), Flag( s.AlphaTest ), Flag( s.Translucent ),
 			Flag( r.Ids ), Flag( r.OpaqueFade ), Flag( r.DepthEqual ), Flag( r.Normals ) );
-		return r.Stencil == OverlayStencil.None ? line : line + "\t" + ((int)r.Stencil).ToString( CultureInfo.InvariantCulture );
+		if ( r.Stencil != OverlayStencil.None ) line += "\t" + ((int)r.Stencil).ToString( CultureInfo.InvariantCulture );
+		return r.Features is null ? line : line + "\tF" + string.Join( ",", r.Features.Select( v => v.ToString( CultureInfo.InvariantCulture ) ) );
 	}
 
 	static string Flag( bool value ) => value ? "1" : "0";
@@ -194,6 +199,19 @@ internal sealed class SurfacePipelineManifest
 	{
 		request = default;
 		var p = line.Split( '\t' );
+		int[] features = null;
+		if ( p.Length > 23 && p[^1].StartsWith( 'F' ) )
+		{
+			var values = p[^1][1..].Split( ',' );
+			features = new int[values.Length];
+			for ( int i = 0; i < values.Length; i++ )
+			{
+				if ( !Int( values[i], out features[i] ) ) return false;
+			}
+
+			p = p[..^1];
+		}
+
 		if ( p.Length is not (23 or 24) ) return false;
 		if ( program.Pass( p[1] ) is not { } pass ) return false;
 		if ( !Int( p[2], out var stride ) || !Int( p[5], out var color ) || !Int( p[6], out var depth ) || !Int( p[7], out var samples ) ) return false;
@@ -227,7 +245,7 @@ internal sealed class SurfacePipelineManifest
 		}
 
 		var state = new SurfaceRenderState( (SurfaceBlend)blend, flags[0], flags[1], bias, slopeBias, flags[2], flags[3], flags[4] );
-		request = new Request( pass, new VertexLayout( stride, [.. fields], p[3] == "1" ), (Format)color, (Format)depth, samples, vertexConstants, pixelConstants, constantsKey, state, flags[5], flags[6], flags[7], flags[8], stencil );
+		request = new Request( pass, new VertexLayout( stride, [.. fields], p[3] == "1" ), (Format)color, (Format)depth, samples, vertexConstants, pixelConstants, constantsKey, state, flags[5], flags[6], flags[7], flags[8], stencil, features );
 		return true;
 	}
 

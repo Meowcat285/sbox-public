@@ -513,19 +513,60 @@ public class SurfaceTests : GpuTest
 			program.Prewarm( requests );
 			var deadline = DateTime.UtcNow.AddSeconds( 30 );
 			while ( program.Prewarmed == 0 && DateTime.UtcNow < deadline ) System.Threading.Thread.Sleep( 10 );
-			Assert.AreEqual( 1, program.Prewarmed, "made ahead on a worker" );
+			Assert.AreEqual( 1, program.Prewarmed, "made ahead" );
 
+			// With pipeline libraries made on a worker and kept, so the draw makes none; without them made whole on the device's
+			// builders into the pipeline cache (Device.WarmGraphicsPipeline), which the draw's own then finds
+			if ( !Device.Capabilities.PipelineLibraries ) Assert.IsTrue( Device.WaitForPendingPipelines( TimeSpan.FromSeconds( 60 ) ) );
 			var made = Device.PipelineCreation.Made;
 			var r = RequestFor( program );
 			var pipeline = program.Pipeline( r.Pass, r.Layout, r.Color, r.Depth, r.Samples, r.VertexConstants, r.PixelConstants, r.ConstantsKey, r.State );
 			Assert.IsTrue( pipeline.IsValid );
-			Assert.AreEqual( made, Device.PipelineCreation.Made, "the draw's request found it made" );
+			if ( Device.Capabilities.PipelineLibraries ) Assert.AreEqual( made, Device.PipelineCreation.Made, "the draw's request found it made" );
 
 			Assert.IsTrue( read.Save(), "the dropped lines are written out" );
 			Assert.AreEqual( 2, File.ReadAllLines( file ).Length, "the header and the one good line" );
 
 			File.WriteAllBytes( file, [0xff, 0xfe, 0x00, 0x01] );
 			Assert.AreEqual( 0, new SurfacePipelineManifest( file ).Loaded, "an unreadable file is an empty one" );
+		}
+		finally
+		{
+			if ( Directory.Exists( folder ) ) Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// A specialised pipeline's line keeps its feature values (<see cref="SurfacePipelineManifest.Request.Features"/>) and
+	/// reads them back, after an overlay stencil too; an unspecialised one has none.
+	/// </summary>
+	[TestMethod]
+	public void ManifestKeepsFeatureValues()
+	{
+		var rock = Compiler().CompileSurface( Path.Combine( Surfaces, "rock.shader" ) );
+		var folder = Path.Combine( Path.GetTempPath(), $"borealis-manifest-features-{Guid.NewGuid():N}" );
+		var file = Path.Combine( folder, "surface-pipelines.txt" );
+		try
+		{
+			using var backend = new BackendDevice( Device );
+			using var program = new SurfaceProgram( backend, rock ) { SourceFile = "rock.shader" };
+			var state = new SurfaceRenderState( SurfaceBlend.Opaque, true, true, 0, 0, false, false );
+			SurfacePipelineManifest.Request RequestFor( OverlayStencil stencil, int[] features ) => new( program.Pass( ShaderPasses.Forward ), backend.PulledLayout, Format.RGBA16Float, Format.D32FloatS8Uint, 1,
+				null, null, 42, state, false, false, false, false, stencil, features );
+
+			var written = new SurfacePipelineManifest( file );
+			written.Record( "rock.shader", RequestFor( OverlayStencil.None, null ) );
+			written.Record( "rock.shader", RequestFor( OverlayStencil.None, [3, 0, 7] ) );
+			written.Record( "rock.shader", RequestFor( OverlayStencil.Test, [1] ) );
+			Assert.AreEqual( 3, written.Recorded );
+			Assert.IsTrue( written.Save() );
+
+			var requests = new SurfacePipelineManifest( file ).Take( "rock.shader", program );
+			Assert.AreEqual( 3, requests.Count );
+			Assert.IsNull( requests[0].Features );
+			CollectionAssert.AreEqual( new[] { 3, 0, 7 }, requests[1].Features );
+			Assert.AreEqual( OverlayStencil.Test, requests[2].Stencil );
+			CollectionAssert.AreEqual( new[] { 1 }, requests[2].Features );
 		}
 		finally
 		{

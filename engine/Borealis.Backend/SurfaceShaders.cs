@@ -1287,6 +1287,24 @@ internal sealed class SurfaceProgram : IDisposable
 		return found;
 	}
 
+	/// <summary>
+	/// What pipelines are specialised for with these feature values (as <see cref="Features"/> gives them), as the pipeline
+	/// manifest kept them; null when the device doesn't specialise or the shader has another number of features now.
+	/// </summary>
+	internal SurfaceFeatures FeaturesOf( int[] values )
+	{
+		if ( !device.Surfaces.SpecializeFeatures || values is null || Compiled.Material.Features.Count != values.Length || values.Length == 0 ) return null;
+		var key = SurfaceMaterial.FeatureKey( values );
+		lock ( features )
+		{
+			if ( features.TryGetValue( key, out var found ) ) return found;
+			var constants = new SpecializationConstant[values.Length + 1];
+			constants[0] = new SpecializationConstant( Sandbox.ShaderCompiler.MaterialLayout.SpecializedId, 1 );
+			for ( int i = 0; i < values.Length; i++ ) constants[i + 1] = new SpecializationConstant( (uint)(Sandbox.ShaderCompiler.MaterialLayout.FirstFeatureId + i), (uint)values[i] );
+			return features[key] = new SurfaceFeatures( key, constants );
+		}
+	}
+
 	/// <summary>Specialised pipelines made so far, and being made, for reports.</summary>
 	public (int Made, int Building) Specialized
 	{
@@ -1502,8 +1520,24 @@ internal sealed class SurfaceProgram : IDisposable
 				var r = request;
 				var normals = r.Normals && r.Color != Format.Unknown && !r.Ids;
 				var wave32 = WantsForwardWave32( r.Pass, r.Color, r.Ids, r.State );
-				var key = new PipelineKey( r.Pass, r.Layout, r.Color, r.Depth, r.Samples, r.ConstantsKey, r.Ids, r.OpaqueFade, r.State, r.DepthEqual, 0ul, normals, r.Stencil, wave32 );
-				if ( pipelines.ContainsKey( key ) || !building.Add( key ) ) continue;
+				var specialized = r.Features is { } values && r.Pass.Pixel.IsValid ? FeaturesOf( values ) : null;
+				if ( r.Features is not null && specialized is null ) continue;
+				var key = new PipelineKey( r.Pass, r.Layout, r.Color, r.Depth, r.Samples, r.ConstantsKey, r.Ids, r.OpaqueFade, r.State, r.DepthEqual, specialized?.Key ?? 0ul, normals, r.Stencil, wave32 );
+				if ( pipelines.ContainsKey( key ) || building.Contains( key ) ) continue;
+
+				// A specialised one, and any without pipeline libraries (made whole, as on NVIDIA): made ahead on the device's
+				// builders, behind any pipeline a draw waits for, into the pipeline cache (its parts with libraries), so the
+				// draw's own is quick; a worker each made a hundred whole pipelines at once at startup, the menu 1.5 s later
+				if ( specialized is not null || !device.Gpu.Capabilities.PipelineLibraries )
+				{
+					var pixel = specialized is null ? r.PixelConstants : [.. r.PixelConstants ?? [], .. specialized.Constants];
+					var warm = Info( r.Pass, r.Layout, r.Color, r.Depth, r.Samples, r.VertexConstants, pixel, r.State, r.Ids, r.OpaqueFade, r.DepthEqual, normals, r.Stencil );
+					device.Gpu.WarmGraphicsPipeline( warm with { FragmentWave32 = wave32 } );
+					Prewarmed++;
+					continue;
+				}
+
+				if ( !building.Add( key ) ) continue;
 
 				var ahead = new Prewarming();
 				prewarming[key] = ahead;
@@ -1580,12 +1614,14 @@ internal sealed class SurfaceProgram : IDisposable
 				// pipelines and then 57 specialised ones, 21 s and 19 s of the processors in its load.
 				if ( device.Loading && !building.Contains( key ) )
 				{
+					RecordSpecialized( key, pass, layout, vertexConstants, pixelConstants, constantsKey, state, ids, opaqueFade, depthEqual, specialized, normals );
 					using ( Zones.PipelineCreate.Start() ) return pipelines[key] = device.Gpu.CreateGraphicsPipeline( info );
 				}
 
 				var unspecialized = Pipeline( pass, layout, color, depth, samples, vertexConstants, pixelConstants, constantsKey, state, ids, opaqueFade, depthEqual, normals: normals, stencil: key.Stencil );
 				if ( !disposed && building.Add( key ) )
 				{
+					RecordSpecialized( key, pass, layout, vertexConstants, pixelConstants, constantsKey, state, ids, opaqueFade, depthEqual, specialized, normals );
 					builds.RemoveAll( b => b.IsCompleted );
 					// On a worker from the start: run where it's asked for, it made the pipeline there when a slot was free and
 					// nothing held it (it awaited nothing), under the pipelines' lock, 0.3-1.5 s of a frame on a cold cache
@@ -1607,6 +1643,10 @@ internal sealed class SurfaceProgram : IDisposable
 			return pipeline;
 		}
 	}
+
+	// A specialised pipeline asked for (never per frame: a miss), kept for the next run to make ahead with its feature values
+	void RecordSpecialized( PipelineKey key, PassObjects pass, VertexLayout layout, SpecializationConstant[] vertexConstants, SpecializationConstant[] pixelConstants, ulong constantsKey, SurfaceRenderState state, bool ids, bool opaqueFade, bool depthEqual, SurfaceFeatures specialized, bool normals )
+		=> device.Surfaces.Manifest?.Record( SourceFile, new SurfaceManifestRequest( pass, layout, key.Color, key.Depth, key.Samples, vertexConstants, pixelConstants, constantsKey, state, ids, opaqueFade, depthEqual, normals, key.Stencil, specialized.Values() ) );
 
 	// A specialised pipeline, made on a worker while the unspecialised one draws: in one of the device's slots for them, once
 	// no pipeline a draw skips is pending (SurfaceShaders.SpecializeSlots)
@@ -1868,6 +1908,9 @@ internal sealed class SurfaceFeatures( ulong key, SpecializationConstant[] const
 
 	/// <summary>The specialised flag and each feature's value.</summary>
 	public SpecializationConstant[] Constants { get; } = constants;
+
+	/// <summary>Each feature's value, as the pipeline manifest keeps them (a new array).</summary>
+	public int[] Values() => [.. Constants.Skip( 1 ).Select( c => (int)c.Value )];
 }
 
 /// <summary>

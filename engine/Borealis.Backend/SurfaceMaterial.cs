@@ -146,19 +146,22 @@ public abstract class SurfaceMaterial : GpuMaterial, IStreamDependent
 		if ( known is not null && known.Version == v ) return (known.Key, known.Values);
 
 		var values = new int[features.Count];
-		var key = 14695981039346656037ul;
 		lock ( record )
 		{
-			for ( int i = 0; i < values.Length; i++ )
-			{
-				values[i] = BinaryPrimitives.ReadInt32LittleEndian( record.AsSpan( features[i].Offset ) );
-				key = (key ^ (uint)values[i]) * 1099511628211ul;
-			}
+			for ( int i = 0; i < values.Length; i++ ) values[i] = BinaryPrimitives.ReadInt32LittleEndian( record.AsSpan( features[i].Offset ) );
 		}
 
-		key |= 1;
+		var key = FeatureKey( values );
 		featureValues = new FeatureValues( v, key, values );
 		return (key, values);
+	}
+
+	/// <summary>The key <see cref="Features"/> gives these values: never 0.</summary>
+	internal static ulong FeatureKey( ReadOnlySpan<int> values )
+	{
+		var key = 14695981039346656037ul;
+		foreach ( var value in values ) key = (key ^ (uint)value) * 1099511628211ul;
+		return key | 1;
 	}
 
 	sealed record FeatureValues( int Version, ulong Key, int[] Values );
