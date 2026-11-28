@@ -256,7 +256,8 @@ internal sealed partial class BorealisGpuRenderBackend
 			for ( int call = 0; call < meshes[mesh].DrawCalls.Length; call++ )
 			{
 				var info = meshes[mesh].DrawCalls[call];
-				if ( info.Indices < 3 || !model.TryReadDrawCall( mesh, call, out var v, out var i, out _ ) ) continue;
+				// Texture coordinates as the draw's shaders read them, not only native's two-component reader's
+				if ( info.Indices < 3 || !model.TryReadDrawCall( mesh, call, out var v, out var i, out _, asDrawn: true ) ) continue;
 
 				var end = indices.Count;
 				var at = PlaceIndices( ref end, info.StartIndex, i.Length );

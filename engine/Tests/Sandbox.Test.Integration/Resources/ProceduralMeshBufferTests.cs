@@ -200,6 +200,37 @@ public class ProceduralMeshBufferTests
 		Assert.AreEqual( 3, file.Meshes[0].VertexBuffers[0].Count );
 	}
 
+	/// <summary>
+	/// A mesh of the engine's <see cref="Vertex"/> has four-component texture coordinates. Native's reader takes only
+	/// two-component ones and leaves them out; read as drawn (what the renderer draws a model made in code from), they're
+	/// there whole, as its draws give them to shaders.
+	/// </summary>
+	[TestMethod]
+	public void VertexTexCoordsReadAsDrawn()
+	{
+		var vertices = Strip( 3 );
+		for ( int i = 0; i < vertices.Length; i++ )
+		{
+			vertices[i].TexCoord0 = new Vector4( 0.25f * i, 0.75f, 0.5f, 1 );
+			vertices[i].TexCoord1 = new Vector4( 2, 3, 4, i );
+		}
+
+		var model = Model.Builder.AddMesh( MeshOf( vertices, [0, 1, 2] ) ).Create();
+
+		Assert.IsTrue( model.TryReadDrawCall( 0, 0, out var native, out _, out var nativeStreams ) );
+		Assert.IsFalse( nativeStreams.HasFlag( VertexStreams.TexCoord0 ), "native's reader leaves four-component coordinates out" );
+		Assert.AreEqual( default, native[1].TexCoord0 );
+
+		Assert.IsTrue( model.TryReadDrawCall( 0, 0, out var drawn, out _, out var streams, asDrawn: true ) );
+		Assert.IsTrue( streams.HasFlag( VertexStreams.TexCoord0 ) && streams.HasFlag( VertexStreams.TexCoord1 ) );
+		for ( int i = 0; i < vertices.Length; i++ )
+		{
+			Assert.AreEqual( vertices[i].TexCoord0, drawn[i].TexCoord0 );
+			Assert.AreEqual( vertices[i].TexCoord1, drawn[i].TexCoord1 );
+			Assert.AreEqual( vertices[i].Position, drawn[i].Position );
+		}
+	}
+
 #pragma warning disable CS0618 // the layout-array overloads are obsolete but still public
 	[TestMethod]
 	public void AttributeLayoutsKeepTheirFields()

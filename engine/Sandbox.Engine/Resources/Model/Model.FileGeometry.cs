@@ -90,11 +90,12 @@ internal static class ModelFileGeometry
 	/// <summary>
 	/// Decode one vertex buffer's fields into <paramref name="vertices"/>, as native's <c>ReadVertexStream</c> does: vertex
 	/// <c>v</c> from the buffer's <paramref name="first"/> + <paramref name="which"/>[v] (or + v without a list). Fields the
-	/// buffer doesn't carry are left as they are, except colour, which starts white.
+	/// buffer doesn't carry are left as they are, except colour, which starts white. <paramref name="asDrawn"/> reads texture
+	/// coordinates as a vertex shader gets them instead (<see cref="FieldsOf"/>).
 	/// </summary>
-	public static void Read( MeshVertexBuffer buffer, Span<Vertex> vertices, int first = 0, ReadOnlySpan<uint> which = default )
+	public static void Read( MeshVertexBuffer buffer, Span<Vertex> vertices, int first = 0, ReadOnlySpan<uint> which = default, bool asDrawn = false )
 	{
-		var (position, normal, tangent, color, uv0, uv1) = FieldsOf( buffer );
+		var (position, normal, tangent, color, uv0, uv1) = FieldsOf( buffer, asDrawn );
 
 		for ( int v = 0; v < vertices.Length; v++ )
 		{
@@ -141,8 +142,8 @@ internal static class ModelFileGeometry
 				}
 			}
 
-			if ( uv0 is { } u0 ) vertex.TexCoord0 = TexCoord( u0, data );
-			if ( uv1 is { } u1 ) vertex.TexCoord1 = TexCoord( u1, data );
+			if ( uv0 is { } u0 ) vertex.TexCoord0 = asDrawn ? DrawnTexCoord( u0, data ) : TexCoord( u0, data );
+			if ( uv1 is { } u1 ) vertex.TexCoord1 = asDrawn ? DrawnTexCoord( u1, data ) : TexCoord( u1, data );
 		}
 	}
 
@@ -192,9 +193,9 @@ internal static class ModelFileGeometry
 	}
 
 	/// <summary>Which of a vertex's attributes a buffer carries, as native's <c>GetDrawCallStreams</c> tells them.</summary>
-	public static VertexStreams Streams( MeshVertexBuffer buffer )
+	public static VertexStreams Streams( MeshVertexBuffer buffer, bool asDrawn = false )
 	{
-		var (position, normal, tangent, color, uv0, uv1) = FieldsOf( buffer );
+		var (position, normal, tangent, color, uv0, uv1) = FieldsOf( buffer, asDrawn );
 		var streams = (VertexStreams)0;
 		if ( position is not null ) streams |= VertexStreams.Position;
 		if ( normal is not null ) streams |= VertexStreams.Normal;
@@ -211,7 +212,13 @@ internal static class ModelFileGeometry
 	static bool Readable( ColorFormat format ) => format is ColorFormat.R32_FLOAT or ColorFormat.R32G32_FLOAT or ColorFormat.R32G32B32_FLOAT or ColorFormat.R32G32B32A32_FLOAT
 		or ColorFormat.R16G16_FLOAT or ColorFormat.R16G16B16A16_FLOAT or ColorFormat.R8G8B8A8_UNORM or ColorFormat.R8G8B8A8_UINT;
 
-	static (VertexField? Position, VertexField? Normal, VertexField? Tangent, VertexField? Color, VertexField? Uv0, VertexField? Uv1) FieldsOf( MeshVertexBuffer buffer )
+	/// <summary>
+	/// The fields a vertex is read from. Texture coordinates go as native's <c>ReadVertexStream</c> picks them: two-component
+	/// fields only, the lowest semantic indices first. <paramref name="asDrawn"/> picks them as a vertex shader's
+	/// <c>TEXCOORD0</c> and <c>TEXCOORD1</c> get them, by semantic index, at any width: a mesh made from the engine's
+	/// <see cref="Vertex"/> carries four-component coordinates, which native's reader skips but its draws read.
+	/// </summary>
+	static (VertexField? Position, VertexField? Normal, VertexField? Tangent, VertexField? Color, VertexField? Uv0, VertexField? Uv1) FieldsOf( MeshVertexBuffer buffer, bool asDrawn = false )
 	{
 		VertexField? position = null, normal = null, tangent = null, color = null, uv0 = null, uv1 = null;
 		foreach ( var field in buffer.Fields )
@@ -222,6 +229,11 @@ internal static class ModelFileGeometry
 				case "NORMAL": normal = field; break;
 				case "TANGENT": tangent = field; break;
 				case "COLOR": color = field; break;
+				case "TEXCOORD" when asDrawn:
+					if ( !TwoComponents( field.Format ) && !Readable( field.Format ) ) break;
+					if ( field.SemanticIndex == 0 ) uv0 ??= field;
+					else if ( field.SemanticIndex == 1 ) uv1 ??= field;
+					break;
 				case "TEXCOORD" when TwoComponents( field.Format ):
 					// The lowest semantic index is the first coordinate, the next lowest the second
 					if ( uv0 is null || field.SemanticIndex < uv0.Value.SemanticIndex )
@@ -253,6 +265,14 @@ internal static class ModelFileGeometry
 			ColorFormat.R16G16_UNORM => new Vector4( BinaryPrimitives.ReadUInt16LittleEndian( at ) / 65535f, BinaryPrimitives.ReadUInt16LittleEndian( at[2..] ) / 65535f, 0, 0 ),
 			_ => new Vector4( BinaryPrimitives.ReadSingleLittleEndian( at ), BinaryPrimitives.ReadSingleLittleEndian( at[4..] ), 0, 0 ),
 		};
+	}
+
+	// A texture coordinate as a shader reads it: every component the field has
+	static Vector4 DrawnTexCoord( VertexField field, ReadOnlySpan<byte> data )
+	{
+		if ( TwoComponents( field.Format ) || !Readable( field.Format ) ) return TexCoord( field, data );
+		var value = field.Read( data[field.Offset..] );
+		return new Vector4( value.X, value.Y, value.Z, value.W );
 	}
 
 	static byte Byte( float unit ) => (byte)Math.Clamp( unit * 255f + 0.5f, 0, 255 );

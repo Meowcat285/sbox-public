@@ -74,15 +74,17 @@ public partial class Model
 	/// Read back the geometry of a single draw call, with its indices rebased to the vertices we
 	/// return. Unlike <see cref="GetVertices"/> this reads the buffers the draw call itself points
 	/// at, so it holds no matter how the model packs its meshes. <paramref name="streams"/> says
-	/// which attributes the model actually carries - the rest come back as defaults.
+	/// which attributes the model actually carries - the rest come back as defaults. With <paramref name="asDrawn"/>, a model
+	/// made in code has its texture coordinates read as its draws give them to shaders: <c>TEXCOORD0</c> and <c>TEXCOORD1</c>
+	/// at any width (a mesh of the engine's <see cref="Vertex"/> has four-component ones, which native's reader leaves out).
 	/// </summary>
-	internal unsafe bool TryReadDrawCall( int mesh, int drawCall, out Vertex[] vertices, out uint[] indices, out VertexStreams streams )
+	internal unsafe bool TryReadDrawCall( int mesh, int drawCall, out Vertex[] vertices, out uint[] indices, out VertexStreams streams, bool asDrawn = false )
 	{
 		vertices = default;
 		indices = default;
 		streams = default;
 
-		if ( BuilderMeshes is { } built ) return TryReadBuilderDrawCall( built, mesh, drawCall, out vertices, out indices, out streams );
+		if ( BuilderMeshes is { } built ) return TryReadBuilderDrawCall( built, mesh, drawCall, out vertices, out indices, out streams, asDrawn );
 		if ( FileGeometry() is { } file ) return ModelFileGeometry.TryReadDrawCall( file, mesh, drawCall, out vertices, out indices, out streams );
 
 		int vertexCount = MeshGlue.GetDrawCallVertexCount( native, mesh, drawCall );
@@ -114,7 +116,7 @@ public partial class Model
 	/// <see cref="TryReadDrawCall"/> for a model made in code, from its meshes' own buffers, as native's <c>ReadDrawCall</c>
 	/// reads them: indexed triangle lists only, every index inside the draw's vertices, those it uses compacted in order.
 	/// </summary>
-	bool TryReadBuilderDrawCall( Mesh[] built, int mesh, int drawCall, out Vertex[] vertices, out uint[] indices, out VertexStreams streams )
+	bool TryReadBuilderDrawCall( Mesh[] built, int mesh, int drawCall, out Vertex[] vertices, out uint[] indices, out VertexStreams streams, bool asDrawn = false )
 	{
 		vertices = default;
 		indices = default;
@@ -153,9 +155,9 @@ public partial class Model
 		for ( int i = 0; i < read.Length; i++ ) read[i] = (uint)Array.BinarySearch( used, 0, usedCount, read[i] );
 
 		vertices = new Vertex[usedCount];
-		ModelFileGeometry.Read( vb, vertices, baseVertex, used.AsSpan( 0, usedCount ) );
+		ModelFileGeometry.Read( vb, vertices, baseVertex, used.AsSpan( 0, usedCount ), asDrawn );
 		indices = read;
-		streams = ModelFileGeometry.Streams( vb );
+		streams = ModelFileGeometry.Streams( vb, asDrawn );
 		return true;
 	}
 
