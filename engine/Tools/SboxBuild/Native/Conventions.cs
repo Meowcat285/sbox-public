@@ -24,7 +24,7 @@ public static class Conventions
 			"tier0/utldelegate.h", "tier0/memstack.h", "appframework/iappsystem.h", "mathlib/mathlib.h", "mathlib/camera.h",
 			"rendersystem/renderdevicetypes.h", "modellib/rendermesh.h", "materialsystem2/meshbuilderbuffers.h", "materialsystem2/materialprimitivetype.h",
 			"materialsystem2/imaterial2.h", "tier0/managedhandle.h", "mathlib/ray.h", "mathlib/lightdesc.h", "rendersystem/renderattrs.h",
-			"materialsystem2/itextlayout.h", "mathlib/transform.h", "mathlib/intvector3d.h", "materialsystem2/imaterialsystem2.h", "tier0/utlhashmap.h"] );
+			"mathlib/transform.h", "mathlib/intvector3d.h", "materialsystem2/imaterialsystem2.h", "tier0/utlhashmap.h"] );
 	}
 
 	/// <summary>Sources every engine module gets.</summary>
