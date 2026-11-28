@@ -411,9 +411,9 @@ internal class UploadBuildArtifacts
 	/// </summary>
 	private static string GetCommit()
 	{
-		var sha = Environment.GetEnvironmentVariable( "GITHUB_SHA" );
-		if ( !string.IsNullOrWhiteSpace( sha ) )
-			return sha.Trim();
+		var sha = Utility.BuildCommit();
+		if ( sha is not null )
+			return sha;
 
 		string head = null;
 		Utility.RunProcess( "git", "rev-parse HEAD", onDataReceived: ( _, e ) =>
