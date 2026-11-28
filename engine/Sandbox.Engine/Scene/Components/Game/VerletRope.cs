@@ -25,6 +25,41 @@ public class VerletRope : Component, Component.ExecuteInEditor
 	}
 
 	/// <summary>
+	/// When set, the rope starts in this spline's shape, as long as the spline, held at its first point and, unless
+	/// <see cref="FreeEnd"/>, its last (an <see cref="Attachment"/> holds the end instead when there is one). It then hangs
+	/// under gravity from those ends.
+	/// </summary>
+	[Property, Group( "Attachment" )]
+	public SplineComponent Spline
+	{
+		get;
+		set
+		{
+			if ( field == value ) return;
+			field = value;
+			splineVersion = -1;
+
+			Initialize();
+		}
+	}
+
+	private int splineVersion = -1;
+
+	private bool FollowsSpline => Spline.IsValid() && Spline.PointCount >= 2;
+
+	/// <summary>
+	/// Where the rope's first point is held: the spline's start, or this GameObject.
+	/// </summary>
+	private Vector3 StartPosition => FollowsSpline ? Spline.GetWorldPositionAtDistance( 0 ) : WorldPosition;
+
+	/// <summary>
+	/// Whether the rope's last point is held: by the attachment, or by the spline's end.
+	/// </summary>
+	private bool HasEnd => Attachment.IsValid() || (FollowsSpline && !FreeEnd);
+
+	private Vector3 EndPosition => Attachment.IsValid() ? Attachment.WorldPosition : Spline.GetWorldPositionAtDistance( Spline.Length );
+
+	/// <summary>
 	/// The LineRenderer used to visualize the rope.
 	/// </summary>
 	[Property, Group( "Attachment" )]
@@ -212,7 +247,7 @@ public class VerletRope : Component, Component.ExecuteInEditor
 		Initialize();
 
 		// Settle the rope between its ends. A free end starts as it is drawn.
-		for ( int i = 0; i < 10 && Attachment.IsValid(); i++ )
+		for ( int i = 0; i < 10 && HasEnd; i++ )
 		{
 			Simulate( 1.0f / 60.0f );
 		}
@@ -223,7 +258,12 @@ public class VerletRope : Component, Component.ExecuteInEditor
 
 	protected override void OnUpdate()
 	{
-		if ( Scene.IsEditor && Attachment.IsValid() )
+		if ( Scene.IsEditor && FollowsSpline )
+		{
+			// Follow edits to the spline in the editor.
+			if ( splineVersion != Spline.Version ) Initialize();
+		}
+		else if ( Scene.IsEditor && Attachment.IsValid() )
 		{
 			var start = WorldPosition;
 			var end = Attachment.WorldPosition;
@@ -237,6 +277,12 @@ public class VerletRope : Component, Component.ExecuteInEditor
 
 	void Initialize()
 	{
+		if ( FollowsSpline )
+		{
+			InitializeAlongSpline();
+			return;
+		}
+
 		if ( !Attachment.IsValid() )
 		{
 			InitializeFreeEnd();
@@ -277,6 +323,30 @@ public class VerletRope : Component, Component.ExecuteInEditor
 		// Initialize attachment tracking
 		lastStartPos = WorldPosition;
 		lastEndPos = Attachment.WorldPosition;
+	}
+
+	/// <summary>
+	/// Start the rope along its <see cref="Spline"/>, its points evenly spaced by distance.
+	/// </summary>
+	void InitializeAlongSpline()
+	{
+		splineVersion = Spline.Version;
+		initialRopeLength = Spline.Length;
+
+		var count = Math.Max( SegmentCount, 1 ) + 1;
+		if ( points.Length != count )
+			points = new RopePoint[count];
+
+		bool heldEnd = HasEnd;
+		for ( int i = 0; i < count; i++ )
+		{
+			var pos = Spline.GetWorldPositionAtDistance( initialRopeLength * i / (count - 1) );
+			points[i] = new RopePoint { Position = pos, Previous = pos, IsAttached = i == 0 || (heldEnd && i == count - 1) };
+		}
+
+		lastStartPos = StartPosition;
+		lastEndPos = heldEnd ? EndPosition : points[^1].Position;
+		WakeRope();
 	}
 
 	protected override void OnDestroy()
@@ -323,7 +393,7 @@ public class VerletRope : Component, Component.ExecuteInEditor
 	{
 		if ( points.Length < 2 ) return;
 
-		if ( !Attachment.IsValid() )
+		if ( !HasEnd )
 		{
 			if ( !FreeEnd ) return;
 
@@ -358,8 +428,8 @@ public class VerletRope : Component, Component.ExecuteInEditor
 	{
 		if ( isAtRest )
 		{
-			bool startMoved = (WorldPosition - lastStartPos).LengthSquared > 0.01f;
-			bool endMoved = Attachment.IsValid() && (Attachment.WorldPosition - lastEndPos).LengthSquared > 0.01f;
+			bool startMoved = (StartPosition - lastStartPos).LengthSquared > 0.01f;
+			bool endMoved = HasEnd && (EndPosition - lastEndPos).LengthSquared > 0.01f;
 
 			if ( startMoved || endMoved || timeSinceRest > 2f ) // Occasionally wake up ropes, so we can react to external collisions
 			{
@@ -374,8 +444,8 @@ public class VerletRope : Component, Component.ExecuteInEditor
 		}
 
 		// Update attachment positions for tracking
-		lastStartPos = WorldPosition;
-		lastEndPos = Attachment.IsValid() ? Attachment.WorldPosition : lastEndPos;
+		lastStartPos = StartPosition;
+		lastEndPos = HasEnd ? EndPosition : lastEndPos;
 	}
 
 	private void WakeRope()
@@ -394,9 +464,9 @@ public class VerletRope : Component, Component.ExecuteInEditor
 			{
 				// Update attached points position
 				if ( i == 0 )
-					p.Position = WorldPosition;
-				else if ( i == points.Length - 1 && Attachment != null )
-					p.Position = Attachment.WorldPosition;
+					p.Position = StartPosition;
+				else if ( i == points.Length - 1 && HasEnd )
+					p.Position = EndPosition;
 
 				points[i] = p;
 				continue;
@@ -679,7 +749,7 @@ public class VerletRope : Component, Component.ExecuteInEditor
 	{
 		if ( LinkedRenderer is null ) return;
 
-		if ( points.Length < 2 || (!FreeEnd && !Attachment.IsValid()) )
+		if ( points.Length < 2 || (!FreeEnd && !HasEnd) )
 		{
 			LinkedRenderer.Enabled = false;
 			return;
@@ -702,9 +772,9 @@ public class VerletRope : Component, Component.ExecuteInEditor
 			if ( point.IsAttached )
 			{
 				if ( i == 0 )
-					LinkedRenderer.VectorPoints.Add( WorldPosition );
-				else if ( i == points.Length - 1 && Attachment != null )
-					LinkedRenderer.VectorPoints.Add( Attachment.WorldPosition );
+					LinkedRenderer.VectorPoints.Add( StartPosition );
+				else if ( i == points.Length - 1 && HasEnd )
+					LinkedRenderer.VectorPoints.Add( EndPosition );
 				else
 					LinkedRenderer.VectorPoints.Add( point.Position );
 			}
