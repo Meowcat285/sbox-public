@@ -305,12 +305,15 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 		File = file;
 		rules = RulesFor( compiled, file.Shader );
 		Volatile.Write( ref moduleAttributes, null );
-		Apply( file, loadTexture );
+		Apply( file, loadTexture, reload: true );
 		if ( featuresSet is { } features ) SetFeatures( features );
 	}
 
-	/// <summary>Write a compiled material's fields and textures into the record (<see cref="Create"/>, <see cref="Reload"/>).</summary>
-	void Apply( MaterialFile file, Func<string, GpuTexture> loadTexture )
+	/// <summary>
+	/// Write a compiled material's fields and textures into the record (<see cref="Create"/>, <see cref="Reload"/>). Reloading,
+	/// a field the file doesn't set is zero again, as a new material's record is.
+	/// </summary>
+	void Apply( MaterialFile file, Func<string, GpuTexture> loadTexture, bool reload = false )
 	{
 		// The material's features through the surface's rules, as native applies its shader's before drawing it
 		var features = rules.IsEmpty ? null : rules.Apply( file.Ints );
@@ -325,7 +328,12 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 
 			var value = field.Source == "ShaderVersion" ? new float[] { file.ShaderVersion } : Value( field, file ) ?? field.Default;
 			if ( features is not null && field.Source is { } feature && file.Value( feature ) is not null && features.TryGetValue( feature, out var ruled ) ) value = [ruled];
-			if ( value is null ) continue;
+			if ( value is null )
+			{
+				if ( !reload ) continue;
+				value = new float[field.Components];
+			}
+
 			for ( int i = 0; i < field.Components && i < value.Length; i++ )
 			{
 				if ( field.Kind == MaterialFieldKind.Float ) SetFloat( field.Offset + i * 4, value[i] );
