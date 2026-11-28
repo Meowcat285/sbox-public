@@ -660,11 +660,14 @@ public sealed partial class SceneCamera : IDisposable, IManagedCamera
 	/// </summary>
 	internal bool UIOnly { get; set; }
 
+	static readonly ProfileScope CpuPreRender = new( "Camera.PreRender" );
+
 	/// <summary>
 	/// Should be called before a render
 	/// </summary>
 	internal void OnPreRender( Vector2 size )
 	{
+		using var cpu = CpuPreRender.Start();
 		Size = size;
 	}
 

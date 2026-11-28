@@ -100,6 +100,19 @@ internal static partial class ManagedSceneRendering
 	public static ManagedFrameCounters LastFrame { get; private set; }
 
 	/// <summary>
+	/// What the managed renderer drew in the frame that just ended, without taking it: the main thread's own counters, or for
+	/// a frame handed to the render thread what it completed (the last published frame until it has). Main thread only.
+	/// </summary>
+	internal static ManagedFrameCounters ThisFrame
+	{
+		get
+		{
+			if ( !handedOver ) return thisFrame;
+			lock ( completedLock ) return hasCompleted ? completed : LastFrame;
+		}
+	}
+
+	/// <summary>
 	/// Add a camera's counters on the thread recording it.
 	/// </summary>
 	internal static void Report( in ManagedFrameCounters counters ) => thisFrame.Add( counters );

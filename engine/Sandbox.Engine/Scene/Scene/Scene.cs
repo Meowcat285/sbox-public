@@ -365,8 +365,8 @@ public partial class Scene : GameObject
 		HotloadObjectIndex();
 	}
 
-	static Superluminal _renderTimer = new Superluminal( "Scene.Render", Color.Cyan );
-	static Superluminal _cameraRenderTimer = new Superluminal( "Camera", Color.Cyan );
+	static readonly ProfileScope _renderTimer = new( "Scene.Render" );
+	static readonly ProfileScope _cameraRenderTimer = new( "Scene.Camera" );
 
 	internal void Render( SwapChainHandle_t swapChain, Vector2? size )
 	{
@@ -472,7 +472,7 @@ public partial class Scene : GameObject
 		}
 	}
 
-	static Superluminal _extractTimer = new Superluminal( "Scene.ExtractRender", Color.Cyan );
+	static readonly ProfileScope _extractTimer = new( "Scene.ExtractRender" );
 
 	List<CameraComponent> _sortedCameraScratch;
 

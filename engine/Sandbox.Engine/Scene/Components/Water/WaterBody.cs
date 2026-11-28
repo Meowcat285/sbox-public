@@ -243,7 +243,7 @@ public sealed partial class WaterBody : Component, Component.ExecuteInEditor
 	/// </summary>
 	internal int CaptureRecords { get; private set; }
 
-	static readonly Sandbox.Utility.Superluminal _preRenderZone = new( "WaterBody.OnPreRender", Color.Cyan );
+	static readonly Sandbox.Diagnostics.ProfileScope _preRenderZone = new( "WaterBody.OnPreRender" );
 
 	CameraComponent ViewingCamera() => FindViewingCamera( Scene );
 

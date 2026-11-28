@@ -114,7 +114,11 @@ public partial class Panel
 			{
 				try
 				{
-					if ( _hasDrawCallback ) OnDraw( content.Painter );
+					if ( _hasDrawCallback )
+					{
+						using var cpu = Profiler.ScopesActive ? ProfileCallbackScopes.ForType( ProfileScopeType, "OnDraw" ).Start() : default;
+						OnDraw( content.Painter );
+					}
 					LayoutTree?.DrawInlineContent( content.Painter );
 				}
 				catch ( Exception e )
@@ -136,6 +140,7 @@ public partial class Panel
 			PanelRecording.Current?.DrewUncomparable();
 			try
 			{
+				using var cpu = Profiler.ScopesActive ? ProfileCallbackScopes.ForType( ProfileScopeType, "IPanelDraw.Draw" ).Start() : default;
 				custom.Draw( painter.NativeCommands( objectSpace: true ) );
 			}
 			finally

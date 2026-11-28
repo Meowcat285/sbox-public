@@ -4,8 +4,8 @@ using System.Runtime.InteropServices;
 namespace Sandbox.Utility;
 
 /// <summary>
-/// Where the engine's and Borealis's profiler zones go: the engine's native profiler (<c>PerformanceTrace</c>), or with
-/// <c>-tracy</c> a Tracy client, <c>bin/win64/TracyClient.dll</c> (<c>bin/linuxsteamrt64/libTracyClient.so</c> on Linux), which the
+/// Where Borealis's profiler zones go: profile scopes (<see cref="Sandbox.Diagnostics.ProfileScope"/>, which captures and
+/// tier0's Tracy read), or with <c>-tracy</c> a Tracy client of its own, <c>bin/win64/TracyClient.dll</c> (<c>bin/linuxsteamrt64/libTracyClient.so</c> on Linux), which the
 /// shipped tier0 doesn't carry. The client is
 /// built on demand (connect a Tracy profiler of the same version to see it).
 /// </summary>
@@ -34,14 +34,18 @@ internal static unsafe class ProfilerZones
 	/// <summary>Whether zones go to Tracy.</summary>
 	public static bool Tracy { get; }
 
-	/// <summary>Whether zones go anywhere: Tracy, or a native profiler tier0 found.</summary>
-	public static bool Enabled => Tracy || NativeEngine.PerformanceTrace.__N.PerformanceTrace_BeginEvent != null;
+	/// <summary>Whether zones go anywhere: Tracy, or profile scopes while something records them.</summary>
+	public static bool Enabled => Tracy || Sandbox.Diagnostics.Profiler.ScopesActive;
 
 	// A source location per zone name and colour, made once: Tracy keeps the pointer
 	static readonly ConcurrentDictionary<(IntPtr Name, uint Color), IntPtr> locations = new();
 	static readonly IntPtr Function = Marshal.StringToCoTaskMemUTF8( "s&box" );
 
 	[ThreadStatic] static Stack<ZoneContext> open;
+
+	// A profile scope per zone name, made once; and each thread's open scopes' tokens, 0 for one begun while nothing profiled
+	static readonly ConcurrentDictionary<IntPtr, Sandbox.Diagnostics.ProfileScope> scopes = new();
+	[ThreadStatic] static Stack<ulong> openScopes;
 
 	static ProfilerZones()
 	{
@@ -69,7 +73,10 @@ internal static unsafe class ProfilerZones
 	{
 		if ( !Tracy )
 		{
-			if ( NativeEngine.PerformanceTrace.__N.PerformanceTrace_BeginEvent != null ) NativeEngine.PerformanceTrace.BeginEvent( name, data, color, file, line, function );
+			var token = Sandbox.Diagnostics.Profiler.ScopesActive
+				? scopes.GetOrAdd( name, static name => new Sandbox.Diagnostics.ProfileScope( Marshal.PtrToStringUTF8( name ), "", 0 ) ).BeginToken()
+				: 0;
+			(openScopes ??= new()).Push( token );
 			return;
 		}
 
@@ -88,7 +95,7 @@ internal static unsafe class ProfilerZones
 	{
 		if ( !Tracy )
 		{
-			if ( NativeEngine.PerformanceTrace.__N.PerformanceTrace_BeginEvent != null ) NativeEngine.PerformanceTrace.EndEvent();
+			if ( openScopes is { Count: > 0 } ) Sandbox.Diagnostics.ProfileScope.End( openScopes.Pop() );
 			return;
 		}
 

@@ -1,5 +1,3 @@
-using Sandbox.Utility;
-
 namespace Sandbox;
 
 public sealed partial class PlayerController
@@ -15,8 +13,8 @@ public sealed partial class PlayerController
 	readonly HashSet<GameObject> _firstPersonHiddenAttachments = new();
 	readonly List<ModelRenderer> _firstPersonStaleCopies = new();
 
-	static readonly Superluminal _firstPersonBodyZone = new( "PlayerController.FirstPersonBody", Color.Cyan );
-	static readonly Superluminal _firstPersonPreviewZone = new( "PlayerController.FirstPersonPreview", Color.Cyan );
+	static readonly Sandbox.Diagnostics.ProfileScope _firstPersonBodyZone = new( "PlayerController.FirstPersonBody" );
+	static readonly Sandbox.Diagnostics.ProfileScope _firstPersonPreviewZone = new( "PlayerController.FirstPersonPreview" );
 
 	bool PrepareFirstPersonBody()
 	{

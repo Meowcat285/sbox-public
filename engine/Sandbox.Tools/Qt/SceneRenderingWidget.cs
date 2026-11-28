@@ -430,7 +430,7 @@ public class SceneRenderingWidget : Frame
 	bool drawsGame;
 	Action drawFrame;
 
-	static readonly Sandbox.Utility.Superluminal ExtractZone = new( "Game View Extract", Color.Cyan );
+	static readonly Sandbox.Diagnostics.ProfileScope ExtractZone = new( "Editor.GameViewExtract" );
 
 	/// <summary>
 	/// The game view's frame, as the game window's (docs/reference/borealis-render-thread.md, the editor): the game's half here

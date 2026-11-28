@@ -1,11 +1,17 @@
 ﻿using Sandbox.Internal;
 using System;
+using Sandbox.Diagnostics;
 
 namespace Editor;
 
 
 internal static class ManagedTools
 {
+	static readonly ProfileScope CpuFrame = new( "Editor.ManagedFrame" );
+	static readonly ProfileScope CpuApplication = new( "Editor.ApplicationStartFrame" );
+	static readonly ProfileScope CpuFrameEvents = new( "Editor.FrameEvents" );
+	static readonly ProfileScope CpuThumbnails = new( "Editor.Thumbnails" );
+
 	/// <summary>
 	/// This gets set when the assemblies are changed, which means we may have new tools and menu options.
 	/// This ultimately triggers a tools.refresh on the next frame.
@@ -97,13 +103,12 @@ internal static class ManagedTools
 
 	static bool _wasActiveWindow;
 
-	static readonly Sandbox.Utility.Superluminal _asyncTasks = new( "Tools Async Tasks", "#6f8fce" );
-	static readonly Sandbox.Utility.Superluminal _toolFrame = new( "Tools tool.frame", "#6f8fce" );
-	static readonly Sandbox.Utility.Superluminal _thumbnails = new( "Tools Thumbnails", "#6f8fce" );
+	static readonly ProfileScope CpuAsyncTasks = new( "Editor.AsyncTasks" );
 
 	public static void RunFrame()
 	{
-		Application.StartFrame();
+		using var cpu = CpuFrame.Start();
+		using ( CpuApplication.Start() ) Application.StartFrame();
 
 		// Release all shortcut key states when the editor loses focus (alt-tab)
 		var isActive = EditorMainWindow.Current?.IsActiveWindow ?? false;
@@ -119,7 +124,7 @@ internal static class ManagedTools
 			EditorEvent.Run( "refresh" );
 		}
 
-		using ( _asyncTasks.Start() )
+		using ( CpuAsyncTasks.Start() )
 			EngineLoop.RunAsyncTasks();
 
 		using ( Performance.Scope( "Tool Binds" ) )
@@ -127,10 +132,8 @@ internal static class ManagedTools
 			BindSystem.Tick();
 		}
 
-		using ( _toolFrame.Start() )
-			EditorEvent.Run( "tool.frame" );
-		using ( _thumbnails.Start() )
-			AssetThumbnail.Frame();
+		using ( CpuFrameEvents.Start() ) EditorEvent.Run( "tool.frame" );
+		using ( CpuThumbnails.Start() ) AssetThumbnail.Frame();
 	}
 
 	public static void Shutdown()

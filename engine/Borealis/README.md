@@ -194,7 +194,7 @@ recording segments and timings.
 Borealis's own debug views - LOD colours, cull reasons and a shadow map viewer (`r_managed_debug_lod`, `r_managed_debug_cull`,
 `r_managed_debug_shadows`) - are in [Diagnostics/DebugViews.cs](Diagnostics/DebugViews.cs) and the
 renderer reference's *Debug views*.
-Tracy zones are defined in [Diagnostics/Zones.cs](Diagnostics/Zones.cs); they cover collection,
+Profiler capture scopes are defined in [Diagnostics/Zones.cs](Diagnostics/Zones.cs); they cover collection,
 preparation, setup, recording, worker waits and submission.
 
 ## Development conventions

@@ -5,8 +5,8 @@ namespace Sandbox.Engine;
 
 internal sealed partial class GameWindow
 {
-	static readonly Superluminal gameRender = new( "Game Render", "#3a6e4d" );
-	static readonly Superluminal menuRender = new( "Menu Render", "#6e3a6e" );
+	static readonly ProfileScope gameRender = new( "Game.Render" );
+	static readonly ProfileScope menuRender = new( "Menu.Render" );
 
 	/// <summary>
 	/// The frame gate: native's loop calls it after the frame's rendering has finished, and renders the next frame only if
