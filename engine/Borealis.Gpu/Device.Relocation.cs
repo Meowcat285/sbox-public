@@ -115,6 +115,22 @@ public sealed unsafe partial class Device
 	/// <inheritdoc cref="RelocationsRefused"/>
 	public long RelocationsWithoutRoom { get; private set; }
 
+	/// <summary>
+	/// Seconds from one move to the next at least: each waits for the GPU to finish everything sent, a frame's hitch, and
+	/// after a load the drains of one kind after another made them every few frames. <c>BOREALIS_RELOCATION_SPACING</c>
+	/// sets it (0: every frame that has one).
+	/// </summary>
+	public static double RelocationSpacing { get; set; } = double.TryParse( Environment.GetEnvironmentVariable( "BOREALIS_RELOCATION_SPACING" ), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var spacing ) ? spacing : 0.25;
+
+	// When (Stopwatch ticks) the last move began, 0 before the first
+	long lastRelocation;
+
+	/// <summary>Moves put off until the block their drain makes on a worker is there (<see cref="MemoryAllocator.MakeDrainBlocksAhead"/>).</summary>
+	public long RelocationsAwaitingBlock { get; private set; }
+
+	// Set by a copy that found its drain's block still being made
+	bool drainBlockComing;
+
 	/// <summary>Frames <see cref="FrameStarts"/> remembers, a power of two.</summary>
 	internal const int FrameHistory = 16384;
 
@@ -161,6 +177,7 @@ public sealed unsafe partial class Device
 	{
 		if ( !Allocator.AnyDrainingToMove || IsLost || HoldRelocation ) return;
 		var started = System.Diagnostics.Stopwatch.GetTimestamp();
+		if ( lastRelocation != 0 && System.Diagnostics.Stopwatch.GetElapsedTime( lastRelocation, started ).TotalSeconds < RelocationSpacing ) return;
 
 		if ( !TryBeginMove() )
 		{
@@ -224,6 +241,7 @@ public sealed unsafe partial class Device
 			RelocationFrames[slot] = FrameNumber;
 			RelocationTicks[slot] = System.Diagnostics.Stopwatch.GetTimestamp() - started;
 			RelocationWaitTicks[slot] = waited - started;
+			lastRelocation = started;
 		}
 		finally
 		{
@@ -260,6 +278,15 @@ public sealed unsafe partial class Device
 				var (index, generation) = ((uint)owner, (uint)(owner >> 32));
 				var made = movable.Value && (block.Images ? CopyFor( new TextureHandle( index, generation ) ) : CopyFor( new BufferHandle( index, generation ) ));
 				if ( made ) continue;
+
+				// The block this drain may make is being made on a worker: its moves wait for it, without the block being given up
+				if ( drainBlockComing )
+				{
+					drainBlockComing = false;
+					RelocationsAwaitingBlock++;
+					ReleaseCopies( buffersFrom, texturesFrom );
+					break;
+				}
 
 				// Something in it can never move, or has no room in the others: leave the block, without waiting for the GPU
 				if ( movable.Value ) RelocationsWithoutRoom++;
@@ -310,6 +337,11 @@ public sealed unsafe partial class Device
 		{
 			return false;
 		}
+		catch ( GpuException e ) when ( e.Result == (int)MemoryAllocator.DrainBlockComing )
+		{
+			drainBlockComing = true;
+			return false;
+		}
 		catch ( ArgumentException )
 		{
 			return true;
@@ -332,6 +364,11 @@ public sealed unsafe partial class Device
 		}
 		catch ( GpuException e ) when ( e.Result == (int)VkResult.ErrorFragmentedPool )
 		{
+			return false;
+		}
+		catch ( GpuException e ) when ( e.Result == (int)MemoryAllocator.DrainBlockComing )
+		{
+			drainBlockComing = true;
 			return false;
 		}
 		catch ( ArgumentException )

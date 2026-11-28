@@ -46,6 +46,9 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		/// <summary>Whether moves out of it may make one block (of <see cref="DrainMakes"/>), and whether they have.</summary>
 		public bool DrainMayMake, DrainMade;
 
+		/// <summary>Whether that block is being made on a worker (<see cref="MakeDrainBlocksAhead"/>).</summary>
+		public bool DrainMaking;
+
 		/// <summary>The size of the one block moves out of the block being drained may make: <see cref="DrainBlockSize"/> or twice it.</summary>
 		public ulong DrainMakes;
 
@@ -305,6 +308,9 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 			var over = HeapUsage( heap ) + (long)size > HeapBudget( heap );
 			if ( !over || !refusable || !(content || BudgetLimit > 0) ) return;
 
+			// Spares kept for reuse go first
+			if ( FreeSparesLocked() && HeapUsage( heap ) + (long)size <= HeapBudget( heap ) ) return;
+
 			OverBudgetAllocations++;
 			if ( !overBudget )
 			{
@@ -455,9 +461,26 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		// tables that grow): one still used after what was made beside it has gone doesn't hold a large block
 		if ( !image && (OwnAllocation || OwnsBuffer( size, content )) ) return OwnBuffer( type, size, alignment, content, refusable, fallback, ahead: content || OwnAllocation );
 
-		// Anything over a quarter of a large block gets its own allocation, and so does a target too big for a small block
+		// Anything over a quarter of a large block gets its own allocation, and so does a target too big for a small block: an
+		// empty one kept from an image of about its size when there is one (KeepsImageSpare)
 		if ( size > ownAbove )
 		{
+			if ( image && !fallback && ReuseImageAllocations )
+			{
+				lock ( allocationLock )
+				{
+					if ( SpareImageAllocation( type, size ) is { } kept )
+					{
+						Unspare( kept );
+						kept.TryAllocate( size, alignment, out var keptOffset, out var keptNode );
+						Allocations++;
+						ImageAllocationsReused++;
+						CountUsed( type, (long)size );
+						return new Allocation( kept, keptOffset, size, keptNode );
+					}
+				}
+			}
+
 			var dedicated = NewBlock( type, size, image, content, refusable, AllocationTrace.Dedicated );
 			dedicated.Dedicated = true;
 			dedicated.Fallback = fallback;
@@ -517,6 +540,26 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	// Kinds (type, images, large, content, fallback) a thread is making a shared block of now
 	readonly HashSet<(int Type, bool Images, bool Large, bool Content, bool Fallback)> makingNow = new();
 
+	/// <summary>
+	/// The result a move out of a block being drained gets while the one block it may make is still being made on a worker
+	/// (<see cref="MakeDrainBlock"/>): put the move off and try it again, rather than give the block up.
+	/// </summary>
+	internal const VkResult DrainBlockComing = VkResult.NotReady;
+
+	static GpuException NotYet() => new( "vkAllocateMemory (the block a drain makes is being made)", DrainBlockComing );
+
+	/// <summary>
+	/// Whether the one block a drain may make is made on a worker (on), so the move that needs it (between frames on the
+	/// device's frame thread, or the texture streamer's on the main thread) waits a frame or two for it, not for the driver:
+	/// one such <c>vkAllocateMemory</c> took 1.2 s on the frame thread 20 s after a Construct load. Off makes it in place. A
+	/// device's allocator takes <see cref="DrainBlocksAheadDefault"/>; a standalone one makes it in place, as the tests of
+	/// draining need.
+	/// </summary>
+	public bool MakeDrainBlocksAhead { get; init; }
+
+	/// <summary><see cref="MakeDrainBlocksAhead"/> for a device's allocator: on, or off with <c>BOREALIS_DRAIN_BLOCKS_AHEAD=0</c>, for comparisons.</summary>
+	public static bool DrainBlocksAheadDefault { get; set; } = Environment.GetEnvironmentVariable( "BOREALIS_DRAIN_BLOCKS_AHEAD" ) != "0";
+
 	Allocation AllocateInNewBlock( ulong size, ulong alignment, bool image, int type, bool content, bool refusable, bool fallback, bool large, ulong freshSize )
 	{
 		if ( ExistingBlocksOnly )
@@ -524,7 +567,19 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 			// A move out of a large block being drained may make one smaller block, when that was what made draining it worth it
 			lock ( allocationLock )
 			{
-				if ( !kinds.TryGetValue( (type, image, large, content, fallback), out var draining ) || draining.Draining is null || !draining.DrainMayMake || draining.DrainMade || size > draining.DrainMakes ) throw NoRoom();
+				var key = (type, image, large, content, fallback);
+				if ( !kinds.TryGetValue( key, out var draining ) || draining.Draining is null || !draining.DrainMayMake || draining.DrainMade || size > draining.DrainMakes ) throw NoRoom();
+				if ( MakeDrainBlocksAhead && !disposed )
+				{
+					if ( !draining.DrainMaking )
+					{
+						draining.DrainMaking = true;
+						MakeDrainBlock( key, draining.Draining, draining.DrainMakes );
+					}
+
+					throw NotYet();
+				}
+
 				draining.DrainMade = true;
 				freshSize = draining.DrainMakes;
 			}
@@ -544,6 +599,58 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 			throw new GpuException( "A new memory block couldn't fit an allocation" );
 		}
 	}
+
+	/// <summary>
+	/// Make the one block the drain of <paramref name="drained"/> may make on a worker; once made, moves out of it fill it
+	/// (<see cref="movesInto"/>). If the drain has ended meanwhile it's kept as a spare like any empty block. Under the lock.
+	/// </summary>
+	void MakeDrainBlock( (int Type, bool Images, bool Large, bool Content, bool Fallback) kind, MemoryBlock drained, ulong size )
+	{
+		DrainBlocksAhead++;
+		drainBlocksMaking++;
+		System.Threading.ThreadPool.UnsafeQueueUserWorkItem( static state =>
+		{
+			var (allocator, kind, drained, size) = state;
+			MemoryBlock block = null;
+			try
+			{
+				block = allocator.NewBlock( kind.Type, size, kind.Images, kind.Content, refusable: true, (byte)(AllocationTrace.Ahead | (kind.Large ? AllocationTrace.Large : 0)) );
+				block.Large = kind.Large;
+				block.Content = kind.Content;
+				block.Fallback = kind.Fallback;
+			}
+			catch ( GpuException )
+			{
+				// Out of memory: the next move finds the drain has made its block, and gives the drained one up
+			}
+
+			lock ( allocator.allocationLock )
+			{
+				allocator.drainBlocksMaking--;
+				var current = allocator.kinds[kind];
+				var same = current.Draining == drained;
+				current.DrainMaking = false;
+				if ( same ) current.DrainMade = true;
+
+				if ( block is null ) return;
+				if ( allocator.disposed )
+				{
+					allocator.FreeBlock( block, counted: false );
+					return;
+				}
+
+				// Not a load's block: the next drain waits for no quiet after it (Add)
+				allocator.Add( block, drainMade: true );
+				if ( same ) allocator.movesInto = block;
+			}
+		}, (this, kind, drained, size), preferLocal: false );
+	}
+
+	/// <summary>Blocks a drain made on a worker (<see cref="MakeDrainBlocksAhead"/>) so far.</summary>
+	public long DrainBlocksAhead { get; private set; }
+
+	// Drains' blocks being made on a worker now
+	int drainBlocksMaking;
 
 	/// <summary>
 	/// After taking room in <paramref name="taken"/>: when no empty block of its kind is left, make one on a worker (one at a
@@ -797,6 +904,61 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		return false;
 	}
 
+	/// <summary>
+	/// Whether an image's own allocation that empties is kept as a spare for a while (on), for the next image of about its
+	/// size, rather than given back to the driver at once: the texture streamer swaps a map's big textures for copies with
+	/// more or fewer mips in the seconds after a load, each its own allocation, and every swap freed one and asked the
+	/// driver for another. Kept up to <see cref="ImageSparesPerSize"/> of a size and <see cref="ImageSpareBytes"/> in all;
+	/// <see cref="Trim"/> frees them like any spare. A device's allocator takes <see cref="ImageAllocationReuse"/>; a standalone
+	/// one gives them back at once.
+	/// </summary>
+	public bool ReuseImageAllocations { get; init; }
+
+	/// <summary><see cref="ReuseImageAllocations"/> for a device's allocator: on, or off with <c>BOREALIS_REUSE_IMAGE_ALLOCATIONS=0</c>, for comparisons.</summary>
+	public static bool ImageAllocationReuse { get; set; } = Environment.GetEnvironmentVariable( "BOREALIS_REUSE_IMAGE_ALLOCATIONS" ) != "0";
+
+	/// <summary>Spare image allocations kept of one size, and bytes of them in all (<see cref="ReuseImageAllocations"/>).</summary>
+	public const int ImageSparesPerSize = 4;
+
+	/// <inheritdoc cref="ImageSparesPerSize"/>
+	public const ulong ImageSpareBytes = 256ul << 20;
+
+	/// <summary>How much bigger than an image a spare allocation it takes may be: a sixteenth.</summary>
+	const ulong ImageSpareSlack = 16;
+
+	/// <summary>Image allocations that took a spare (<see cref="ReuseImageAllocations"/>) so far.</summary>
+	public long ImageAllocationsReused { get; private set; }
+
+	// Bytes of image allocations kept as spares
+	ulong imageSpareBytes;
+
+	/// <summary>The smallest spare image allocation of <paramref name="type"/> that holds <paramref name="size"/> with at most <see cref="ImageSpareSlack"/> over; under the lock.</summary>
+	MemoryBlock SpareImageAllocation( int type, ulong size )
+	{
+		MemoryBlock best = null;
+		foreach ( var block in spares )
+		{
+			if ( !block.Dedicated || !block.Images || block.Fallback || block.Used != 0 || block.TypeIndex != type ) continue;
+			if ( block.Size < size || block.Size - size > size / ImageSpareSlack || (best is not null && block.Size >= best.Size) ) continue;
+			best = block;
+		}
+
+		return best;
+	}
+
+	/// <summary>Whether an image's own allocation that emptied is kept as a spare (<see cref="ReuseImageAllocations"/>); under the lock.</summary>
+	bool KeepsImageSpare( MemoryBlock block )
+	{
+		if ( !ReuseImageAllocations || block.Fallback || disposed || imageSpareBytes + block.Size > ImageSpareBytes ) return false;
+		var same = 0;
+		foreach ( var spare in spares )
+		{
+			if ( spare.Dedicated && spare.Images && spare.Size == block.Size && spare.TypeIndex == block.TypeIndex && ++same >= ImageSparesPerSize ) return false;
+		}
+
+		return true;
+	}
+
 	/// <summary>Room in the fullest shared block of its kind with room, so the emptier ones drain; under the lock.</summary>
 	Allocation? TryShared( int type, bool image, bool large, bool content, bool fallback, ulong size, ulong alignment )
 	{
@@ -872,9 +1034,10 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 			CountUsed( block.TypeIndex, -(long)allocation.Size );
 			if ( block.Fallback ) SystemFallbackBytes -= (long)allocation.Size;
 
-			// Dedicated blocks go at once, but for one big buffer's of each size kept as a spare for a while (Trim); shared ones
-			// once empty, keeping one spare per kind for a while
+			// Dedicated blocks go at once, but for one big buffer's of each size and a few images' kept as spares for a while
+			// (Trim); shared ones once empty, keeping one spare per kind for a while
 			if ( block.Dedicated && block.Reusable && !HasSparePage( block.TypeIndex, block.Size, block ) ) KeepSpare( block );
+			else if ( block.Dedicated && block.Images && block.Used == 0 && KeepsImageSpare( block ) ) KeepSpare( block );
 			else if ( block.Dedicated || (block.Used == 0 && HasSpare( block )) )
 			{
 				Remove( block );
@@ -885,20 +1048,33 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	}
 
 	/// <summary>
-	/// Move on to <paramref name="newFrame"/>: free the empty blocks kept as spares for <see cref="SpareFrames"/> frames.
-	/// Once per frame; allocates nothing.
+	/// The most spares one <see cref="Trim"/> frees (a device's: <see cref="DeviceSparesFreedPerTrim"/>; a standalone one's, all
+	/// that are due); the rest wait for the next frames. Spares a load left expired together,
+	/// and the driver's frees of them (on a worker, but serialized in the driver with presents and other allocations) went
+	/// in one burst.
+	/// </summary>
+	public int SparesFreedPerTrim { get; init; } = int.MaxValue;
+
+	/// <summary><see cref="SparesFreedPerTrim"/> for a device's allocator.</summary>
+	public const int DeviceSparesFreedPerTrim = 2;
+
+	/// <summary>
+	/// Move on to <paramref name="newFrame"/>: free the empty blocks kept as spares for <see cref="SpareFrames"/> frames, up
+	/// to <see cref="SparesFreedPerTrim"/>. Once per frame; allocates nothing.
 	/// </summary>
 	public void Trim( ulong newFrame )
 	{
 		lock ( allocationLock )
 		{
 			frame = newFrame;
-			for ( int i = spares.Count - 1; i >= 0; i-- )
+			var freed = 0;
+			for ( int i = spares.Count - 1; i >= 0 && freed < SparesFreedPerTrim; i-- )
 			{
 				var block = spares[i];
 				if ( frame - block.EmptySince < SpareFrames || !KeptLongEnough( block.EmptySinceTicks ) ) continue;
 				Remove( block );
 				FreeBlock( block );
+				freed++;
 			}
 
 			if ( Defragment && frame % DrainCheckFrames == 0 ) ChooseDraining();
@@ -1351,8 +1527,8 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		{
 			var result = vk.vkAllocateMemory( vk.Device, &info, null, &memory );
 
-			// Out of memory with blocks still waiting for the driver's free on the worker: once they're freed, again
-			if ( result is VkResult.ErrorOutOfDeviceMemory or VkResult.ErrorOutOfHostMemory && !releasing.IsEmpty )
+			// Out of memory with spares kept or blocks still waiting for the driver's free on the worker: once they're freed, again
+			if ( result is VkResult.ErrorOutOfDeviceMemory or VkResult.ErrorOutOfHostMemory && (FreeSpares() || !releasing.IsEmpty) )
 			{
 				FinishReleases();
 				result = vk.vkAllocateMemory( vk.Device, &info, null, &memory );
@@ -1387,11 +1563,31 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		return block;
 	}
 
+	/// <summary>Free every spare now (out of memory, or over the budget); whether there were any. Takes the lock.</summary>
+	bool FreeSpares()
+	{
+		lock ( allocationLock ) return FreeSparesLocked();
+	}
+
+	// Under the lock
+	bool FreeSparesLocked()
+	{
+		if ( spares.Count == 0 ) return false;
+		for ( int i = spares.Count - 1; i >= 0; i-- )
+		{
+			var block = spares[i];
+			Remove( block );
+			FreeBlock( block );
+		}
+
+		return true;
+	}
+
 	/// <summary>A result mapping a new block takes in place of calling <c>vkMapMemory</c> while it isn't success, for the tests.</summary>
 	internal VkResult FailMapsForTests { get; set; }
 
-	/// <summary>Keep a block made by <see cref="NewBlock"/>; under the lock.</summary>
-	void Add( MemoryBlock block )
+	/// <summary>Keep a block made by <see cref="NewBlock"/>; under the lock. <paramref name="drainMade"/>: the block a drain made on a worker.</summary>
+	void Add( MemoryBlock block, bool drainMade = false )
 	{
 		blocks.Add( block );
 		if ( !block.Dedicated ) KindOf( block ).Blocks.Add( block );
@@ -1402,7 +1598,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		// Only shared blocks: allocations of their own (big streamed textures, upload pages) come and go all the time and
 		// leave no holes, and counting them kept blocks from ever draining while textures streamed. Nor the one block moves
 		// out of a block being drained make: that's draining, not a load, and the next drain waits for no quiet after it
-		if ( !block.Dedicated && !ExistingBlocksOnly )
+		if ( !block.Dedicated && !ExistingBlocksOnly && !drainMade )
 		{
 			var kind = KindOf( block );
 			kind.LastNewBlock = frame;
@@ -1471,6 +1667,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		block.Spare = true;
 		spares.Add( block );
 		if ( !block.Dedicated ) KindOf( block ).Spares++;
+		else if ( block.Images ) imageSpareBytes += block.Size;
 	}
 
 	void Unspare( MemoryBlock block )
@@ -1479,6 +1676,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		block.Spare = false;
 		spares.Remove( block );
 		if ( !block.Dedicated ) KindOf( block ).Spares--;
+		else if ( block.Images ) imageSpareBytes -= block.Size;
 	}
 
 	void FreeBlock( MemoryBlock block, bool counted = true )
@@ -1563,7 +1761,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		{
 			lock ( allocationLock )
 			{
-				if ( makingAhead.Count == 0 && makingPagesAhead.Count == 0 ) break;
+				if ( makingAhead.Count == 0 && makingPagesAhead.Count == 0 && drainBlocksMaking == 0 ) break;
 			}
 
 			System.Threading.Thread.Sleep( 1 );

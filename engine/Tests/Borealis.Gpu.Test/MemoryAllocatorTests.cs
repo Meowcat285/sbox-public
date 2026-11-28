@@ -1004,4 +1004,134 @@ public class MemoryAllocatorTests : GpuTest
 		Assert.IsFalse( Device.Map( buffer ).IsEmpty );
 		Device.Destroy( buffer );
 	}
+
+	/// <summary>
+	/// With <see cref="MemoryAllocator.MakeDrainBlocksAhead"/> (a device's), the one block a drain may make is made on a
+	/// worker: the move that needs it gets <see cref="MemoryAllocator.DrainBlockComing"/> and tries again, rather than the
+	/// thread asking the driver (one such allocation took 1.2 s on the frame thread). Once it's there, moves fill it as before.
+	/// </summary>
+	[TestMethod]
+	public void TheBlockADrainMakesIsMadeOnAWorker()
+	{
+		Assert.IsTrue( Device.Allocator.MakeDrainBlocksAhead, "a device's allocator" );
+		using var allocator = new MemoryAllocator( Device.Vk, Device.Allocator.MemoryProperties, false ) { QuietSeconds = 0, GrowBlocks = false, MakeBlocksAhead = false, ShareLargeBlocks = true, MakeDrainBlocksAhead = true };
+		var page = new VkMemoryRequirements { size = MemoryAllocator.LargeBlockSize / 16, alignment = 256, memoryTypeBits = ~0u };
+		var first = new List<Allocation>();
+		for ( int i = 0; i < 16; i++ ) first.Add( allocator.Allocate( page, MemoryLocation.Device, image: true, content: true ) );
+		var second = new List<Allocation>();
+		for ( int i = 0; i < 16; i++ ) second.Add( allocator.Allocate( page, MemoryLocation.Device, image: true, content: true ) );
+
+		// The first holds five, the second has room for three: the others' room, then one 32 MiB block
+		for ( int i = 0; i < 11; i++ ) allocator.Free( first[i] );
+		for ( int i = 0; i < 3; i++ ) allocator.Free( second[i] );
+		allocator.Trim( MemoryAllocator.QuietFrames + 30 );
+		Assert.IsTrue( allocator.Draining( first[11] ) );
+
+		var moved = new List<Allocation>();
+		var waits = 0;
+		var made = allocator.DriverAllocations;
+		MemoryAllocator.ExistingBlocksOnly = true;
+		try
+		{
+			for ( int i = 0; i < 3; i++ ) moved.Add( allocator.Allocate( page, MemoryLocation.Device, image: true, content: true ) );
+			Assert.AreEqual( made, allocator.DriverAllocations, "the others' room needs no block" );
+
+			var clock = System.Diagnostics.Stopwatch.StartNew();
+			while ( moved.Count < 7 && clock.Elapsed.TotalSeconds < 10 )
+			{
+				try
+				{
+					moved.Add( allocator.Allocate( page, MemoryLocation.Device, image: true, content: true ) );
+				}
+				catch ( GpuException e ) when ( e.Result == (int)MemoryAllocator.DrainBlockComing )
+				{
+					waits++;
+					System.Threading.Thread.Sleep( 1 );
+				}
+			}
+
+			Assert.ThrowsException<GpuException>( () => allocator.Allocate( page, MemoryLocation.Device, image: true, content: true ), "one block, no more" );
+		}
+		finally
+		{
+			MemoryAllocator.ExistingBlocksOnly = false;
+		}
+
+		Assert.IsTrue( waits > 0, "the move that needed the block waited for the worker" );
+		Assert.AreEqual( 1, allocator.DrainBlocksAhead );
+		Assert.AreEqual( made + 1, allocator.DriverAllocations );
+		Assert.AreEqual( 4, moved.Count( m => m.Block.Size == MemoryAllocator.DrainBlockSize ), "then fill the block the worker made" );
+
+		for ( int i = 11; i < 16; i++ ) allocator.Free( first[i] );
+		allocator.Trim( 2 * MemoryAllocator.SpareFrames );
+		Assert.AreEqual( MemoryAllocator.LargeBlockSize + MemoryAllocator.DrainBlockSize, allocator.Reserved, "128 MiB back for 32" );
+		foreach ( var allocation in second.Skip( 3 ).Concat( moved ) ) allocator.Free( allocation );
+	}
+
+	/// <summary>
+	/// With <see cref="MemoryAllocator.ReuseImageAllocations"/> (a device's), an image's own allocation that empties is kept
+	/// as a spare and taken by the next image of its size or a little smaller, without the driver: the texture streamer swaps
+	/// a map's big textures for copies with other mips in the seconds after a load. Up to
+	/// <see cref="MemoryAllocator.ImageSparesPerSize"/> of a size are kept, and <see cref="MemoryAllocator.Trim"/> frees them.
+	/// </summary>
+	[TestMethod]
+	public void EmptiedImageAllocationsAreReused()
+	{
+		Assert.IsTrue( Device.Allocator.ReuseImageAllocations, "a device's allocator" );
+		using var allocator = new MemoryAllocator( Device.Vk, Device.Allocator.MemoryProperties, false ) { QuietSeconds = 0, GrowBlocks = false, MakeBlocksAhead = false, ShareLargeBlocks = false, ReuseImageAllocations = true };
+		var big = new VkMemoryRequirements { size = allocator.BlockSize / 2, alignment = 256, memoryTypeBits = ~0u };
+
+		var texture = allocator.Allocate( big, MemoryLocation.Device, image: true, content: true );
+		Assert.IsTrue( texture.Block.Dedicated );
+		var block = texture.Block;
+		allocator.Free( texture );
+		Assert.AreEqual( big.size, allocator.Reserved, "kept as a spare" );
+
+		var made = allocator.DriverAllocations;
+		var again = allocator.Allocate( big with { size = big.size - big.size / 32 }, MemoryLocation.Device, image: true, content: true );
+		Assert.AreSame( block, again.Block, "a slightly smaller image takes it" );
+		Assert.AreEqual( made, allocator.DriverAllocations, "without the driver" );
+		Assert.AreEqual( 1, allocator.ImageAllocationsReused );
+		allocator.Free( again );
+
+		var halfSize = allocator.Allocate( big with { size = big.size / 2 + 4096 }, MemoryLocation.Device, image: true, content: true );
+		Assert.AreNotSame( block, halfSize.Block, "one much smaller doesn't" );
+		allocator.Free( halfSize );
+
+		// Six of a size freed: four kept
+		var six = new List<Allocation>();
+		for ( int i = 0; i < 6; i++ ) six.Add( allocator.Allocate( big, MemoryLocation.Device, image: true, content: true ) );
+		var frees = allocator.DriverFrees;
+		foreach ( var allocation in six ) allocator.Free( allocation );
+		Assert.AreEqual( frees + 2, allocator.DriverFrees, "past four of a size they go" );
+
+		allocator.Trim( 1 );
+		allocator.Trim( 2 + MemoryAllocator.SpareFrames );
+		Assert.AreEqual( 0ul, allocator.Reserved, "trimmed like any spare" );
+	}
+
+	/// <summary>
+	/// A device's <see cref="MemoryAllocator.Trim"/> frees at most <see cref="MemoryAllocator.DeviceSparesFreedPerTrim"/>
+	/// spares a frame: the spares a load left expired together, and their frees went to the driver in one burst.
+	/// </summary>
+	[TestMethod]
+	public void TrimFreesAFewSparesAFrame()
+	{
+		Assert.AreEqual( MemoryAllocator.DeviceSparesFreedPerTrim, Device.Allocator.SparesFreedPerTrim, "a device's allocator" );
+		using var allocator = new MemoryAllocator( Device.Vk, Device.Allocator.MemoryProperties, false ) { QuietSeconds = 0, GrowBlocks = false, MakeBlocksAhead = false, ShareLargeBlocks = false, ReuseImageAllocations = true, SparesFreedPerTrim = 2 };
+		var big = new VkMemoryRequirements { size = allocator.BlockSize / 2, alignment = 256, memoryTypeBits = ~0u };
+		var five = new List<Allocation>();
+		for ( int i = 0; i < 5; i++ ) five.Add( allocator.Allocate( big with { size = big.size + (ulong)i * big.size / 4 }, MemoryLocation.Device, image: true, content: true ) );
+		foreach ( var allocation in five ) allocator.Free( allocation );
+		var frees = allocator.DriverFrees;
+
+		allocator.Trim( 1 );
+		allocator.Trim( 2 + MemoryAllocator.SpareFrames );
+		Assert.AreEqual( frees + 2, allocator.DriverFrees );
+		allocator.Trim( 3 + MemoryAllocator.SpareFrames );
+		Assert.AreEqual( frees + 4, allocator.DriverFrees );
+		allocator.Trim( 4 + MemoryAllocator.SpareFrames );
+		Assert.AreEqual( frees + 5, allocator.DriverFrees );
+		Assert.AreEqual( 0ul, allocator.Reserved );
+	}
 }

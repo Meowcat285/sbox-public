@@ -686,6 +686,11 @@ public sealed unsafe partial class Device
 			Allocator.Abandon( from );
 			return default;
 		}
+		catch ( GpuException e ) when ( e.Result == (int)MemoryAllocator.DrainBlockComing )
+		{
+			// The block the drain makes is being made on a worker: tried again on a later pass
+			return default;
+		}
 		finally
 		{
 			MemoryAllocator.ExistingBlocksOnly = false;
