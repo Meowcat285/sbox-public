@@ -97,7 +97,10 @@ public sealed class SlangOutput
 	/// The pass module's declarations as the offline compile read them (<see cref="PassModule.Declarations"/>), when it was made
 	/// from <paramref name="text"/>: a player's install has none of the private headers some of them come from.
 	/// </summary>
-	internal byte[] DeclarationsOf( string text ) => declarations.Length > 0 && textHash == CompileCache.Hash( text ) ? declarations : null;
+	internal byte[] DeclarationsOf( string text ) => declarations.Length > 0 && Usable && textHash == CompileCache.Hash( text ) ? declarations : null;
+
+	/// <summary>Whether its compiles may be used: read, and compiled for a shader API level this engine supports (<see cref="ShaderApi.Supported"/>).</summary>
+	bool Usable => problem is null && ShaderApi.Supported( apiLevel );
 
 	/// <summary>The shader API level it was compiled against (<see cref="ShaderApi.Level"/> then); 0 when it couldn't be read.</summary>
 	public int ApiLevel => apiLevel;
@@ -227,18 +230,18 @@ public sealed class SlangOutput
 	internal bool TryGet( string key, out ReadOnlyMemory<byte> bytes )
 	{
 		bytes = default;
-		if ( !entries.TryGetValue( key, out var at ) ) return false;
+		if ( !Usable || !entries.TryGetValue( key, out var at ) ) return false;
 		bytes = data.AsMemory( at.Offset, at.Length );
 		return true;
 	}
 
 	/// <summary>
-	/// Whether it was made whole (nothing failed) by this compiler (<paramref name="compiler"/>) from this text and every file
-	/// its compiles read (named as <paramref name="paths"/> resolves them) is unchanged: then compiling the source again would
-	/// make the same.
+	/// Whether it was made whole (nothing failed) by this compiler (<paramref name="compiler"/>) against this shader API level
+	/// (<see cref="ShaderApi.Level"/>) from this text and every file its compiles read (named as <paramref name="paths"/>
+	/// resolves them) is unchanged: then compiling the source again would make the same.
 	/// </summary>
 	internal bool Current( string compiler, string text, DependencyPaths paths ) =>
-		complete && identity == compiler && textHash == CompileCache.Hash( text ) && dependencies.TrueForAll( d => paths.Resolve( d.Name ) is { } path && PassCache.FileHash( path ) == d.Hash );
+		complete && problem is null && apiLevel == ShaderApi.Level && identity == compiler && textHash == CompileCache.Hash( text ) && dependencies.TrueForAll( d => paths.Resolve( d.Name ) is { } path && PassCache.FileHash( path ) == d.Hash );
 
 	/// <summary>
 	/// Why a compile missed these offline compiles of a source with <paramref name="text"/> and asked for entry
@@ -251,15 +254,18 @@ public sealed class SlangOutput
 		var hash = CompileCache.Hash( text );
 		foreach ( var output in offline )
 		{
-			if ( output.problem is null && output.textHash == hash && output.identity is { } identity && identity.StartsWith( compiler + "|", StringComparison.Ordinal ) && !output.entries.ContainsKey( key ) )
+			if ( output.Usable && output.textHash == hash && output.identity is { } identity && identity.StartsWith( compiler + "|", StringComparison.Ordinal ) && !output.entries.ContainsKey( key ) )
 				return RuntimeCompileCause.MissingVariant;
 		}
 
 		return RuntimeCompileCause.Stale;
 	}
 
-	/// <summary>Write a compiled file at <paramref name="path"/>; not <paramref name="complete"/> when some of it failed, so it's compiled again next time.</summary>
-	internal static void Write( string path, string compiler, string text, bool complete, IEnumerable<(string Name, string Hash)> dependencies, IEnumerable<KeyValuePair<string, byte[]>> entries, byte[] declarations = null, IReadOnlyList<(string Name, string Text)> sources = null )
+	/// <summary>
+	/// Write a compiled file at <paramref name="path"/>; not <paramref name="complete"/> when some of it failed, so it's compiled
+	/// again next time. <paramref name="apiLevel"/> is the level it was compiled against: <see cref="ShaderApi.Level"/> but in tests.
+	/// </summary>
+	internal static void Write( string path, string compiler, string text, bool complete, IEnumerable<(string Name, string Hash)> dependencies, IEnumerable<KeyValuePair<string, byte[]>> entries, byte[] declarations = null, IReadOnlyList<(string Name, string Text)> sources = null, int apiLevel = ShaderApi.Level )
 	{
 		// Keys whose compiles came out the same share one record
 		var list = entries.OrderBy( e => e.Key, StringComparer.Ordinal ).Select( e => (e.Key, Record: ShaderCacheFile.WithoutKey( e.Value )) ).ToList();
@@ -286,7 +292,7 @@ public sealed class SlangOutput
 			w.Write( Format );
 			w.Write( ShaderBinary.Format );
 			w.Write( compiler );
-			w.Write( ShaderApi.Level );
+			w.Write( apiLevel );
 			w.Write( CompileCache.Hash( text ) );
 			w.Write( complete );
 			w.Write( read.Count );

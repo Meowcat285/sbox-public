@@ -5,7 +5,8 @@ namespace BorealisGpuTests;
 
 /// <summary>
 /// The compiled file a <c>.slang</c> ships as (<see cref="SlangOutput"/>): what's kept read in memory stays within a budget
-/// and a failed read isn't remembered.
+/// and a failed read isn't remembered; a file compiled for a shader API level this engine doesn't support is never used and
+/// never current.
 /// </summary>
 [TestClass]
 [DoNotParallelize]
@@ -42,10 +43,10 @@ public class SlangOutputTests
 	}
 
 	/// <summary>A compiled file at <paramref name="name"/> with one entry, <c>stage</c>, of <paramref name="size"/> bytes.</summary>
-	string Compiled( string name, int size = 16 )
+	string Compiled( string name, int size = 16, int apiLevel = ShaderApi.Level )
 	{
 		var path = Path.Combine( folder, name );
-		SlangOutput.Write( path, "test", Text, true, [], [new KeyValuePair<string, byte[]>( "stage", Entry( size ) )], null, [(Path.GetFileNameWithoutExtension( name ) + ".slang", Text)] );
+		SlangOutput.Write( path, "test", Text, true, [], [new KeyValuePair<string, byte[]>( "stage", Entry( size ) )], null, [(Path.GetFileNameWithoutExtension( name ) + ".slang", Text)], apiLevel );
 		return path;
 	}
 
@@ -79,5 +80,27 @@ public class SlangOutputTests
 		}
 
 		Assert.IsNotNull( SlangOutput.At( path ), "read once it's let go, the file unchanged" );
+	}
+
+	[TestMethod]
+	public void UnsupportedLevelIsNeverUsedOrCurrent()
+	{
+		var paths = new DependencyPaths( [], folder );
+		var current = SlangOutput.At( Compiled( "current.slang_c" ) );
+		Assert.IsTrue( current.TryGet( "stage", out _ ) );
+		Assert.IsTrue( current.Current( "test", Text, paths ) );
+
+		foreach ( var level in new[] { ShaderApi.Oldest - 1, ShaderApi.Level + 1 } )
+		{
+			var path = Compiled( $"level{level}.slang_c", apiLevel: level );
+			var output = SlangOutput.At( path );
+			Assert.IsNull( output.Problem, "it reads" );
+			Assert.AreEqual( level, output.ApiLevel );
+			Assert.IsFalse( output.TryGet( "stage", out _ ), $"level {level}: its compiles aren't used" );
+			Assert.IsFalse( output.Current( "test", Text, paths ), $"level {level}: it's compiled again" );
+			Assert.AreEqual( RuntimeCompileCause.Stale, SlangOutput.MissCause( [output], "test", Text, "stage" ) );
+			Assert.IsNull( SlangOutput.SourceOf( path, Path.Combine( folder, "out" ), out var problem ) );
+			Assert.AreEqual( ShaderApi.LevelReason( level ), problem );
+		}
 	}
 }
