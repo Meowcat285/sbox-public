@@ -810,9 +810,10 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// <summary>
 	/// Occluded indices (three a triangle) a frame of a 1280x720 view at which two-phase pays, in proportion to its pixels
 	/// (the Hi-Z build and the split prepass cost about that much): a view goes two-phase when a test frame occludes this
-	/// many, and stays while its frames occlude half of it (<see cref="VisibilityView.DecideHiZ"/>).
+	/// many, and stays while its frames occlude 60% of it (<see cref="VisibilityView.DecideHiZ"/>). Its meshlets' occluded
+	/// indices count too.
 	/// </summary>
-	internal int HiZPayIndices { get; set; } = int.TryParse( SwitchValue( "-hiz-pay" ), out var indices ) && indices > 0 ? indices : 1_200_000;
+	internal int HiZPayIndices { get; set; } = int.TryParse( SwitchValue( "-hiz-pay" ), out var indices ) && indices > 0 ? indices : 2_000_000;
 
 	/// <summary>Frames between a view's tests while two-phase doesn't pay: the first, doubling after each that fails up to the second.</summary>
 	internal const uint HiZTestFrames = 30, HiZTestFramesMost = 240;
@@ -3241,7 +3242,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 
 		/// <summary>
 		/// Whether two-phase pays in this view, from its own counts: on, it goes two-phase every frame; off, one test frame in
-		/// <see cref="HiZTestFrames"/> (the next at <see cref="HiZNextTest"/>). Misses: measured frames in a row under half the pay.
+		/// <see cref="HiZTestFrames"/> (the next at <see cref="HiZNextTest"/>). Misses: measured frames in a row under 60% of the pay.
 		/// </summary>
 		public bool HiZPays;
 		public uint HiZNextTest, HiZTestFrames = BackendDevice.HiZTestFrames;
@@ -3269,7 +3270,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		/// <summary>
 		/// At the frame's start (after <see cref="HiZReadValid"/>): whether two-phase pays here, from the frame the GPU finished
 		/// last (<see cref="HiZCountFrames"/> - 1 before): a test that occluded <see cref="BackendDevice.HiZPayIndices"/> (in
-		/// proportion to the view's pixels) turns it on; four measured frames in a row under half that turn it off again. Then
+		/// proportion to the view's pixels) turns it on; four measured frames in a row under 60% of it turn it off again. Then
 		/// this frame's <see cref="HiZTwoPhase"/> and <see cref="HiZWriteBits"/>. Two-phase needs last frame's bits.
 		/// </summary>
 		public void DecideHiZ( BackendDevice device, uint frame )
@@ -3290,7 +3291,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 				var pay = Math.Max( (long)device.HiZPayIndices * Width * Height / (1280 * 720), 1 );
 				if ( HiZPays )
 				{
-					HiZMisses = occluded * 2 >= pay ? 0 : HiZMisses + 1;
+					HiZMisses = occluded * 5 >= pay * 3 ? 0 : HiZMisses + 1;
 					if ( HiZMisses >= 4 ) (HiZPays, HiZTestFrames, HiZNextTest) = (false, BackendDevice.HiZTestFrames, frame + BackendDevice.HiZTestFrames);
 				}
 				else if ( occluded >= pay ) (HiZPays, HiZMisses) = (true, 0);

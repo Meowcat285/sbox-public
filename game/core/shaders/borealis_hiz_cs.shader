@@ -17,6 +17,7 @@ Mode( Default );
 #if ( PROGRAM == VFX_PROGRAM_CS )
 #include "sbox/view.slangh"
 #include "sbox/record_offsets.slangh"
+#include "sbox/hiz.slangh"
 
 // 1: the Hi-Z from the depth (D_MSAA: multisampled); 0: the second phase's cull
 DynamicCombo( D_HIZ_DEPTH, 0..1, Sys( ALL ) );
@@ -75,25 +76,15 @@ cbuffer BorealisHiZ_t
 
 static const uint None = 0xffffffffu;
 
-// A level's size and its first texel in g_HiZ: each level half the last, rounded up
+// A level's size and its first texel in g_HiZ
 uint2 LevelSize( uint nLevel )
 {
-	uint2 v = uint2( g_nHiZWidth, g_nHiZHeight );
-	for ( uint l = 0; l < nLevel; l++ )
-		v = ( v + 1 ) >> 1;
-	return v;
+	return HiZLevelSize( uint2( g_nHiZWidth, g_nHiZHeight ), nLevel );
 }
 
 uint LevelOffset( uint nLevel )
 {
-	uint2 v = uint2( g_nHiZWidth, g_nHiZHeight );
-	uint nOffset = 0;
-	for ( uint l = 0; l < nLevel; l++ )
-	{
-		nOffset += v.x * v.y;
-		v = ( v + 1 ) >> 1;
-	}
-	return nOffset;
+	return HiZLevelOffset( uint2( g_nHiZWidth, g_nHiZHeight ), nLevel );
 }
 
 float LoadHiZ( uint nOffset, uint2 vSize, uint2 vTexel )
@@ -227,16 +218,10 @@ bool Occluded( float3 vCenter, float3 vExtents )
 	if ( any( vMin > vMax ) )
 		return false;
 
-	uint2 vLow = uint2( vMin ) / 4;
-	uint2 vHigh = uint2( vMax ) / 4;
-	uint nLevel = 0;
-	while ( nLevel + 1 < g_nHiZLevels && any( ( vHigh >> nLevel ) - ( vLow >> nLevel ) > 1 ) )
-		nLevel++;
-
+	uint2 a, b;
+	uint nLevel = HiZLevelOf( vMin, vMax, g_nHiZLevels, a, b );
 	uint2 vSize = LevelSize( nLevel );
 	uint nOffset = LevelOffset( nLevel );
-	uint2 a = vLow >> nLevel;
-	uint2 b = vHigh >> nLevel;
 	float flFar = min( min( LoadHiZ( nOffset, vSize, a ), LoadHiZ( nOffset, vSize, uint2( b.x, a.y ) ) ),
 		min( LoadHiZ( nOffset, vSize, uint2( a.x, b.y ) ), LoadHiZ( nOffset, vSize, b ) ) );
 	return flNear < flFar;

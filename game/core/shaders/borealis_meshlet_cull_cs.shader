@@ -1,4 +1,4 @@
-// borealis_meshlet_cull_cs: a standalone module, the whole shader for Borealis.Gpu (docs/reference/borealis-standalone-modules.md). Its
+﻿// borealis_meshlet_cull_cs: a standalone module, the whole shader for Borealis.Gpu (docs/reference/borealis-standalone-modules.md). Its
 // reflection is what the backend's constants struct is checked against.
 //-------------------------------------------------------------------------------------------------------------------------------------------------------------
 // HEADER: DevShader = true;
@@ -19,6 +19,7 @@ Mode( Default );
 #include "sbox/record_offsets.slangh"
 #include "sbox/transform.slangh"
 #include "sbox/meshlet.slangh"
+#include "sbox/hiz.slangh"
 
 #ifndef BINDLESS_VERTEX_BUFFERS_DECLARED
 #define BINDLESS_VERTEX_BUFFERS_DECLARED
@@ -37,6 +38,9 @@ RWByteAddressBuffer g_Compacted < Attribute( "BorealisMeshletCompacted" ); >;
 RWByteAddressBuffer g_Compacted16 < Attribute( "BorealisMeshletCompacted16" ); >;
 RWByteAddressBuffer g_MeshletStamps < Attribute( "BorealisMeshletStamps" ); >;
 RWByteAddressBuffer g_MeshletJobs < Attribute( "BorealisMeshletJobs" ); >;
+
+// A two-phase Hi-Z prepass's second phase: the view's Hi-Z (sbox/hiz.slangh), which its meshlets are culled against too
+ByteAddressBuffer g_HiZ < Attribute( "BorealisHiZ" ); >;
 
 // Constants: the float members are g_n-named too, as the backend's checker reads one prefix
 cbuffer BorealisMeshletCull_t
@@ -58,6 +62,11 @@ cbuffer BorealisMeshletCull_t
 	float4 g_nMeshletClipY;
 	float4 g_nMeshletClipZ;
 	float4 g_nMeshletClipW;
+	uint g_nMeshletHiZWidth;		// a second phase's Hi-Z: level 0's size and its levels (0: no Hi-Z test)
+	uint g_nMeshletHiZHeight;
+	uint g_nMeshletHiZLevels;
+	uint g_nMeshletHiZCounts;		// byte offset of the second phase's HiZCandidates in g_Frame, whose occluded indices the culled meshlets' join
+	float4 g_nMeshletHiZDepth;		// the depth range the view draws into (its minimum and maximum), which the Hi-Z holds
 };
 
 static const uint None = 0xffffffffu;
@@ -111,8 +120,60 @@ MeshletView View()
 	return view;
 }
 
+// A meshlet's box under its instance's transform wholly behind the Hi-Z: its nearest depth (mapped into the viewport's
+// depth range) behind the farthest of the Hi-Z texels under its screen rectangle, at the level where it spans 2x2 at most;
+// a box that reaches the near plane isn't
+float LoadHiZ( uint nOffset, uint2 vSize, uint2 vTexel )
+{
+	vTexel = min( vTexel, vSize - 1 );
+	return asfloat( g_HiZ.Load( ( nOffset + vTexel.y * vSize.x + vTexel.x ) * 4 ) );
+}
+
+bool MeshletHidden( MeshletView view, float3 vCenter, float3 vExtents, float3x4 mTransform )
+{
+	float4 vC = MeshletClip( view, mul( mTransform, float4( vCenter, 1 ) ), 1 );
+	float4 vA0 = MeshletClip( view, float3( mTransform[0][0], mTransform[1][0], mTransform[2][0] ) * vExtents.x, 0 );
+	float4 vA1 = MeshletClip( view, float3( mTransform[0][1], mTransform[1][1], mTransform[2][1] ) * vExtents.y, 0 );
+	float4 vA2 = MeshletClip( view, float3( mTransform[0][2], mTransform[1][2], mTransform[2][2] ) * vExtents.z, 0 );
+
+	float flNear = 0;
+	float2 vMin = 1e30;
+	float2 vMax = -1e30;
+	[unroll]
+	for ( uint k = 0; k < 8; k++ )
+	{
+		float4 v = vC + ( ( k & 1 ) != 0 ? vA0 : -vA0 ) + ( ( k & 2 ) != 0 ? vA1 : -vA1 ) + ( ( k & 4 ) != 0 ? vA2 : -vA2 );
+		if ( !( v.w > 1e-4 ) )
+			return false;
+
+		flNear = max( flNear, v.z / v.w );
+		float2 vPixel = float2( v.x / v.w * 0.5 + 0.5, 0.5 - v.y / v.w * 0.5 ) * view.vViewport;
+		vMin = min( vMin, vPixel );
+		vMax = max( vMax, vPixel );
+	}
+
+	if ( flNear >= 1 )
+		return false;
+	flNear = g_nMeshletHiZDepth.x + flNear * ( g_nMeshletHiZDepth.y - g_nMeshletHiZDepth.x );
+
+	vMin = max( vMin, 0 );
+	vMax = min( vMax, view.vViewport - 1 );
+	if ( any( vMin > vMax ) )
+		return false;
+
+	uint2 vSize = uint2( g_nMeshletHiZWidth, g_nMeshletHiZHeight );
+	uint2 a, b;
+	uint nLevel = HiZLevelOf( vMin, vMax, g_nMeshletHiZLevels, a, b );
+	uint2 vLevelSize = HiZLevelSize( vSize, nLevel );
+	uint nOffset = HiZLevelOffset( vSize, nLevel );
+	float flFar = min( min( LoadHiZ( nOffset, vLevelSize, a ), LoadHiZ( nOffset, vLevelSize, uint2( b.x, a.y ) ) ),
+		min( LoadHiZ( nOffset, vLevelSize, uint2( a.x, b.y ) ), LoadHiZ( nOffset, vLevelSize, b ) ) );
+	return flNear < flFar;
+}
+
 // The kept meshlets of the chunk a group is on: first triangle << 8 | triangles
 groupshared uint gs_Kept[ChunkMeshlets];
+groupshared uint gs_Hidden;
 groupshared uint gs_Count;
 groupshared uint gs_Triangles;
 groupshared uint gs_Padded;
@@ -308,6 +369,7 @@ void SortRun( uint nRun, uint nThread )
 	bool bWhole = false;
 	MeshletView view = View();
 	bool bShadow = g_nMeshletPass == 2;
+	bool bHiZ = g_nMeshletHiZLevels != 0 && g_nMeshletPass == 0;
 
 	for ( uint nChunk = 0; nChunk < nMeshlets && !bWhole; nChunk += ChunkMeshlets )
 	{
@@ -318,16 +380,21 @@ void SortRun( uint nRun, uint nThread )
 			gs_Triangles = 0;
 			gs_Padded = 0;
 			gs_Hole = None;
+			gs_Hidden = 0;
 		}
 		GroupMemoryBarrierWithGroupSync();
 
-		// Each meshlet tested once; a kept one joins the list (a 16-bit one's triangles padded to an even count)
+		// Each meshlet tested once; a kept one joins the list (a 16-bit one's triangles padded to an even count). In a second
+		// phase, one behind the Hi-Z is counted with the occluded instead
 		for ( uint m = nThread; m < nChunkMeshlets; m += 64 )
 		{
 			uint nAt = ( vRun.y + nChunk + m ) * MeshletRecord_Size;
 			uint4 r0 = uint4( meshlets.Load3( nAt + MeshletRecord_Center ), meshlets.Load( nAt + MeshletRecord_FirstTriangle ) );
 			uint4 r1 = uint4( meshlets.Load3( nAt + MeshletRecord_Extents ), meshlets.Load( nAt + MeshletRecord_TriangleCount ) );
-			if ( !MeshletOutside( view, asfloat( r0.xyz ), asfloat( r1.xyz ), mTransform, bShadow ) )
+			bool bOutside = MeshletOutside( view, asfloat( r0.xyz ), asfloat( r1.xyz ), mTransform, bShadow );
+			if ( !bOutside && bHiZ && MeshletHidden( view, asfloat( r0.xyz ), asfloat( r1.xyz ), mTransform ) )
+				InterlockedAdd( gs_Hidden, r1.w );
+			else if ( !bOutside )
 			{
 				uint nSlot;
 				InterlockedAdd( gs_Count, 1, nSlot );
@@ -338,6 +405,11 @@ void SortRun( uint nRun, uint nThread )
 		}
 
 		GroupMemoryBarrierWithGroupSync();
+		if ( bHiZ && nThread == 0 && gs_Hidden != 0 )
+		{
+			uint nBefore;
+			g_Frame.InterlockedAdd( g_nMeshletHiZCounts + HiZCandidates_OccludedIndices, gs_Hidden * 3, nBefore );
+		}
 		uint nKeptMeshlets = gs_Count;
 		uint nKept = gs_Triangles;
 		uint nPadded = gs_Padded;

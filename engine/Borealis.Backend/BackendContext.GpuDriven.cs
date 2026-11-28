@@ -75,6 +75,15 @@ internal sealed partial class BackendContext
 
 		/// <summary>World to clip, a row per clip coordinate.</summary>
 		public System.Numerics.Vector4 ClipX, ClipY, ClipZ, ClipW;
+
+		/// <summary>
+		/// A two-phase Hi-Z prepass's second phase: its Hi-Z's level 0 size and levels (0: no Hi-Z test), and the byte offset of
+		/// its <see cref="HiZCandidates"/>, whose occluded indices the meshlets it culls join.
+		/// </summary>
+		public uint HiZWidth, HiZHeight, HiZLevels, HiZCounts;
+
+		/// <summary>The depth range the view draws into, which the Hi-Z holds (its minimum and maximum).</summary>
+		public System.Numerics.Vector4 HiZDepth;
 	}
 
 	/// <summary><c>borealis_hiz_cs</c>'s <c>BorealisHiZ_t</c> (<see cref="HandFilledConstants"/>).</summary>
@@ -1530,20 +1539,21 @@ internal sealed partial class BackendContext
 		r.List.Marker( "end Hi-Z cull" );
 		timer?.End( r.List, cullScope );
 
-		// Its candidates and occluded counts, for the diagnostics (BackendDevice.HiZCounts): the region stays in video memory
+		// The second phase's listed fragments' meshlets, into its multi-draws, those behind the Hi-Z culled and counted too
+		if ( computeMeshlets )
+		{
+			r.List.Barrier( PipelineStage.ComputeShader, MemoryAccess.ShaderWrite, PipelineStage.DrawIndirect | PipelineStage.ComputeShader, MemoryAccess.IndirectRead | MemoryAccess.ShaderRead | MemoryAccess.ShaderWrite );
+			var hiz = test ? (visibility.HiZ, (uint)(region.Offset + region.Candidates), new System.Numerics.Vector4( bound.MinZ, bound.MaxZ, 0, 0 )) : default;
+			DispatchMeshlets( cull, region with { Runs = region.Runs2, Listed = region.Listed2 }, visibility, samples, culledHere: false, hiz );
+		}
+
+		// Its counts, for the view's decision and the diagnostics (BackendDevice.CountHiZ): the region stays in video memory
 		var (counts, countsOffset) = device.CountHiZ( test, visibility );
 		if ( counts.IsValid )
 		{
 			r.List.Barrier( PipelineStage.ComputeShader, MemoryAccess.ShaderWrite, PipelineStage.Transfer, MemoryAccess.TransferRead );
 			r.List.CopyBuffer( region.Buffer, region.Offset + region.Candidates + HiZCandidates.CountOffset, counts, countsOffset, 16 );
 			r.List.Barrier( PipelineStage.Transfer, MemoryAccess.TransferWrite, PipelineStage.Host, MemoryAccess.HostRead );
-		}
-
-		// The second phase's listed fragments' meshlets, into its multi-draws
-		if ( computeMeshlets )
-		{
-			r.List.Barrier( PipelineStage.ComputeShader, MemoryAccess.ShaderWrite, PipelineStage.DrawIndirect | PipelineStage.ComputeShader, MemoryAccess.IndirectRead | MemoryAccess.ShaderRead | MemoryAccess.ShaderWrite );
-			DispatchMeshlets( cull, region with { Runs = region.Runs2, Listed = region.Listed2 }, visibility, samples, culledHere: false );
 		}
 
 		r.List.Barrier( PipelineStage.ComputeShader, MemoryAccess.ShaderWrite, PipelineStage.DrawIndirect | PipelineStage.VertexInput | PipelineStage.VertexShader | PipelineStage.FragmentShader, MemoryAccess.IndirectRead | MemoryAccess.IndexRead | MemoryAccess.ShaderRead );
@@ -1612,7 +1622,7 @@ internal sealed partial class BackendContext
 	/// the fragment whole, or nothing), stamps what a fragment of one chunk drew for its forward compaction and leaves a copy
 	/// job per kept meshlet; then a copy dispatch, a group per job, copies their indices there.
 	/// </summary>
-	void DispatchMeshlets( in GpuDrivenCull cull, in CulledRegion region, BackendDevice.VisibilityView visibility, int samples, bool culledHere )
+	void DispatchMeshlets( in GpuDrivenCull cull, in CulledRegion region, BackendDevice.VisibilityView visibility, int samples, bool culledHere, (BufferHandle Buffer, uint Counts, System.Numerics.Vector4 Depth) hiz = default )
 	{
 		using var zone = Zones.MeshletCull.Start();
 		var r = recording;
@@ -1642,6 +1652,11 @@ internal sealed partial class BackendContext
 			ClipY = new System.Numerics.Vector4( m.M12, m.M22, m.M32, m.M42 ),
 			ClipZ = new System.Numerics.Vector4( m.M13, m.M23, m.M33, m.M43 ),
 			ClipW = new System.Numerics.Vector4( m.M14, m.M24, m.M34, m.M44 ),
+			HiZWidth = hiz.Buffer.IsValid ? (uint)visibility.HiZWidth : 0,
+			HiZHeight = hiz.Buffer.IsValid ? (uint)visibility.HiZHeight : 0,
+			HiZLevels = hiz.Buffer.IsValid ? (uint)visibility.HiZLevels : 0,
+			HiZCounts = hiz.Counts,
+			HiZDepth = hiz.Depth,
 		};
 
 		meshletConstants ??= new byte[Marshal.SizeOf<MeshletCullConstants>()];
@@ -1656,6 +1671,7 @@ internal sealed partial class BackendContext
 			meshletAttributes.SetById( Ids.BorealisMeshletCompacted16, compacted16 );
 			meshletAttributes.SetById( Ids.BorealisMeshletStamps, stamps );
 			meshletAttributes.SetById( Ids.BorealisMeshletJobs, jobs );
+			meshletAttributes.SetById( Ids.BorealisHiZ, hiz.Buffer.IsValid ? hiz.Buffer : jobs );
 			meshletAttributes.SetById( Ids.g_TransformBuffer, LentInstances.Transforms );
 			meshletAttributes.SetData( "BorealisMeshletCull_t", meshletConstants );
 		}
@@ -1724,6 +1740,7 @@ internal sealed partial class BackendContext
 		meshletAttributes.SetById( Ids.BorealisMeshletCompacted, jobs );
 		meshletAttributes.SetById( Ids.BorealisMeshletCompacted16, jobs );
 		meshletAttributes.SetById( Ids.BorealisMeshletStamps, jobs );
+		meshletAttributes.SetById( Ids.BorealisHiZ, jobs );
 		meshletAttributes.SetById( Ids.g_TransformBuffer, LentInstances.Transforms );
 		meshletAttributes.SetComboById( Ids.MeshletSort, 1 );
 		meshletAttributes.SetData( "BorealisMeshletCull_t", meshletConstants );
