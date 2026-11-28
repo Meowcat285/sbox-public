@@ -54,7 +54,7 @@ static partial class MapSceneImporter
 				{
 					var slots = model.Materials;
 					for ( int i = 0; i < slots.Length; i++ )
-						renderer.Materials.SetOverride( i, slots[i] is { } slot && materials.TryGetValue( slot.Name, out var path ) ? Material.Load( path ) : null );
+						renderer.Materials.SetOverride( i, slots[i] is { } slot && materials.TryGetValue( slot.Name, out var path ) ? MaterialLookup.Load( path ) : null );
 				}
 			}
 

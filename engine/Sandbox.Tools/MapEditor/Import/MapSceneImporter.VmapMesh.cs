@@ -103,7 +103,7 @@ static partial class MapSceneImporter
 				(hidden ??= []).Add( face );
 				continue;
 			}
-			var faceMaterial = faceMaterials[hasOverride ? 0 : material] ??= Material.Load( hasOverride ? materialOverride : materials[material] );
+			var faceMaterial = faceMaterials[hasOverride ? 0 : material] ??= MaterialLookup.Load( hasOverride ? materialOverride : materials[material] );
 			mesh.SetFaceMaterial( face, faceMaterial );
 			int first = firstEdges[face.Index], edge = first;
 			int count = 0;

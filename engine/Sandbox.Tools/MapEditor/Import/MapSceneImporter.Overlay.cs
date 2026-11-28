@@ -205,7 +205,7 @@ static partial class MapSceneImporter
 			foreach ( var face in mesh.FaceHandles )
 			{
 				var material = mesh.GetFaceMaterial( face );
-				if ( material is not null && (material.Flags.GetInt( "tools.toolsmaterial" ) != 0 || material.Flags.GetInt( "mapbuilder.nonsolid" ) != 0) ) continue;
+				if ( material is not null && (MaterialLookup.Int( material, "tools.toolsmaterial" ) != 0 || MaterialLookup.Int( material, "mapbuilder.nonsolid" ) != 0) ) continue;
 				var points = new Vector3[mesh.Topology.ComputeNumEdgesInFace( face )];
 				var edge = face.Edge;
 				BBox faceBounds = default;

@@ -21,7 +21,7 @@ static partial class MapSceneImporter
 		return hidden;
 	}
 
-	sealed partial class VmapReader
+	internal sealed partial class VmapReader
 	{
 		readonly HashSet<SourceNode> instanceDefinitions = [];
 		readonly HashSet<SourceNode> worldsWithOverlays = [];

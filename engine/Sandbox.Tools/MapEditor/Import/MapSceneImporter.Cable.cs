@@ -32,7 +32,7 @@ static partial class MapSceneImporter
 
 		var points = ReadPathPoints( cable, nodes, transform.WithScale( 1 ) );
 		var samples = SampleCable( points, nodes, radius, spacing, false );
-		var material = Material.Load( cable.Get( "materialName", "materials/default/white.vmat" ) );
+		var material = MaterialLookup.Load( cable.Get( "materialName", "materials/default/white.vmat" ) );
 		var tags = keys?.Get( "tags", "" );
 		var render = new SceneMeshData( BuildCableMesh( cable, transform, samples, sides, 1, material, true ), 40, SceneMeshPhysics.None, tint, true, tags );
 		if ( !collision ) return [render];
@@ -78,8 +78,8 @@ static partial class MapSceneImporter
 		var mesh = new PolygonMesh();
 		bool horizontal = cable.Get( "textureOrientation", 0 ) == 0;
 		var texture = render && material is { IsError: false } && !string.IsNullOrEmpty( cable.Get<string>( "materialName", null ) )
-			? material.Attributes.GetTexture( "RepresentativeTexture" ) : null;
-		int dimension = texture is { IsValid: true } ? (horizontal ? texture.Width : texture.Height) : 512;
+			? MaterialLookup.TextureSize( material, "RepresentativeTexture" ) : null;
+		int dimension = texture is { } size ? (horizontal ? size.x : size.y) : 512;
 		float texelsPerUnit = 1.0f / cable.Get( "textureScale", 0.25f );
 		float pathOffset = cable.Get( "textureOffsetAlongPath", 0f );
 		float pathUV = 0;

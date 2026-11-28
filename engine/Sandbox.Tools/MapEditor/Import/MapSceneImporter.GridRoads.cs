@@ -12,10 +12,9 @@ static partial class MapSceneImporter
 		{
 			float Attribute( string name, float fallback = float.NaN )
 			{
-				var flags = material.Flags;
-				float value = flags.GetFloat( name, float.NaN );
+				float value = MaterialLookup.Float( material, name, float.NaN );
 				if ( !float.IsNaN( value ) ) return value;
-				int i = flags.GetInt( name, int.MinValue );
+				int i = MaterialLookup.Int( material, name, int.MinValue );
 				return i == int.MinValue ? fallback : i;
 			}
 
@@ -53,7 +52,7 @@ static partial class MapSceneImporter
 				foreach ( var path in part.TileMaterialPaths ?? part.Mesh.Materials.Select( m => m?.Name ) )
 				{
 					if ( string.IsNullOrEmpty( path ) ) continue;
-					var material = Material.Load( replacements?.GetValueOrDefault( path, path ) ?? path );
+					var material = MaterialLookup.Load( replacements?.GetValueOrDefault( path, path ) ?? path );
 					if ( material is null ) continue;
 					var materialKey = (material, result.Style);
 					if ( !roadMaterials.TryGetValue( materialKey, out result ) )

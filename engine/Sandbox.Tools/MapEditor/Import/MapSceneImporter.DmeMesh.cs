@@ -42,7 +42,7 @@ static partial class MapSceneImporter
 		foreach ( var set in source.GetArray<Element>( "faceSets" ) )
 		{
 			if ( set?.GetValueOrDefault( "material" ) is not Element material ) continue;
-			var faceMaterial = materialOverride is null ? ReadDmeMaterial( material ) : Material.Load( materialOverride );
+			var faceMaterial = materialOverride is null ? ReadDmeMaterial( material ) : MaterialLookup.Load( materialOverride );
 			var indices = set.Numbers<int>( "faces" );
 			while ( !indices.IsEmpty )
 			{
@@ -88,7 +88,7 @@ static partial class MapSceneImporter
 		var name = material.Get( "mtlName", "" );
 		if ( string.IsNullOrEmpty( name ) || Path.IsPathRooted( name ) ) return null;
 		var extension = Path.GetExtension( name );
-		if ( extension.Length == 0 ) return Material.Load( name + ".vmat" );
-		return extension.Equals( ".vmat", StringComparison.OrdinalIgnoreCase ) ? Material.Load( name ) : null;
+		if ( extension.Length == 0 ) return MaterialLookup.Load( name + ".vmat" );
+		return extension.Equals( ".vmat", StringComparison.OrdinalIgnoreCase ) ? MaterialLookup.Load( name ) : null;
 	}
 }

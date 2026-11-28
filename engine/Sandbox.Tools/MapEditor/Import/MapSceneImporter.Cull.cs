@@ -87,7 +87,7 @@ static partial class MapSceneImporter
 				var slot = model.Materials.IndexOf( material );
 				if ( (uint)slot < materials.Length ) material = materials[slot] ?? material;
 			}
-			bool toolsMaterial = material is not null && material.Flags.GetInt( "tools.toolsmaterial" ) != 0;
+			bool toolsMaterial = material is not null && MaterialLookup.Int( material, "tools.toolsmaterial" ) != 0;
 			var inside = new bool[indices.Length / 3];
 			if ( !toolsMaterial )
 			{

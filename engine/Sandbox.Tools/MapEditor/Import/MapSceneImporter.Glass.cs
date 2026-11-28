@@ -14,7 +14,8 @@ static partial class MapSceneImporter
 		var input = part.Mesh;
 		var face = input.FaceHandles.FirstOrDefault();
 		if ( !face.IsValid || !input.GetFaceVerticesConnectedToFace( face, out var corners ) || corners.Length < 3 ) return;
-		var material = source.Entity.GetResource<Material>( "glass_material" ) ?? input.GetFaceMaterial( face );
+		var glass = source.Entity.GetString( "glass_material" );
+		var material = (string.IsNullOrWhiteSpace( glass ) ? null : MaterialLookup.Load( glass )) ?? input.GetFaceMaterial( face );
 		var panel = new PolygonMesh();
 		input.ComputeFaceNormal( face, out var normal );
 		// Thickness is in world units, even if the authored mesh is scaled.

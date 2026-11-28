@@ -2,6 +2,24 @@ namespace Editor.MapEditor;
 
 static partial class MapSceneImporter
 {
+	/// <summary>
+	/// How the importer finds materials by path and reads the map-compile flags on them. The default loads them through
+	/// the engine's resource system; a test without one gives its own.
+	/// </summary>
+	internal class MaterialSource
+	{
+		public virtual Material Load( string path ) => Material.Load( path );
+		public virtual int Int( Material material, string name, int fallback = 0 ) => material.Flags.GetInt( name, fallback );
+		public virtual bool Bool( Material material, string name ) => material.Flags.GetBool( name );
+		public virtual float Float( Material material, string name, float fallback = 0 ) => material.Flags.GetFloat( name, fallback );
+		public virtual string Tags( Material material ) => material.native.GetStringAttribute( "mapbuilder.tags" );
+		public virtual Surface Surface( Material material ) => material?.Surface;
+		public virtual Vector2Int? TextureSize( Material material, string name )
+			=> material.Attributes.GetTexture( name ) is { IsValid: true } texture ? new Vector2Int( texture.Width, texture.Height ) : null;
+	}
+
+	internal static MaterialSource MaterialLookup { get; set; } = new();
+
 	sealed partial class Conversion
 	{
 		readonly record struct MaterialSettings( bool NoDraw, bool NonSolid, bool ShadowsOnly, bool NoShadows, Surface Surface, string CollisionTags );
@@ -11,11 +29,11 @@ static partial class MapSceneImporter
 		{
 			if ( material is null ) return default;
 			if ( _materialSettings.TryGetValue( material, out var settings ) ) return settings;
-			var flags = material.Flags;
-			var tags = material.native.GetStringAttribute( "mapbuilder.tags" );
-			settings = new( flags.GetInt( "mapbuilder.nodraw" ) != 0, flags.GetInt( "mapbuilder.nonsolid" ) != 0,
-				flags.GetInt( "mapbuilder.blocklight" ) != 0 || flags.GetInt( "ShadowsOnly" ) != 0,
-				flags.GetInt( "DoNotCastShadows" ) != 0, material.Surface, string.IsNullOrWhiteSpace( tags ) ? null : tags );
+			int Flag( string name ) => MaterialLookup.Int( material, name );
+			var tags = MaterialLookup.Tags( material );
+			settings = new( Flag( "mapbuilder.nodraw" ) != 0, Flag( "mapbuilder.nonsolid" ) != 0,
+				Flag( "mapbuilder.blocklight" ) != 0 || Flag( "ShadowsOnly" ) != 0,
+				Flag( "DoNotCastShadows" ) != 0, MaterialLookup.Surface( material ), string.IsNullOrWhiteSpace( tags ) ? null : tags );
 			_materialSettings.Add( material, settings );
 			return settings;
 		}

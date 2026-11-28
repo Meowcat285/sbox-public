@@ -148,7 +148,7 @@ static partial class MapSceneImporter
 			{
 				if ( part.Mesh.GetFaceMaterial( original ) is not { } material || !materials.TryGetValue( material.Name, out var replacement ) ) continue;
 				copy.SetFaceMaterial( face, replacement );
-				transition |= copy.GetFaceMaterial( face )?.Flags.GetBool( "dota.tile_transition_material" ) == true;
+				transition |= copy.GetFaceMaterial( face ) is { } faceMaterial && MaterialLookup.Bool( faceMaterial, "dota.tile_transition_material" );
 			}
 			copy.SetSmoothingAngle( part.Smoothing );
 			return part with { Mesh = copy, TransitionBlending = transition, SourcePaint = part.SourcePaint?.Where( p => edges.ContainsKey( p.Key ) ).ToDictionary( p => edges[p.Key], p => p.Value ) };

@@ -15,7 +15,7 @@ static partial class MapSceneImporter
 			void Visit( SourceNode node )
 			{
 				if ( node.TypeString is "CMapMesh" or "CMapTileMesh" && node.Meshes.Count > 0 &&
-					node.Meshes[0].Mesh.Materials.Any( material => material?.Flags.GetInt( "bNeedsDynamicReflectionMap" ) == 1 ) )
+					node.Meshes[0].Mesh.Materials.Any( material => material is not null && MaterialLookup.Int( material, "bNeedsDynamicReflectionMap" ) == 1 ) )
 					nodes.Add( node );
 				foreach ( var child in node.Children ) Visit( child );
 			}

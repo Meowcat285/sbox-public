@@ -96,6 +96,50 @@ internal static partial class MapSceneImporter
 		return new ImportResult( file, conversion.Prefabs.Keys.ToArray(), conversion.Warnings.Distinct().ToArray() );
 	}
 
+	/// <summary>
+	/// A VMAP converted in memory and not saved: its scene, open until this is disposed. Prefabs it places are written
+	/// under the assets folder it was given, and removed again on dispose.
+	/// </summary>
+	internal sealed class InMemoryImport : IDisposable
+	{
+		readonly Conversion conversion;
+
+		/// <param name="filename">The VMAP to read.</param>
+		/// <param name="assetsPath">The assets folder prefabs are written under while the scene is open.</param>
+		/// <param name="materials">Where materials come from; the engine's resource system when null.</param>
+		internal InMemoryImport( string filename, string assetsPath, MaterialSource materials = null )
+		{
+			ThreadSafe.AssertIsMainThread();
+			assetsPath = Path.GetFullPath( assetsPath );
+			var previous = MaterialLookup;
+			if ( materials is not null ) MaterialLookup = materials;
+			conversion = new Conversion( assetsPath, Path.Combine( assetsPath, Path.GetFileNameWithoutExtension( filename ) + ".scene" ) );
+			try
+			{
+				var world = new VmapReader().ReadWorld( filename );
+				Scene = conversion.CreateScene();
+				using ( Scene.Push() )
+					new WorldConversion( conversion, world, Scene ).Convert();
+				conversion.FinalizeSkyboxes( Scene );
+			}
+			catch
+			{
+				conversion.Dispose();
+				throw;
+			}
+			finally
+			{
+				MaterialLookup = previous;
+			}
+		}
+
+		public Scene Scene { get; }
+		public IReadOnlyList<string> Warnings => conversion.Warnings;
+		public IReadOnlyCollection<string> Prefabs => conversion.Prefabs.Keys;
+
+		public void Dispose() => conversion.Dispose();
+	}
+
 	static void CheckOutputPath( string path )
 	{
 		if ( Path.Exists( path ) || Path.Exists( path + "_d" ) )

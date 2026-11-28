@@ -86,7 +86,7 @@ static partial class MapSceneImporter
 				var collider = owner.Components.Create<HullCollider>();
 				collider.Type = HullCollider.PrimitiveType.Points;
 				collider.Points = hull.Select( point => placement.PointToLocal( point ) ).ToList();
-				collider.Surface = data.CollisionSurface ?? submesh.Material?.Surface;
+				collider.Surface = data.CollisionSurface ?? MaterialLookup.Surface( submesh.Material );
 			}
 		}
 	}

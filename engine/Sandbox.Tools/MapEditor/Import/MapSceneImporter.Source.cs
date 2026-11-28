@@ -5,17 +5,17 @@ namespace Editor.MapEditor;
 
 static partial class MapSceneImporter
 {
-	enum SceneMeshPhysics { None, Default, SingleHull, MultipleHulls, Mesh, Sphere, Capsule, ConvexDecomposition }
+	internal enum SceneMeshPhysics { None, Default, SingleHull, MultipleHulls, Mesh, Sphere, Capsule, ConvexDecomposition }
 	internal readonly record struct TileCornerPaint( System.Numerics.Vector4 Tint, System.Numerics.Vector4 Blend );
-	sealed record SceneMeshData( PolygonMesh Mesh, float Smoothing, SceneMeshPhysics Physics, Color Tint, bool Shadows, string Tags,
+	internal sealed record SceneMeshData( PolygonMesh Mesh, float Smoothing, SceneMeshPhysics Physics, Color Tint, bool Shadows, string Tags,
 		bool HideInGame = false, bool ShadowsOnly = false, bool EditorOnly = false, int RenderOrder = 0, bool DisabledInLowQuality = false,
 		bool DisableHeightDisplacement = false, bool TransitionBlending = false, bool IndexedSecondaryBlend = false,
 		Dictionary<HalfEdgeMesh.HalfEdgeHandle, TileCornerPaint> SourcePaint = null, string[] TileMaterialPaths = null, float CollisionError = 0, Surface CollisionSurface = null );
 
-	enum NodeKind { World, Instance, GameObject, Entity, GroupOrMesh, Other }
+	internal enum NodeKind { World, Instance, GameObject, Entity, GroupOrMesh, Other }
 
 	// A VMAP can reference the same node from its tree and from multiple instance placements.
-	sealed class SourceNode
+	internal sealed class SourceNode
 	{
 		public string Name, TypeString, TargetMapPath, ImportWarning;
 		public string PrefabTargetName;

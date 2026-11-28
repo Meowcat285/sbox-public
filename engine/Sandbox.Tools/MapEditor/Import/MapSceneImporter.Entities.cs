@@ -268,7 +268,7 @@ static partial class MapSceneImporter
 			water.Underwater = data.GetValue( "enablefog", true );
 			if ( data.GetString( "watermaterial" ) is { Length: > 0 } path )
 			{
-				water.Material = Material.Load( path );
+				water.Material = MaterialLookup.Load( path );
 				if ( water.ActiveMaterial != water.Material || water.Material is null || water.Material.IsError )
 					warnings.Add( $"Water material '{path}' requires conversion to the scene water shader." );
 			}
