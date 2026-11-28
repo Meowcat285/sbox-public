@@ -27,9 +27,17 @@ public static class RendererAllocations
 	/// <summary>Bytes counted since the last <see cref="TakeFrame"/>, without resetting.</summary>
 	public static long Pending => Interlocked.Read( ref total );
 
+	static long allTime;
+
+	/// <summary>Bytes counted since the process started, never reset: what the renderer allocated between two reads of it (a load's first seconds, between two collections).</summary>
+	public static long Total => Interlocked.Read( ref allTime );
+
 	static void Exit()
 	{
-		if ( --depth == 0 ) Interlocked.Add( ref total, GC.GetAllocatedBytesForCurrentThread() - start );
+		if ( --depth != 0 ) return;
+		var bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+		Interlocked.Add( ref total, bytes );
+		Interlocked.Add( ref allTime, bytes );
 	}
 
 	/// <summary>A measured stretch of this thread's work.</summary>

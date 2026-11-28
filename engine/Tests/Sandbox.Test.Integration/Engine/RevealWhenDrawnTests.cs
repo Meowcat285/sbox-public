@@ -63,6 +63,49 @@ public class RevealWhenDrawnTests
 		Assert.IsTrue( reveal.IsCompletedSuccessfully );
 	}
 
+	/// <summary>
+	/// It stays while the scene's envmap probes wait for their first capture, then goes as it would have: captured after the
+	/// screen went, Construct's probes drew faces from places nothing had drawn from yet, and what draws them grew to it in the
+	/// first seconds of play (25-40 MiB allocated in the 5 s after the screen went, 2 MiB with them captured behind it).
+	/// </summary>
+	[TestMethod]
+	public void StaysWhileEnvmapsWaitForTheirFirstCapture()
+	{
+		var capturing = true;
+		var reveal = BorealisGpuRenderBackend.RevealWhenDrawn( scene, () => false, () => capturing );
+		for ( int i = 0; i < 6; i++ ) NextFrame();
+		Assert.IsTrue( LoadingScreen.IsVisible, "up while probes wait for a capture" );
+
+		capturing = false;
+		NextFrame();
+		Assert.IsTrue( LoadingScreen.IsVisible, "up for a frame drawn with every probe captured" );
+
+		NextFrame();
+		Assert.IsFalse( LoadingScreen.IsVisible, "gone at the next frame's start" );
+		Assert.IsTrue( reveal.IsCompletedSuccessfully );
+	}
+
+	/// <summary>Probes that never finish don't hold it past <see cref="BorealisGpuRenderBackend.RevealCaptureSeconds"/>.</summary>
+	[TestMethod]
+	public void EnvmapsHoldItNoLongerThanTheirLimit()
+	{
+		var limit = BorealisGpuRenderBackend.RevealCaptureSeconds;
+		BorealisGpuRenderBackend.RevealCaptureSeconds = 0;
+		try
+		{
+			var reveal = BorealisGpuRenderBackend.RevealWhenDrawn( scene, () => false, () => true );
+			var frames = 0;
+			while ( LoadingScreen.IsVisible && frames < 20 ) { NextFrame(); frames++; }
+			Assert.IsFalse( LoadingScreen.IsVisible );
+			Assert.IsTrue( reveal.IsCompletedSuccessfully );
+			Assert.AreEqual( System.Math.Max( BorealisGpuRenderBackend.RevealFrames, 2 ), frames, "the frames it waited, the probes not counted" );
+		}
+		finally
+		{
+			BorealisGpuRenderBackend.RevealCaptureSeconds = limit;
+		}
+	}
+
 	/// <summary>With nothing to make it stays for <see cref="BorealisGpuRenderBackend.RevealFrames"/> frames, at least two.</summary>
 	[TestMethod]
 	public void StaysForTheGamesFirstFramesWithNothingToMake()

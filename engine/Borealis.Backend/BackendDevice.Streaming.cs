@@ -90,6 +90,7 @@ public sealed partial class BackendDevice
 	// Model reads no model was made from, by when they were first seen so, and the paths of the models made (reused)
 	readonly Dictionary<string, long> unmadeReads = new( StringComparer.OrdinalIgnoreCase );
 	readonly HashSet<string> madePaths = new( StringComparer.OrdinalIgnoreCase );
+	int madeCapacity;
 
 	/// <summary>
 	/// Let go of model reads nothing has made a model from for <see cref="ReadAheadSeconds"/>: a map left while its models were
@@ -362,6 +363,10 @@ public sealed partial class BackendDevice
 			made = read.IsCompletedSuccessfully && read.Result is { } file ? BackendModel.Create( this, file, meshGroups ) : null;
 		SlowModelMake( path, started );
 		streamedModels[(path, meshGroups)] = made;
+
+		// The made paths' set (FreeUnmadeModelReads) grows with the models, doubling, as a load makes them: grown in its first sweep
+		// after the load, it was a set the size of the map's models made in the frame the loading screen went
+		if ( streamedModels.Count > madeCapacity ) madeCapacity = madePaths.EnsureCapacity( streamedModels.Count * 2 );
 		if ( made is not null )
 		{
 			lock ( modelLives ) modelLives[made] = new ModelLife { Key = (path, meshGroups), Model = made.Geometry as BackendModel, Pinned = pin };

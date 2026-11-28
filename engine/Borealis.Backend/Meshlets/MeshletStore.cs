@@ -543,7 +543,7 @@ internal sealed class MeshletStore : IDisposable
 		return Convert.ToHexString( hash.GetHashAndReset() );
 	}
 
-	string CachePath( string key ) => System.IO.Path.Combine( CacheFolder, key[..2], key + ".bin" );
+	string CachePath( string key ) => PooledFile.CachePath( CacheFolder, key );
 
 	MeshletSet ReadCached( string key )
 	{

@@ -73,7 +73,10 @@ internal sealed partial class SceneBridge
 			return;
 		}
 
-		capture.Render( target, ( i, faceTarget ) => RenderCaptureFace( device, camera, view, size, i, faceTarget ), quality,
+		// While a loaded scene waits behind its screen for these (BorealisGpuRenderBackend.Revealing), captures run back to back:
+		// their faces record on workers, as spread faces do once the screen has gone
+		var parallel = !hooked && BorealisGpuRenderBackend.Revealing is not null;
+		capture.Render( target, ( i, faceTarget ) => RenderCaptureFace( device, camera, view, size, i, faceTarget, parallel ), quality,
 			hooked ? ( i, faceTarget ) => RunCaptureFaceStages( camera, i, faceTarget ) : null );
 	}
 

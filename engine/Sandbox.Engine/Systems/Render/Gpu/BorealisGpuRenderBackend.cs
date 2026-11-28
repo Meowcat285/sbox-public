@@ -307,6 +307,12 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	internal static double RevealWaitSeconds { get; set; } = 3;
 
 	/// <summary>
+	/// The longest the loading screen stays up, from the first frame after the load, while the scene's envmap probes still wait
+	/// for their first capture (<see cref="RevealWhenDrawn(Scene)"/>). 0: it doesn't wait for them.
+	/// </summary>
+	internal static double RevealCaptureSeconds { get; set; } = 6;
+
+	/// <summary>
 	/// Hide the loading screen once the game's first frames after its scene's load have drawn behind it: at least
 	/// <see cref="RevealFrames"/> of them, the last two with no model being made and no shader or pipeline being compiled
 	/// (<see cref="BackendDevice.LoadingModels"/>, <see cref="BackendDevice.CompilingShaders"/>), up to
@@ -316,15 +322,35 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	/// ticks and draws as it will once the screen goes (<see cref="Revealing"/>: every camera, on the render thread), and what
 	/// those draws ask for is made. The screen goes at a frame's start, so the game's tick and render in that frame are the
 	/// first shown.
+	/// It stays too while any of the scene's envmap probes waits for its first capture, up to <see cref="RevealCaptureSeconds"/>:
+	/// behind the screen the envmap scheduler captures one whole each frame. A map's probes captured after the screen went drew
+	/// faces from places nothing had drawn from yet, and the render systems and recording workers that draw them grew to it in
+	/// the first seconds of play (Construct's 141 probes: 25-40 MiB allocated in the 5 s after the screen went; 2 MiB with them
+	/// captured behind it), its reflections coming in meanwhile.
 	/// Left alone when something else shows or hides the screen meanwhile.
 	/// </summary>
-	internal static Task RevealWhenDrawn( Scene scene ) => RevealWhenDrawn( scene, StillMaking );
+	internal static Task RevealWhenDrawn( Scene scene ) => RevealWhenDrawn( scene, StillMaking, () => EnvmapsUncaptured( scene ) );
+
+	/// <summary>Whether any of <paramref name="scene"/>'s envmap probes waits for a capture.</summary>
+	static bool EnvmapsUncaptured( Scene scene )
+	{
+		if ( !scene.IsValid() ) return false;
+		foreach ( var envmap in scene.EnvmapProbes() )
+		{
+			if ( envmap.Dirty ) return true;
+		}
+
+		return false;
+	}
 
 	/// <summary>Whether the game window's device is still making models, shaders or pipelines its frames asked for.</summary>
 	static bool StillMaking() => (RenderBackend.Default as BorealisGpuRenderBackend)?.services is { } services && (services.LoadingModels || services.CompilingShaders);
 
-	/// <summary><see cref="RevealWhenDrawn(Scene)"/>, with what says the frames still make something given.</summary>
-	internal static async Task RevealWhenDrawn( Scene scene, Func<bool> making )
+	/// <summary>
+	/// <see cref="RevealWhenDrawn(Scene)"/>, with what says the frames still make something given, and what says envmap probes
+	/// still wait for their first capture (null: none do).
+	/// </summary>
+	internal static async Task RevealWhenDrawn( Scene scene, Func<bool> making, Func<bool> waitsForCaptures = null )
 	{
 		var change = LoadingScreen.Changes;
 		var draws = loadingDraws.GetOrCreateValue( scene );
@@ -342,13 +368,15 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 
 				// Timed from the first frame after the load's: that one finishes the load (a second or two with an empty cache)
 				if ( start == 0 ) start = System.Diagnostics.Stopwatch.GetTimestamp();
-				if ( !scene.IsValid() || System.Diagnostics.Stopwatch.GetElapsedTime( start ).TotalSeconds >= RevealWaitSeconds ) break;
+				var elapsed = System.Diagnostics.Stopwatch.GetElapsedTime( start ).TotalSeconds;
+				var capturing = waitsForCaptures is not null && elapsed < RevealCaptureSeconds && scene.IsValid() && waitsForCaptures();
+				if ( !scene.IsValid() || elapsed >= RevealWaitSeconds && !capturing ) break;
 				var count = System.Threading.Volatile.Read( ref draws.Revealed );
 				if ( count == last ) continue;
 
 				drawn += count - last;
 				last = count;
-				ready = making() ? 0 : ready + 1;
+				ready = making() || capturing ? 0 : ready + 1;
 			}
 
 			LoadingScreen.IsVisible = false;

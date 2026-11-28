@@ -165,6 +165,9 @@ public sealed class TextureFile
 	/// <summary>The finest mip read: 0 unless it was read from <see cref="Tail"/> or a mip further down, or the file holds only coarser ones.</summary>
 	public int TopMip { get; private init; }
 
+	/// <summary>The file on disk it was read from, when its reader says (null for a package's): its finer mips are read from there.</summary>
+	public string Source { get; set; }
+
 	/// <summary>
 	/// The finest mip of its tail: the smallest mips that fit <see cref="TailBytes"/> together, at least the last. Texture
 	/// streaming keeps them always.

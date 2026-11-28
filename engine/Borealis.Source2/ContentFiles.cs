@@ -84,14 +84,27 @@ public sealed class ContentFiles
 	/// </summary>
 	public Func<string, string> Resolve { get; set; }
 
+	// Each path asked for as its compiled file's name: texture streaming asks for the same textures again and again, and making the
+	// name each time was most of what a map's first seconds of streaming allocated
+	readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> compiledNames = new( StringComparer.Ordinal );
+
+	/// <summary><paramref name="path"/> with forward slashes, no leading slash and <c>_c</c> appended unless it's there.</summary>
+	string CompiledName( string path )
+	{
+		if ( compiledNames.TryGetValue( path, out var name ) ) return name;
+		name = path.Replace( '\\', '/' ).TrimStart( '/' );
+		if ( !name.EndsWith( "_c", StringComparison.OrdinalIgnoreCase ) ) name += "_c";
+		compiledNames.TryAdd( path, name );
+		return name;
+	}
+
 	/// <summary>
 	/// The full path of a resource's compiled file (<c>_c</c> appended unless it's there), or null.
 	/// </summary>
 	public string Find( string path )
 	{
 		if ( string.IsNullOrEmpty( path ) ) return null;
-		path = path.Replace( '\\', '/' ).TrimStart( '/' );
-		if ( !path.EndsWith( "_c", StringComparison.OrdinalIgnoreCase ) ) path += "_c";
+		path = CompiledName( path );
 
 		foreach ( var root in roots )
 		{
@@ -174,8 +187,7 @@ public sealed class ContentFiles
 		var packages = this.packages;
 		if ( packages.Length == 0 || string.IsNullOrEmpty( path ) ) return null;
 
-		path = path.Replace( '\\', '/' ).TrimStart( '/' );
-		if ( !path.EndsWith( "_c", StringComparison.OrdinalIgnoreCase ) ) path += "_c";
+		path = CompiledName( path );
 		foreach ( var package in packages )
 		{
 			if ( package.Read( path ) is { } data ) return data;
@@ -201,8 +213,7 @@ public sealed class ContentFiles
 		var packages = this.packages;
 		if ( packages.Length == 0 || string.IsNullOrEmpty( path ) ) return null;
 
-		path = path.Replace( '\\', '/' ).TrimStart( '/' );
-		if ( !path.EndsWith( "_c", StringComparison.OrdinalIgnoreCase ) ) path += "_c";
+		path = CompiledName( path );
 		foreach ( var package in packages )
 		{
 			if ( package.ReadPrefix( path, most ) is { } data ) return data;
@@ -218,7 +229,19 @@ public sealed class ContentFiles
 	/// </summary>
 	public ContentBuffer TryReadPrefixPooled( string path, long most )
 	{
-		if ( Find( path ) is { } file )
+		string found = null;
+		return TryReadPrefixPooled( path, most, ref found );
+	}
+
+	/// <summary>
+	/// As <see cref="TryReadPrefixPooled(string, long)"/>, from <paramref name="found"/> when it's set and still there (where
+	/// this path was found before), else from where it's found now, which it's set to (null for a package's). Something read
+	/// again and again (a streamed texture's mips) finds its file once: finding it makes a path for each folder looked in.
+	/// </summary>
+	public ContentBuffer TryReadPrefixPooled( string path, long most, ref string found )
+	{
+		if ( found is null || !File.Exists( found ) ) found = Find( path );
+		if ( found is { } file )
 		{
 			using var handle = File.OpenHandle( file, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.SequentialScan );
 			var length = (int)Math.Min( RandomAccess.GetLength( handle ), Math.Max( most, 0 ) );
@@ -245,8 +268,7 @@ public sealed class ContentFiles
 		var packages = this.packages;
 		if ( packages.Length == 0 || string.IsNullOrEmpty( path ) ) return default;
 
-		path = path.Replace( '\\', '/' ).TrimStart( '/' );
-		if ( !path.EndsWith( "_c", StringComparison.OrdinalIgnoreCase ) ) path += "_c";
+		path = CompiledName( path );
 		foreach ( var package in packages )
 		{
 			if ( package.ReadPrefixPooled( path, most ) is { IsNull: false } data ) return data;

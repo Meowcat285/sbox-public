@@ -1017,7 +1017,7 @@ internal sealed class LodStore : IDisposable
 		return Convert.ToHexString( hash.GetHashAndReset() );
 	}
 
-	string CachePath( string key ) => System.IO.Path.Combine( CacheFolder, key[..2], key + ".bin" );
+	string CachePath( string key ) => PooledFile.CachePath( CacheFolder, key );
 
 	/// <summary>A cached chain; null with <paramref name="empty"/> set for a range cached as having none.</summary>
 	LodChain ReadCached( string key, out bool empty )

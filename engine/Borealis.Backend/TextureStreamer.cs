@@ -24,6 +24,7 @@ internal sealed class StreamedTexture
 		ResidentTop = file.TopMip;
 		ResidentBytes = TextureStreamer.Bytes( file, file.TopMip );
 		MipBytes = new long[file.Mips];
+		Source = file.Source;
 		for ( int mip = 0; mip < file.Mips; mip++ ) MipBytes[mip] = file.MipBytes( mip );
 	}
 
@@ -33,6 +34,12 @@ internal sealed class StreamedTexture
 	public int TailTop { get; }
 	public int MaxSide { get; }
 	public long[] MipBytes { get; }
+
+	/// <summary>
+	/// The file its mips are read from, as its tail's read found it (null for a package's, or not found yet): its finer mips'
+	/// reads go straight there. Set by the workers reading its builds.
+	/// </summary>
+	public string Source;
 
 	/// <summary>The finest mip its image holds.</summary>
 	public int ResidentTop { get; set; }
@@ -622,7 +629,7 @@ internal sealed class TextureStreamer
 		public static readonly Func<object, TextureFile> ReadFile = static state =>
 		{
 			var build = (Build)state;
-			var file = ReadMips( build.Content, build.Texture.Path, build.Top );
+			var file = ReadMips( build.Content, build.Texture.Path, build.Top, ref build.Texture.Source );
 			if ( file is null || file.TopMip != build.Top || build.Gpu is null ) return file;
 
 			try
@@ -932,11 +939,22 @@ internal sealed class TextureStreamer
 	/// </summary>
 	internal static TextureFile ReadMips( ContentFiles content, string path, int top )
 	{
+		string source = null;
+		return ReadMips( content, path, top, ref source );
+	}
+
+	/// <summary>
+	/// As <see cref="ReadMips(ContentFiles, string, int)"/>, from the file <paramref name="source"/> names when it's still there,
+	/// else where the path is found, which it's set to (<see cref="ContentFiles.TryReadPrefixPooled(string, long, ref string)"/>).
+	/// The file read keeps it as its <see cref="TextureFile.Source"/>.
+	/// </summary>
+	internal static TextureFile ReadMips( ContentFiles content, string path, int top, ref string source )
+	{
 		ContentBuffer data = default;
 		try
 		{
 			// The header and the tail fit the first read of most textures; finer mips read the header, then on to them
-			data = content.TryReadPrefixPooled( path, top < 0 ? TextureFile.TailBytes + 16384 : 16384 );
+			data = content.TryReadPrefixPooled( path, top < 0 ? TextureFile.TailBytes + 16384 : 16384, ref source );
 			for ( int i = 0; !data.IsNull && i < 4; i++ )
 			{
 				var needed = TextureFile.PrefixNeeded( data.Span, top );
@@ -945,12 +963,14 @@ internal sealed class TextureStreamer
 					// The file's piece is the texture's now (its raw mips are read where they are in it)
 					var file = data;
 					data = default;
-					return TextureFile.ReadPooled( file, top );
+					var read = TextureFile.ReadPooled( file, top );
+					if ( read is not null ) read.Source = source;
+					return read;
 				}
 
 				ContentBuffers.Return( data );
 				data = default;
-				data = content.TryReadPrefixPooled( path, needed );
+				data = content.TryReadPrefixPooled( path, needed, ref source );
 			}
 
 			return null;
@@ -966,7 +986,7 @@ internal sealed class TextureStreamer
 	}
 
 	/// <summary>
-	/// A texture's every mip, read and decoded into <see cref="ContentBuffers"/> as <see cref="ReadMips"/> reads them, or
+	/// A texture's every mip, read and decoded into <see cref="ContentBuffers"/> as <see cref="ReadMips(ContentFiles, string, int)"/> reads them, or
 	/// null when there's no file; throws for one that can't be read. <see cref="TextureFile.Release"/> it once written.
 	/// <paramref name="decode"/> false leaves compressed mips in the file's piece for <see cref="TextureFile.Stage"/> to
 	/// decode into its upload buffer (<see cref="TextureFile.ReadPooled"/>).

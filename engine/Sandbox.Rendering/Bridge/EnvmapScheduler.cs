@@ -30,6 +30,12 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 	/// <summary>The budget a frame earns in the <see cref="AfterLoadSeconds"/> after a load, either budget's when larger.</summary>
 	public static float AfterLoadBudgetMs { get; set; } = 6;
 
+	/// <summary>
+	/// Milliseconds of captures a frame takes while a loaded scene waits behind its loading screen for its probes' first captures
+	/// (<see cref="BorealisGpuRenderBackend.RevealWhenDrawn(Scene)"/>): captures start until it's spent, rather than one a frame.
+	/// </summary>
+	public static float RevealBudgetMs { get; set; } = 50;
+
 	/// <summary>Off: native's order (the first dirty probe every frame, seen or not). For comparisons.</summary>
 	public static bool Enabled { get; set; } = true;
 
@@ -85,11 +91,15 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 
 		if ( !Enabled || camera is not { IsValid: true, SceneCamera: not null } || BorealisGpuRenderBackend.GameLoading( scene ) )
 		{
+			// Loaded and waiting behind the screen for its first frames and these captures (BorealisGpuRenderBackend.Revealing):
+			// as many as fit RevealBudgetMs, the screen's frames having nothing else to do
+			var revealing = Enabled && BorealisGpuRenderBackend.Revealing == scene;
+			var start = System.Diagnostics.Stopwatch.GetTimestamp();
 			foreach ( var envmap in scene.EnvmapProbes() )
 			{
 				if ( !envmap.Dirty ) continue;
 				Capture( envmap );
-				break;
+				if ( !revealing || System.Diagnostics.Stopwatch.GetElapsedTime( start ).TotalMilliseconds >= RevealBudgetMs ) break;
 			}
 
 			return;
