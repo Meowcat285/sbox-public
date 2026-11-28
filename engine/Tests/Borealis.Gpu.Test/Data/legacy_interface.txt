@@ -2359,8 +2359,8 @@ RWTexture2D<uint>g_tQuadOverdrawUAV<Attribute("QuadOverdrawUAV");
 #define HiZCandidates_GroupsZ 8
 #define HiZCandidates_Count 12
 #define HiZCandidates_Occluded 16
-#define HiZCandidates_Reserved0 20
-#define HiZCandidates_Reserved1 24
+#define HiZCandidates_OccludedIndices 20
+#define HiZCandidates_CandidateIndices 24
 #define HiZCandidates_Reserved2 28
 #define HiZCandidate_Size 64
 #define HiZCandidate_Center 0

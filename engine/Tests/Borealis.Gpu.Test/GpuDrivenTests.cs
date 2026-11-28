@@ -1,4 +1,4 @@
-using Borealis;
+﻿using Borealis;
 using Borealis.Backend;
 using Borealis.Gpu;
 using Borealis.Source2;
@@ -3268,7 +3268,8 @@ public class GpuDrivenTests : RenderGpuTest
 	/// Two-phase Hi-Z occlusion (<see cref="BackendDevice.HiZOcclusion"/>): trashcans hidden behind a large one aren't drawn
 	/// once forward has seen them hidden (the second phase culls them against the Hi-Z of the first), and a turn of the
 	/// camera that shows them draws them that same frame. Each frame draws the pixels it does without, each call culling its
-	/// own and from the resident cull, with the meshlet pass culling both phases' fragments.
+	/// own and from the resident cull, with the meshlet pass culling both phases' fragments. Deciding for itself, the view
+	/// goes two-phase only on test frames until a test occludes enough to pay, then every frame.
 	/// </summary>
 	[TestMethod]
 	[DataRow( false, false )]
@@ -3280,7 +3281,7 @@ public class GpuDrivenTests : RenderGpuTest
 		var core = ContentFiles.FindGame().Roots.FirstOrDefault();
 		if ( core is not null ) Borealis.Backend.Meshlets.MeshOptimizer.Directory = EngineFolders.NativeIn( Path.GetDirectoryName( core ) );
 
-		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, GpuDrivenResidentCull = residentCull, Meshlets = meshlets, HiZMinFragments = 0 };
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, GpuDrivenResidentCull = residentCull, Meshlets = meshlets, HiZMinFragments = 0, HiZAlways = true };
 		RequireGpuDrivenDepth( backend );
 
 		if ( backend.HiZShader is null ) Assert.Inconclusive( "borealis_hiz_cs isn't built, or pass modules are off" );
@@ -3394,6 +3395,24 @@ public class GpuDrivenTests : RenderGpuTest
 			Assert.IsTrue( besideCounts.Candidates >= 5 && besideCounts.Occluded == 0, $"turned, they were candidates and none was culled: nothing in front of them drew first (candidates {besideCounts.Candidates}, occluded {besideCounts.Occluded})" );
 			Assert.IsTrue( Same( besideWithout, besideWith, roundingError: 1f / 2048 ), $"the frame that shows them draws them ({Differences( besideWithout, besideWith )})" );
 			Assert.IsTrue( Same( behindWithout, backWith, roundingError: 1f / 2048 ), $"and turned back, the same again ({Differences( behindWithout, backWith )})" );
+
+			// Where it decides for itself: two-phase only on test frames while the occluded indices don't pay, then every frame
+			// once a test finds they do
+			backend.HiZAlways = false;
+			backend.HiZPayIndices = int.MaxValue;
+			var calls = backend.HiZCalls;
+			for ( int i = 0; i < 40; i++ ) Frame( true );
+			var testCalls = backend.HiZCalls - calls;
+			backend.HiZPayIndices = 1;
+			for ( int i = 0; i < 70; i++ ) Frame( true );
+			calls = backend.HiZCalls;
+			for ( int i = 0; i < 10; i++ ) Frame( true );
+			var paidCalls = backend.HiZCalls - calls;
+			var paidWith = Frame( true );
+			Assert.IsTrue( testCalls is >= 1 and <= 3, $"while it doesn't pay, only test frames go two-phase ({testCalls} calls in 40 frames)" );
+			Assert.AreEqual( 10, paidCalls, "once it pays, every frame goes two-phase" );
+			Assert.IsTrue( Same( behindWithout, paidWith, roundingError: 1f / 2048 ), $"and draws the same ({Differences( behindWithout, paidWith )})" );
+			Assert.AreEqual( 0, Device.ValidationErrors, "no validation errors" );
 		}
 		finally
 		{

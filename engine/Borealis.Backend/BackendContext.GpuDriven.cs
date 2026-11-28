@@ -1,4 +1,4 @@
-using Borealis.Gpu;
+﻿using Borealis.Gpu;
 using Borealis.Source2.Shaders;
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
@@ -815,8 +815,8 @@ internal sealed partial class BackendContext
 			}
 		}
 
-		var hiz = !meshTasks && HiZFor( cull, visibility, totalFragments ) && ids;
-		if ( hiz ) visibility.HiZUsedFrame = device.GpuDrivenFrame;
+		var hiz = !meshTasks && ids && HiZFor( cull, visibility, totalFragments );
+		if ( hiz ) visibility.HiZUsed( device.GpuDrivenFrame );
 		var hizFirstSlot = hiz ? slotCount : 0;
 		slotCount += hizFirstSlot;
 
@@ -1536,11 +1536,11 @@ internal sealed partial class BackendContext
 		timer?.End( r.List, cullScope );
 
 		// Its candidates and occluded counts, for the diagnostics (BackendDevice.HiZCounts): the region stays in video memory
-		var (counts, countsOffset) = device.CountHiZ( test );
+		var (counts, countsOffset) = device.CountHiZ( test, visibility );
 		if ( counts.IsValid )
 		{
 			r.List.Barrier( PipelineStage.ComputeShader, MemoryAccess.ShaderWrite, PipelineStage.Transfer, MemoryAccess.TransferRead );
-			r.List.CopyBuffer( region.Buffer, region.Offset + region.Candidates + HiZCandidates.CountOffset, counts, countsOffset, 8 );
+			r.List.CopyBuffer( region.Buffer, region.Offset + region.Candidates + HiZCandidates.CountOffset, counts, countsOffset, 16 );
 			r.List.Barrier( PipelineStage.Transfer, MemoryAccess.TransferWrite, PipelineStage.Host, MemoryAccess.HostRead );
 		}
 
@@ -1817,23 +1817,28 @@ internal sealed partial class BackendContext
 
 	/// <summary>
 	/// Whether a view's prepass with ids is culled in two phases (<see cref="BackendDevice.HiZOcclusion"/>): a main view (no
-	/// shadow, filter or kept order) whose Hi-Z buffers are made, without task and mesh shaders, of at least
-	/// <see cref="BackendDevice.HiZMinFragments"/> fragments. The call that draws it builds the Hi-Z where it can, and otherwise draws every
-	/// candidate.
+	/// shadow, no resident filter, no kept order, no meshlet ids) of at least <see cref="BackendDevice.HiZMinFragments"/>
+	/// fragments, where the view decided two-phase pays this frame (<see cref="BackendDevice.VisibilityView.DecideHiZ"/>; a
+	/// view that could is marked for it to decide next frame). The call that draws it builds the Hi-Z where it can, and
+	/// otherwise draws every candidate.
 	/// </summary>
 	bool HiZFor( in GpuDrivenCull cull, BackendDevice.VisibilityView visibility, int fragments )
-		=> device.HiZOcclusion && fragments >= device.HiZMinFragments && !cull.Shadow && cull.Filter == ResidentFilter.None && !cull.KeepsOrder && device.MeshletIds is null && device.HiZShader is not null
-		&& visibility is not null && visibility.HiZVisible[0].IsValid && visibility.HiZVisible[1].IsValid && visibility.HiZ.IsValid && HiZBitsSlot( visibility ) != uint.MaxValue;
+	{
+		if ( !device.HiZOcclusion || fragments < device.HiZMinFragments || cull.Shadow || cull.Filter != ResidentFilter.None || cull.KeepsOrder || device.MeshletIds is not null
+			|| device.HiZShader is null || visibility is null ) return false;
+		var frame = device.GpuDrivenFrame;
+		visibility.HiZEligibleFrame = frame;
+		return visibility.HiZDecidedFrame == frame && visibility.HiZTwoPhase && visibility.HiZVisible[0].IsValid && visibility.HiZVisible[1].IsValid && visibility.HiZ.IsValid
+			&& HiZBitsSlot( visibility ) != uint.MaxValue;
+	}
 
 	/// <summary>
 	/// Whether a view's forward lists its fragments to write the visible bits its next prepass reads (<see cref="BackendDevice.HiZOcclusion"/>):
-	/// where a prepass call of the view was culled in two phases this frame or the last (calls are recorded in parallel, so
-	/// forward can come before its prepass). Where it doesn't, a prepass that goes two-phase next draws everything first.
+	/// only where the view decided its next frame may go two-phase (<see cref="BackendDevice.VisibilityView.HiZWriteBits"/>).
 	/// </summary>
 	bool HiZWritesBits( BackendDevice.VisibilityView visibility )
-		=> device.HiZOcclusion && visibility is { HiZUsedFrame: > 0 } && device.GpuDrivenFrame - visibility.HiZUsedFrame <= 1;
+		=> device.HiZOcclusion && visibility is not null && visibility.HiZDecidedFrame == device.GpuDrivenFrame && visibility.HiZWriteBits;
 
-	/// <summary>The bindless slot of the visible bits a view's prepass reads this frame: those its forward wrote last frame.</summary>
 	uint HiZBitsSlot( BackendDevice.VisibilityView visibility ) => Gpu.BindlessIndex( visibility.HiZVisible[visibility.HiZCurrent ^ 1] ) is >= 0 and var slot ? (uint)slot : uint.MaxValue;
 
 	/// <summary>A GPU-culled call's kind, for its plan: what decides its buckets and records besides the batches.</summary>
@@ -2305,15 +2310,18 @@ internal sealed partial class BackendContext
 		if ( !visibility.StampsCleared ) r.List.FillBuffer( visibility.Stamps, 0 );
 		visibility.StampsCleared = true;
 
-		// Two-phase Hi-Z occlusion: this frame's visible bits cleared for forward to set, last frame's read by the prepass; all
-		// set where forward wrote none last frame (the first frame, or after the switch was off), so everything draws first
-		if ( device.HiZOcclusion && device.HiZShader is not null && device.MeshletIds is null )
+		// Two-phase Hi-Z occlusion, in a view whose prepass could use it (last frame or the one before): whether it goes
+		// two-phase this frame (it needs the visible bits forward wrote last frame, read by the prepass), and whether forward
+		// writes this frame's, cleared here for it to set
+		visibility.HiZReadValid = false;
+		(visibility.HiZTwoPhase, visibility.HiZWriteBits, visibility.HiZDecidedFrame) = (false, false, frame);
+		if ( device.HiZOcclusion && device.HiZShader is not null && device.MeshletIds is null && visibility.HiZEligibleFrame > 0 && frame - visibility.HiZEligibleFrame <= 2 )
 		{
 			var fresh = device.HiZBuffersFor( visibility );
 			visibility.HiZReadValid = visibility.HiZWrote && !fresh;
+			visibility.DecideHiZ( device, frame );
 			visibility.HiZCurrent ^= 1;
-			r.List.FillBuffer( visibility.HiZVisible[visibility.HiZCurrent], 0 );
-			if ( !visibility.HiZReadValid ) r.List.FillBuffer( visibility.HiZVisible[visibility.HiZCurrent ^ 1], uint.MaxValue );
+			if ( visibility.HiZWriteBits ) r.List.FillBuffer( visibility.HiZVisible[visibility.HiZCurrent], 0 );
 		}
 
 		visibility.HiZWrote = false;

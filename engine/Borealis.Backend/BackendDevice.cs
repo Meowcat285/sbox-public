@@ -363,45 +363,58 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// <summary>Marks left out by <see cref="MergedMarks"/>: a resident call's ids marked with the next call's, for tests.</summary>
 	internal long MarksMerged;
 
-	/// <summary>Two-phase calls a frame whose counts are kept, and frames of them in <see cref="hizReadback"/>.</summary>
-	const int HiZCountCalls = 64, HiZCountFrames = 4;
+	/// <summary>Two-phase calls a frame whose counts are kept, frames of them in <see cref="hizReadback"/>, and its bytes a call.</summary>
+	const int HiZCountCalls = 64, HiZCountFrames = 4, HiZCountBytes = 16;
 
 	/// <summary>
-	/// Each two-phase call's candidates and occluded counts (two words), copied there after its Hi-Z cull: a slice of
-	/// <see cref="HiZCountCalls"/> calls for each of the last <see cref="HiZCountFrames"/> GPU-driven frames.
+	/// Each two-phase call's counts (<see cref="HiZCandidates"/>' four words from <see cref="HiZCandidates.CountOffset"/>: candidates,
+	/// occluded, and their indices), copied there after its Hi-Z cull: a slice of <see cref="HiZCountCalls"/> calls for each of
+	/// the last <see cref="HiZCountFrames"/> GPU-driven frames, and the view each call was of.
 	/// </summary>
 	BufferHandle hizReadback;
 	readonly uint[] hizCountFrame = new uint[HiZCountFrames];
 	readonly int[] hizCountCalls = new int[HiZCountFrames];
+	readonly VisibilityView[] hizCountViews = new VisibilityView[HiZCountFrames * HiZCountCalls];
 	(long Candidates, long Occluded, uint Frame) hizLastCounts;
+	(long Candidates, long Occluded) hizLastIndices;
 
 	/// <summary>
-	/// A two-phase call (<see cref="HiZOcclusion"/>), counted: where its Hi-Z cull is to copy its candidates' count and how many
-	/// it occluded (8 bytes, for <see cref="HiZCounts"/>), or no buffer once the frame has <see cref="HiZCountCalls"/>.
+	/// A two-phase call of <paramref name="view"/> (<see cref="HiZOcclusion"/>), counted: where its Hi-Z cull is to copy its
+	/// counts (<see cref="HiZCountBytes"/>, for <see cref="HiZCounts"/> and the view's <see cref="VisibilityView.HiZPays"/>), or
+	/// no buffer once the frame has <see cref="HiZCountCalls"/>.
 	/// </summary>
-	internal (BufferHandle Buffer, long Offset) CountHiZ( bool tested )
+	internal (BufferHandle Buffer, long Offset) CountHiZ( bool tested, VisibilityView view )
 	{
 		System.Threading.Interlocked.Increment( ref HiZCalls );
 		if ( tested ) System.Threading.Interlocked.Increment( ref HiZTested );
 		lock ( hizCountFrame )
 		{
-			if ( !hizReadback.IsValid ) hizReadback = Gpu.CreateBuffer( new BufferInfo { Size = HiZCountFrames * HiZCountCalls * 8, Usage = BufferUsage.CopyDestination, Memory = MemoryLocation.Readback, Name = "Borealis Hi-Z counts readback" } );
+			if ( !hizReadback.IsValid ) hizReadback = Gpu.CreateBuffer( new BufferInfo { Size = HiZCountFrames * HiZCountCalls * HiZCountBytes, Usage = BufferUsage.CopyDestination, Memory = MemoryLocation.Readback, Name = "Borealis Hi-Z counts readback" } );
 			var at = (int)(GpuDrivenFrame % HiZCountFrames);
 			if ( hizCountFrame[at] != GpuDrivenFrame ) (hizCountFrame[at], hizCountCalls[at]) = (GpuDrivenFrame, 0);
 			if ( hizCountCalls[at] >= HiZCountCalls ) return default;
-			return (hizReadback, (at * HiZCountCalls + hizCountCalls[at]++) * 8L);
+			var call = at * HiZCountCalls + hizCountCalls[at]++;
+			hizCountViews[call] = view;
+			return (hizReadback, (long)call * HiZCountBytes);
 		}
 	}
 
-	/// <summary>A GPU-driven frame's two-phase calls' counts, summed from the readback ring; nothing when it has none kept there.</summary>
-	(long Candidates, long Occluded) HiZCountsOf( uint frame )
+	/// <summary>A GPU-driven frame's counted calls' words in the readback ring (four a call); empty when it has none kept there.</summary>
+	ReadOnlySpan<uint> HiZWordsOf( uint frame )
 	{
 		var at = (int)(frame % HiZCountFrames);
 		if ( !hizReadback.IsValid || hizCountFrame[at] != frame ) return default;
-		var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>( Gpu.Map( hizReadback ).Slice( at * HiZCountCalls * 8, hizCountCalls[at] * 8 ) );
-		var (candidates, occluded) = (0L, 0L);
-		for ( int i = 0; i + 1 < words.Length; i += 2 ) (candidates, occluded) = (candidates + words[i], occluded + words[i + 1]);
-		return (candidates, occluded);
+		return System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>( Gpu.Map( hizReadback ).Slice( at * HiZCountCalls * HiZCountBytes, hizCountCalls[at] * HiZCountBytes ) );
+	}
+
+	/// <summary>A GPU-driven frame's two-phase calls' counts, summed from the readback ring; nothing when it has none kept there.</summary>
+	(long Candidates, long Occluded, long CandidateIndices, long OccludedIndices) HiZCountsOf( uint frame )
+	{
+		var words = HiZWordsOf( frame );
+		var (candidates, occluded, candidateIndices, occludedIndices) = (0L, 0L, 0L, 0L);
+		for ( int i = 0; i + 3 < words.Length; i += 4 )
+			(candidates, occluded, occludedIndices, candidateIndices) = (candidates + words[i], occluded + words[i + 1], occludedIndices + words[i + 2], candidateIndices + words[i + 3]);
+		return (candidates, occluded, candidateIndices, occludedIndices);
 	}
 
 	/// <summary>
@@ -410,7 +423,21 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// </summary>
 	internal (long Candidates, long Occluded) HiZCounts()
 	{
-		lock ( hizCountFrame ) return HiZCountsOf( GpuDrivenFrame );
+		lock ( hizCountFrame )
+		{
+			var counts = HiZCountsOf( GpuDrivenFrame );
+			return (counts.Candidates, counts.Occluded);
+		}
+	}
+
+	/// <summary>The indices (three a triangle) of <see cref="HiZCounts"/>' candidates and of those occluded.</summary>
+	internal (long Candidates, long Occluded) HiZIndices()
+	{
+		lock ( hizCountFrame )
+		{
+			var counts = HiZCountsOf( GpuDrivenFrame );
+			return (counts.CandidateIndices, counts.OccludedIndices);
+		}
 	}
 
 	/// <summary>
@@ -419,14 +446,32 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// </summary>
 	internal (long Candidates, long Occluded, uint Frame) HiZLastCounts => hizLastCounts;
 
+	/// <summary>The indices (three a triangle) of <see cref="HiZLastCounts"/>' candidates and of those occluded.</summary>
+	internal (long Candidates, long Occluded) HiZLastIndices => hizLastIndices;
+
+	/// <summary>
+	/// At a frame's start: the counts of the frame the GPU surely finished, summed (<see cref="HiZLastCounts"/>) and given to
+	/// each view whose calls they were (<see cref="VisibilityView.TakeHiZCounts"/>).
+	/// </summary>
 	void TakeHiZCounts()
 	{
 		if ( GpuDrivenFrame < HiZCountFrames ) return;
 		lock ( hizCountFrame )
 		{
 			var frame = GpuDrivenFrame - (HiZCountFrames - 1);
-			var (candidates, occluded) = HiZCountsOf( frame );
-			hizLastCounts = (candidates, occluded, hizCountFrame[frame % HiZCountFrames] == frame ? frame : 0);
+			var counts = HiZCountsOf( frame );
+			var counted = hizCountFrame[frame % HiZCountFrames] == frame;
+			hizLastCounts = (counts.Candidates, counts.Occluded, counted ? frame : 0);
+			hizLastIndices = (counts.CandidateIndices, counts.OccludedIndices);
+			if ( !counted ) return;
+
+			var words = HiZWordsOf( frame );
+			var first = (int)(frame % HiZCountFrames) * HiZCountCalls;
+			for ( int i = 0; i * 4 + 3 < words.Length; i++ )
+			{
+				hizCountViews[first + i]?.TakeHiZCounts( frame, words[i * 4 + 2] );
+				hizCountViews[first + i] = null;
+			}
 		}
 	}
 
@@ -751,9 +796,26 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// <summary>
 	/// Two-phase Hi-Z occlusion in GPU-driven depth prepasses that draw ids (docs/reference/borealis-gpu-driven.md, "Hi-Z
 	/// occlusion"): the fragments forward found visible last frame draw first, a Hi-Z is built from their depth, and the rest
-	/// draw only where they pass it. Off by default (an experiment); <c>-hiz-occlusion</c> turns it on.
+	/// draw only where they pass it. Each view goes two-phase only while its own counts say it pays (<see cref="VisibilityView.DecideHiZ"/>).
+	/// On by default; <c>-no-hiz-occlusion</c> turns it off (diagnostics).
 	/// </summary>
-	public bool HiZOcclusion { get; set; } = HasSwitch( "-hiz-occlusion" );
+	public bool HiZOcclusion { get; set; } = !HasSwitch( "-no-hiz-occlusion" );
+
+	/// <summary>
+	/// Diagnostics: every view that can goes two-phase every frame with <see cref="HiZOcclusion"/>, whether it pays or not
+	/// (<c>-hiz-always</c>).
+	/// </summary>
+	internal bool HiZAlways { get; set; } = HasSwitch( "-hiz-always" );
+
+	/// <summary>
+	/// Occluded indices (three a triangle) a frame of a 1280x720 view at which two-phase pays, in proportion to its pixels
+	/// (the Hi-Z build and the split prepass cost about that much): a view goes two-phase when a test frame occludes this
+	/// many, and stays while its frames occlude half of it (<see cref="VisibilityView.DecideHiZ"/>).
+	/// </summary>
+	internal int HiZPayIndices { get; set; } = int.TryParse( SwitchValue( "-hiz-pay" ), out var indices ) && indices > 0 ? indices : 1_200_000;
+
+	/// <summary>Frames between a view's tests while two-phase doesn't pay: the first, doubling after each that fails up to the second.</summary>
+	internal const uint HiZTestFrames = 30, HiZTestFramesMost = 240;
 
 	/// <summary>
 	/// Normals from the visibility ids (docs/reference/borealis-gpu-driven.md, "Normals from the ids"): the ids target gets
@@ -3166,11 +3228,82 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		/// <summary>Whether forward wrote this frame's bits (the next frame reads them), and whether the bits read this frame are a frame's.</summary>
 		public bool HiZWrote, HiZReadValid;
 
+		/// <summary>The last GPU-driven frame a prepass call of the view could have been culled in two phases (all but the view's decision).</summary>
+		public uint HiZEligibleFrame;
+
 		/// <summary>
-		/// The last GPU-driven frame a prepass call of the view was culled in two phases. Forward writes the visible bits (its
-		/// lists) only in a view that did this frame or the last; any other view's bits would never be read.
+		/// This frame's decision (<see cref="DecideHiZ"/>, made in <see cref="HiZDecidedFrame"/>): whether its prepass calls go
+		/// two-phase, and whether forward writes the visible bits (its lists) for the next frame's; no view's bits are written
+		/// that the next frame doesn't read.
 		/// </summary>
-		public uint HiZUsedFrame;
+		public bool HiZTwoPhase, HiZWriteBits;
+		public uint HiZDecidedFrame;
+
+		/// <summary>
+		/// Whether two-phase pays in this view, from its own counts: on, it goes two-phase every frame; off, one test frame in
+		/// <see cref="HiZTestFrames"/> (the next at <see cref="HiZNextTest"/>). Misses: measured frames in a row under half the pay.
+		/// </summary>
+		public bool HiZPays;
+		public uint HiZNextTest, HiZTestFrames = BackendDevice.HiZTestFrames;
+		public int HiZMisses;
+
+		/// <summary>
+		/// By frame (modulo <see cref="HiZCountFrames"/>): the frames a prepass call of the view went two-phase, and the frames
+		/// counted and the indices their Hi-Z culls occluded (<see cref="TakeHiZCounts"/>).
+		/// </summary>
+		public readonly uint[] HiZUsedFrames = new uint[HiZCountFrames];
+		readonly uint[] hizCountedFrames = new uint[HiZCountFrames];
+		readonly long[] hizOccludedIndices = new long[HiZCountFrames];
+
+		/// <summary>A call of the view goes two-phase this frame.</summary>
+		public void HiZUsed( uint frame ) => HiZUsedFrames[frame % HiZCountFrames] = frame;
+
+		/// <summary>A two-phase call's occluded indices in <paramref name="frame"/>, once the GPU finished it (<see cref="BackendDevice.TakeHiZCounts"/>).</summary>
+		public void TakeHiZCounts( uint frame, uint occludedIndices )
+		{
+			var at = frame % HiZCountFrames;
+			if ( hizCountedFrames[at] != frame ) (hizCountedFrames[at], hizOccludedIndices[at]) = (frame, 0);
+			hizOccludedIndices[at] += occludedIndices;
+		}
+
+		/// <summary>
+		/// At the frame's start (after <see cref="HiZReadValid"/>): whether two-phase pays here, from the frame the GPU finished
+		/// last (<see cref="HiZCountFrames"/> - 1 before): a test that occluded <see cref="BackendDevice.HiZPayIndices"/> (in
+		/// proportion to the view's pixels) turns it on; four measured frames in a row under half that turn it off again. Then
+		/// this frame's <see cref="HiZTwoPhase"/> and <see cref="HiZWriteBits"/>. Two-phase needs last frame's bits.
+		/// </summary>
+		public void DecideHiZ( BackendDevice device, uint frame )
+		{
+			HiZDecidedFrame = frame;
+			if ( device.HiZAlways )
+			{
+				(HiZTwoPhase, HiZWriteBits) = (HiZReadValid, true);
+				return;
+			}
+
+			var measured = frame - (HiZCountFrames - 1);
+			var at = measured % HiZCountFrames;
+			if ( frame >= HiZCountFrames && (HiZPays || HiZUsedFrames[at] == measured) )
+			{
+				var used = HiZUsedFrames[at] == measured;
+				var occluded = used && hizCountedFrames[at] == measured ? hizOccludedIndices[at] : 0;
+				var pay = Math.Max( (long)device.HiZPayIndices * Width * Height / (1280 * 720), 1 );
+				if ( HiZPays )
+				{
+					HiZMisses = occluded * 2 >= pay ? 0 : HiZMisses + 1;
+					if ( HiZMisses >= 4 ) (HiZPays, HiZTestFrames, HiZNextTest) = (false, BackendDevice.HiZTestFrames, frame + BackendDevice.HiZTestFrames);
+				}
+				else if ( occluded >= pay ) (HiZPays, HiZMisses) = (true, 0);
+				else HiZTestFrames = Math.Min( HiZTestFrames * 2, HiZTestFramesMost );
+			}
+
+			// A test when one is due (a frame later where last frame's bits aren't there); forward writes the bits the frame before
+			var test = !HiZPays && frame >= HiZNextTest;
+			if ( test && HiZReadValid ) HiZNextTest = frame + HiZTestFrames;
+			else if ( test ) HiZNextTest = frame + 1;
+			HiZTwoPhase = HiZReadValid && (HiZPays || test);
+			HiZWriteBits = HiZPays || HiZNextTest <= frame + 1;
+		}
 
 		/// <summary>
 		/// The Hi-Z: the farthest depth (reverse-Z: least) of each 4x4 pixels' samples at level 0, then each level half the last
@@ -3538,6 +3671,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		state.HiZVisible.AsSpan().Clear();
 		state.HiZWidth = state.HiZHeight = state.HiZLevels = 0;
 		state.HiZWrote = state.HiZReadValid = false;
+		(state.HiZPays, state.HiZNextTest, state.HiZTestFrames, state.HiZEligibleFrame) = (false, 0, HiZTestFrames, 0);
 		(state.HiZBuiltFrame, state.HiZBuiltBy) = (0, null);
 		state.Compacted = state.CompactLarge = default;
 		(state.CompactParts, state.CompactLargeFragments) = (0, 0);

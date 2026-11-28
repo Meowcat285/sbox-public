@@ -1,4 +1,4 @@
-// borealis_hiz_cs: a standalone module, the whole shader for Borealis.Gpu (docs/reference/borealis-standalone-modules.md). Its
+﻿// borealis_hiz_cs: a standalone module, the whole shader for Borealis.Gpu (docs/reference/borealis-standalone-modules.md). Its
 // reflection is what the backend's constants struct is checked against; it draws only with -hiz-occlusion.
 //-------------------------------------------------------------------------------------------------------------------------------------------------------------
 // HEADER: DevShader = true;
@@ -221,18 +221,17 @@ uint TakeSlot( uint nRun )
 }
 
 // A candidate (HiZCandidate): centre and transform slot; extents and draw record; first index, index count, base vertex and
-// the vertices' first bit; visibility fragment, multi-draw, compacted multi-draw and flags (1: the meshlet pass culls it)
-void Cull( uint nCandidate )
+// the vertices' first bit; visibility fragment, multi-draw, compacted multi-draw and flags (1: the meshlet pass culls it).
+// Whether it was occluded, and its indices
+bool Cull( uint nCandidate, out uint nIndices )
 {
-	if ( nCandidate >= g_Frame.Load( g_nHiZCandidates + HiZCandidates_Count ) )
-		return;
-
 	uint nAt = g_nHiZCandidates + HiZCandidates_Size + nCandidate * HiZCandidate_Size;
 	uint4 c0 = uint4( g_Frame.Load3( nAt + HiZCandidate_Center ), g_Frame.Load( nAt + HiZCandidate_Transform ) );
 	uint4 c1 = uint4( g_Frame.Load3( nAt + HiZCandidate_Extents ), g_Frame.Load( nAt + HiZCandidate_Draw ) );
 	uint4 c2 = uint4( g_Frame.Load( nAt + HiZCandidate_FirstIndex ), g_Frame.Load( nAt + HiZCandidate_IndexCount ), g_Frame.Load( nAt + HiZCandidate_BaseVertex ), g_Frame.Load( nAt + HiZCandidate_VertexBase ) );
 	uint4 c3 = uint4( g_Frame.Load( nAt + HiZCandidate_Fragment ), g_Frame.Load( nAt + HiZCandidate_Run ), g_Frame.Load( nAt + HiZCandidate_CompactRun ), g_Frame.Load( nAt + HiZCandidate_Meshlets ) );
 	uint nFragment = c3.x;
+	nIndices = c2.y;
 
 	// Occluded: stamped all the same, so forward lists it and its compaction finds nothing (and, where the view's prepass
 	// culls meshlets, no kept triangles to scan)
@@ -241,9 +240,7 @@ void Cull( uint nCandidate )
 	{
 		if ( ( g_nHiZFlags & 2 ) != 0 )
 			g_MeshletStamps.Store4( nFragment * 16, uint4( g_nHiZFrame, None, 0, 0 ) );
-		uint nOccluded;
-		g_Frame.InterlockedAdd( g_nHiZCandidates + HiZCandidates_Occluded, 1, nOccluded );
-		return;
+		return true;
 	}
 
 	if ( ( c3.w & 1 ) != 0 )
@@ -262,7 +259,7 @@ void Cull( uint nCandidate )
 		g_Frame.Store( nEntry + ListedFragment_Reserved0, 0 );
 		g_Frame.Store( nEntry + ListedFragment_Reserved1, 0 );
 		g_Frame.Store( nEntry + ListedFragment_Fragment, nFragment );
-		return;
+		return false;
 	}
 
 	uint nSlot = TakeSlot( c3.y );
@@ -272,6 +269,27 @@ void Cull( uint nCandidate )
 	g_Frame.Store4( nCommand, uint4( c2.y, 1, c2.x, c2.z ) );
 	g_Frame.Store( nCommand + 16, g_nHiZFirstInstance + nSlot );
 	g_Frame.Store( g_nHiZFragmentWords + ( g_nHiZFirstInstance + nSlot ) * 4, c2.w );
+	return false;
+}
+
+// The counts (BackendDevice.CountHiZ, whether a view's two-phase pays), an atomic each a wave
+void CullAndCount( uint nCandidate )
+{
+	uint nIndices = 0;
+	bool bOccluded = false;
+	if ( nCandidate < g_Frame.Load( g_nHiZCandidates + HiZCandidates_Count ) )
+		bOccluded = Cull( nCandidate, nIndices );
+
+	uint nOccluded = WaveActiveCountBits( bOccluded );
+	uint nOccludedIndices = WaveActiveSum( bOccluded ? nIndices : 0 );
+	uint nCandidateIndices = WaveActiveSum( nIndices );
+	if ( WaveIsFirstLane() && nCandidateIndices != 0 )
+	{
+		uint nBefore;
+		g_Frame.InterlockedAdd( g_nHiZCandidates + HiZCandidates_Occluded, nOccluded, nBefore );
+		g_Frame.InterlockedAdd( g_nHiZCandidates + HiZCandidates_OccludedIndices, nOccludedIndices, nBefore );
+		g_Frame.InterlockedAdd( g_nHiZCandidates + HiZCandidates_CandidateIndices, nCandidateIndices, nBefore );
+	}
 }
 
 [numthreads( 16, 16, 1 )]
@@ -279,7 +297,7 @@ void Cull( uint nCandidate )
 {
 	if ( g_nHiZPass == 2 )
 	{
-		Cull( vGroupId.x * 256 + nThread );
+		CullAndCount( vGroupId.x * 256 + nThread );
 		return;
 	}
 

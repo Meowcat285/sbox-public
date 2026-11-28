@@ -10,7 +10,7 @@ namespace Borealis.Backend;
 /// <summary>The record definitions these structs were generated from: the hash of sbox/records.slangh.</summary>
 internal static class RecordDefinitionsHash
 {
-	public const string Value = "DC6D2CEA5FEBDBE6";
+	public const string Value = "6E80DF5EC143A594";
 }
 
 /// <summary>A GPU-driven draw: what a fragment draws with, made once (GpuDrivenTables.Draw).</summary>
@@ -751,15 +751,15 @@ internal partial struct HiZCandidates
 	/// <summary>Candidates the second phase found occluded.</summary>
 	public uint Occluded;
 
-	/// <summary>Byte offset of <see cref="Reserved0"/> in the record.</summary>
-	public const int Reserved0Offset = 20;
-	/// <summary>Unused.</summary>
-	public uint Reserved0;
+	/// <summary>Byte offset of <see cref="OccludedIndices"/> in the record.</summary>
+	public const int OccludedIndicesOffset = 20;
+	/// <summary>The occluded candidates' indices (three a triangle).</summary>
+	public uint OccludedIndices;
 
-	/// <summary>Byte offset of <see cref="Reserved1"/> in the record.</summary>
-	public const int Reserved1Offset = 24;
-	/// <summary>Unused.</summary>
-	public uint Reserved1;
+	/// <summary>Byte offset of <see cref="CandidateIndices"/> in the record.</summary>
+	public const int CandidateIndicesOffset = 24;
+	/// <summary>All the candidates' indices.</summary>
+	public uint CandidateIndices;
 
 	/// <summary>Byte offset of <see cref="Reserved2"/> in the record.</summary>
 	public const int Reserved2Offset = 28;

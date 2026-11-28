@@ -1,4 +1,4 @@
-using Borealis;
+﻿using Borealis;
 using Borealis.Backend;
 using Borealis.Gpu;
 using Borealis.Sdl;
@@ -30,7 +30,7 @@ internal static class MapRealRun
 	/// A way of drawing it: recording on one thread or several, material objects or binding by reflection, whether static
 	/// geometry casts sun shadows, and whether aggregates draw GPU-driven (<c>-gpudriven</c>).
 	/// </summary>
-	sealed record Variant( string Name, bool Parallel, bool MaterialObjects, bool Shadows, bool GpuDriven = false, bool MaterialBuckets = false, bool CpuCulling = false, bool NoCompaction = false, bool FullVertices = false, bool Visibility = false, bool FreezeFar = false, bool? FarCache = null, bool NoTiles = false, bool NoFrameBufferMips = false, bool NoContactShadows = false, bool NoSkybox = false, bool NoSkyboxPrepass = false, bool NoLeftCull = false, bool HiZ = false );
+	sealed record Variant( string Name, bool Parallel, bool MaterialObjects, bool Shadows, bool GpuDriven = false, bool MaterialBuckets = false, bool CpuCulling = false, bool NoCompaction = false, bool FullVertices = false, bool Visibility = false, bool FreezeFar = false, bool? FarCache = null, bool NoTiles = false, bool NoFrameBufferMips = false, bool NoContactShadows = false, bool NoSkybox = false, bool NoSkyboxPrepass = false, bool NoLeftCull = false, bool NoHiZ = false, bool HiZAlways = false );
 
 	static readonly Variant[] Variants =
 	[
@@ -63,9 +63,12 @@ internal static class MapRealRun
 		new( "real-parallel-gpudriven-shadows-skyboxnoprepass", true, true, true, true, Visibility: true, NoSkyboxPrepass: true ),
 		new( "real-parallel-gpudriven-shadows-noleftcull", true, true, true, true, Visibility: true, NoLeftCull: true ),
 		new( "real-parallel-gpudriven-shadows-notiles", true, true, true, true, Visibility: true, NoTiles: true ),
-		// With two-phase Hi-Z occlusion (BackendDevice.HiZOcclusion), against the same variants without it; never run by default
-		new( "real-parallel-gpudriven-shadows-hiz", true, true, true, true, Visibility: true, HiZ: true ),
-		new( "real-parallel-gpudriven-visibility-hiz", true, true, false, true, Visibility: true, HiZ: true ),
+		// Two-phase Hi-Z occlusion (BackendDevice.HiZOcclusion, on by default and two-phase where it pays) off, and two-phase in
+		// every frame (HiZAlways), against the same variants by default; never run by default
+		new( "real-parallel-gpudriven-shadows-nohiz", true, true, true, true, Visibility: true, NoHiZ: true ),
+		new( "real-parallel-gpudriven-shadows-hiz", true, true, true, true, Visibility: true, HiZAlways: true ),
+		new( "real-parallel-gpudriven-visibility-nohiz", true, true, false, true, Visibility: true, NoHiZ: true ),
+		new( "real-parallel-gpudriven-visibility-hiz", true, true, false, true, Visibility: true, HiZAlways: true ),
 		new( "real-parallel-gpudriven-visibility-notiles", true, true, false, true, Visibility: true, NoTiles: true ),
 		new( "real-parallel-gpudriven-fullvertices", true, true, false, true, FullVertices: true ),
 		new( "real-serial-fullvertices", false, true, false, FullVertices: true ),
@@ -82,7 +85,7 @@ internal static class MapRealRun
 		var only = Args.String( "-variants" )?.Split( ',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries );
 		var gpuDriven = Args.Has( "-gpudriven" ) || (only?.Any( v => v.Contains( "-gpudriven", StringComparison.OrdinalIgnoreCase ) ) ?? false);
 		// In the order -variants names them, so runs can alternate which goes first
-		var variants = only is null ? Variants.Where( v => (gpuDriven || !v.GpuDriven) && !v.HiZ ).ToArray()
+		var variants = only is null ? Variants.Where( v => (gpuDriven || !v.GpuDriven) && !v.NoHiZ && !v.HiZAlways ).ToArray()
 			: only.Select( name => Variants.FirstOrDefault( v => v.Name.Equals( name, StringComparison.OrdinalIgnoreCase ) ) ).Where( v => v is not null ).ToArray();
 		if ( variants.Length == 0 )
 		{
@@ -301,15 +304,17 @@ internal static class MapRealRun
 		var passTables = new StringBuilder();
 		var passCsv = new StringBuilder( "view,variant,scope,kind,ms,per_frame,primitives,vertex_invocations,fragment_invocations,draws,pipelines,sets,rendering_scopes,barriers\n" );
 
-		// -hiz-occlusion turns it on in every variant; the -hiz variants turn it on in theirs
-		var hizSwitch = map.Backend.HiZOcclusion;
+		// -no-hiz-occlusion turns it off in every variant, -hiz-always two-phase in every frame; the -nohiz and -hiz variants in theirs
+		var (hizSwitch, hizAlways) = (map.Backend.HiZOcclusion, map.Backend.HiZAlways);
 		foreach ( var view in options.Views )
 		{
 			if ( Args.Has( "-pvs-census" ) ) Console.WriteLine( map.PvsCensus( view, options.Width / (float)options.Height ) );
 			if ( Args.Has( "-pvs-apply" ) ) Console.WriteLine( $"PVS applied {view.Name}: {map.ApplyPvs( view )} mesh objects left out" );
 			foreach ( var variant in variants )
 			{
-				map.Backend.HiZOcclusion = hizSwitch || variant.HiZ;
+				map.Backend.HiZOcclusion = hizSwitch && !variant.NoHiZ;
+				map.Backend.HiZAlways = hizAlways || variant.HiZAlways;
+				var hizCalls = map.Backend.HiZCalls;
 				map.System.ParallelRecording = variant.Parallel;
 				map.Backend.MaterialObjects = variant.MaterialObjects;
 				map.Backend.GpuDriven = variant.GpuDriven;
@@ -405,7 +410,8 @@ internal static class MapRealRun
 				{
 					gpu.WaitIdle();
 					var (candidates, occluded) = map.Backend.HiZCounts();
-					hizLine = $"Hi-Z: {candidates} candidates, {occluded} occluded in the last frame; ";
+					var (candidateIndices, occludedIndices) = map.Backend.HiZIndices();
+					hizLine = $"Hi-Z: {candidates} candidates, {occluded} occluded ({candidateIndices} and {occludedIndices} indices) in the last frame, {map.Backend.HiZCalls - hizCalls} two-phase calls in the variant; ";
 				}
 
 				(planHits, planBuilds) = (map.Backend.GpuDrivenPlanHits - planHits, map.Backend.GpuDrivenPlanBuilds - planBuilds);
@@ -529,7 +535,7 @@ internal static class MapRealRun
 				}
 
 				// -hiz-sweep N: from the view, N frames turning 15 degrees a frame, then N frames stepping 150 units a frame to its
-				// right, one frame each, without, with and again without two-phase Hi-Z occlusion: each frame is saved, to compare
+				// right, one frame each, without, with (two-phase every frame) and again without two-phase Hi-Z occlusion: each frame is saved, to compare
 				// (what a turn or a step shows has to draw that same frame; the two runs without show what moves anyway)
 				if ( Args.Int( "-hiz-sweep", 0 ) is > 0 and var turns )
 				{
@@ -539,7 +545,7 @@ internal static class MapRealRun
 					var right = System.Numerics.Vector3.Normalize( System.Numerics.Vector3.Cross( look, System.Numerics.Vector3.UnitZ ) ) * 150;
 					foreach ( var (hiz, suffix) in new[] { (false, "off"), (true, "on"), (false, "off2") } )
 					{
-						map.Backend.HiZOcclusion = hiz;
+						(map.Backend.HiZOcclusion, map.Backend.HiZAlways) = (hiz, hiz);
 						for ( int i = 0; i < 5; i++ ) RenderFrame( view );
 						for ( int t = 1; t <= turns * 2; t++ )
 						{
@@ -557,7 +563,7 @@ internal static class MapRealRun
 						Console.WriteLine( $"Hi-Z sweep {suffix}: {turns * 2} frames saved; last frame's candidates {candidates}, occluded {occluded}" );
 					}
 
-					map.Backend.HiZOcclusion = false;
+					(map.Backend.HiZOcclusion, map.Backend.HiZAlways) = (hizSwitch, hizAlways);
 					continue;
 				}
 
