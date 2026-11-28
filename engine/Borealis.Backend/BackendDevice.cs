@@ -3307,10 +3307,11 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 
 		/// <summary>
 		/// The Hi-Z: the farthest depth (reverse-Z: least) of each 4x4 pixels' samples at level 0, then each level half the last
-		/// (rounded up) of the farthest of 2x2, down to 2 texels a side, one after another as floats.
+		/// (rounded up) of the farthest of 2x2, down to 2 texels a side, one after another as floats; then the build's count of
+		/// its groups done (at byte <see cref="HiZCounter"/>), cleared at the start of a frame that may build it.
 		/// </summary>
 		public BufferHandle HiZ;
-		public int HiZWidth, HiZHeight, HiZLevels;
+		public int HiZWidth, HiZHeight, HiZLevels, HiZCounter;
 
 		/// <summary>The frame and command list that built <see cref="HiZ"/> last: later calls of the view in the list use it.</summary>
 		public uint HiZBuiltFrame;
@@ -3471,9 +3472,9 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			}
 
 			if ( state.HiZ.IsValid && visibilityBuffers.Remove( state.HiZ ) ) Gpu.Destroy( state.HiZ );
-			state.HiZ = Gpu.CreateBuffer( new BufferInfo { Size = Math.Max( layout.Texels, 1 ) * 4L, Usage = BufferUsage.Storage, Name = "Borealis Hi-Z" } );
+			state.HiZ = Gpu.CreateBuffer( new BufferInfo { Size = (Math.Max( layout.Texels, 1 ) + 1) * 4L, Usage = BufferUsage.Storage | BufferUsage.CopyDestination, Name = "Borealis Hi-Z" } );
 			visibilityBuffers.Add( state.HiZ );
-			(state.HiZWidth, state.HiZHeight, state.HiZLevels) = (layout.Width, layout.Height, layout.Levels);
+			(state.HiZWidth, state.HiZHeight, state.HiZLevels, state.HiZCounter) = (layout.Width, layout.Height, layout.Levels, Math.Max( layout.Texels, 1 ) * 4);
 			return made;
 		}
 	}
@@ -3669,7 +3670,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		state.Mask = state.Stamps = state.PrepassCompacted = state.PrepassCompacted16 = state.MeshletStamps = state.MeshletJobs = state.HiZ = state.Dirty = default;
 		(state.DirtyCapacity, state.DirtyFrame, state.DirtyKept) = (0, 0, false);
 		state.HiZVisible.AsSpan().Clear();
-		state.HiZWidth = state.HiZHeight = state.HiZLevels = 0;
+		state.HiZWidth = state.HiZHeight = state.HiZLevels = state.HiZCounter = 0;
 		state.HiZWrote = state.HiZReadValid = false;
 		(state.HiZPays, state.HiZNextTest, state.HiZTestFrames, state.HiZEligibleFrame) = (false, 0, HiZTestFrames, 0);
 		(state.HiZBuiltFrame, state.HiZBuiltBy) = (0, null);

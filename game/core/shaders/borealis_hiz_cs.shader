@@ -18,7 +18,7 @@ Mode( Default );
 #include "sbox/view.slangh"
 #include "sbox/record_offsets.slangh"
 
-// 1: the Hi-Z's first levels from the depth (D_MSAA: multisampled); 0: its later levels, or the second phase's cull
+// 1: the Hi-Z from the depth (D_MSAA: multisampled); 0: the second phase's cull
 DynamicCombo( D_HIZ_DEPTH, 0..1, Sys( ALL ) );
 DynamicCombo( D_MSAA, 0..1, Sys( ALL ) );
 
@@ -29,8 +29,13 @@ DynamicCombo( D_MSAA, 0..1, Sys( ALL ) );
 	Texture2D<float> g_tDepth < Attribute( "BorealisHiZDepth" ); >;
 #endif
 
-// The Hi-Z (BackendDevice.VisibilityView.HiZ): its levels one after another, a float per texel
-RWByteAddressBuffer g_HiZ < Attribute( "BorealisHiZ" ); >;
+// The Hi-Z (BackendDevice.VisibilityView.HiZ): its levels one after another, a float per texel, then the build's count of
+// its groups done. The build's last group reads what the others wrote
+#if D_HIZ_DEPTH
+	globallycoherent RWByteAddressBuffer g_HiZ < Attribute( "BorealisHiZ" ); >;
+#else
+	RWByteAddressBuffer g_HiZ < Attribute( "BorealisHiZ" ); >;
+#endif
 
 // The second phase: the call's region (candidates in; instance records, commands, multi-draw counts, fragment words and
 // listed fragments out), the view's fragment stamps and meshlet stamps
@@ -41,11 +46,11 @@ RWByteAddressBuffer g_MeshletStamps < Attribute( "BorealisMeshletStamps" ); >;
 // Constants: the float members are g_n-named too, as the backend's checker reads one prefix
 cbuffer BorealisHiZ_t
 {
-	uint g_nHiZPass;			// 0: levels from the depth (from level 0), 1: levels from g_nHiZSource, 2: the second phase's cull
+	uint g_nHiZPass;			// 0: the build, from the depth, 2: the second phase's cull
 	uint g_nHiZWidth;			// level 0's size: a texel per 4x4 pixels
 	uint g_nHiZHeight;
 	uint g_nHiZLevels;
-	uint g_nHiZSource;			// pass 1: the level read
+	uint g_nHiZSource;			// unused
 	uint g_nHiZDepthWidth;		// pass 0: the depth target's size and samples
 	uint g_nHiZDepthHeight;
 	uint g_nHiZSamples;
@@ -59,8 +64,8 @@ cbuffer BorealisHiZ_t
 	uint g_nHiZFragmentWords;	// g_Frame byte offset of instance 0's fragment word for the ids (wraps)
 	uint g_nHiZFrame;			// this frame's stamp
 	uint g_nHiZFlags;			// 1: test against the Hi-Z (else every candidate draws), 2: write meshlet stamps
-	uint g_nHiZPad0;
-	uint g_nHiZPad1;
+	uint g_nHiZGroups;			// pass 0: its groups
+	uint g_nHiZCounter;			// pass 0: byte offset in g_HiZ of its count of groups done
 	float4 g_nHiZViewport;		// width and height in pixels, and the depth range the view draws into (its minimum and maximum)
 	float4 g_nHiZClipX;			// world to clip: x, y, z, w = dot( row, float4( world, 1 ) ), y before the vertex shaders negate it
 	float4 g_nHiZClipY;
@@ -98,21 +103,22 @@ float LoadHiZ( uint nOffset, uint2 vSize, uint2 vTexel )
 }
 
 //
-// The build: a 16x16 group reads 16x16 values, each the farthest (reverse-Z: least) of a pixel's samples (pass 0, two levels
-// below level 0's 4x4 pixels) or of 2x2 texels of the level before (pass 1, level g_nHiZSource + 1), then halves them four
-// times in group memory, writing each level from 0 on. A value past an edge reads the last row or column again, which the
-// texel over it covers anyway
+// The build, in one dispatch: a 16x16 group covers 32x32 pixels, a thread the farthest (reverse-Z: least) of 2x2 pixels'
+// samples, then halves them four times in group memory (levels 0 to 3), writing each. The last group to finish (a
+// counter after the levels, zeroed before) makes the levels from 4 on out of level 3, which every group has written by
+// then. A value past an edge reads the last row or column again, which the texel over it covers anyway
 //
 groupshared float gs_Depth[256];
+groupshared uint gs_Last;
 
-void Build( uint2 vGroup, uint2 vThread )
+void Build( uint2 vGroup, uint2 vThread, uint nThread )
 {
-	int nFirst = g_nHiZPass == 0 ? -2 : int( g_nHiZSource ) + 1;
-	uint2 vTexel = vGroup * 16 + vThread;
 	float flFar = 1;
-
-	#if D_HIZ_DEPTH
-		int2 vPixel = int2( min( vTexel, uint2( g_nHiZDepthWidth, g_nHiZDepthHeight ) - 1 ) );
+	uint2 vLast = uint2( g_nHiZDepthWidth, g_nHiZDepthHeight ) - 1;
+	[unroll]
+	for ( uint p = 0; p < 4; p++ )
+	{
+		int2 vPixel = int2( min( ( vGroup * 16 + vThread ) * 2 + uint2( p & 1, p >> 1 ), vLast ) );
 		#if D_MSAA
 			[unroll]
 			for ( uint s = 0; s < 8; s++ )
@@ -121,23 +127,14 @@ void Build( uint2 vGroup, uint2 vThread )
 					flFar = min( flFar, g_tDepth.Load( vPixel, s ) );
 			}
 		#else
-			flFar = g_tDepth.Load( int3( vPixel, 0 ) );
+			flFar = min( flFar, g_tDepth.Load( int3( vPixel, 0 ) ) );
 		#endif
-	#else
-		uint2 vSourceSize = LevelSize( g_nHiZSource );
-		uint nSource = LevelOffset( g_nHiZSource );
-		flFar = min( min( LoadHiZ( nSource, vSourceSize, vTexel * 2 ), LoadHiZ( nSource, vSourceSize, vTexel * 2 + uint2( 1, 0 ) ) ),
-			min( LoadHiZ( nSource, vSourceSize, vTexel * 2 + uint2( 0, 1 ) ), LoadHiZ( nSource, vSourceSize, vTexel * 2 + uint2( 1, 1 ) ) ) );
+	}
 
-		uint2 vSize = LevelSize( uint( nFirst ) );
-		if ( all( vTexel < vSize ) )
-			g_HiZ.Store( ( LevelOffset( uint( nFirst ) ) + vTexel.y * vSize.x + vTexel.x ) * 4, asuint( flFar ) );
-	#endif
-
-	gs_Depth[vThread.y * 16 + vThread.x] = flFar;
+	gs_Depth[nThread] = flFar;
 	GroupMemoryBarrierWithGroupSync();
 
-	for ( uint k = 1; k < 5 && nFirst + int( k ) < int( g_nHiZLevels ); k++ )
+	for ( uint k = 1; k < 5 && k <= g_nHiZLevels; k++ )
 	{
 		uint nSide = 16u >> k;
 		bool bActive = all( vThread < nSide );
@@ -150,16 +147,48 @@ void Build( uint2 vGroup, uint2 vThread )
 		}
 		GroupMemoryBarrierWithGroupSync();
 
-		int nLevel = nFirst + int( k );
 		if ( bActive )
 		{
 			gs_Depth[vThread.y * 16 + vThread.x] = flLevel;
 			uint2 vAt = vGroup * nSide + vThread;
-			uint2 vLevelSize = LevelSize( uint( max( nLevel, 0 ) ) );
-			if ( nLevel >= 0 && all( vAt < vLevelSize ) )
-				g_HiZ.Store( ( LevelOffset( uint( nLevel ) ) + vAt.y * vLevelSize.x + vAt.x ) * 4, asuint( flLevel ) );
+			uint2 vLevelSize = LevelSize( k - 1 );
+			if ( all( vAt < vLevelSize ) )
+				g_HiZ.Store( ( LevelOffset( k - 1 ) + vAt.y * vLevelSize.x + vAt.x ) * 4, asuint( flLevel ) );
 		}
 		GroupMemoryBarrierWithGroupSync();
+	}
+
+	if ( g_nHiZLevels <= 4 )
+		return;
+
+	// Level 3 written where every group sees it, then counted: the last group goes on
+	DeviceMemoryBarrierWithGroupSync();
+	if ( nThread == 0 )
+	{
+		uint nBefore;
+		g_HiZ.InterlockedAdd( g_nHiZCounter, 1, nBefore );
+		gs_Last = nBefore + 1 == g_nHiZGroups ? 1 : 0;
+		if ( gs_Last != 0 )
+			g_HiZ.Store( g_nHiZCounter, 0 ); // for the next build (another list's, or next frame's)
+	}
+	GroupMemoryBarrierWithGroupSync();
+	if ( gs_Last == 0 )
+		return;
+
+	for ( uint nLevel = 4; nLevel < g_nHiZLevels; nLevel++ )
+	{
+		uint2 vSourceSize = LevelSize( nLevel - 1 );
+		uint nSource = LevelOffset( nLevel - 1 );
+		uint2 vLevelSize = LevelSize( nLevel );
+		uint nLevelOffset = LevelOffset( nLevel );
+		for ( uint t = nThread; t < vLevelSize.x * vLevelSize.y; t += 256 )
+		{
+			uint2 vAt = uint2( t % vLevelSize.x, t / vLevelSize.x );
+			float flLevel = min( min( LoadHiZ( nSource, vSourceSize, vAt * 2 ), LoadHiZ( nSource, vSourceSize, vAt * 2 + uint2( 1, 0 ) ) ),
+				min( LoadHiZ( nSource, vSourceSize, vAt * 2 + uint2( 0, 1 ) ), LoadHiZ( nSource, vSourceSize, vAt * 2 + uint2( 1, 1 ) ) ) );
+			g_HiZ.Store( ( nLevelOffset + t ) * 4, asuint( flLevel ) );
+		}
+		DeviceMemoryBarrierWithGroupSync();
 	}
 }
 
@@ -301,7 +330,9 @@ void CullAndCount( uint nCandidate )
 		return;
 	}
 
-	Build( vGroupId.xy, vThreadId.xy );
+	#if D_HIZ_DEPTH
+		Build( vGroupId.xy, vThreadId.xy, nThread );
+	#endif
 }
 
 #endif // CS

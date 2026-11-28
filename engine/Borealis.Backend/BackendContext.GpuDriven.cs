@@ -81,10 +81,10 @@ internal sealed partial class BackendContext
 	[StructLayout( LayoutKind.Sequential )]
 	internal struct HiZConstants
 	{
-		/// <summary>The pass (0 levels from the depth, 1 levels from <see cref="Source"/>, 2 the second phase's cull), level 0's size and the levels.</summary>
+		/// <summary>The pass (0 the build, from the depth, 2 the second phase's cull), level 0's size and the levels.</summary>
 		public uint Pass, Width, Height, Levels;
 
-		/// <summary>The level read; the depth target's size and samples.</summary>
+		/// <summary>Unused; the depth target's size and samples.</summary>
 		public uint Source, DepthWidth, DepthHeight, Samples;
 
 		/// <summary>Byte offsets in the region: the candidates, the second phase's multi-draws, the first and second phases' listed fragments.</summary>
@@ -93,8 +93,8 @@ internal sealed partial class BackendContext
 		/// <summary>The instance records' and commands' byte offsets, the first instance record's index, instance 0's fragment word's byte offset.</summary>
 		public uint Instances, Commands, FirstInstance, FragmentWords;
 
-		/// <summary>The frame's stamp; 1: test against the Hi-Z, 2: write meshlet stamps.</summary>
-		public uint Frame, Flags, Pad0, Pad1;
+		/// <summary>The frame's stamp; 1: test against the Hi-Z, 2: write meshlet stamps; the build's groups, and the byte offset of its count of those done.</summary>
+		public uint Frame, Flags, Groups, Counter;
 
 		/// <summary>The viewport's width and height and its depth range, which the depth the Hi-Z holds was drawn into.</summary>
 		public System.Numerics.Vector4 Viewport;
@@ -1498,25 +1498,18 @@ internal sealed partial class BackendContext
 		if ( test && !built )
 		{
 			(visibility.HiZBuiltFrame, visibility.HiZBuiltBy) = (device.GpuDrivenFrame, r.List);
-			// The depth the first phase drew, read by compute, a thread per pixel: levels 0 to 2 from it, then five levels a
-			// dispatch from the last
+			// The depth the first phase drew, read by compute in one dispatch: a thread per 2x2 pixels, a group per 8x8 level 0
+			// texels making levels 0 to 3, and the last group to finish the rest
 			var buildScope = timer?.Begin( r.List, "Hi-Z build", PassTimer.ScopeKind.Own, count: false ) ?? -1;
 			r.List.Marker( "Hi-Z build" );
 			Transition( depthTexture, ImageLayout.ShaderRead );
-			r.List.Barrier( PipelineStage.ComputeShader, MemoryAccess.ShaderRead | MemoryAccess.ShaderWrite, PipelineStage.ComputeShader, MemoryAccess.ShaderWrite );
+			r.List.Barrier( PipelineStage.ComputeShader, MemoryAccess.ShaderRead | MemoryAccess.ShaderWrite, PipelineStage.ComputeShader, MemoryAccess.ShaderRead | MemoryAccess.ShaderWrite );
 			constants.Pass = 0;
+			var (groupsX, groupsY) = ((visibility.HiZWidth + 7) / 8, (visibility.HiZHeight + 7) / 8);
+			constants.Groups = (uint)(groupsX * groupsY);
+			constants.Counter = (uint)visibility.HiZCounter;
 			Bind( constants, fromDepth: true );
-			cullDrawer.Dispatch( r.List, shader, hizAttributes, visibility.Width, visibility.Height, 1 );
-			for ( int source = 2; source + 1 < visibility.HiZLevels; source += 5 )
-			{
-				r.List.Barrier( PipelineStage.ComputeShader, MemoryAccess.ShaderWrite, PipelineStage.ComputeShader, MemoryAccess.ShaderRead | MemoryAccess.ShaderWrite );
-				var (w, h) = (visibility.HiZWidth, visibility.HiZHeight);
-				for ( int l = 0; l <= source; l++ ) (w, h) = ((w + 1) / 2, (h + 1) / 2);
-				constants.Pass = 1;
-				constants.Source = (uint)source;
-				Bind( constants, fromDepth: false );
-				cullDrawer.Dispatch( r.List, shader, hizAttributes, w, h, 1 );
-			}
+			cullDrawer.Dispatch( r.List, shader, hizAttributes, groupsX * 16, groupsY * 16, 1 );
 
 			Transition( depthTexture, ImageLayout.DepthTarget );
 			r.List.Marker( "end Hi-Z build" );
@@ -1529,7 +1522,6 @@ internal sealed partial class BackendContext
 		r.List.Barrier( PipelineStage.ComputeShader | PipelineStage.DrawIndirect | PipelineStage.VertexInput | PipelineStage.VertexShader | PipelineStage.FragmentShader, MemoryAccess.ShaderRead | MemoryAccess.ShaderWrite | MemoryAccess.IndirectRead | MemoryAccess.IndexRead,
 			PipelineStage.ComputeShader | PipelineStage.DrawIndirect, MemoryAccess.ShaderRead | MemoryAccess.ShaderWrite | MemoryAccess.IndirectRead );
 		constants.Pass = 2;
-		constants.Source = 0;
 		Bind( constants, fromDepth: false );
 		cullDrawer.DispatchIndirect( r.List, shader, hizAttributes, region.Buffer, region.Offset + region.Candidates );
 		r.List.Marker( "end Hi-Z cull" );
@@ -2322,6 +2314,7 @@ internal sealed partial class BackendContext
 			visibility.DecideHiZ( device, frame );
 			visibility.HiZCurrent ^= 1;
 			if ( visibility.HiZWriteBits ) r.List.FillBuffer( visibility.HiZVisible[visibility.HiZCurrent], 0 );
+			if ( visibility.HiZTwoPhase ) r.List.FillBuffer( visibility.HiZ, 0, visibility.HiZCounter, 4 );
 		}
 
 		visibility.HiZWrote = false;
