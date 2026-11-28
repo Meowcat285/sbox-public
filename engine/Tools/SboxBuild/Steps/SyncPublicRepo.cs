@@ -119,6 +119,22 @@ internal class SyncPublicRepo( bool dryRun = false, string publicBranch = SyncPu
 		"game/core/shaders/vs_decompress.fxc",
 
 		"game/core/shaders/complex.shader",
+		"game/core/shaders/generic.shader",
+		"game/core/shaders/simple.shader",
+
+		// The Borealis.Gpu tests' copies of private shader sources deleted from core
+		"engine/Tests/Borealis.Gpu.Test/Content/vfx/sky.shader",
+		"engine/Tests/Borealis.Gpu.Test/Content/vfx/unlit.shader"
+	};
+
+	/// <summary>
+	/// Our Slang core shaders at the private VFX sources' old paths: hidden before <c>SLANG_SHADER_BOUNDARY</c> in
+	/// SyncPublicRepoFilter.py (the VFX sources, as when they were excluded here) and visible from it on, so published
+	/// history keeps its commits. Entries come only from <see cref="RepoFilterPathExcludeGlobs"/>: a path published
+	/// before the boundary would lose its history.
+	/// </summary>
+	private static readonly string[] RepoFilterPathSlangShaderGlobs =
+	{
 		"game/core/shaders/copytexture.shader",
 		"game/core/shaders/cs_compress_dxt5.shader",
 		"game/core/shaders/cs_volumetric_fog.shader",
@@ -129,9 +145,7 @@ internal class SyncPublicRepo( bool dryRun = false, string publicBranch = SyncPu
 		"game/core/shaders/downsample_depth.shader",
 		"game/core/shaders/error.shader",
 		"game/core/shaders/eyeball.shader",
-		"game/core/shaders/generic.shader",
 		"game/core/shaders/morph_composite.shader",
-		"game/core/shaders/simple.shader",
 		"game/core/shaders/skin.shader",
 		"game/core/shaders/sky.shader",
 		"game/core/shaders/static_overlay.shader",
@@ -151,11 +165,7 @@ internal class SyncPublicRepo( bool dryRun = false, string publicBranch = SyncPu
 		"game/core/shaders/tools_wireframe.shader",
 		"game/core/shaders/ui.shader",
 		"game/core/shaders/unlit.shader",
-		"game/core/shaders/visualize_quad_overdraw.shader",
-
-		// The Borealis.Gpu tests' copies of private shader sources deleted from core
-		"engine/Tests/Borealis.Gpu.Test/Content/vfx/sky.shader",
-		"engine/Tests/Borealis.Gpu.Test/Content/vfx/unlit.shader"
+		"game/core/shaders/visualize_quad_overdraw.shader"
 	};
 
 	private static readonly Dictionary<string, string> RepoFilterPathRenames = new()
@@ -713,6 +723,7 @@ internal class SyncPublicRepo( bool dryRun = false, string publicBranch = SyncPu
 		{
 			IncludeGlobs = RepoFilterPathIncludeGlobs,
 			ExcludeGlobs = RepoFilterPathExcludeGlobs,
+			SlangShaderGlobs = RepoFilterPathSlangShaderGlobs,
 			PathRenames = RepoFilterPathRenames.ToDictionary( pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase )
 		};
 
@@ -777,6 +788,14 @@ internal class SyncPublicRepo( bool dryRun = false, string publicBranch = SyncPu
 			var ext = Path.GetExtension( file );
 			if ( !string.IsNullOrEmpty( ext ) && ForbiddenRepoExtensions.Contains( ext ) )
 				violations.Add( $"Forbidden extension ({ext}): {file}" );
+		} );
+
+		// The Slang shader paths pass the include rules; a private VFX source there must not (no Slang shader has these blocks)
+		var slangShaderPaths = string.Join( " ", RepoFilterPathSlangShaderGlobs.Select( p => $"\"{p}\"" ) );
+		Utility.RunProcess( "git", $"grep -l -E \"^[[:space:]]*(HEADER|MODES|FEATURES|COMMON)[[:space:]]*([{{]|$)\" HEAD -- {slangShaderPaths}", relativeRepoPath, onDataReceived: ( _, e ) =>
+		{
+			if ( e.Data is not null && e.Data.StartsWith( "HEAD:", StringComparison.Ordinal ) )
+				violations.Add( $"Private VFX shader source: {e.Data["HEAD:".Length..]}" );
 		} );
 
 		if ( violations.Count > 0 )
@@ -1238,6 +1257,9 @@ internal class SyncPublicRepo( bool dryRun = false, string publicBranch = SyncPu
 
 		[JsonPropertyName( "exclude_globs" )]
 		public string[] ExcludeGlobs { get; init; }
+
+		[JsonPropertyName( "slang_shader_globs" )]
+		public string[] SlangShaderGlobs { get; init; }
 
 		[JsonPropertyName( "path_renames" )]
 		public Dictionary<string, string> PathRenames { get; init; }
