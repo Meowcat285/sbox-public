@@ -165,6 +165,34 @@ public partial class VertexPaintTool( MeshTool tool ) : EditorTool
 
 	[WideMode, EnumDropdown] PaintFillMode FillMode { get; set; } = PaintFillMode.Flood;
 
+	enum ClickFillTarget
+	{
+		[Icon( "crop_square" )] Face,
+		[Icon( "join_full" )] Region,
+		[Icon( "view_in_ar" )] Mesh
+	}
+
+	[WideMode, Title( "G Fills" ), Description( "What G + LMB fills: the face under the cursor, the faces connected to it, or the whole mesh." )]
+	ClickFillTarget ClickFill
+	{
+		get => _clickFill;
+		set { _clickFill = value; _clickFillFaces = null; }
+	}
+	ClickFillTarget _clickFill = ClickFillTarget.Region;
+
+	[WideMode, Range( 0, 180 ), Description( "A region fill crosses an edge only where its two faces bend by at most this many degrees. 180 follows every edge." )]
+	float RegionAngle
+	{
+		get => _regionAngle;
+		set { _regionAngle = value; _clickFillFaces = null; }
+	}
+	float _regionAngle = 45f;
+
+	VertexPaintLayer Layer => Mode == PaintMode.Color ? VertexPaintLayer.Color : VertexPaintLayer.Blend;
+
+	List<FaceHandle> _clickFillFaces;
+	MeshFace _clickFillFace;
+
 	float GetFillFalloff( PolygonMesh mesh, VertexHandle vertex, Vector3 worldPosition, Vector3 worldNormal )
 	{
 		return FillMode switch
@@ -300,7 +328,11 @@ public partial class VertexPaintTool( MeshTool tool ) : EditorTool
 		RebuildSelection();
 	}
 
-	void OnUndoRedo( object _ ) => RebuildSelection();
+	void OnUndoRedo( object _ )
+	{
+		_clickFillFaces = null;
+		RebuildSelection();
+	}
 
 	internal IEnumerable<T> GetSelectedElements<T>() where T : struct, IValid
 	{
@@ -312,6 +344,7 @@ public partial class VertexPaintTool( MeshTool tool ) : EditorTool
 
 	void RebuildSelection()
 	{
+		_clickFillFaces = null;
 		_selectedMeshes.Clear();
 		_selectedFaceVertices.Clear();
 
@@ -460,7 +493,14 @@ public partial class VertexPaintTool( MeshTool tool ) : EditorTool
 		_lastHitPos = hitPosition;
 		_lastHitNormal = faceNormal;
 
-		if ( Mode == PaintMode.Color && _activeMesh is null && Application.IsKeyDown( KeyCode.V ) )
+		if ( _activeMesh is null && Application.IsKeyDown( KeyCode.G ) )
+		{
+			UpdateClickFill( face );
+			DrawBrush( hitPosition, faceNormal );
+			return;
+		}
+
+		if ( _activeMesh is null && Application.IsKeyDown( KeyCode.V ) )
 		{
 			UpdateColorSample( face, hitPosition, faceNormal );
 			DrawBrush( hitPosition, faceNormal, mesh );
@@ -476,7 +516,8 @@ public partial class VertexPaintTool( MeshTool tool ) : EditorTool
 		if ( _activeMesh != null && mesh != _activeMesh )
 			return;
 
-		if ( !Gizmo.IsLeftMouseDown )
+		// No stroke when the press began as a fill or a sample (G or V released with the button still down)
+		if ( !Gizmo.IsLeftMouseDown || _prevColors is null )
 		{
 			DrawBrush( hitPosition, faceNormal, mesh );
 			return;
@@ -566,11 +607,11 @@ public partial class VertexPaintTool( MeshTool tool ) : EditorTool
 		if ( !closest.IsValid )
 			return;
 
-		Color sampled = mesh.GetVertexColor( closest );
+		var sampled = VertexPaintEditing.Read( mesh, closest, Layer );
 
 		if ( Gizmo.WasLeftMousePressed )
 		{
-			Color = sampled;
+			ApplySample( sampled );
 			return;
 		}
 
@@ -580,12 +621,15 @@ public partial class VertexPaintTool( MeshTool tool ) : EditorTool
 		{
 			Gizmo.Draw.IgnoreDepth = true;
 
-			DrawCornerCluster( mesh, closest, cornerPosition, sampled );
+			var shown = Mode == PaintMode.Color ? sampled : GetVertexIndicatorColor( mesh, closest );
+			DrawCornerCluster( mesh, closest, cornerPosition, shown );
 
 			var textHexScope = new TextRendering.Scope
 			{
-				Text = $"■ {sampled.Hex} \n {sampled.Rgb}",
-				TextColor = sampled,
+				Text = Mode == PaintMode.Color
+					? $"■ {sampled.Hex} \n {sampled.Rgb}"
+					: $"0 {sampled.a:0.00}  1 {sampled.r:0.00}  2 {sampled.g:0.00}  3 {sampled.b:0.00}",
+				TextColor = Mode == PaintMode.Color ? sampled : Color.White,
 				FontSize = 16 * Gizmo.Settings.GizmoScale * Application.DpiScale,
 				FontName = "Roboto Mono",
 				FontWeight = 600,
@@ -609,7 +653,7 @@ public partial class VertexPaintTool( MeshTool tool ) : EditorTool
 				continue;
 
 			var isPicked = corner == closest;
-			Color c = isPicked ? sampled : mesh.GetVertexColor( corner );
+			Color c = isPicked ? sampled : GetVertexIndicatorColor( mesh, corner );
 
 			var dir = GetFaceCenterWorld( mesh, corner.Face ) - cornerPosition;
 			var offset = cornerPosition + dir.Normal * MathF.Min( dir.Length * 0.3f, nudge );
@@ -665,12 +709,82 @@ public partial class VertexPaintTool( MeshTool tool ) : EditorTool
 
 	void PickColorFromMesh( MeshFace face, Vector3 hitPosition )
 	{
-		var closest = FindClosestFaceVertex( face.Component.Mesh, face.Handle, hitPosition, out _ );
+		var sampled = VertexPaintEditing.Sample( face.Component.Mesh, face.Handle, hitPosition, Layer );
+		if ( sampled.HasValue )
+			ApplySample( sampled.Value );
+	}
 
-		if ( !closest.IsValid )
+	/// <summary>
+	/// Make a sampled colour or blend the brush's. A sampled blend sets every channel and enables them all, so painting
+	/// or filling puts back exactly that blend.
+	/// </summary>
+	internal void ApplySample( Color sampled )
+	{
+		if ( Mode == PaintMode.Color )
+		{
+			Color = sampled.WithAlpha( 1 );
 			return;
+		}
 
-		Color = face.Component.Mesh.GetVertexColor( closest );
+		ChannelR = new Channel { Enabled = true, Value = sampled.r };
+		ChannelG = new Channel { Enabled = true, Value = sampled.g };
+		ChannelB = new Channel { Enabled = true, Value = sampled.b };
+		ChannelA = new Channel { Enabled = true, Value = sampled.a };
+	}
+
+	/// <summary>
+	/// The faces G + LMB fills from <paramref name="face"/>, by <see cref="ClickFill"/>, kept to the paintable selection
+	/// and, with <see cref="LimitToActiveMaterial"/>, the active material.
+	/// </summary>
+	internal List<FaceHandle> GetClickFillFaces( MeshFace face )
+	{
+		var mesh = face.Component.Mesh;
+		var component = face.Component;
+
+		bool Include( FaceHandle f )
+		{
+			if ( LimitToActiveMaterial && mesh.GetFaceMaterial( f ) != Tool.ActiveMaterial )
+				return false;
+
+			return LimitMode == PaintLimitMode.Everything || IsFaceSelected( new MeshFace( component, f ) );
+		}
+
+		if ( !Include( face.Handle ) )
+			return [];
+
+		return ClickFill switch
+		{
+			ClickFillTarget.Face => [face.Handle],
+			ClickFillTarget.Region => VertexPaintEditing.ConnectedFaces( mesh, face.Handle, RegionAngle, Include ),
+			_ => mesh.FaceHandles.Where( Include ).ToList()
+		};
+	}
+
+	void UpdateClickFill( MeshFace face )
+	{
+		if ( _clickFillFaces is null || _clickFillFace.Component != face.Component || _clickFillFace.Handle != face.Handle )
+		{
+			_clickFillFace = face;
+			_clickFillFaces = GetClickFillFaces( face );
+		}
+
+		if ( Gizmo.WasLeftMousePressed && _clickFillFaces.Count > 0 )
+		{
+			VertexPaintEditing.Fill( SceneEditorSession.Active, face.Component, _clickFillFaces, Layer, GetBrushColor(), GetVertexMask(), Strength );
+			return;
+		}
+
+		using ( Gizmo.Scope( "ClickFill" ) )
+		{
+			if ( ClickFill == ClickFillTarget.Mesh )
+			{
+				DrawMeshWireframe( face.Component, Color.White.WithAlpha( 0.6f ) );
+				return;
+			}
+
+			foreach ( var f in _clickFillFaces )
+				DrawFaceOutline( face.Component, f, Color.White.WithAlpha( 0.6f ) );
+		}
 	}
 
 	Vector4 GetBrushColor()

@@ -20,6 +20,7 @@ partial class VertexPaintTool
 		readonly Widget _occlusionSettingsWidget;
 		readonly Widget _curvatureSettingsWidget;
 		readonly Button _fillButton;
+		readonly ControlSheetRow _regionAngleRow;
 
 		ColorPicker _colorPicker;
 
@@ -197,6 +198,13 @@ partial class VertexPaintTool
 				var fillModeProp = so.GetProperty( nameof( tool.FillMode ) );
 				group.Add( ControlSheetRow.Create( fillModeProp ) );
 
+				var clickFillProp = so.GetProperty( nameof( tool.ClickFill ) );
+				group.Add( ControlSheetRow.Create( clickFillProp ) );
+
+				_regionAngleRow = ControlSheetRow.Create( so.GetProperty( nameof( tool.RegionAngle ) ) );
+				group.Add( _regionAngleRow );
+				clickFillProp.OnChanged += ( e ) => _regionAngleRow.Visible = tool.ClickFill == ClickFillTarget.Region;
+
 				var scaleProp = so.GetProperty( nameof( tool.NoiseScale ) );
 				var seedProp = so.GetProperty( nameof( tool.NoiseSeed ) );
 				var contrastProp = so.GetProperty( nameof( tool.NoiseContrast ) );
@@ -243,7 +251,10 @@ partial class VertexPaintTool
 			AddShortcuts(
 				("Paint", "LMB"),
 				("Erase", "Ctrl+LMB"),
-				("Sample Color", "(Hold) V"),
+				("Fill", "(Hold) G + LMB"),
+				("Erase Fill", "(Hold) G + Ctrl+LMB"),
+				("Sample", "(Hold) V + LMB"),
+				("Sample", "Ctrl+RMB"),
 				("Adjust Radius", "Shift+MMB Drag"),
 				("Adjust Strength", "Ctrl+MMB ↕"),
 				("Adjust Hardness", "Ctrl+MMB ↔"),
@@ -252,6 +263,7 @@ partial class VertexPaintTool
 
 			UpdateModeVisibility( tool.Mode );
 			UpdateFillModeVisibility( tool.FillMode );
+			_regionAngleRow.Visible = tool.ClickFill == ClickFillTarget.Region;
 		}
 
 		static int GetVertexPaintLayerCount( Material material )
