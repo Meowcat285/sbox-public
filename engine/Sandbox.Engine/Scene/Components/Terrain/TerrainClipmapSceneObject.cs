@@ -43,6 +43,17 @@ internal sealed class TerrainClipmapSceneObject : SceneCustomObject
 		}
 	}
 
+	/// <summary>
+	/// Run the queued bake this frame takes, if any. It's one-off work inside a draw redrawn every frame, so it waits for its
+	/// compute pipeline: a dispatch skipped while a worker made it would leave the normal map empty for good, the terrain
+	/// and what reads its normals lit edge-on.
+	/// </summary>
+	internal void RunQueuedBake()
+	{
+		if ( TakeBake() is not { } bake ) return;
+		using ( Borealis.RedrawnEveryFrame.OneOff() ) bake.ExecuteOnRenderThread();
+	}
+
 	// The view's frustum in terrain-local space, refreshed whenever the view is culled
 	private readonly Plane[] _cullPlanes = new Plane[6];
 
@@ -171,7 +182,7 @@ internal sealed class TerrainClipmapSceneObject : SceneCustomObject
 		base.RenderSceneObject();
 
 		// Run a queued normal bake once, before anything draws this frame
-		TakeBake()?.ExecuteOnRenderThread();
+		RunQueuedBake();
 
 		// Graphics.Attributes belongs to this pass. Use the same clipmap centre for both its cull and its shader.
 		bool shadow = Graphics.LayerType == SceneLayerType.Shadow;

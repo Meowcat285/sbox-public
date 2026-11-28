@@ -25,4 +25,21 @@ internal static class RedrawnEveryFrame
 	{
 		public void Dispose() => depth--;
 	}
+
+	/// <summary>
+	/// Mark this thread's draws and dispatches as one-off until the scope is disposed, inside a scope of draws redrawn every
+	/// frame: work a custom object runs once (a bake into a texture it keeps) waits for its own pipeline rather than being
+	/// skipped while a worker makes it, as nothing would run it again.
+	/// </summary>
+	public static OneOffScope OneOff()
+	{
+		var saved = depth;
+		depth = 0;
+		return new OneOffScope( saved );
+	}
+
+	public readonly struct OneOffScope( int saved ) : IDisposable
+	{
+		public void Dispose() => depth = saved;
+	}
 }
