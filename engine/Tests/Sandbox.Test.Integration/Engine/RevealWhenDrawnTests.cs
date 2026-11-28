@@ -71,18 +71,28 @@ public class RevealWhenDrawnTests
 	[TestMethod]
 	public void StaysWhileEnvmapsWaitForTheirFirstCapture()
 	{
-		var capturing = true;
-		var reveal = BorealisGpuRenderBackend.RevealWhenDrawn( scene, () => false, () => capturing );
-		for ( int i = 0; i < 6; i++ ) NextFrame();
-		Assert.IsTrue( LoadingScreen.IsVisible, "up while probes wait for a capture" );
+		// Off by default: a load isn't held for the probes
+		var limit = BorealisGpuRenderBackend.RevealCaptureSeconds;
+		BorealisGpuRenderBackend.RevealCaptureSeconds = 6;
+		try
+		{
+			var capturing = true;
+			var reveal = BorealisGpuRenderBackend.RevealWhenDrawn( scene, () => false, () => capturing );
+			for ( int i = 0; i < 6; i++ ) NextFrame();
+			Assert.IsTrue( LoadingScreen.IsVisible, "up while probes wait for a capture" );
 
-		capturing = false;
-		NextFrame();
-		Assert.IsTrue( LoadingScreen.IsVisible, "up for a frame drawn with every probe captured" );
+			capturing = false;
+			NextFrame();
+			Assert.IsTrue( LoadingScreen.IsVisible, "up for a frame drawn with every probe captured" );
 
-		NextFrame();
-		Assert.IsFalse( LoadingScreen.IsVisible, "gone at the next frame's start" );
-		Assert.IsTrue( reveal.IsCompletedSuccessfully );
+			NextFrame();
+			Assert.IsFalse( LoadingScreen.IsVisible, "gone at the next frame's start" );
+			Assert.IsTrue( reveal.IsCompletedSuccessfully );
+		}
+		finally
+		{
+			BorealisGpuRenderBackend.RevealCaptureSeconds = limit;
+		}
 	}
 
 	/// <summary>Probes that never finish don't hold it past <see cref="BorealisGpuRenderBackend.RevealCaptureSeconds"/>.</summary>

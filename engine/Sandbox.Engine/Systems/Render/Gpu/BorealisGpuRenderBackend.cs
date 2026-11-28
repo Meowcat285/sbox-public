@@ -308,9 +308,10 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 
 	/// <summary>
 	/// The longest the loading screen stays up, from the first frame after the load, while the scene's envmap probes still wait
-	/// for their first capture (<see cref="RevealWhenDrawn(Scene)"/>). 0: it doesn't wait for them.
+	/// for their first capture (<see cref="RevealWhenDrawn(Scene)"/>). 0, the default: it doesn't wait for them, so a load
+	/// isn't seconds longer (Construct's 6.2 s to 9.3) to save the allocations their captures make in the first seconds of play.
 	/// </summary>
-	internal static double RevealCaptureSeconds { get; set; } = 6;
+	internal static double RevealCaptureSeconds { get; set; } = 0;
 
 	/// <summary>
 	/// Hide the loading screen once the game's first frames after its scene's load have drawn behind it: at least
@@ -322,7 +323,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	/// ticks and draws as it will once the screen goes (<see cref="Revealing"/>: every camera, on the render thread), and what
 	/// those draws ask for is made. The screen goes at a frame's start, so the game's tick and render in that frame are the
 	/// first shown.
-	/// It stays too while any of the scene's envmap probes waits for its first capture, up to <see cref="RevealCaptureSeconds"/>:
+	/// With <see cref="RevealCaptureSeconds"/> above 0 it stays too while any of the scene's envmap probes waits for its first capture:
 	/// behind the screen the envmap scheduler captures one whole each frame. A map's probes captured after the screen went drew
 	/// faces from places nothing had drawn from yet, and the render systems and recording workers that draw them grew to it in
 	/// the first seconds of play (Construct's 141 probes: 25-40 MiB allocated in the 5 s after the screen went; 2 MiB with them
