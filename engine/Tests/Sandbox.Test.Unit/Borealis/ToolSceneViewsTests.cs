@@ -80,32 +80,38 @@ public class ToolSceneViewsTests
 	[TestMethod]
 	public unsafe void HostTableMatchesNativeLayout()
 	{
-		Assert.AreEqual( 144, Marshal.SizeOf<ToolSceneHost.Table>() );
+		Assert.AreEqual( 168, Marshal.SizeOf<ToolSceneHost.Table>() );
 		Assert.AreEqual( 8, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.AddOverlay ) ) );
 		Assert.AreEqual( 16, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.RemoveOverlay ) ) );
-		Assert.AreEqual( 24, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetMesh ) ) );
-		Assert.AreEqual( 32, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.CreateModel ) ) );
-		Assert.AreEqual( 40, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetModelState ) ) );
-		Assert.AreEqual( 48, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetModelMaterials ) ) );
-		Assert.AreEqual( 56, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetModelBones ) ) );
-		Assert.AreEqual( 64, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetModelFlex ) ) );
-		Assert.AreEqual( 72, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetModelVertexStreams ) ) );
-		Assert.AreEqual( 80, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.DeleteModel ) ) );
-		Assert.AreEqual( 88, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.CreateLight ) ) );
-		Assert.AreEqual( 96, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetLight ) ) );
-		Assert.AreEqual( 104, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.CreateEnvMap ) ) );
-		Assert.AreEqual( 112, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.CreateLightProbeVolume ) ) );
-		Assert.AreEqual( 120, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.CreateSky ) ) );
-		Assert.AreEqual( 128, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetSky ) ) );
-		Assert.AreEqual( 136, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.DeleteLighting ) ) );
-		Assert.AreEqual( 4, ToolSceneHost.Table.CurrentVersion );
+		Assert.AreEqual( 24, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.CreateMeshObject ) ) );
+		Assert.AreEqual( 32, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetMeshObjectState ) ) );
+		Assert.AreEqual( 40, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetMesh ) ) );
+		Assert.AreEqual( 48, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.DeleteMeshObject ) ) );
+		Assert.AreEqual( 56, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.CreateModel ) ) );
+		Assert.AreEqual( 64, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetModelState ) ) );
+		Assert.AreEqual( 72, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetModelMaterials ) ) );
+		Assert.AreEqual( 80, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetModelBones ) ) );
+		Assert.AreEqual( 88, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetModelFlex ) ) );
+		Assert.AreEqual( 96, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetModelVertexStreams ) ) );
+		Assert.AreEqual( 104, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.DeleteModel ) ) );
+		Assert.AreEqual( 112, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.CreateLight ) ) );
+		Assert.AreEqual( 120, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetLight ) ) );
+		Assert.AreEqual( 128, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.CreateEnvMap ) ) );
+		Assert.AreEqual( 136, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.CreateLightProbeVolume ) ) );
+		Assert.AreEqual( 144, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.CreateSky ) ) );
+		Assert.AreEqual( 152, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetSky ) ) );
+		Assert.AreEqual( 160, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.DeleteLighting ) ) );
+		Assert.AreEqual( 5, ToolSceneHost.Table.CurrentVersion );
 
 		var table = ToolSceneHost.Get();
 		Assert.IsTrue( table == ToolSceneHost.Get() );
 		Assert.AreEqual( ToolSceneHost.Table.CurrentVersion, table->Version );
 		Assert.IsTrue( table->AddOverlay != null );
 		Assert.IsTrue( table->RemoveOverlay != null );
+		Assert.IsTrue( table->CreateMeshObject != null );
+		Assert.IsTrue( table->SetMeshObjectState != null );
 		Assert.IsTrue( table->SetMesh != null );
+		Assert.IsTrue( table->DeleteMeshObject != null );
 		Assert.IsTrue( table->CreateModel != null );
 		Assert.IsTrue( table->SetModelState != null );
 		Assert.IsTrue( table->SetModelMaterials != null );
@@ -281,6 +287,34 @@ public class ToolSceneViewsTests
 		Assert.AreEqual( 60, (int)Marshal.OffsetOf<ToolSceneHost.Mesh>( nameof( ToolSceneHost.Mesh.Color ) ) );
 		Assert.AreEqual( 64, (int)Marshal.OffsetOf<ToolSceneHost.Mesh>( nameof( ToolSceneHost.Mesh.Material ) ) );
 		Assert.AreEqual( 72, (int)Marshal.OffsetOf<ToolSceneHost.Mesh>( nameof( ToolSceneHost.Mesh.Attributes ) ) );
+	}
+
+	/// <summary>
+	/// <c>ToolSceneMeshObjectState_t</c> is laid out as native lays it out (x64), and the host makes no mesh object in a world
+	/// it doesn't know and ignores handles that aren't mesh objects.
+	/// </summary>
+	[TestMethod]
+	public unsafe void MeshObjectStateMatchesNativeLayout()
+	{
+		Assert.AreEqual( 104, Marshal.SizeOf<ToolSceneHost.MeshObjectState>() );
+		Assert.AreEqual( 48, (int)Marshal.OffsetOf<ToolSceneHost.MeshObjectState>( nameof( ToolSceneHost.MeshObjectState.Flags ) ) );
+		Assert.AreEqual( 56, (int)Marshal.OffsetOf<ToolSceneHost.MeshObjectState>( nameof( ToolSceneHost.MeshObjectState.Tint ) ) );
+		Assert.AreEqual( 72, (int)Marshal.OffsetOf<ToolSceneHost.MeshObjectState>( nameof( ToolSceneHost.MeshObjectState.BoundsMin ) ) );
+		Assert.AreEqual( 84, (int)Marshal.OffsetOf<ToolSceneHost.MeshObjectState>( nameof( ToolSceneHost.MeshObjectState.BoundsMax ) ) );
+		Assert.AreEqual( 96, (int)Marshal.OffsetOf<ToolSceneHost.MeshObjectState>( nameof( ToolSceneHost.MeshObjectState.LayerMatchId ) ) );
+		Assert.AreEqual( 100, (int)Marshal.OffsetOf<ToolSceneHost.MeshObjectState>( nameof( ToolSceneHost.MeshObjectState.RenderingEnabled ) ) );
+
+		var table = ToolSceneHost.Get();
+		var state = new ToolSceneHost.MeshObjectState { RenderingEnabled = 1 };
+		var count = ToolMeshes.ObjectCount;
+		Assert.AreEqual( 0, table->CreateMeshObject( -5, &state ) );
+		Assert.AreEqual( count, ToolMeshes.ObjectCount );
+
+		var missed = ToolSceneHost.MeshesMissed;
+		table->SetMeshObjectState( 123456, &state );
+		table->SetMesh( 123456, null );
+		table->DeleteMeshObject( 123456 );
+		Assert.AreEqual( missed + 1, ToolSceneHost.MeshesMissed );
 	}
 
 	/// <summary>A native vertex as a tool lays it out: position, normal, a float2 texture coordinate, RGBA8 colour.</summary>

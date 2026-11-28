@@ -15,6 +15,22 @@ public partial class SceneObject
 		return made;
 	}
 
+	/// <summary>
+	/// A mesh object a native tool asked for (<c>IToolSceneHost::CreateMeshObject</c>): no model of its own, drawn from the
+	/// data the tool hands over (<see cref="BufferObjectModel"/>, tool geometry), with the tool's flags and world bounds,
+	/// kept as they're set from then on.
+	/// </summary>
+	internal static SceneObject ForToolMesh( SceneWorld world, Transform transform, Rendering.SceneObjectFlags flags, BBox bounds )
+	{
+		var made = new SceneObject();
+		made._flags = (flags & ~InternalFlags) | Rendering.SceneObjectFlags.IsLoaded;
+		made.KeepFixedBounds( false );
+		made.SetKeptBounds( bounds );
+		made.MakeManaged( world, null, made._flags.Value );
+		made.Transform = transform;
+		return made;
+	}
+
 	/// <summary>A tool's layer match id (<c>CSceneObject::SetLayerMatchID</c>), a string token's value; 0 for none.</summary>
 	internal void SetToolLayerMatch( uint token )
 	{

@@ -747,7 +747,7 @@ internal static partial class ToolSceneViews
 			{
 				foreach ( var sceneObject in world.InternalSceneObjects )
 				{
-					if ( !Drawn( sceneObject ) ) continue;
+					if ( !ToolMeshes.Drawn( sceneObject ) ) continue;
 
 					var entry = ToolMeshes.Get( sceneObject );
 					if ( entry is null || entry.Material is null ) continue;
@@ -758,7 +758,7 @@ internal static partial class ToolSceneViews
 					var span = vertices.AsSpan( vertexCount, count );
 					ToolMeshes.Geometry( entry, sceneObject.Transform, ToolMeshes.ColorOf( entry.Attributes ), span );
 
-					var layerMatchId = sceneObject.native.GetLayerMatchIDValue();
+					var layerMatchId = sceneObject.LayerMatchToken;
 					if ( selection is not null && selection.TakeOverlay( layerMatchId, span ) ) continue;
 
 					var lineThickness = entry.Attributes == IntPtr.Zero ? 1.0f : ((NativeEngine.CRenderAttributes)entry.Attributes).GetFloatValue( LineThicknessName, 1.0f );
@@ -944,13 +944,6 @@ internal static partial class ToolSceneViews
 				Graphics.DrawText( new Rect( position, new Vector2( width, line * lines ) ), text.Text, text.Color, "Roboto", line * 0.8f, 600, flags );
 			}
 		}
-
-		/// <summary><c>SCENEOBJECTFLAG_IS_DISABLED</c>: hidden by its owner (a tool helper's <c>SetVisible( false )</c>).</summary>
-		const ulong DisabledFlag = 1UL << 60;
-
-		/// <summary>A native-drawn object native draws this frame.</summary>
-		static bool Drawn( SceneObject sceneObject ) => sceneObject.GetType() == typeof( SceneObject ) && !sceneObject.native.IsNull
-			&& sceneObject.RenderingEnabled && ((ulong)sceneObject.native.GetFlags() & DisabledFlag) == 0;
 
 		Material MaterialFor( IntPtr name )
 		{

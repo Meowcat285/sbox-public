@@ -10,8 +10,9 @@ namespace Editor;
 /// <c>CToolSceneOverlay</c> (a vertex list, text, axis, grid, frustum, bounding box, hitboxes, point cloud, Hammer's grid)
 /// is kept here by world, and the world's views pull its geometry and text each frame
 /// (<see cref="ToolSceneViews.ToolOverlays.GatherOverlays(SceneWorld, ToolSceneViews.ToolSelection)"/>). Mesh objects: a
-/// native scene object hands over the CPU vertices and indices it draws (<see cref="Mesh"/>), which are copied into
-/// <see cref="ToolMeshes"/>; views draw them as models or tool lines. Model objects: a native
+/// native <c>CToolSceneMeshObject</c> is a managed scene object native pushes its state to (<see cref="MeshObjectState"/>)
+/// and hands the CPU vertices and indices it draws (<see cref="Mesh"/>), which are copied into <see cref="ToolMeshes"/>;
+/// views draw them as models or tool lines. Model objects: a native
 /// <c>CToolSceneModelObject</c> is a managed scene object native pushes its state, materials and pose to
 /// (<see cref="ToolModels"/>). Lighting objects: a native tool's lights, envmaps, light probe volumes and skies are managed
 /// scene objects made from a plain description (<see cref="Light"/>, <see cref="EnvMap"/>, <see cref="LightProbeVolume"/>,
@@ -23,7 +24,7 @@ internal static unsafe class ToolSceneHost
 	[StructLayout( LayoutKind.Sequential )]
 	internal struct Table
 	{
-		public const int CurrentVersion = 4;
+		public const int CurrentVersion = 5;
 
 		public int Version;
 		public int Padding;
@@ -34,8 +35,17 @@ internal static unsafe class ToolSceneHost
 		/// <summary>An overlay's handle.</summary>
 		public delegate* unmanaged< int, void > RemoveOverlay;
 
-		/// <summary>A scene object (managed handle) and what it draws (<see cref="Mesh"/>), or null for nothing.</summary>
+		/// <summary>World (managed handle) and a mesh object's state. Returns its handle, 0 for no world.</summary>
+		public delegate* unmanaged< int, MeshObjectState*, int > CreateMeshObject;
+
+		/// <summary>A mesh object's handle and its state now.</summary>
+		public delegate* unmanaged< int, MeshObjectState*, void > SetMeshObjectState;
+
+		/// <summary>A mesh object's handle and what it draws (<see cref="Mesh"/>), or null for nothing.</summary>
 		public delegate* unmanaged< int, Mesh*, void > SetMesh;
+
+		/// <summary>A mesh object's handle.</summary>
+		public delegate* unmanaged< int, void > DeleteMeshObject;
 
 		/// <summary>World (managed handle), model (a new <c>HModelStrong</c>, ours), animated, state. Returns its handle, 0 for none.</summary>
 		public delegate* unmanaged< int, IntPtr, int, ModelState*, int > CreateModel;
@@ -149,6 +159,25 @@ internal static unsafe class ToolSceneHost
 		public IntPtr Material;
 	}
 
+	/// <summary><c>ToolSceneMeshObjectState_t</c>: a native mesh object's state, valid during the call.</summary>
+	[StructLayout( LayoutKind.Sequential )]
+	internal struct MeshObjectState
+	{
+		/// <summary>Its <c>matrix3x4_t</c>, row by row.</summary>
+		public Matrix3x4 Transform;
+
+		/// <summary>Its flags, without native's internal ones.</summary>
+		public ulong Flags;
+
+		/// <summary>Linear colour and alpha.</summary>
+		public Vector4 Tint;
+
+		/// <summary>World-space bounds.</summary>
+		public Vector3 BoundsMin, BoundsMax;
+		public uint LayerMatchId;
+		public int RenderingEnabled;
+	}
+
 	/// <summary><c>ToolSceneModelState_t</c>: a native model object's state, valid during the call.</summary>
 	[StructLayout( LayoutKind.Sequential )]
 	internal struct ModelState
@@ -228,7 +257,13 @@ internal static unsafe class ToolSceneHost
 
 	static Table* table;
 
-	/// <summary>Mesh hand-overs so far: all, those with nothing to draw, and those for an object with no managed twin (checks).</summary>
+	/// <summary>
+	/// Held through every call native makes: Hammer updates its renderables on worker threads (<c>ParallelProcess</c>), and
+	/// the managed objects they make and change aren't safe to make or change at once.
+	/// </summary>
+	internal static readonly object Gate = new();
+
+	/// <summary>Mesh hand-overs so far: all, those with nothing to draw, and those for a handle that isn't a mesh object (checks).</summary>
 	internal static int MeshCalls, MeshesCleared, MeshesMissed;
 
 	/// <summary>The overlays native has added, by world.</summary>
@@ -240,30 +275,38 @@ internal static unsafe class ToolSceneHost
 	/// </summary>
 	internal static Table* Get()
 	{
-		if ( table is null )
+		// Native modules may first ask from worker threads, and tests from several at once
+		lock ( Gate )
 		{
-			var made = (Table*)NativeMemory.AllocZeroed( (nuint)sizeof( Table ) );
-			made->Version = Table.CurrentVersion;
-			made->AddOverlay = &AddOverlay;
-			made->RemoveOverlay = &RemoveOverlay;
-			made->SetMesh = &SetMesh;
-			made->CreateModel = &CreateModel;
-			made->SetModelState = &SetModelState;
-			made->SetModelMaterials = &SetModelMaterials;
-			made->SetModelBones = &SetModelBones;
-			made->SetModelFlex = &SetModelFlex;
-			made->SetModelVertexStreams = &SetModelVertexStreams;
-			made->DeleteModel = &DeleteModel;
-			made->CreateLight = &CreateLight;
-			made->SetLight = &SetLight;
-			made->CreateEnvMap = &CreateEnvMap;
-			made->CreateLightProbeVolume = &CreateLightProbeVolume;
-			made->CreateSky = &CreateSky;
-			made->SetSky = &SetSky;
-			made->DeleteLighting = &DeleteLighting;
-			table = made;
+			return table is null ? Make() : table;
 		}
+	}
 
+	static Table* Make()
+	{
+		var made = (Table*)NativeMemory.AllocZeroed( (nuint)sizeof( Table ) );
+		made->Version = Table.CurrentVersion;
+		made->AddOverlay = &AddOverlay;
+		made->RemoveOverlay = &RemoveOverlay;
+		made->CreateMeshObject = &CreateMeshObject;
+		made->SetMeshObjectState = &SetMeshObjectState;
+		made->SetMesh = &SetMesh;
+		made->DeleteMeshObject = &DeleteMeshObject;
+		made->CreateModel = &CreateModel;
+		made->SetModelState = &SetModelState;
+		made->SetModelMaterials = &SetModelMaterials;
+		made->SetModelBones = &SetModelBones;
+		made->SetModelFlex = &SetModelFlex;
+		made->SetModelVertexStreams = &SetModelVertexStreams;
+		made->DeleteModel = &DeleteModel;
+		made->CreateLight = &CreateLight;
+		made->SetLight = &SetLight;
+		made->CreateEnvMap = &CreateEnvMap;
+		made->CreateLightProbeVolume = &CreateLightProbeVolume;
+		made->CreateSky = &CreateSky;
+		made->SetSky = &SetSky;
+		made->DeleteLighting = &DeleteLighting;
+		table = made;
 		return table;
 	}
 
@@ -272,10 +315,13 @@ internal static unsafe class ToolSceneHost
 	{
 		try
 		{
-			var sceneWorld = Sandbox.HandleIndex.Get<SceneWorld>( world );
-			if ( sceneWorld is null ) return 0;
+			lock ( Gate )
+			{
+				var sceneWorld = Sandbox.HandleIndex.Get<SceneWorld>( world );
+				if ( sceneWorld is null ) return 0;
 
-			return Overlays.Add( sceneWorld, overlay, geometry, text );
+				return Overlays.Add( sceneWorld, overlay, geometry, text );
+			}
 		}
 		catch ( Exception e )
 		{
@@ -285,22 +331,54 @@ internal static unsafe class ToolSceneHost
 	}
 
 	[UnmanagedCallersOnly]
-	static void SetMesh( int sceneObject, Mesh* mesh )
+	static int CreateMeshObject( int world, MeshObjectState* state )
 	{
 		try
 		{
-			// Take the material whatever happens: native made a strong handle for us
-			var material = mesh is null || mesh->Material == IntPtr.Zero ? null : Material.FromNative( mesh->Material );
-			MeshCalls++;
-			if ( mesh is null ) MeshesCleared++;
-			var target = Sandbox.HandleIndex.Get<SceneObject>( sceneObject );
-			if ( target is null )
+			lock ( Gate )
 			{
-				MeshesMissed++;
-				return;
-			}
+				var sceneWorld = Sandbox.HandleIndex.Get<SceneWorld>( world );
+				if ( sceneWorld is null || state is null ) return 0;
 
-			ToolMeshes.Set( target, mesh is null ? null : ToolMeshes.Read( mesh, material ) );
+				return ToolMeshes.Create( sceneWorld, *state );
+			}
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( e, $"Tool scene mesh object: {e.Message}" );
+			return 0;
+		}
+	}
+
+	[UnmanagedCallersOnly]
+	static void SetMeshObjectState( int handle, MeshObjectState* state )
+	{
+		try
+		{
+			lock ( Gate )
+			{
+				if ( state is not null ) ToolMeshes.SetState( handle, *state );
+			}
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( e, $"Tool scene mesh object: {e.Message}" );
+		}
+	}
+
+	[UnmanagedCallersOnly]
+	static void SetMesh( int handle, Mesh* mesh )
+	{
+		try
+		{
+			lock ( Gate )
+			{
+				// Take the material whatever happens: native made a strong handle for us
+				var material = mesh is null || mesh->Material == IntPtr.Zero ? null : Material.FromNative( mesh->Material );
+				MeshCalls++;
+				if ( mesh is null ) MeshesCleared++;
+				if ( !ToolMeshes.Set( handle, mesh is null ? null : ToolMeshes.Read( mesh, material ) ) ) MeshesMissed++;
+			}
 		}
 		catch ( Exception e )
 		{
@@ -309,16 +387,35 @@ internal static unsafe class ToolSceneHost
 	}
 
 	[UnmanagedCallersOnly]
+	static void DeleteMeshObject( int handle )
+	{
+		try
+		{
+			lock ( Gate )
+			{
+				ToolMeshes.Delete( handle );
+			}
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( e, $"Tool scene mesh object: {e.Message}" );
+		}
+	}
+
+	[UnmanagedCallersOnly]
 	static int CreateModel( int world, IntPtr model, int animated, ModelState* state )
 	{
 		try
 		{
-			// Take the model whatever happens: native made a strong handle for us
-			var taken = model == IntPtr.Zero ? null : Model.FromNative( model );
-			var sceneWorld = Sandbox.HandleIndex.Get<SceneWorld>( world );
-			if ( sceneWorld is null || taken is null || state is null ) return 0;
+			lock ( Gate )
+			{
+				// Take the model whatever happens: native made a strong handle for us
+				var taken = model == IntPtr.Zero ? null : Model.FromNative( model );
+				var sceneWorld = Sandbox.HandleIndex.Get<SceneWorld>( world );
+				if ( sceneWorld is null || taken is null || state is null ) return 0;
 
-			return ToolModels.Create( sceneWorld, taken, animated != 0, *state );
+				return ToolModels.Create( sceneWorld, taken, animated != 0, *state );
+			}
 		}
 		catch ( Exception e )
 		{
@@ -332,7 +429,10 @@ internal static unsafe class ToolSceneHost
 	{
 		try
 		{
-			if ( state is not null ) ToolModels.SetState( handle, *state );
+			lock ( Gate )
+			{
+				if ( state is not null ) ToolModels.SetState( handle, *state );
+			}
 		}
 		catch ( Exception e )
 		{
@@ -345,13 +445,16 @@ internal static unsafe class ToolSceneHost
 	{
 		try
 		{
-			// Take every material native made a strong handle for, whatever happens
-			var wholeMaterial = whole == IntPtr.Zero ? null : Material.FromNative( whole );
-			var byIndex = new Material[Math.Max( count, 0 )];
-			for ( int i = 0; i < byIndex.Length; i++ )
-				byIndex[i] = overrides[i] == IntPtr.Zero ? null : Material.FromNative( overrides[i] );
+			lock ( Gate )
+			{
+				// Take every material native made a strong handle for, whatever happens
+				var wholeMaterial = whole == IntPtr.Zero ? null : Material.FromNative( whole );
+				var byIndex = new Material[Math.Max( count, 0 )];
+				for ( int i = 0; i < byIndex.Length; i++ )
+					byIndex[i] = overrides[i] == IntPtr.Zero ? null : Material.FromNative( overrides[i] );
 
-			ToolModels.SetMaterials( handle, wholeMaterial, byIndex );
+				ToolModels.SetMaterials( handle, wholeMaterial, byIndex );
+			}
 		}
 		catch ( Exception e )
 		{
@@ -364,11 +467,14 @@ internal static unsafe class ToolSceneHost
 	{
 		try
 		{
-			if ( count <= 0 || bones is null ) return;
+			lock ( Gate )
+			{
+				if ( count <= 0 || bones is null ) return;
 
-			var local = new Transform[count];
-			for ( int i = 0; i < count; i++ ) local[i] = bones[i].ToTransform();
-			ToolModels.SetBones( handle, local );
+				var local = new Transform[count];
+				for ( int i = 0; i < count; i++ ) local[i] = bones[i].ToTransform();
+				ToolModels.SetBones( handle, local );
+			}
 		}
 		catch ( Exception e )
 		{
@@ -381,7 +487,10 @@ internal static unsafe class ToolSceneHost
 	{
 		try
 		{
-			if ( count > 0 && weights is not null ) ToolModels.SetFlex( handle, new ReadOnlySpan<float>( weights, count ) );
+			lock ( Gate )
+			{
+				if ( count > 0 && weights is not null ) ToolModels.SetFlex( handle, new ReadOnlySpan<float>( weights, count ) );
+			}
 		}
 		catch ( Exception e )
 		{
@@ -394,17 +503,20 @@ internal static unsafe class ToolSceneHost
 	{
 		try
 		{
-			var copied = new ToolModels.VertexStream[streams is null ? 0 : Math.Max( count, 0 )];
-			for ( int i = 0; i < copied.Length; i++ )
+			lock ( Gate )
 			{
-				ref readonly var stream = ref streams[i];
-				var bytes = stream.Vertices == IntPtr.Zero || stream.VertexSize <= 0 || stream.VertexCount <= 0
-					? Array.Empty<byte>()
-					: new ReadOnlySpan<byte>( (void*)stream.Vertices, stream.VertexSize * stream.VertexCount ).ToArray();
-				copied[i] = new ToolModels.VertexStream( stream.Mesh, stream.DrawCall, stream.Name, stream.PrimitiveFlags, stream.VertexSize, bytes );
-			}
+				var copied = new ToolModels.VertexStream[streams is null ? 0 : Math.Max( count, 0 )];
+				for ( int i = 0; i < copied.Length; i++ )
+				{
+					ref readonly var stream = ref streams[i];
+					var bytes = stream.Vertices == IntPtr.Zero || stream.VertexSize <= 0 || stream.VertexCount <= 0
+						? Array.Empty<byte>()
+						: new ReadOnlySpan<byte>( (void*)stream.Vertices, stream.VertexSize * stream.VertexCount ).ToArray();
+					copied[i] = new ToolModels.VertexStream( stream.Mesh, stream.DrawCall, stream.Name, stream.PrimitiveFlags, stream.VertexSize, bytes );
+				}
 
-			ToolModels.SetVertexStreams( handle, copied );
+				ToolModels.SetVertexStreams( handle, copied );
+			}
 		}
 		catch ( Exception e )
 		{
@@ -417,7 +529,10 @@ internal static unsafe class ToolSceneHost
 	{
 		try
 		{
-			ToolModels.Delete( handle );
+			lock ( Gate )
+			{
+				ToolModels.Delete( handle );
+			}
 		}
 		catch ( Exception e )
 		{
@@ -430,10 +545,13 @@ internal static unsafe class ToolSceneHost
 	{
 		try
 		{
-			var sceneWorld = Sandbox.HandleIndex.Get<SceneWorld>( world );
-			if ( sceneWorld is null || light is null ) return 0;
+			lock ( Gate )
+			{
+				var sceneWorld = Sandbox.HandleIndex.Get<SceneWorld>( world );
+				if ( sceneWorld is null || light is null ) return 0;
 
-			return ToolLighting.CreateLight( sceneWorld, *light );
+				return ToolLighting.CreateLight( sceneWorld, *light );
+			}
 		}
 		catch ( Exception e )
 		{
@@ -447,7 +565,10 @@ internal static unsafe class ToolSceneHost
 	{
 		try
 		{
-			if ( light is not null ) ToolLighting.SetLight( handle, *light );
+			lock ( Gate )
+			{
+				if ( light is not null ) ToolLighting.SetLight( handle, *light );
+			}
 		}
 		catch ( Exception e )
 		{
@@ -460,10 +581,13 @@ internal static unsafe class ToolSceneHost
 	{
 		try
 		{
-			var sceneWorld = Sandbox.HandleIndex.Get<SceneWorld>( world );
-			if ( sceneWorld is null || envMap is null ) return 0;
+			lock ( Gate )
+			{
+				var sceneWorld = Sandbox.HandleIndex.Get<SceneWorld>( world );
+				if ( sceneWorld is null || envMap is null ) return 0;
 
-			return ToolLighting.CreateEnvMap( sceneWorld, *envMap, Utf8( envMap->Texture ) );
+				return ToolLighting.CreateEnvMap( sceneWorld, *envMap, Utf8( envMap->Texture ) );
+			}
 		}
 		catch ( Exception e )
 		{
@@ -477,12 +601,15 @@ internal static unsafe class ToolSceneHost
 	{
 		try
 		{
-			var sceneWorld = Sandbox.HandleIndex.Get<SceneWorld>( world );
-			if ( sceneWorld is null || volume is null ) return 0;
+			lock ( Gate )
+			{
+				var sceneWorld = Sandbox.HandleIndex.Get<SceneWorld>( world );
+				if ( sceneWorld is null || volume is null ) return 0;
 
-			var groups = volume->LightGroups is null || volume->LightGroupCount <= 0 ? [] : new ReadOnlySpan<uint>( volume->LightGroups, volume->LightGroupCount ).ToArray();
-			var textures = (Utf8( volume->Texture ), Utf8( volume->IndicesTexture ), Utf8( volume->ScalarsTexture ));
-			return ToolLighting.CreateLightProbeVolume( sceneWorld, *volume, textures, groups );
+				var groups = volume->LightGroups is null || volume->LightGroupCount <= 0 ? [] : new ReadOnlySpan<uint>( volume->LightGroups, volume->LightGroupCount ).ToArray();
+				var textures = (Utf8( volume->Texture ), Utf8( volume->IndicesTexture ), Utf8( volume->ScalarsTexture ));
+				return ToolLighting.CreateLightProbeVolume( sceneWorld, *volume, textures, groups );
+			}
 		}
 		catch ( Exception e )
 		{
@@ -496,12 +623,15 @@ internal static unsafe class ToolSceneHost
 	{
 		try
 		{
-			// Take the material whatever happens: native made a strong handle for us
-			var material = sky is null || sky->Material == IntPtr.Zero ? null : Material.FromNative( sky->Material );
-			var sceneWorld = Sandbox.HandleIndex.Get<SceneWorld>( world );
-			if ( sceneWorld is null || sky is null ) return 0;
+			lock ( Gate )
+			{
+				// Take the material whatever happens: native made a strong handle for us
+				var material = sky is null || sky->Material == IntPtr.Zero ? null : Material.FromNative( sky->Material );
+				var sceneWorld = Sandbox.HandleIndex.Get<SceneWorld>( world );
+				if ( sceneWorld is null || sky is null ) return 0;
 
-			return ToolLighting.CreateSky( sceneWorld, *sky, material );
+				return ToolLighting.CreateSky( sceneWorld, *sky, material );
+			}
 		}
 		catch ( Exception e )
 		{
@@ -515,8 +645,11 @@ internal static unsafe class ToolSceneHost
 	{
 		try
 		{
-			var material = sky is null || sky->Material == IntPtr.Zero ? null : Material.FromNative( sky->Material );
-			if ( sky is not null ) ToolLighting.SetSky( handle, *sky, material );
+			lock ( Gate )
+			{
+				var material = sky is null || sky->Material == IntPtr.Zero ? null : Material.FromNative( sky->Material );
+				if ( sky is not null ) ToolLighting.SetSky( handle, *sky, material );
+			}
 		}
 		catch ( Exception e )
 		{
@@ -529,7 +662,10 @@ internal static unsafe class ToolSceneHost
 	{
 		try
 		{
-			ToolLighting.Delete( handle );
+			lock ( Gate )
+			{
+				ToolLighting.Delete( handle );
+			}
 		}
 		catch ( Exception e )
 		{
@@ -544,7 +680,10 @@ internal static unsafe class ToolSceneHost
 	{
 		try
 		{
-			Overlays.Remove( handle );
+			lock ( Gate )
+			{
+				Overlays.Remove( handle );
+			}
 		}
 		catch ( Exception e )
 		{
