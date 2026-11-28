@@ -85,11 +85,7 @@ public class VmapImportTests : SceneTests.SceneTest
 		Node world;
 		var previous = (MapSceneImporter.ResourceLookup, Editor.FileSystem.Content);
 		MapSceneImporter.ResourceLookup = materials;
-		// What the editor mounts as content: references outside the map's own folder resolve through it.
-		var content = new AggregateFileSystem();
-		foreach ( var root in new[] { "core", "addons/citizen/Assets", "addons/content/Assets" } )
-			if ( Directory.Exists( Path.Combine( Game, root ) ) ) content.Mount( new LocalFileSystem( Path.Combine( Game, root ) ) );
-		Editor.FileSystem.Content = content;
+		Editor.FileSystem.Content = MountedContent();
 		try { world = new MapSceneImporter.VmapReader().ReadWorld( file ); }
 		finally { (MapSceneImporter.ResourceLookup, Editor.FileSystem.Content) = previous; }
 
@@ -193,37 +189,7 @@ public class VmapImportTests : SceneTests.SceneTest
 	[DynamicData( nameof( CompiledMaps ) )]
 	public void MatchesHammersCompile( string map, string turnedSinceCompile )
 	{
-		using var package = VpkFile.Open( Path.Combine( Core, map + ".vpk" ) );
-		var content = new ContentFiles( Core );
-		content.AddPackage( package );
-		var world = WorldFile.Load( content, map + "/world.vwrld" );
-
-		var compiled = new List<MapEntity>();
-		void Lump( string path )
-		{
-			var lump = EntityLump.Load( content, path );
-			compiled.AddRange( lump.Entities.Where( e => e.ClassName != "worldspawn" ) );
-			foreach ( var child in lump.ChildLumps ) Lump( child );
-		}
-		foreach ( var lump in world.EntityLumps ) Lump( lump );
-
-		var compiledTriangles = new Dictionary<string, int>( StringComparer.OrdinalIgnoreCase );
-		var staticProps = new List<(string Model, Vector3 Position)>();
-		foreach ( var node in world.Nodes )
-		{
-			foreach ( var obj in node.SceneObjects )
-			{
-				if ( !obj.Model.StartsWith( map + "/", StringComparison.OrdinalIgnoreCase ) )
-				{
-					staticProps.Add( (obj.Model, (Vector3)obj.Transform.Translation) );
-					continue;
-				}
-				foreach ( var draw in ModelFile.Load( content, obj.Model ).Meshes.SelectMany( m => m.DrawCalls ) )
-					compiledTriangles[draw.Material] = compiledTriangles.GetValueOrDefault( draw.Material ) + draw.IndexCount / 3;
-			}
-			Assert.AreEqual( 0, node.Aggregates.Count, "aggregates aren't compared" );
-		}
-
+		var (compiled, compiledTriangles, staticProps) = ReadCompile( map );
 		var flat = Flatten( Path.Combine( Core, map + ".vmap" ), new CompiledMaterials( new ContentFiles( Core ) ) );
 		var problems = new List<string>();
 
@@ -263,6 +229,149 @@ public class VmapImportTests : SceneTests.SceneTest
 
 		Assert.AreEqual( 0, problems.Count, string.Join( "\n", problems ) );
 		Assert.IsTrue( compiled.Count > 0 || compiledTriangles.Count > 0, "nothing compared" );
+	}
+
+	/// <summary>
+	/// Hammer's compile of <paramref name="map"/>, read by Borealis.Source2: its lump entities but worldspawn, its world
+	/// triangles per material, and the static props the compile moved into world nodes.
+	/// </summary>
+	static (List<MapEntity> Entities, Dictionary<string, int> Triangles, List<(string Model, Vector3 Position)> StaticProps) ReadCompile( string map )
+	{
+		using var package = VpkFile.Open( Path.Combine( Core, map + ".vpk" ) );
+		var content = new ContentFiles( Core );
+		content.AddPackage( package );
+		var world = WorldFile.Load( content, map + "/world.vwrld" );
+
+		var compiled = new List<MapEntity>();
+		void Lump( string path )
+		{
+			var lump = EntityLump.Load( content, path );
+			compiled.AddRange( lump.Entities.Where( e => e.ClassName != "worldspawn" ) );
+			foreach ( var child in lump.ChildLumps ) Lump( child );
+		}
+		foreach ( var lump in world.EntityLumps ) Lump( lump );
+
+		var compiledTriangles = new Dictionary<string, int>( StringComparer.OrdinalIgnoreCase );
+		var staticProps = new List<(string Model, Vector3 Position)>();
+		foreach ( var node in world.Nodes )
+		{
+			foreach ( var obj in node.SceneObjects )
+			{
+				if ( !obj.Model.StartsWith( map + "/", StringComparison.OrdinalIgnoreCase ) )
+				{
+					staticProps.Add( (obj.Model, (Vector3)obj.Transform.Translation) );
+					continue;
+				}
+				foreach ( var draw in ModelFile.Load( content, obj.Model ).Meshes.SelectMany( m => m.DrawCalls ) )
+					compiledTriangles[draw.Material] = compiledTriangles.GetValueOrDefault( draw.Material ) + draw.IndexCount / 3;
+			}
+			Assert.AreEqual( 0, node.Aggregates.Count, "aggregates aren't compared" );
+		}
+		return (compiled, compiledTriangles, staticProps);
+	}
+
+	static Rotation RotationOf( MapEntity entity ) => new Angles( entity.Angles.X, entity.Angles.Y, entity.Angles.Z ).ToRotation();
+
+	/// <summary>
+	/// The component each entity class becomes in the scene. A class not listed becomes a GameObject named after the
+	/// entity (its targetname, else its class).
+	/// </summary>
+	static readonly Dictionary<string, Type[]> EntityComponents = new()
+	{
+		["light_omni"] = [typeof( PointLight )],
+		["light_capsule"] = [typeof( PointLight )],
+		["light_spot"] = [typeof( SpotLight )],
+		["light_rect"] = [typeof( SpotLight )],
+		["light_environment"] = [typeof( DirectionalLight )],
+		["light_directional"] = [typeof( DirectionalLight )],
+		["info_player_start"] = [typeof( SpawnPoint )],
+		["env_sky"] = [typeof( SkyBox2D )],
+		["env_cubemap"] = [typeof( EnvmapProbe )],
+		["env_cubemap_box"] = [typeof( EnvmapProbe )],
+		["env_light_probe_volume"] = [typeof( LightProbeVolume )],
+		["env_combined_light_probe_volume"] = [typeof( EnvmapProbe ), typeof( LightProbeVolume )],
+#pragma warning disable CS0618 // Legacy Hammer fog entities.
+		["env_cubemap_fog"] = [typeof( CubemapFog )],
+		["env_gradient_fog"] = [typeof( GradientFog )],
+#pragma warning restore CS0618
+		["env_volumetric_fog_controller"] = [typeof( VolumetricFogController )],
+		["env_volumetric_fog_volume"] = [typeof( VolumetricFogVolume )],
+		["prop_physics"] = [typeof( Prop )],
+		["prop_dynamic"] = [typeof( Prop )],
+		["prop_animated"] = [typeof( Prop )],
+	};
+
+	/// <summary>The scene components that stand for an entity, for finding scene entities the compile doesn't have.</summary>
+	static readonly Type[] EntityMarkers = [typeof( Light ), typeof( SpawnPoint ), typeof( SkyBox2D ), typeof( EnvmapProbe ),
+		typeof( LightProbeVolume ), typeof( Prop ), typeof( VolumetricFogController ), typeof( VolumetricFogVolume )];
+
+	static bool IsProp( GameObject obj ) => obj.Components.Get<Prop>( FindMode.EverythingInSelf ) is not null ||
+		obj.Components.Get<ModelRenderer>( FindMode.EverythingInSelf ) is not null;
+
+	/// <summary>
+	/// The scene the importer makes of a map against Hammer's compile of it. Every entity in the compiled lump (but
+	/// worldspawn) is a GameObject in the converted scene at the same world position and rotation, with the component its
+	/// class converts to (<see cref="EntityComponents"/>), or named after it when its class has none; and the scene has no
+	/// entity components the compile lacks. <c>prop_static</c> compiles into world nodes: each is a GameObject with a prop
+	/// or model renderer at its position. Resources are stand-ins (<see cref="CompiledMaterials"/>), so props have no model
+	/// here; the reader's comparison checks their model paths.
+	/// </summary>
+	[TestMethod]
+	[DynamicData( nameof( CompiledMaps ) )]
+	public void SceneMatchesHammersCompile( string map, string turnedSinceCompile )
+	{
+		var (compiled, _, staticProps) = ReadCompile( map );
+		var assets = Directory.CreateTempSubdirectory( "vmapimport" );
+		var previous = Editor.FileSystem.Content;
+		Editor.FileSystem.Content = MountedContent();
+		var problems = new List<string>();
+		try
+		{
+			using var import = new MapSceneImporter.InMemoryImport( Path.Combine( Core, map + ".vmap" ), assets.FullName,
+				new CompiledMaterials( new ContentFiles( Core ) ) );
+			var objects = import.Scene.GetAllObjects( false ).Where( x => x is not Scene ).ToList();
+			var unmatched = new HashSet<GameObject>( objects );
+
+			static bool At( GameObject obj, Vector3 position, Rotation? rotation ) => obj.WorldPosition.Distance( position ) < 0.01f &&
+				(rotation is null || MathF.Abs( Rotation.Difference( obj.WorldRotation, rotation.Value ).Angle() ) < 0.1f);
+
+			foreach ( var entity in compiled )
+			{
+				var position = (Vector3)entity.Origin;
+				Rotation? rotation = entity.ClassName == turnedSinceCompile ? null : RotationOf( entity );
+				Func<GameObject, bool> matches = EntityComponents.TryGetValue( entity.ClassName, out var types )
+					? obj => types.All( t => obj.Components.Get( t, FindMode.EverythingInSelf ) is not null )
+					: obj => obj.Name == (entity.String( "targetname" ) is { Length: > 0 } name ? name : entity.ClassName);
+				var match = unmatched.FirstOrDefault( obj => matches( obj ) && At( obj, position, rotation ) );
+				if ( match is null ) problems.Add( $"compiled {entity.ClassName} at {position} {entity.Angles} isn't in the scene" );
+				else unmatched.Remove( match );
+			}
+			foreach ( var (model, position) in staticProps )
+			{
+				var match = unmatched.FirstOrDefault( obj => IsProp( obj ) && At( obj, position, null ) );
+				if ( match is null ) problems.Add( $"compiled prop {model} at {position} isn't in the scene" );
+				else unmatched.Remove( match );
+			}
+			foreach ( var obj in unmatched )
+				if ( EntityMarkers.Any( t => obj.Components.Get( t, FindMode.EverythingInSelf ) is not null ) || IsProp( obj ) )
+					problems.Add( $"scene {obj.Name} at {obj.WorldPosition} isn't compiled" );
+			Assert.IsTrue( objects.Count > 0, "empty scene" );
+		}
+		finally
+		{
+			Editor.FileSystem.Content = previous;
+			assets.Delete( true );
+		}
+		Assert.AreEqual( 0, problems.Count, string.Join( "\n", problems ) );
+	}
+
+	/// <summary>What the editor mounts as content: references outside a map's own folder resolve through it.</summary>
+	static AggregateFileSystem MountedContent()
+	{
+		var content = new AggregateFileSystem();
+		foreach ( var root in new[] { "core", "addons/citizen/Assets", "addons/content/Assets" } )
+			if ( Directory.Exists( Path.Combine( Game, root ) ) ) content.Mount( new LocalFileSystem( Path.Combine( Game, root ) ) );
+		return content;
 	}
 }
 
