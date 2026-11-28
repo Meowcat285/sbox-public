@@ -7,17 +7,17 @@ namespace Sandbox.Engine.Shaders;
 
 /// <summary>
 /// Slang source given to <see cref="Shader.CompileAsync(string, string, CancellationToken)"/> and its overloads (a surface, a
-/// raw module or a pass module), told from vfx's <c>.shader</c> text by its content. It's written into the cache folder as
-/// <c>compiled/name.shader</c>, where vfx text compiled under that name goes too, and compiled offline there into its SLGC
+/// raw module or a pass module), or the standalone module a VFX <c>.shader</c> makes. It's written into the cache folder as
+/// <c>compiled/name.shader</c> and compiled offline there into its SLGC
 /// <c>name.shader_c</c>, as the editor compiles a project's (<see cref="OfflineShaders"/>), so a compile error throws here,
 /// and Borealis.Gpu, which finds it under that name, reads the compile instead of compiling it again. Its materials name
-/// it <c>compiled/name.shader</c>, as a vfx shader compiled here.
+/// it <c>compiled/name.shader</c>.
 /// </summary>
 internal static partial class GameShaders
 {
 	/// <summary>
 	/// Whether <paramref name="source"/> is Slang rather than vfx's <c>.shader</c>, told by content as everywhere else
-	/// (<see cref="ShaderFormat.IsVfxSource"/>): anything that isn't a VFX source. Blank text is neither, and goes to vfx.
+	/// (<see cref="ShaderFormat.IsVfxSource"/>): anything that isn't a VFX source. Blank text is neither, and goes to the converter.
 	/// </summary>
 	internal static bool IsSlang( string source ) =>
 		!string.IsNullOrWhiteSpace( source ) && !ShaderFormat.IsVfxSource( source );
@@ -47,11 +47,10 @@ internal static partial class GameShaders
 
 		var compiled = await Gated( token, async cancel =>
 		{
-			// The same name compiled from vfx text before: its compiled file and link go, so the Slang shader is what the name finds
+			// A compiled file of another kind from an older engine goes, so the Slang compile is what the name finds
 			var folder = Path.GetDirectoryName( slangPath );
 			Directory.CreateDirectory( folder );
 			if ( File.Exists( slangPath + "_c" ) && !ShaderFormat.IsSlangCompiledFile( slangPath + "_c" ) ) File.Delete( slangPath + "_c" );
-			if ( links.Remove( resourceName ) ) NativeEngine.FullFileSystem.RemoveSymLink( resourceName + "_c", "GAME" );
 			foreach ( var (name, data) in siblings )
 			{
 				var file = Path.Combine( folder, name );
