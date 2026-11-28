@@ -288,8 +288,8 @@ public class VmapImportTests : SceneTests.SceneTest
 		["env_sky"] = [typeof( SkyBox2D )],
 		["env_cubemap"] = [typeof( EnvmapProbe )],
 		["env_cubemap_box"] = [typeof( EnvmapProbe )],
-		["env_light_probe_volume"] = [typeof( LightProbeVolume )],
-		["env_combined_light_probe_volume"] = [typeof( EnvmapProbe ), typeof( LightProbeVolume )],
+		["env_light_probe_volume"] = [typeof( IndirectLightVolume )],
+		["env_combined_light_probe_volume"] = [typeof( EnvmapProbe ), typeof( IndirectLightVolume )],
 #pragma warning disable CS0618 // Legacy Hammer fog entities.
 		["env_cubemap_fog"] = [typeof( CubemapFog )],
 		["env_gradient_fog"] = [typeof( GradientFog )],
@@ -303,7 +303,7 @@ public class VmapImportTests : SceneTests.SceneTest
 
 	/// <summary>The scene components that stand for an entity, for finding scene entities the compile doesn't have.</summary>
 	static readonly Type[] EntityMarkers = [typeof( Light ), typeof( SpawnPoint ), typeof( SkyBox2D ), typeof( EnvmapProbe ),
-		typeof( LightProbeVolume ), typeof( Prop ), typeof( VolumetricFogController ), typeof( VolumetricFogVolume )];
+		typeof( LightProbeVolume ), typeof( IndirectLightVolume ), typeof( Prop ), typeof( VolumetricFogController ), typeof( VolumetricFogVolume )];
 
 	static bool IsProp( GameObject obj ) => obj.Components.Get<Prop>( FindMode.EverythingInSelf ) is not null ||
 		obj.Components.Get<ModelRenderer>( FindMode.EverythingInSelf ) is not null;
@@ -345,6 +345,16 @@ public class VmapImportTests : SceneTests.SceneTest
 				var match = unmatched.FirstOrDefault( obj => matches( obj ) && At( obj, position, rotation ) );
 				if ( match is null ) problems.Add( $"compiled {entity.ClassName} at {position} {entity.Angles} isn't in the scene" );
 				else unmatched.Remove( match );
+
+				// Light probe volumes bake in the scene, over the box Hammer baked
+				if ( match?.Components.Get<IndirectLightVolume>( FindMode.EverythingInSelf ) is { } volume )
+				{
+					var box = new BBox( entity.Vector( "box_mins", new Vector3( -72 ) ), entity.Vector( "box_maxs", new Vector3( 72 ) ) );
+					if ( volume.Bounds.Mins.Distance( box.Mins ) > 0.01f || volume.Bounds.Maxs.Distance( box.Maxs ) > 0.01f )
+						problems.Add( $"{entity.ClassName} at {position}: indirect light volume {volume.Bounds}, compiled box {box}" );
+					if ( volume.ProbeDensity != MapSceneImporter.ProbeDensity( entity.Float( "voxel_size", 48 ) ) )
+						problems.Add( $"{entity.ClassName} at {position}: density {volume.ProbeDensity} for voxel size {entity.Float( "voxel_size", 48 )}" );
+				}
 			}
 			foreach ( var (model, position) in staticProps )
 			{

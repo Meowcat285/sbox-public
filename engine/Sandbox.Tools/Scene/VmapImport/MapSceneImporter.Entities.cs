@@ -352,17 +352,21 @@ static partial class MapSceneImporter
 		}
 		if ( entry.TypeName is "env_light_probe_volume" or "env_combined_light_probe_volume" )
 		{
-			var volume = target.Components.GetOrCreate<LightProbeVolume>();
+			// Hammer's probe textures come from vrad and go stale when the scene changes. The scene bakes its own: an indirect
+			// light volume (DDGI) over the same box, baked by the scene compile or its Bake button.
+			var volume = target.Components.GetOrCreate<IndirectLightVolume>();
 			volume.Bounds = bounds;
-			volume.Priority = priority;
-			volume.Handshake = entry.GetValue<int>( "handshake" );
-			volume.IndicesTexture = entry.LoadResource<Texture>( "lightprobetexture_dli" );
-			volume.ScalarsTexture = entry.LoadResource<Texture>( "lightprobetexture_dls" );
-			volume.Texture = entry.LoadResource<Texture>( "lightprobetexture" );
-			if ( volume.Texture is not { IsError: false } )
-				warnings.Add( "Light probe volumes without an ambient texture preserve their bounds but provide no baked lighting." );
+			volume.ProbeDensity = ProbeDensity( entry.GetValue( "voxel_size", 48f ) );
+			warnings.Add( "Light probe volumes are indirect light volumes: compile the scene, or bake each volume, for indirect light." );
 		}
 	}
+
+	/// <summary>
+	/// The indirect light volume density (probe intervals per 1024 units) for Hammer's probe spacing, no finer than the
+	/// component's default of 128 units: DDGI probes interpolate with visibility, and Hammer's 48-unit default over a
+	/// large volume would be over a hundred thousand probes to bake.
+	/// </summary>
+	internal static int ProbeDensity( float voxelSize ) => voxelSize > 0 ? Math.Clamp( (int)MathF.Round( 1024f / voxelSize ), 1, 8 ) : 8;
 
 	internal static void ConvertLight( GameObject target, MapLoader.ObjectEntry entry, List<string> warnings )
 	{
