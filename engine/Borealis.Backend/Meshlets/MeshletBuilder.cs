@@ -12,9 +12,9 @@ internal static unsafe class MeshletBuilder
 	/// The meshlets of <paramref name="indices"/> (index values as stored, vertex <c>baseVertex + index</c> at
 	/// <paramref name="position"/>), or null when the range is empty or the library isn't there. <paramref name="pooled"/>
 	/// puts the set's indices in a <see cref="ScratchPool{T}"/> array (<see cref="MeshletSet.Pooled"/>), for a store that
-	/// drops them once they're staged.
+	/// drops them once they're staged. Scratch comes from <paramref name="scratch"/>, by default <see cref="ScratchPools.Shared"/>.
 	/// </summary>
-	public static MeshletSet Build( ReadOnlySpan<uint> indices, Func<int, V3> position, int baseVertex, MeshletConfig config, bool pooled = false )
+	public static MeshletSet Build( ReadOnlySpan<uint> indices, Func<int, V3> position, int baseVertex, MeshletConfig config, bool pooled = false, ScratchPools scratch = null )
 	{
 		// meshoptimizer is built without its asserts: what it would assert is checked here
 		if ( config.MaxVertices is < 3 or > 256 || config.MaxTriangles is < 4 or > 252 || config.MaxTriangles % 4 != 0 )
@@ -22,6 +22,7 @@ internal static unsafe class MeshletBuilder
 		if ( indices.Length % 3 != 0 ) throw new ArgumentException( "Not whole triangles", nameof( indices ) );
 		var count = indices.Length;
 		if ( count == 0 || !MeshOptimizer.Available ) return null;
+		scratch ??= ScratchPools.Shared;
 
 		// The range's vertices, from the lowest index it uses
 		uint min = uint.MaxValue, max = 0;
@@ -31,16 +32,16 @@ internal static unsafe class MeshletBuilder
 			max = Math.Max( max, indices[k] );
 		}
 
-		// Scratch from the shared pools (a map's thousands of ranges made hundreds of MiB of garbage a load); only the
+		// Scratch from the pools (a map's thousands of ranges made hundreds of MiB of garbage a load); only the
 		// result's arrays are new
 		var vertexCount = (int)(max - min + 1);
 		var bound = (int)MeshOptimizer.BuildMeshletsBound( (nuint)count, (nuint)config.MaxVertices, (nuint)config.MaxTriangles );
 		var triangleBytes = checked(count + 3 * Math.Min( bound, count / 3 ));
-		var positions = ScratchPool<V3>.Rent( vertexCount );
-		var local = ScratchPool<uint>.Rent( count );
-		var meshlets = ScratchPool<MeshOptimizer.Meshlet>.Rent( bound );
-		var meshletVertices = ScratchPool<uint>.Rent( count );
-		var meshletTriangles = ScratchPool<byte>.Rent( triangleBytes );
+		var positions = scratch.Rent<V3>( vertexCount );
+		var local = scratch.Rent<uint>( count );
+		var meshlets = scratch.Rent<MeshOptimizer.Meshlet>( bound );
+		var meshletVertices = scratch.Rent<uint>( count );
+		var meshletTriangles = scratch.Rent<byte>( triangleBytes );
 		try
 		{
 			for ( int v = 0; v < vertexCount; v++ ) positions[v] = position( baseVertex + (int)min + v );
@@ -55,7 +56,7 @@ internal static unsafe class MeshletBuilder
 				built = (int)MeshOptimizer.BuildMeshlets( m, mv, mt, ix, (nuint)count, (float*)p, (nuint)vertexCount, 12, (nuint)config.MaxVertices, (nuint)config.MaxTriangles, 0 );
 
 			// Each meshlet's triangles, corners in their order, and the box of its vertices
-			var ordered = pooled ? ScratchPool<uint>.Rent( count ) : new uint[count];
+			var ordered = pooled ? scratch.Rent<uint>( count ) : new uint[count];
 			var records = new MeshletRecord[built];
 			var next = 0;
 			for ( int i = 0; i < built; i++ )
@@ -76,17 +77,17 @@ internal static unsafe class MeshletBuilder
 			}
 
 			// Every triangle in exactly one meshlet, or the range keeps its order and draws whole
-			if ( next * 3 == count && count == indices.Length ) return pooled ? MeshletSet.Pooled( ordered, count, records ) : new MeshletSet( ordered, records );
-			if ( pooled ) ScratchPool<uint>.Return( ordered );
+			if ( next * 3 == count && count == indices.Length ) return pooled ? MeshletSet.Pooled( ordered, count, records, scratch ) : new MeshletSet( ordered, records );
+			if ( pooled ) scratch.Return( ordered );
 			return null;
 		}
 		finally
 		{
-			ScratchPool<V3>.Return( positions );
-			ScratchPool<uint>.Return( local );
-			ScratchPool<MeshOptimizer.Meshlet>.Return( meshlets );
-			ScratchPool<uint>.Return( meshletVertices );
-			ScratchPool<byte>.Return( meshletTriangles );
+			scratch.Return( positions );
+			scratch.Return( local );
+			scratch.Return( meshlets );
+			scratch.Return( meshletVertices );
+			scratch.Return( meshletTriangles );
 		}
 	}
 

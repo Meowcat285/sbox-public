@@ -671,7 +671,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// Whether a new device draws GPU-driven (<see cref="GpuDriven"/> and <see cref="GpuDrivenGeometry"/>): on unless the
 	/// process was started with <c>-no-gpudriven</c>, for comparisons.
 	/// </summary>
-	public static bool GpuDrivenByDefault { get; set; } = !HasSwitch( "-no-gpudriven" );
+	public static bool GpuDrivenByDefault { get; } = !HasSwitch( "-no-gpudriven" );
 
 	/// <summary>
 	/// A progress marker before each classic draw, named for its shader variant or material, so a device-loss report names
@@ -811,8 +811,20 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// </summary>
 	internal int HiZMinFragments { get; set; } = 2048;
 
-	/// <summary>Threads building meshlets at once: a quarter of the cores, so the frame keeps the rest.</summary>
-	public static int MeshletThreads { get; set; } = Math.Max( 1, Environment.ProcessorCount / 4 );
+	/// <summary>Threads building this device's meshlets at once: a quarter of the cores, so the frame keeps the rest. Set before the first model loads.</summary>
+	public int MeshletThreads { get; set; } = Math.Max( 1, Environment.ProcessorCount / 4 );
+
+	/// <summary>
+	/// Whether ranges the resource compiler cooked take its meshlets and levels rather than being built (on;
+	/// <c>-no-cooked-meshlets</c> builds every range, for comparisons). Set before the first model loads.
+	/// </summary>
+	internal bool CookedMeshlets { get; set; } = !HasSwitch( "-no-cooked-meshlets" );
+
+	/// <summary>
+	/// The scratch arrays of this device's LOD and meshlet builds and cache reads, kept between uses (<see cref="ScratchPools"/>):
+	/// its own, so two devices in one process don't share their builders' arrays.
+	/// </summary>
+	public ScratchPools Scratch { get; } = new();
 
 	Borealis.Backend.Meshlets.MeshletStore meshletStore;
 	bool meshletStoreTried;
@@ -829,8 +841,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			{
 				if ( !meshletStoreTried )
 				{
-					if ( HasSwitch( "-no-cooked-meshlets" ) ) Borealis.Backend.Meshlets.MeshletStore.UseCooked = false;
-					meshletStore = Borealis.Backend.Meshlets.MeshOptimizer.Available ? new Borealis.Backend.Meshlets.MeshletStore( Gpu, Borealis.Backend.Meshlets.MeshletConfig.Parse( SwitchValue( "-meshlets" ) ), MeshletThreads, MeshletCacheFolder() ) { LocalData = MeshletTasks && Gpu.Capabilities.MeshShaders, CornerData = IdsNormals } : null;
+					meshletStore = Borealis.Backend.Meshlets.MeshOptimizer.Available ? new Borealis.Backend.Meshlets.MeshletStore( Gpu, Borealis.Backend.Meshlets.MeshletConfig.Parse( SwitchValue( "-meshlets" ) ), MeshletThreads, MeshletCacheFolder() ) { LocalData = MeshletTasks && Gpu.Capabilities.MeshShaders, CornerData = IdsNormals, UseCooked = CookedMeshlets, Scratch = Scratch } : null;
 					if ( meshletStore is not null ) gpuDrivenTables.Meshlets = meshletStore;
 					Volatile.Write( ref meshletStoreTried, true );
 				}
@@ -937,8 +948,8 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// <summary>The error a generated level may have, in pixels at the fragment's nearest point (texels in a texel-sized cascade); <c>-lodgen-pixels</c>.</summary>
 	public float LodPixels { get; set; } = float.TryParse( SwitchValue( "-lodgen-pixels" ), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var pixels ) && pixels > 0 ? pixels : 1.0f;
 
-	/// <summary>Threads simplifying at once: a quarter of the cores, as meshlets take.</summary>
-	public static int LodThreads { get; set; } = Math.Max( 1, Environment.ProcessorCount / 4 );
+	/// <summary>Threads simplifying this device's ranges at once: a quarter of the cores, as meshlets take. Set before the first model loads.</summary>
+	public int LodThreads { get; set; } = Math.Max( 1, Environment.ProcessorCount / 4 );
 
 	Borealis.Backend.Lods.LodStore lodStore;
 	bool lodStoreTried;
@@ -954,7 +965,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			{
 				if ( !lodStoreTried )
 				{
-					lodStore = new Borealis.Backend.Lods.LodStore( Gpu, gpuDrivenTables, Borealis.Backend.Lods.LodConfig.Default, LodThreads, CacheFolder( "-no-lod-cache", "borealislods" ) );
+					lodStore = new Borealis.Backend.Lods.LodStore( Gpu, gpuDrivenTables, Borealis.Backend.Lods.LodConfig.Default, LodThreads, CacheFolder( "-no-lod-cache", "borealislods" ) ) { UseCooked = CookedMeshlets, Scratch = Scratch };
 					gpuDrivenTables.Lods = lodStore;
 					Volatile.Write( ref lodStoreTried, true );
 				}
@@ -1022,7 +1033,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// <c>-no-slang-passes</c> (or with <c>BOREALIS_NO_SLANG_PASSES=1</c>, for test runs), which draws every shader from its
 	/// compiled programs, for comparisons.
 	/// </summary>
-	public static bool SlangPassesByDefault { get; set; } = !HasSwitch( "-no-slang-passes" ) && Environment.GetEnvironmentVariable( "BOREALIS_NO_SLANG_PASSES" ) != "1";
+	public static bool SlangPassesByDefault { get; } = !HasSwitch( "-no-slang-passes" ) && Environment.GetEnvironmentVariable( "BOREALIS_NO_SLANG_PASSES" ) != "1";
 
 	/// <summary>
 	/// Shaders without a GPU-driven variant beside them (a package's) get one compiled at load by the ShaderCompiler

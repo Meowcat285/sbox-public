@@ -3505,7 +3505,7 @@ public class GpuDrivenTests : RenderGpuTest
 		byte[] Frame( bool meshlets, bool cookedTaken, out Borealis.Backend.Meshlets.MeshletStore store, out Borealis.Backend.Lods.LodStore lodStore )
 		{
 			lodStore = null;
-			using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, Meshlets = meshlets, MeshletTasks = meshTasks, GeneratedLods = lods, IdsNormals = meshlets };
+			using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, Meshlets = meshlets, MeshletTasks = meshTasks, GeneratedLods = lods, IdsNormals = meshlets, CookedMeshlets = cookedTaken };
 			RequireGpuDrivenDepth( backend );
 
 			var plane = backend.LoadModel( "models/dev/plane_large.vmdl" );
@@ -3524,7 +3524,6 @@ public class GpuDrivenTests : RenderGpuTest
 
 			var previousHost = RenderHost.Current;
 			RenderHost.Current = new BackendRenderHost( backend );
-			Borealis.Backend.Meshlets.MeshletStore.UseCooked = cookedTaken;
 			try
 			{
 				using var system = new RenderSystem { ParallelRecording = false };
@@ -3598,7 +3597,6 @@ public class GpuDrivenTests : RenderGpuTest
 			{
 				Device.WaitIdle();
 				RenderHost.Current = previousHost;
-				Borealis.Backend.Meshlets.MeshletStore.UseCooked = true;
 			}
 		}
 

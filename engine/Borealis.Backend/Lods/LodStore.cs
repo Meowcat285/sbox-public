@@ -91,7 +91,16 @@ internal sealed class LodStore : IDisposable
 	/// Whether a built chain a colour pass draws is written on its build worker into a staging buffer of its own (on), so
 	/// the upload on the frame's thread only records copies; off writes it there, narrowing 16-bit indices. For comparisons.
 	/// </summary>
-	public static bool StageOnWorkers { get; set; } = true;
+	public bool StageOnWorkers { get; init; } = true;
+
+	/// <summary>Whether ranges with cooked levels take them rather than making them (on; <c>-no-cooked-meshlets</c> makes every range's).</summary>
+	public bool UseCooked { get; init; } = true;
+
+	/// <summary>
+	/// The pools its builds' scratch arrays come from: its device's (<see cref="BackendDevice.Scratch"/>), by default
+	/// <see cref="ScratchPools.Shared"/>.
+	/// </summary>
+	public ScratchPools Scratch { get; init; } = ScratchPools.Shared;
 
 	/// <summary>On the build worker: a chain's levels in the range's index size, in a staging buffer, and their bytes for meshlets.</summary>
 	void Stage( Entry entry )
@@ -403,15 +412,17 @@ internal sealed class LodStore : IDisposable
 		public readonly List<System.Numerics.Vector2[]> Sets;
 		public readonly List<System.Numerics.Vector4[]> Colors;
 		public readonly int VertexCount, Offset;
+		readonly ScratchPools scratch;
 
-		public Attributes( MeshVertexBuffer vertices, Borealis.Source2.Models.VertexField position, int vertexBase, uint min, int vertexCount )
+		public Attributes( MeshVertexBuffer vertices, Borealis.Source2.Models.VertexField position, int vertexBase, uint min, int vertexCount, ScratchPools scratch )
 		{
+			this.scratch = scratch;
 			VertexCount = vertexCount;
 			Offset = vertexBase + (int)min;
 			Sets = new( 4 );
 			Colors = new( 4 );
 			Normals = null;
-			Positions = ScratchPool<V3>.Rent( vertexCount );
+			Positions = scratch.Rent<V3>( vertexCount );
 			for ( int v = 0; v < vertexCount; v++ )
 			{
 				var p = vertices.Read( position, Offset + v );
@@ -422,7 +433,7 @@ internal sealed class LodStore : IDisposable
 			{
 				if ( Sets.Count == 4 || !string.Equals( field.Semantic, "TEXCOORD", StringComparison.OrdinalIgnoreCase ) || field.PerInstance ) continue;
 				if ( field.Format is not (ColorFormat.R32G32_FLOAT or ColorFormat.R16G16_FLOAT or ColorFormat.R32G32B32_FLOAT or ColorFormat.R32G32B32A32_FLOAT or ColorFormat.R16G16B16A16_FLOAT or ColorFormat.R16G16_UNORM) ) continue;
-				var set = ScratchPool<System.Numerics.Vector2>.Rent( vertexCount );
+				var set = scratch.Rent<System.Numerics.Vector2>( vertexCount );
 				Sets.Add( set );
 				for ( int v = 0; v < vertexCount; v++ ) set[v] = Coordinate( vertices, field, Offset + v );
 			}
@@ -431,7 +442,7 @@ internal sealed class LodStore : IDisposable
 			{
 				if ( Colors.Count == 4 || field.PerInstance || field.Format != ColorFormat.R8G8B8A8_UNORM ) continue;
 				if ( !string.Equals( field.Semantic, "TEXCOORD", StringComparison.OrdinalIgnoreCase ) && !string.Equals( field.Semantic, "COLOR", StringComparison.OrdinalIgnoreCase ) ) continue;
-				var set = ScratchPool<System.Numerics.Vector4>.Rent( vertexCount );
+				var set = scratch.Rent<System.Numerics.Vector4>( vertexCount );
 				Colors.Add( set );
 				for ( int v = 0; v < vertexCount; v++ )
 				{
@@ -442,7 +453,7 @@ internal sealed class LodStore : IDisposable
 
 			if ( vertices.Find( "NORMAL" ) is { } normalField && normalField.Format is ColorFormat.R10G10B10A2_UNORM or ColorFormat.R32G32B32_FLOAT or ColorFormat.R32G32B32A32_FLOAT )
 			{
-				Normals = ScratchPool<V3>.Rent( vertexCount );
+				Normals = scratch.Rent<V3>( vertexCount );
 				for ( int v = 0; v < vertexCount; v++ ) Normals[v] = Normal( vertices, normalField, Offset + v );
 			}
 		}
@@ -453,15 +464,15 @@ internal sealed class LodStore : IDisposable
 			var (positions, normals, offset) = (Positions, Normals, Offset);
 			var readers = Sets.Select( set => (Func<int, System.Numerics.Vector2>)(v => set[v - offset]) ).ToArray();
 			var colorReaders = Colors.Select( set => (Func<int, System.Numerics.Vector4>)(v => set[v - offset]) ).ToArray();
-			return LodBuilder.Build( indices, v => positions[v - offset], vertexBase, config, readers, normals is null ? null : v => normals[v - offset], colorReaders );
+			return LodBuilder.Build( indices, v => positions[v - offset], vertexBase, config, readers, normals is null ? null : v => normals[v - offset], colorReaders, scratch );
 		}
 
 		public void Dispose()
 		{
-			if ( Positions is not null ) ScratchPool<V3>.Return( Positions );
-			if ( Normals is not null ) ScratchPool<V3>.Return( Normals );
-			foreach ( var set in Sets ?? [] ) ScratchPool<System.Numerics.Vector2>.Return( set );
-			foreach ( var set in Colors ?? [] ) ScratchPool<System.Numerics.Vector4>.Return( set );
+			if ( Positions is not null ) scratch.Return( Positions );
+			if ( Normals is not null ) scratch.Return( Normals );
+			foreach ( var set in Sets ?? [] ) scratch.Return( set );
+			foreach ( var set in Colors ?? [] ) scratch.Return( set );
 		}
 	}
 
@@ -478,7 +489,7 @@ internal sealed class LodStore : IDisposable
 			max = Math.Max( max, index );
 		}
 
-		using var attributes = new Attributes( vertices, position, vertexBase, min, indices.Length == 0 ? 0 : (int)(max - min + 1) );
+		using var attributes = new Attributes( vertices, position, vertexBase, min, indices.Length == 0 ? 0 : (int)(max - min + 1), ScratchPools.Shared );
 		return attributes.Make( indices, vertexBase, config ) is { } chain ? (chain.Levels, chain.Errors) : ([], []);
 	};
 
@@ -488,7 +499,7 @@ internal sealed class LodStore : IDisposable
 	/// <summary>A range's cooked levels (<see cref="CookedMeshlets.FindLevels"/>), when they were made with this store's config; null to make them.</summary>
 	CookedLevels Cooked( Source s, int count )
 	{
-		if ( !MeshletStore.UseCooked || s.Indices.Meshlets is not { } cooked ) return null;
+		if ( !UseCooked || s.Indices.Meshlets is not { } cooked ) return null;
 		var levels = cooked.Lods == Cooked( Config ) ? cooked.FindLevels( s.IndexBase, count, s.Vertices, s.VertexBase ) : null;
 		if ( levels is null ) Interlocked.Increment( ref CookedMisses );
 		return levels;
@@ -521,7 +532,7 @@ internal sealed class LodStore : IDisposable
 			else
 			{
 				// The range's indices and its vertices' attributes (Attributes), in pooled scratch: with the config, the cache's key
-				var indexArray = ScratchPool<uint>.Rent( count );
+				var indexArray = Scratch.Rent<uint>( count );
 				try
 				{
 					var indices = indexArray.AsSpan( 0, count );
@@ -534,7 +545,7 @@ internal sealed class LodStore : IDisposable
 						max = Math.Max( max, index );
 					}
 
-					using var attributes = new Attributes( s.Vertices, s.Position, s.VertexBase, min, count == 0 ? 0 : (int)(max - min + 1) );
+					using var attributes = new Attributes( s.Vertices, s.Position, s.VertexBase, min, count == 0 ? 0 : (int)(max - min + 1), Scratch );
 					FieldsSeen.AddOrUpdate( layoutNames.GetValue( s.Vertices.Fields, static fields => string.Join( " ", fields.Select( f => f.ToString() ) ) ), 1, static ( _, n ) => n + 1 );
 					var key = CacheFolder is null ? null : Key( indices, attributes.Positions.AsSpan( 0, attributes.VertexCount ), attributes.Sets, attributes.Normals, attributes.Colors, attributes.VertexCount );
 					var empty = false;
@@ -552,7 +563,7 @@ internal sealed class LodStore : IDisposable
 				}
 				finally
 				{
-					ScratchPool<uint>.Return( indexArray );
+					Scratch.Return( indexArray );
 				}
 			}
 
@@ -1017,7 +1028,7 @@ internal sealed class LodStore : IDisposable
 			var path = CachePath( key );
 			if ( !System.IO.File.Exists( path ) ) return null;
 			// Read into pooled scratch: only the chain's own arrays are new
-			var buffer = PooledFile.Read( path, out var length );
+			var buffer = PooledFile.Read( path, out var length, Scratch );
 			try
 			{
 				var bytes = buffer.AsSpan( 0, length );
@@ -1051,7 +1062,7 @@ internal sealed class LodStore : IDisposable
 			}
 			finally
 			{
-				PooledFile.Return( buffer );
+				PooledFile.Return( buffer, Scratch );
 			}
 		}
 		catch ( System.IO.IOException )

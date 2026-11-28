@@ -43,13 +43,13 @@ internal static unsafe class LodBuilder
 	/// meshlet order (<see cref="Borealis.Source2.Models.CookedMeshlets"/>), the index buffer's encoding rotates triangles,
 	/// and the simplifier's result depends on its input's order.
 	/// </summary>
-	static void Canonical( ReadOnlySpan<uint> indices, Span<uint> sorted )
+	static void Canonical( ReadOnlySpan<uint> indices, Span<uint> sorted, ScratchPools scratch )
 	{
 		var count = indices.Length / 3;
-		var scratch = ScratchPool<(uint A, uint B, uint C)>.Rent( count );
+		var triangleArray = scratch.Rent<(uint A, uint B, uint C)>( count );
 		try
 		{
-			var triangles = scratch.AsSpan( 0, count );
+			var triangles = triangleArray.AsSpan( 0, count );
 			for ( int t = 0; t < count; t++ )
 			{
 				var (a, b, c) = (indices[t * 3], indices[t * 3 + 1], indices[t * 3 + 2]);
@@ -64,7 +64,7 @@ internal static unsafe class LodBuilder
 		}
 		finally
 		{
-			ScratchPool<(uint A, uint B, uint C)>.Return( scratch );
+			scratch.Return( triangleArray );
 		}
 	}
 
@@ -72,27 +72,28 @@ internal static unsafe class LodBuilder
 	/// The levels of <paramref name="indices"/> (index values as stored, vertex <c>baseVertex + index</c> at
 	/// <paramref name="position"/>), or null when it's too small, nothing simplifies or the library isn't there.
 	/// </summary>
-	public static LodChain Build( ReadOnlySpan<uint> indices, Func<int, V3> position, int baseVertex, LodConfig config, Func<int, System.Numerics.Vector2>[] coordinates = null, Func<int, V3> normal = null, Func<int, System.Numerics.Vector4>[] colors = null )
+	public static LodChain Build( ReadOnlySpan<uint> indices, Func<int, V3> position, int baseVertex, LodConfig config, Func<int, System.Numerics.Vector2>[] coordinates = null, Func<int, V3> normal = null, Func<int, System.Numerics.Vector4>[] colors = null, ScratchPools scratch = null )
 	{
 		// meshoptimizer is built without its asserts: what it would assert is checked here
 		if ( indices.Length % 3 != 0 ) throw new ArgumentException( "Not whole triangles", nameof( indices ) );
 		if ( config.MaxLevels is < 1 or > LodStore.MaxLevels ) throw new ArgumentOutOfRangeException( nameof( config ), config, $"1 to {LodStore.MaxLevels} levels" );
 		var count = indices.Length;
 		if ( count / 3 < Math.Max( config.MinRangeTriangles, 1 ) || !MeshOptimizer.Available ) return null;
-		var canonical = ScratchPool<uint>.Rent( count );
+		scratch ??= ScratchPools.Shared;
+		var canonical = scratch.Rent<uint>( count );
 		try
 		{
-			Canonical( indices, canonical.AsSpan( 0, count ) );
-			return BuildCanonical( canonical.AsSpan( 0, count ), position, baseVertex, config, coordinates, normal, colors );
+			Canonical( indices, canonical.AsSpan( 0, count ), scratch );
+			return BuildCanonical( canonical.AsSpan( 0, count ), position, baseVertex, config, coordinates, normal, colors, scratch );
 		}
 		finally
 		{
-			ScratchPool<uint>.Return( canonical );
+			scratch.Return( canonical );
 		}
 	}
 
 	// The levels of indices already in canonical order
-	static LodChain BuildCanonical( ReadOnlySpan<uint> indices, Func<int, V3> position, int baseVertex, LodConfig config, Func<int, System.Numerics.Vector2>[] coordinates, Func<int, V3> normal, Func<int, System.Numerics.Vector4>[] colors )
+	static LodChain BuildCanonical( ReadOnlySpan<uint> indices, Func<int, V3> position, int baseVertex, LodConfig config, Func<int, System.Numerics.Vector2>[] coordinates, Func<int, V3> normal, Func<int, System.Numerics.Vector4>[] colors, ScratchPools scratch )
 	{
 		var count = indices.Length;
 
@@ -110,20 +111,20 @@ internal static unsafe class LodBuilder
 		var normals = normal is not null && config.NormalWeight > 0 ? 3 : 0;
 		var colorSets = config.ColorWeight > 0 ? colors?.Length ?? 0 : 0;
 		var stride = sets * 2 + normals + colorSets * 4;
-		var positions = ScratchPool<V3>.Rent( vertexCount );
-		var current = ScratchPool<uint>.Rent( count );
-		var destination = ScratchPool<uint>.Rent( count );
-		var attributes = ScratchPool<float>.Rent( Math.Max( vertexCount * stride, 1 ) );
+		var positions = scratch.Rent<V3>( vertexCount );
+		var current = scratch.Rent<uint>( count );
+		var destination = scratch.Rent<uint>( count );
+		var attributes = scratch.Rent<float>( Math.Max( vertexCount * stride, 1 ) );
 		try
 		{
 			return Build( indices, position, baseVertex, config, coordinates, normal, colors, min, vertexCount, sets, normals, colorSets, stride, positions, current, destination, attributes );
 		}
 		finally
 		{
-			ScratchPool<V3>.Return( positions );
-			ScratchPool<uint>.Return( current );
-			ScratchPool<uint>.Return( destination );
-			ScratchPool<float>.Return( attributes );
+			scratch.Return( positions );
+			scratch.Return( current );
+			scratch.Return( destination );
+			scratch.Return( attributes );
 		}
 	}
 

@@ -78,13 +78,19 @@ internal sealed class MeshletStore : IDisposable
 	/// Whether a built range's bytes are written on its build worker into a staging buffer of its own (on), so the upload on
 	/// the frame's thread only records copies; off writes them there (narrowing 16-bit indices too). For comparisons.
 	/// </summary>
-	public static bool StageOnWorkers { get; set; } = true;
+	public bool StageOnWorkers { get; init; } = true;
 
 	/// <summary>
 	/// Whether ranges the resource compiler cooked (<see cref="Borealis.Source2.Models.CookedMeshlets"/>) take its meshlets
 	/// rather than being built (on; <c>-no-cooked-meshlets</c> builds every range, for comparisons).
 	/// </summary>
-	public static bool UseCooked { get; set; } = true;
+	public bool UseCooked { get; init; } = true;
+
+	/// <summary>
+	/// The pools its builds' scratch arrays come from: its device's (<see cref="BackendDevice.Scratch"/>), by default
+	/// <see cref="ScratchPools.Shared"/>.
+	/// </summary>
+	public ScratchPools Scratch { get; init; } = ScratchPools.Shared;
 
 	/// <summary>Bytes a frame uploads at most (indices and records); the rest waits for the next frame.</summary>
 	public long FrameUploadBytes { get; set; } = 16 << 20;
@@ -392,7 +398,7 @@ internal sealed class MeshletStore : IDisposable
 			{
 				// The range's indices and its vertices' positions, from the lowest index it uses, in pooled scratch: with the
 				// config, the cache's key
-				var indexArray = ScratchPool<uint>.Rent( count );
+				var indexArray = Scratch.Rent<uint>( count );
 				V3[] positionArray = null;
 				try
 				{
@@ -407,7 +413,7 @@ internal sealed class MeshletStore : IDisposable
 					}
 
 					var vertexCount = count == 0 ? 0 : (int)(max - min + 1);
-					positionArray = ScratchPool<V3>.Rent( vertexCount );
+					positionArray = Scratch.Rent<V3>( vertexCount );
 					for ( int v = 0; v < vertexCount; v++ ) positionArray[v] = Position( s, s.VertexBase + (int)min + v );
 					var key = CacheFolder is null ? null : Key( indices, positionArray.AsSpan( 0, vertexCount ) );
 					set = key is null ? null : ReadCached( key );
@@ -415,14 +421,14 @@ internal sealed class MeshletStore : IDisposable
 					else
 					{
 						var positions = positionArray;
-						set = MeshletBuilder.Build( indices, v => positions[v - s.VertexBase - (int)min], s.VertexBase, Config, pooled: true );
+						set = MeshletBuilder.Build( indices, v => positions[v - s.VertexBase - (int)min], s.VertexBase, Config, pooled: true, Scratch );
 						if ( key is not null && set is not null ) WriteCached( key, set );
 					}
 				}
 				finally
 				{
-					ScratchPool<uint>.Return( indexArray );
-					if ( positionArray is not null ) ScratchPool<V3>.Return( positionArray );
+					Scratch.Return( indexArray );
+					if ( positionArray is not null ) Scratch.Return( positionArray );
 				}
 			}
 
@@ -546,7 +552,7 @@ internal sealed class MeshletStore : IDisposable
 			var path = CachePath( key );
 			if ( !System.IO.File.Exists( path ) ) return null;
 			// Read into pooled scratch: only the set's own arrays are new
-			var buffer = PooledFile.Read( path, out var length );
+			var buffer = PooledFile.Read( path, out var length, Scratch );
 			try
 			{
 				if ( length < 16 ) return null;
@@ -556,13 +562,13 @@ internal sealed class MeshletStore : IDisposable
 				var (indexCount, meshletCount) = ((int)head[2], (int)head[3]);
 				if ( length != 16 + indexCount * 4 + meshletCount * MeshletSet.RecordBytes ) return null;
 				// The indices in pooled scratch until they're staged; the records are the set's own
-				var indices = ScratchPool<uint>.Rent( indexCount );
+				var indices = Scratch.Rent<uint>( indexCount );
 				MemoryMarshal.Cast<byte, uint>( bytes.Slice( 16, indexCount * 4 ) ).CopyTo( indices );
-				return MeshletSet.Pooled( indices, indexCount, MemoryMarshal.Cast<byte, MeshletRecord>( bytes[(16 + indexCount * 4)..] ).ToArray() );
+				return MeshletSet.Pooled( indices, indexCount, MemoryMarshal.Cast<byte, MeshletRecord>( bytes[(16 + indexCount * 4)..] ).ToArray(), Scratch );
 			}
 			finally
 			{
-				PooledFile.Return( buffer );
+				PooledFile.Return( buffer, Scratch );
 			}
 		}
 		catch ( System.IO.IOException )

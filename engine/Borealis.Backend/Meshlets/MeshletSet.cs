@@ -51,6 +51,9 @@ internal sealed class MeshletSet
 
 	bool pooled;
 
+	// Where a pooled set's indices go back, and the pools its own scratch comes from
+	ScratchPools scratch = ScratchPools.Shared;
+
 	/// <summary>A set of exactly these indices.</summary>
 	public MeshletSet( uint[] indices, MeshletRecord[] meshlets )
 	{
@@ -59,8 +62,11 @@ internal sealed class MeshletSet
 		Meshlets = meshlets;
 	}
 
-	/// <summary>A set of the first <paramref name="count"/> of a <see cref="ScratchPool{T}"/> array, which it takes.</summary>
-	public static MeshletSet Pooled( uint[] indices, int count, MeshletRecord[] meshlets ) => new( indices, meshlets ) { IndexCount = count, pooled = true };
+	/// <summary>
+	/// A set of the first <paramref name="count"/> of an array from <paramref name="scratch"/> (by default
+	/// <see cref="ScratchPools.Shared"/>), which it takes and gives back there.
+	/// </summary>
+	public static MeshletSet Pooled( uint[] indices, int count, MeshletRecord[] meshlets, ScratchPools scratch = null ) => new( indices, meshlets ) { IndexCount = count, pooled = true, scratch = scratch ?? ScratchPools.Shared };
 
 	/// <summary>
 	/// Let the indices go once they're staged (only <see cref="IndexCount"/> and the records are read after): a pooled
@@ -69,7 +75,7 @@ internal sealed class MeshletSet
 	/// </summary>
 	public void DropIndices()
 	{
-		if ( Interlocked.Exchange( ref indices, null ) is { } dropped && pooled ) ScratchPool<uint>.Return( dropped );
+		if ( Interlocked.Exchange( ref indices, null ) is { } dropped && pooled ) scratch.Return( dropped );
 	}
 	public MeshletRecord[] Meshlets { get; }
 
@@ -113,9 +119,9 @@ internal sealed class MeshletSet
 
 		// Per index value, the last meshlet that numbered it (plus one) and its number there; scratch from the shared pools
 		var range = indices.Length == 0 ? 0 : (int)(max - min + 1);
-		var seen = ScratchPool<int>.Rent( range );
-		var number = ScratchPool<byte>.Rent( range );
-		var vertices = ScratchPool<uint>.Rent( indices.Length );
+		var seen = scratch.Rent<int>( range );
+		var number = scratch.Rent<byte>( range );
+		var vertices = scratch.Rent<uint>( indices.Length );
 		try
 		{
 			seen.AsSpan( 0, range ).Clear();
@@ -155,9 +161,9 @@ internal sealed class MeshletSet
 		}
 		finally
 		{
-			ScratchPool<int>.Return( seen );
-			ScratchPool<byte>.Return( number );
-			ScratchPool<uint>.Return( vertices );
+			scratch.Return( seen );
+			scratch.Return( number );
+			scratch.Return( vertices );
 		}
 	}
 

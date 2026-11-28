@@ -486,7 +486,7 @@ public sealed class BackendModel : GpuMesh, IBackendGeometry, ISkinnedGeometry
 
 		// Written into pooled scratch, copied to the GPU from there
 		var length = source.Count * PositionStride;
-		var scratch = ScratchPool<byte>.Rent( length );
+		var scratch = device.Scratch.Rent<byte>( length );
 		try
 		{
 			var data = scratch.AsSpan( 0, length );
@@ -523,7 +523,7 @@ public sealed class BackendModel : GpuMesh, IBackendGeometry, ISkinnedGeometry
 		}
 		finally
 		{
-			ScratchPool<byte>.Return( scratch );
+			device.Scratch.Return( scratch );
 		}
 	}
 

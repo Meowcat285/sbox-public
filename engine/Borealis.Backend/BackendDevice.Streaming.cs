@@ -541,7 +541,7 @@ public sealed partial class BackendDevice
 
 		gpuDrivenTables?.FreeEmptyPages();
 		Borealis.Source2.ContentBuffers.TrimIdle();
-		ScratchPools.TrimIdle();
+		Scratch.TrimIdle();
 	}
 
 	/// <summary>
