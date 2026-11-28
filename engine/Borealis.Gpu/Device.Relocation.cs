@@ -36,6 +36,9 @@ public sealed unsafe partial class Device
 
 	internal void ExitGate() => Interlocked.Decrement( ref gateUsers );
 
+	/// <summary>Lists and writes in the gate now, for the tests.</summary>
+	internal int GateUsers => Volatile.Read( ref gateUsers );
+
 	bool TryBeginMove()
 	{
 		if ( Interlocked.CompareExchange( ref gateMoving, 1, 0 ) != 0 ) return false;

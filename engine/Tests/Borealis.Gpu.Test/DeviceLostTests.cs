@@ -127,6 +127,56 @@ public class DeviceLostTests : GpuTest
 	}
 
 	/// <summary>
+	/// A submission Vulkan refuses leaves the queue as it was: the timeline value it took is given back, the lists held to go
+	/// with it are still held and go with the next submission, and the list's gate is let go so moves aren't wedged. A
+	/// submission thrown out because the device is lost lets its gate go as well.
+	/// </summary>
+	[TestMethod]
+	[Timeout( 30_000 )]
+	public unsafe void AFailedSubmitLeavesTheQueueAsItWas()
+	{
+		var compute = Device.QueueFor( QueueType.Compute );
+		if ( compute == Device.QueueFor( QueueType.Graphics ) ) Assert.Inconclusive( "No separate compute queue" );
+
+		// A compute value to wait for, so the held lists go as a submission of their own in the same call
+		ulong computeValue;
+		lock ( compute.SubmitLock )
+		{
+			computeValue = compute.Next();
+			System.Threading.Volatile.Write( ref compute.Flushed, computeValue );
+		}
+
+		var readback = Device.CreateBuffer( new BufferInfo { Size = 256, Memory = MemoryLocation.Readback, Name = "Written by the held list" } );
+		var held = Device.BeginCommandList( QueueType.Graphics, "Held" );
+		held.FillBuffer( readback, 7 );
+		held.Barrier( new BufferBarrier { Buffer = readback, SourceStage = PipelineStage.Transfer, SourceAccess = MemoryAccess.TransferWrite, DestinationStage = PipelineStage.Host, DestinationAccess = MemoryAccess.HostRead } );
+		var heldPoint = Device.SubmitLater( held );
+		var gate = Device.GateUsers;
+
+		Device.FailSubmitsForTests = Borealis.Gpu.Vulkan.VkResult.ErrorOutOfDeviceMemory;
+		var failing = Device.BeginCommandList( QueueType.Graphics, "Refused" );
+		Assert.AreEqual( gate + 1, Device.GateUsers );
+		Assert.ThrowsException<GpuException>( () => Device.Submit( failing, [new SyncPoint( QueueType.Compute, computeValue )] ) );
+		Assert.AreEqual( gate, Device.GateUsers, "the refused list let its gate go" );
+		Assert.AreEqual( heldPoint, Device.LastSubmitted( QueueType.Graphics ), "the refused list's value was given back" );
+		Assert.IsFalse( Device.IsLost );
+
+		Device.FailSubmitsForTests = Borealis.Gpu.Vulkan.VkResult.Success;
+		var info = new Borealis.Gpu.Vulkan.VkSemaphoreSignalInfo { sType = Borealis.Gpu.Vulkan.VkStructureType.SemaphoreSignalInfo, semaphore = compute.Timeline, value = computeValue };
+		Assert.AreEqual( 0, (int)Device.Vk.vkSignalSemaphore( Device.Vk.Device, &info ) );
+		Device.Wait( Device.Submit( Device.BeginCommandList( QueueType.Graphics, "After" ) ) );
+		Assert.IsTrue( Device.IsComplete( heldPoint ) );
+		Assert.AreEqual( 7u, System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>( Device.Map( readback ) )[0], "the held list ran" );
+
+		// Thrown out on a lost device: the gate goes too
+		Device.MarkLost( "Lost on purpose" );
+		var lost = Device.BeginCommandList( QueueType.Graphics, "After the loss" );
+		Assert.ThrowsException<GpuException>( () => Device.Submit( lost ) );
+		Assert.AreEqual( gate, Device.GateUsers, "the list thrown out let its gate go" );
+		CollectionAssert.AreEqual( new[] { "Borealis.Gpu.DeviceLost" }, TakeValidationErrors() );
+	}
+
+	/// <summary>
 	/// A watching wait (<see cref="Device.TryWait"/>) that the driver says the device is lost to returns as done, with the
 	/// device taken as lost, rather than throwing on the watcher's own thread and ending the process before the frame's loss
 	/// handling runs.

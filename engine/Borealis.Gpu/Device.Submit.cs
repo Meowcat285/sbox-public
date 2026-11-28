@@ -98,6 +98,12 @@ internal sealed unsafe class DeviceQueue : IDisposable
 	/// <summary>Take the next value for a submission. Call with <see cref="SubmitLock"/> held.</summary>
 	public ulong Next() => ++submitted;
 
+	/// <summary>Give back the value <see cref="Next"/> took for a submission Vulkan didn't take. Call with <see cref="SubmitLock"/> held.</summary>
+	public void GiveBack( ulong value )
+	{
+		if ( Volatile.Read( ref submitted ) == value ) Volatile.Write( ref submitted, value - 1 );
+	}
+
 	/// <summary>
 	/// Wait on the CPU until the GPU reaches <paramref name="value"/>, which must have been submitted. Returns at once when the
 	/// device is lost, and takes it as lost if the GPU stops getting anywhere (<see cref="Device.HangSeconds"/>).
@@ -780,22 +786,30 @@ public sealed unsafe partial class Device
 	public SyncPoint Submit( CommandList list, ReadOnlySpan<SyncPoint> waits = default, SwapChain swapChain = null )
 	{
 		var queue = QueueFor( list.Queue );
-		var waitInfos = stackalloc VkSemaphoreSubmitInfo[waits.Length + 1];
+
+		// Waits on the list's own queue are ordered by barriers, so only the other queue's latest is waited for, and the
+		// acquired image's semaphore: two at most however many points are given
+		var waitInfos = stackalloc VkSemaphoreSubmitInfo[2];
 		var waitCount = 0u;
 
 		try
 		{
+			DeviceQueue from = null;
+			var latest = 0ul;
 			foreach ( var wait in waits )
 			{
 				if ( !wait.IsValid ) continue;
-				var from = QueueFor( wait.Queue );
+				var other = QueueFor( wait.Queue );
+				if ( other == queue || wait.Value <= latest || other.HasReached( wait.Value ) ) continue;
+				from = other;
+				latest = wait.Value;
+			}
 
-				// Barriers already order work on one queue
-				if ( from == queue || from.HasReached( wait.Value ) ) continue;
-
+			if ( from is not null )
+			{
 				// What it waits for has to reach the GPU first
-				if ( wait.Value > Volatile.Read( ref from.Flushed ) ) Flush( from );
-				waitInfos[waitCount++] = new VkSemaphoreSubmitInfo { sType = VkStructureType.SemaphoreSubmitInfo, semaphore = from.Timeline, value = wait.Value, stageMask = Vulkan.Vk.Stage2AllCommands };
+				if ( latest > Volatile.Read( ref from.Flushed ) ) Flush( from );
+				waitInfos[waitCount++] = new VkSemaphoreSubmitInfo { sType = VkStructureType.SemaphoreSubmitInfo, semaphore = from.Timeline, value = latest, stageMask = Vulkan.Vk.Stage2AllCommands };
 			}
 		}
 		catch
@@ -809,105 +823,153 @@ public sealed unsafe partial class Device
 
 		lock ( queue.SubmitLock )
 		{
-			list.End();
-			ThrowIfLost( "vkQueueSubmit2" );
-
-			// A second submission for the same acquired image would wait for an acquire already waited for, and signal a present
-			// semaphore already signalled: the queue would wait forever. It goes as an ordinary submission
-			if ( swapChain is not null && swapChain.SubmitsForImage > 0 )
+			// Nothing about the queue, the swap chain or the list's layouts changes until Vulkan has taken the submission: a
+			// failed one leaves them as they were, with what was held still held, and the list's gate is let go either way
+			var value = 0ul;
+			var pendingBefore = -1;
+			var suspendedBefore = queue.Suspended;
+			var accepted = false;
+			try
 			{
-				swapChain.RepeatedSubmits++;
-				RememberEvent( "repeated submission for a swap chain image:", swapChain.SubmitsForImage );
-				Warn( "Borealis.Gpu.RepeatedSwapChainSubmit", "A swap chain image was submitted for twice before it was presented; the second went as an ordinary submission" + (swapChain.RepeatedSubmits == 1 ? " (first time, from:\n" + Environment.StackTrace + ")" : "") );
-				swapChain = null;
-			}
+				list.End();
+				ThrowIfLost( "vkQueueSubmit2" );
 
-			if ( swapChain is not null )
-			{
-				if ( !swapChain.HasImage ) throw new InvalidOperationException( "The swap chain has no acquired image to submit for" );
-				swapChain.SubmitsForImage++;
-				RememberEvent( "submitting for a swap chain image, list marker slot:", list.MarkerSlot );
-				waitInfos[waitCount++] = new VkSemaphoreSubmitInfo { sType = VkStructureType.SemaphoreSubmitInfo, semaphore = swapChain.AcquireSemaphoreHandle, stageMask = Vulkan.Vk.Stage2AllCommands };
-				signals[signalCount++] = new VkSemaphoreSubmitInfo { sType = VkStructureType.SemaphoreSubmitInfo, semaphore = swapChain.PresentSemaphore, stageMask = Vulkan.Vk.Stage2AllCommands };
-			}
-
-			// Lists waiting to go with this one go first, in one submission, unless this one waits: its waits are its own. Then they
-			// go as a submission of their own in the same call, signalling the value the last of them took (as FlushLocked would)
-			var heldCount = 0;
-			var heldValue = 0ul;
-			VkCommandBufferSubmitInfo* held = null;
-			if ( waitCount > 0 || swapChain is not null )
-			{
-				if ( queue.Pending.Count > 0 && !IsLost )
+				// A second submission for the same acquired image would wait for an acquire already waited for, and signal a present
+				// semaphore already signalled: the queue would wait forever. It goes as an ordinary submission
+				if ( swapChain is not null && swapChain.SubmitsForImage > 0 )
 				{
-					// A scope the last held list left suspended ends with them
-					if ( queue.Suspended is { } open )
-					{
-						queue.Pending.Add( ScopeList( queue, open.SuspendedTargets, Vulkan.Vk.RenderingResuming ).Handle );
-						queue.Suspended = null;
-					}
-
-					VkCommandBufferSubmitInfo* heldBuffers = stackalloc VkCommandBufferSubmitInfo[queue.Pending.Count];
-					held = heldBuffers;
-					heldCount = queue.Pending.Count;
-					for ( int i = 0; i < heldCount; i++ ) held[i] = new VkCommandBufferSubmitInfo { sType = VkStructureType.CommandBufferSubmitInfo, commandBuffer = queue.Pending[i] };
-					heldValue = queue.Submitted;
-					queue.Pending.Clear();
+					swapChain.RepeatedSubmits++;
+					RememberEvent( "repeated submission for a swap chain image:", swapChain.SubmitsForImage );
+					Warn( "Borealis.Gpu.RepeatedSwapChainSubmit", "A swap chain image was submitted for twice before it was presented; the second went as an ordinary submission" + (swapChain.RepeatedSubmits == 1 ? " (first time, from:\n" + Environment.StackTrace + ")" : "") );
+					swapChain = null;
 				}
-				else FlushLocked( queue );
-			}
 
-			PairScopes( queue, list );
+				if ( swapChain is not null )
+				{
+					if ( !swapChain.HasImage ) throw new InvalidOperationException( "The swap chain has no acquired image to submit for" );
+					RememberEvent( "submitting for a swap chain image, list marker slot:", list.MarkerSlot );
+					waitInfos[waitCount++] = new VkSemaphoreSubmitInfo { sType = VkStructureType.SemaphoreSubmitInfo, semaphore = swapChain.AcquireSemaphoreHandle, stageMask = Vulkan.Vk.Stage2AllCommands };
+					signals[signalCount++] = new VkSemaphoreSubmitInfo { sType = VkStructureType.SemaphoreSubmitInfo, semaphore = swapChain.PresentSemaphore, stageMask = Vulkan.Vk.Stage2AllCommands };
+				}
 
-			var value = queue.Next();
-			swapChain?.AcquireWaited( new SyncPoint( list.Queue, value ) );
-			Remember( queue, value, list, queue.Pending.Count );
-			signals[0] = new VkSemaphoreSubmitInfo { sType = VkStructureType.SemaphoreSubmitInfo, semaphore = queue.Timeline, value = value, stageMask = Vulkan.Vk.Stage2AllCommands };
+				// Lists waiting to go with this one go first, in one submission, unless this one waits: its waits are its own. Then
+				// they go as a submission of their own in the same call, signalling the value the last of them took (as FlushLocked
+				// would). They stay in the queue's pending lists until the call succeeds
+				var heldCount = 0;
+				var heldValue = 0ul;
+				VkCommandBufferSubmitInfo* held = null;
+				if ( waitCount > 0 || swapChain is not null )
+				{
+					if ( queue.Pending.Count > 0 && !IsLost )
+					{
+						// A scope the last held list left suspended ends with them
+						if ( queue.Suspended is { } open )
+						{
+							queue.Pending.Add( ScopeList( queue, open.SuspendedTargets, Vulkan.Vk.RenderingResuming ).Handle );
+							queue.Suspended = null;
+							suspendedBefore = null;
+						}
 
-			// A scope it leaves suspended ends in this submission: nothing after it can resume it
-			var ending = list.EndsSuspended ? ScopeList( queue, list.SuspendedTargets, Vulkan.Vk.RenderingResuming ) : null;
-			var count = queue.Pending.Count + (ending is null ? 1 : 2);
-			var commandBuffers = stackalloc VkCommandBufferSubmitInfo[count];
-			for ( int i = 0; i < queue.Pending.Count; i++ ) commandBuffers[i] = new VkCommandBufferSubmitInfo { sType = VkStructureType.CommandBufferSubmitInfo, commandBuffer = queue.Pending[i] };
-			commandBuffers[queue.Pending.Count] = new VkCommandBufferSubmitInfo { sType = VkStructureType.CommandBufferSubmitInfo, commandBuffer = list.Handle };
-			if ( ending is not null ) commandBuffers[count - 1] = new VkCommandBufferSubmitInfo { sType = VkStructureType.CommandBufferSubmitInfo, commandBuffer = ending.Handle };
+						VkCommandBufferSubmitInfo* heldBuffers = stackalloc VkCommandBufferSubmitInfo[queue.Pending.Count];
+						held = heldBuffers;
+						heldCount = queue.Pending.Count;
+						for ( int i = 0; i < heldCount; i++ ) held[i] = new VkCommandBufferSubmitInfo { sType = VkStructureType.CommandBufferSubmitInfo, commandBuffer = queue.Pending[i] };
+						heldValue = queue.Submitted;
+					}
+					else FlushLocked( queue );
+				}
 
-			var submit = new VkSubmitInfo2
-			{
-				sType = VkStructureType.SubmitInfo2,
-				waitSemaphoreInfoCount = waitCount,
-				pWaitSemaphoreInfos = waitInfos,
-				commandBufferInfoCount = (uint)count,
-				pCommandBufferInfos = commandBuffers,
-				signalSemaphoreInfoCount = signalCount,
-				pSignalSemaphoreInfos = signals,
-			};
+				pendingBefore = queue.Pending.Count;
+				PairScopes( queue, list );
 
-			var submits = stackalloc VkSubmitInfo2[2];
-			var submitCount = 0u;
-			var heldSignal = new VkSemaphoreSubmitInfo { sType = VkStructureType.SemaphoreSubmitInfo, semaphore = queue.Timeline, value = heldValue, stageMask = Vulkan.Vk.Stage2AllCommands };
-			if ( heldCount > 0 )
-			{
-				submits[submitCount++] = new VkSubmitInfo2
+				value = queue.Next();
+				Remember( queue, value, list, queue.Pending.Count - heldCount );
+				signals[0] = new VkSemaphoreSubmitInfo { sType = VkStructureType.SemaphoreSubmitInfo, semaphore = queue.Timeline, value = value, stageMask = Vulkan.Vk.Stage2AllCommands };
+
+				// A scope it leaves suspended ends in this submission: nothing after it can resume it
+				var ending = list.EndsSuspended ? ScopeList( queue, list.SuspendedTargets, Vulkan.Vk.RenderingResuming ) : null;
+				var before = queue.Pending.Count - heldCount;
+				var count = before + (ending is null ? 1 : 2);
+				var commandBuffers = stackalloc VkCommandBufferSubmitInfo[count];
+				for ( int i = 0; i < before; i++ ) commandBuffers[i] = new VkCommandBufferSubmitInfo { sType = VkStructureType.CommandBufferSubmitInfo, commandBuffer = queue.Pending[heldCount + i] };
+				commandBuffers[before] = new VkCommandBufferSubmitInfo { sType = VkStructureType.CommandBufferSubmitInfo, commandBuffer = list.Handle };
+				if ( ending is not null ) commandBuffers[count - 1] = new VkCommandBufferSubmitInfo { sType = VkStructureType.CommandBufferSubmitInfo, commandBuffer = ending.Handle };
+
+				var submit = new VkSubmitInfo2
 				{
 					sType = VkStructureType.SubmitInfo2,
-					commandBufferInfoCount = (uint)heldCount,
-					pCommandBufferInfos = held,
-					signalSemaphoreInfoCount = 1,
-					pSignalSemaphoreInfos = &heldSignal,
+					waitSemaphoreInfoCount = waitCount,
+					pWaitSemaphoreInfos = waitInfos,
+					commandBufferInfoCount = (uint)count,
+					pCommandBufferInfos = commandBuffers,
+					signalSemaphoreInfoCount = signalCount,
+					pSignalSemaphoreInfos = signals,
 				};
-			}
 
-			submits[submitCount++] = submit;
-			using ( Enter( "vkQueueSubmit2" ) ) Check( Vk.vkQueueSubmit2( queue.Handle, submitCount, submits, 0 ), "vkQueueSubmit2" );
-			Interlocked.Increment( ref submissions );
-			queue.Pending.Clear();
-			Volatile.Write( ref queue.Flushed, value );
-			using ( Zone( ZoneApplyLayouts ) ) ApplyLayouts( list );
-			list.LeaveGate();
-			return list.Submitted = new SyncPoint( list.Queue, value );
+				var submits = stackalloc VkSubmitInfo2[2];
+				var submitCount = 0u;
+				var heldSignal = new VkSemaphoreSubmitInfo { sType = VkStructureType.SemaphoreSubmitInfo, semaphore = queue.Timeline, value = heldValue, stageMask = Vulkan.Vk.Stage2AllCommands };
+				if ( heldCount > 0 )
+				{
+					submits[submitCount++] = new VkSubmitInfo2
+					{
+						sType = VkStructureType.SubmitInfo2,
+						commandBufferInfoCount = (uint)heldCount,
+						pCommandBufferInfos = held,
+						signalSemaphoreInfoCount = 1,
+						pSignalSemaphoreInfos = &heldSignal,
+					};
+				}
+
+				submits[submitCount++] = submit;
+				using ( Enter( "vkQueueSubmit2" ) ) Check( QueueSubmit( queue, submitCount, submits ), "vkQueueSubmit2" );
+				accepted = true;
+
+				Interlocked.Increment( ref submissions );
+				queue.Pending.Clear();
+				Volatile.Write( ref queue.Flushed, value );
+				var point = new SyncPoint( list.Queue, value );
+				if ( swapChain is not null )
+				{
+					swapChain.SubmitsForImage++;
+					swapChain.AcquireWaited( point );
+				}
+
+				using ( Zone( ZoneApplyLayouts ) ) ApplyLayouts( list );
+				return list.Submitted = point;
+			}
+			catch when ( !accepted )
+			{
+				// Back as it was: the scope pairing for this list goes, the value it took is given back, and what was held stays
+				// held for the next submission (or is dropped with it if the device is lost)
+				if ( pendingBefore >= 0 )
+				{
+					queue.Pending.RemoveRange( pendingBefore, queue.Pending.Count - pendingBefore );
+					queue.Suspended = suspendedBefore;
+				}
+
+				if ( value != 0 ) queue.GiveBack( value );
+				throw;
+			}
+			finally
+			{
+				list.LeaveGate();
+			}
 		}
 	}
+
+	/// <summary>
+	/// <c>vkQueueSubmit2</c>, or the failure <see cref="FailSubmitsForTests"/> gives in its place.
+	/// </summary>
+	VkResult QueueSubmit( DeviceQueue queue, uint count, VkSubmitInfo2* submits )
+	{
+		var failure = FailSubmitsForTests;
+		if ( failure != VkResult.Success ) return failure;
+		return Vk.vkQueueSubmit2( queue.Handle, count, submits, 0 );
+	}
+
+	/// <summary>A result <see cref="Submit"/> takes in place of calling <c>vkQueueSubmit2</c> while it isn't success, for the tests.</summary>
+	internal VkResult FailSubmitsForTests { get; set; }
 
 	/// <summary>
 	/// Submit a recorded command list to go to the GPU with the next submission to its queue, in the same

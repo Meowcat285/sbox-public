@@ -159,6 +159,51 @@ public class SdlWindowTests
 	}
 
 	/// <summary>
+	/// A submission for a swap chain image that Vulkan refuses leaves the swap chain as it was: the present that follows
+	/// clears the image itself rather than waiting for a semaphore the refused submission would have signalled (which nothing
+	/// ever signals), and frames go on.
+	/// </summary>
+	[TestMethod]
+	public void ARefusedSubmissionForAnImageStillPresents()
+	{
+		if ( !SdlLibrary.IsAvailable ) Missing.Gpu( "No SDL3 library" );
+		if ( !Device.IsSupported ) Missing.Gpu( "No Vulkan loader is installed" );
+		if ( !Sdl.TryInit( out var error ) ) Missing.Gpu( error );
+
+		var errors = new List<string>();
+		try
+		{
+			using var window = new SdlWindow( new SdlWindowOptions { Title = "Borealis.Sdl test", Width = 320, Height = 240, Hidden = true } );
+			using ( var device = CreateDevice( Sdl.VulkanInstanceExtensions, errors ) )
+			{
+				using ( var swapChain = device.CreateSwapChain( new SwapChainInfo { Surface = SurfaceSource.Custom( window.CreateVulkanSurface ), Width = 320, Height = 240 } ) )
+				{
+					device.BeginFrame();
+					Assert.IsTrue( swapChain.Acquire( out var image ) );
+					var list = device.BeginCommandList( QueueType.Graphics, "Refused" );
+					list.Barrier( TextureBarrier.Transition( image, ImageLayout.Undefined, ImageLayout.Present, PipelineStage.AllCommands, MemoryAccess.None, PipelineStage.BottomOfPipe, MemoryAccess.None ) );
+					device.FailSubmitsForTests = Borealis.Gpu.Vulkan.VkResult.ErrorOutOfDeviceMemory;
+					Assert.ThrowsException<GpuException>( () => device.Submit( list, swapChain: swapChain ) );
+					device.FailSubmitsForTests = Borealis.Gpu.Vulkan.VkResult.Success;
+
+					swapChain.Present();
+					Assert.AreEqual( 1, swapChain.PresentsWithoutSubmit, "the present cleared the image itself" );
+					Present( device, swapChain, new Vector4( 0, 0, 1, 1 ) );
+				}
+
+				device.WaitIdle();
+				Assert.IsFalse( device.IsLost );
+			}
+		}
+		finally
+		{
+			Sdl.Quit();
+		}
+
+		Assert.AreEqual( 0, errors.Count, "Validation errors:\n" + string.Join( "\n", errors.Take( 10 ) ) );
+	}
+
+	/// <summary>
 	/// Several frames acquired and presented in one device frame, as the game window does when it presents its last frame
 	/// again while the game is busy: each acquire takes a semaphore no pending acquire or submission holds, so validation sees
 	/// no semaphore reused while in use, and only a few are made.
