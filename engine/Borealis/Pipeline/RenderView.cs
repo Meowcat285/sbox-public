@@ -117,6 +117,24 @@ public sealed class RenderView
 	public float FallbackTextureLodScale { get; set; } = 2.0f;
 
 	/// <summary>
+	/// The scale on the screen width this view's LOD choices see, its own and its shadow views': under 1 picks coarser LODs
+	/// and generated levels nearer the camera (the low preset's <c>r.lod.scale</c>).
+	/// </summary>
+	public float LodScale { get; set; } = 1.0f;
+
+	/// <summary>
+	/// Whether anything reads this view's bloom objects (<see cref="BloomLayer"/>): off when the host's bloom is off, so the
+	/// layer and its quarter-resolution depth aren't drawn for nothing.
+	/// </summary>
+	public bool BloomObjects { get; set; } = true;
+
+	/// <summary>
+	/// Whether the frame buffer copy refraction reads gets its depth-aware mask and blurred mips (on). Off, the copy has one
+	/// mip: rough glass refracts sharply, and the copy costs a resolve alone (the low preset's <c>r.refraction.blur</c>).
+	/// </summary>
+	public bool RefractionBlur { get; set; } = true;
+
+	/// <summary>
 	/// Gamma-space clear colour, converted to linear before clearing the viewport (<c>SceneCamera.BackgroundColor</c>).
 	/// </summary>
 	public Color ClearColor { get; set; } = Color.Black;

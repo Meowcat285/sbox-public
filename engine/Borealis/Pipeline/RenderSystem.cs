@@ -967,21 +967,21 @@ public sealed partial class RenderSystem : IDisposable
 	/// last two sizes are kept: a view whose renderer also draws views of another size (a camera's and its 128 px cube faces)
 	/// made a new 10 MiB copy, the driver's allocation, at every turn, 190 in Construct's load and the seconds after it.
 	/// </summary>
-	internal GpuTexture FrameBufferCopy( Rect viewport )
+	internal GpuTexture FrameBufferCopy( Rect viewport, bool blurred = true )
 	{
 		var width = (int)viewport.Width;
 		var height = (int)viewport.Height;
 		frameBufferCopyRead = preparedFrames;
-		if ( frameBufferCopy is { } existing && existing.Width == width && existing.Height == height ) return existing;
+		if ( frameBufferCopy is { } existing && existing.Width == width && existing.Height == height && existing.Mips > 1 == blurred ) return existing;
 		(frameBufferCopy, otherFrameBufferCopy) = (otherFrameBufferCopy, frameBufferCopy);
-		if ( frameBufferCopy is { } other && other.Width == width && other.Height == height ) return other;
+		if ( frameBufferCopy is { } other && other.Width == width && other.Height == height && other.Mips > 1 == blurred ) return other;
 
 		// The device retains resources used by in-flight frames.
 		frameBufferCopy?.Dispose();
-		var mips = (int)MathF.Log2( Math.Min( width, height ) ) + 1;
+		var mips = blurred ? (int)MathF.Log2( Math.Min( width, height ) ) + 1 : 1;
 
 		// Keep the general layout for compute mip writes and sampling.
-		var desc = TextureDesc.Target( width, height, TextureFormat.RGBA16161616F, mips: mips ) with { Storage = true, GenerateMips = true };
+		var desc = TextureDesc.Target( width, height, TextureFormat.RGBA16161616F, mips: mips ) with { Storage = true, GenerateMips = mips > 1 };
 		var device = Device;
 		frameBufferCopy = device.CreateTexture( desc, "Borealis frame buffer copy" );
 		device.Clear( frameBufferCopy, Color.Transparent );
@@ -1077,7 +1077,7 @@ public sealed partial class RenderSystem : IDisposable
 
 		// Here on the main thread: the translucent layer's parts copy into it on their workers
 		preparedFrames++;
-		frame.FrameBufferCopy = ReadsFrameBuffer( MeshRenderFeature.FrameBufferCopyingLists ) ? FrameBufferCopy( view.Viewport ) : NoFrameBufferCopy();
+		frame.FrameBufferCopy = ReadsFrameBuffer( MeshRenderFeature.FrameBufferCopyingLists ) ? FrameBufferCopy( view.Viewport, view.RefractionBlur ) : NoFrameBufferCopy();
 
 		// A 3D skybox's glass reads the copy where it is (it doesn't refract there), so the copy need only be made there; a
 		// new copy is made whole, so what's around that is a frame's and not the cleared texture's

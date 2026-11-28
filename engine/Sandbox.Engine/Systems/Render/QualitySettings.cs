@@ -1,0 +1,27 @@
+namespace Sandbox.Rendering;
+
+/// <summary>
+/// How much a view draws and how finely, as convars the quality profiles set (<c>cfg/quality_profiles.json</c>).
+/// </summary>
+internal static class QualitySettings
+{
+	/// <summary>
+	/// The scale on the screen width LOD choices see. Under 1 switches models to coarser LODs (and generated levels) nearer
+	/// the camera: the low preset's LOD bias.
+	/// </summary>
+	[ConVar( "r.lod.scale", Min = 0.1f, Max = 4.0f, Help = "Scale on the screen size models pick their LOD by. Under 1 picks coarser LODs nearer the camera." )]
+	public static float LodScale { get; set; } = 1.0f;
+
+	/// <summary>
+	/// The screen size, in percent of the view, under which an object isn't drawn at all (native's size cull, 0.25%).
+	/// </summary>
+	[ConVar( "r.sizecull", Min = 0.0f, Max = 5.0f, Help = "Objects smaller than this percentage of the screen aren't drawn. 0 draws everything." )]
+	public static float SizeCullPercent { get; set; } = 0.25f;
+
+	/// <summary>
+	/// Whether refraction blurs what's behind rough glass, from the frame copy's mips. Off, the copy is made without its mips
+	/// and depth-aware mask, and glass refracts sharply.
+	/// </summary>
+	[ConVar( "r.refraction.blur", Help = "Blur what's seen through rough glass. Off makes the frame copy refraction reads cheaper." )]
+	public static bool RefractionBlur { get; set; } = true;
+}

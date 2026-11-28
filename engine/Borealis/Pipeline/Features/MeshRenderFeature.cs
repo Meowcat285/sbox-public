@@ -532,7 +532,7 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 		var root = pass.Root;
 		var camera = root.Position;
 		var tanHalfFov = MathF.Tan( root.FieldOfView.DegreeToRadian() * 0.5f );
-		var screenWidth = root.Viewport.Width;
+		var screenWidth = root.Viewport.Width * root.LodScale;
 
 		// Translucency sorts from the camera drawing it - a shadow view's own
 		var sortCamera = pass.View.Position;

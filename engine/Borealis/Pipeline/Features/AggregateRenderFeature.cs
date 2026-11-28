@@ -548,7 +548,7 @@ internal sealed partial class AggregateRenderFeature : RenderFeature
 			// Resident meshes: culled as the CPU's collect culls them, their LOD picked as Classify picks it
 			KeepsSmallMeshes = view.KeepsSmallCasters,
 			LodCamera = texels ? default : new Vector4( root.Position, MathF.Tan( root.FieldOfView.DegreeToRadian() * 0.5f ) ),
-			LodWidth = texels ? view.LodTexelsPerUnit : root.Viewport.Width,
+			LodWidth = texels ? view.LodTexelsPerUnit : root.Viewport.Width * root.LodScale,
 			LodTexels = texels,
 			GeneratedLods = texels || !view.IsShadow && !view.View.Capture && ReferenceEquals( view.View, root ),
 			FadeView = !texels && !view.IsShadow && !view.View.Capture && !Skybox && ReferenceEquals( view.View, root ) ? view.View : null,

@@ -233,7 +233,7 @@ internal sealed class AggregateSizes : ITextureSizeSource, System.Threading.IThr
 		}
 
 		tanHalfFov = MathF.Tan( pass.Root.FieldOfView.DegreeToRadian() * 0.5f );
-		screenWidth = pass.Root.Viewport.Width;
+		screenWidth = pass.Root.Viewport.Width * pass.Root.LodScale;
 		frustum = pass.View.Frustum;
 		sizeCull = new SizeCull( pass.Root );
 		textureSizes = new TextureSizes( pass.View, pass.Root );

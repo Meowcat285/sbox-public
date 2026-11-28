@@ -455,7 +455,7 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 		pass.SlopeScaledDepthBias = desc.SlopeScaledDepthBias;
 		pass.StaticFilter = desc.StaticFilter;
 		pass.TexelSized = desc.Orthographic && desc.TexelSized;
-		pass.LodTexelsPerUnit = desc.Orthographic && desc.TexelLods ? viewport.Width / MathF.Max( desc.Width, 1 ) : 0;
+		pass.LodTexelsPerUnit = desc.Orthographic && desc.TexelLods ? viewport.Width * pass.Root.LodScale / MathF.Max( desc.Width, 1 ) : 0;
 		pass.SplitsLods = desc.SplitsLods && pass.LodTexelsPerUnit > 0;
 		pass.SettledStamp = desc.SettledStamp;
 		pass.RestlessStamp = desc.RestlessStamp;
