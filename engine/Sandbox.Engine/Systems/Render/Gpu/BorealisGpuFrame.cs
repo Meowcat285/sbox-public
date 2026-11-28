@@ -369,7 +369,8 @@ internal sealed class BorealisGpuFrame : IDisposable
 		if ( stageLast[(int)slot] is { } last && !ReferenceEquals( last, texture ) ) backend.ForgetBorrowed( last.Handle );
 		stageLast[(int)slot] = texture;
 
-		if ( stageTextures.Count > 8 ) DropDisposedStageTextures();
+		// Looked over for disposed textures only as a new one comes in: they're replaced, not added, every frame
+		if ( stageTextures.Count > 8 && !stageTextures.ContainsKey( (slot, texture) ) ) DropDisposedStageTextures();
 		ref var engine = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrAddDefault( stageTextures, (slot, texture), out _ );
 		var before = engine;
 		engine = Engine( engine, texture.Handle, layout, new Vector2Int( texture.Width, texture.Height ), format, depth );
