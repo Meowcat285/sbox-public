@@ -72,8 +72,9 @@ internal sealed class TerrainClipmapSceneObject : SceneCustomObject
 		public TerrainClipmapCuller Culler; // owns the layout, in upload order
 		public GpuBuffer<Meshlet> FullBuffer;    // unchanged layout for fully visible tiers and shaders with unknown bounds
 		public GpuBuffer<Meshlet> VisibleBuffer; // camera culls
-		public Meshlet[] Visible;
+		public Meshlet[] Visible;       // the camera cull, kept for the view's later passes
 		public int VisibleCount;
+		public Meshlet[] ShadowVisible; // a shadow view's cull, uploaded at once
 	}
 
 	public TerrainClipmapSceneObject( SceneWorld world ) : base( world ) { }
@@ -92,6 +93,7 @@ internal sealed class TerrainClipmapSceneObject : SceneCustomObject
 			FullBuffer = fullBuffer,
 			VisibleBuffer = new GpuBuffer<Meshlet>( meshlets.Length, GpuBuffer.UsageFlags.Structured, "TerrainMeshlets" ),
 			Visible = new Meshlet[meshlets.Length],
+			ShadowVisible = new Meshlet[meshlets.Length],
 		};
 	}
 
@@ -129,7 +131,7 @@ internal sealed class TerrainClipmapSceneObject : SceneCustomObject
 		Attributes.Set( "ClipCameraLocal", clipCamera );
 	}
 
-	private Vector2 UpdateView( Frustum frustum, Vector3 cameraWorld, Span<int> counts )
+	internal Vector2 UpdateView( Frustum frustum, Vector3 cameraWorld, Span<int> counts )
 	{
 		var cameraLocal = Transform.PointToLocal( cameraWorld );
 		var clipCamera = new Vector2( cameraLocal.x, cameraLocal.y );
@@ -224,14 +226,13 @@ internal sealed class TerrainClipmapSceneObject : SceneCustomObject
 			for ( int i = 0; i < _tiers.Length; ++i )
 			{
 				ref readonly var tier = ref _tiers[i];
-				// The scratch array can be reused once the upload has copied its bytes into this draw's list.
-				int count = tier.Culler.Cull( planes, clipCamera, UnitsPerTexel, HeightScale, tier.Visible );
+				int count = CullShadow( i, planes, clipCamera );
 				counts[i] = count;
 				if ( count == 0 || count == tier.Culler.Meshlets.Length ) continue;
 
 				buffers ??= AcquireShadowBuffers( device );
 				var buffer = buffers[i] ??= new GpuBuffer<Meshlet>( tier.Culler.Meshlets.Length, GpuBuffer.UsageFlags.Structured, "TerrainShadowMeshlets" );
-				buffer.SetData( tier.Visible.AsSpan( 0, count ) );
+				buffer.SetData( tier.ShadowVisible.AsSpan( 0, count ) );
 			}
 		}
 
@@ -244,6 +245,20 @@ internal sealed class TerrainClipmapSceneObject : SceneCustomObject
 			DrawTier( tier.Mesh, count == tier.Culler.Meshlets.Length ? tier.FullBuffer : buffers[i], count );
 		}
 	}
+
+	/// <summary>
+	/// A shadow view's cull of one tier, into the tier's shadow scratch list (reused once the upload has copied it). Never into
+	/// the camera's list: a view's later passes upload that again without culling, and a shadow pass recorded between its
+	/// prepass and its opaque pass would leave them the shadow view's meshlets. The caller holds the cull lock.
+	/// </summary>
+	internal int CullShadow( int tier, ReadOnlySpan<Plane> planes, Vector2 clipCamera )
+	{
+		ref readonly var t = ref _tiers[tier];
+		return t.Culler.Cull( planes, clipCamera, UnitsPerTexel, HeightScale, t.ShadowVisible );
+	}
+
+	/// <summary>The camera cull's meshlets of a tier, as a view's passes upload them.</summary>
+	internal ReadOnlySpan<Meshlet> CameraMeshlets( int tier ) => _tiers[tier].Visible.AsSpan( 0, _tiers[tier].VisibleCount );
 
 	private GpuBuffer<Meshlet>[] AcquireShadowBuffers( GpuDevice device )
 	{
