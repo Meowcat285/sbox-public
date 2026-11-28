@@ -1041,7 +1041,7 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 	/// <summary>
 	/// Whether a <see cref="Variant"/> asked for on this thread since the last call had nothing to draw because its shader's
 	/// module was still compiling (a package shader's, made from its embedded source); cleared by the call. A draw that drew
-	/// nothing asks, to draw the stand-in instead (<see cref="BackendDevice.StandInFor"/>).
+	/// nothing asks, to draw the stand-in instead (<see cref="BackendDevice.CompilingStandInFor"/>).
 	/// </summary>
 	internal static bool TakeCompiling()
 	{

@@ -205,9 +205,9 @@ internal sealed partial class BackendContext
 
 		// A package material whose module is still compiling draws the standard surface in its place meanwhile
 #pragma warning disable CA2000 // The device keeps it with the material
-		if ( drawn || !BackendMaterial.TakeCompiling() || material is not BackendMaterial backend || device.StandInFor( backend ) is not { } standIn ) return drawn;
+		if ( drawn || !BackendMaterial.TakeCompiling() || material is not BackendMaterial backend || device.CompilingStandInFor( backend ) is not { } standIn ) return drawn;
 #pragma warning restore CA2000
-		device.CountStandIn();
+		device.CountCompilingStandIn();
 		return DrawSurface( standIn, shaderMode, mesh, draw, firstInstance, instances, depthBias, slopeScaledDepthBias, stripPixelShader, indirect );
 	}
 

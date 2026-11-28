@@ -2055,45 +2055,45 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 
 	/// <summary>
 	/// The shader whose surface (the standard surface) draws a package material made with an older engine's shader
-	/// (<see cref="ShaderFile.Outdated"/>) while the module made from its embedded source compiles (<see cref="StandInFor"/>).
+	/// (<see cref="ShaderFile.Outdated"/>) while the module made from its embedded source compiles (<see cref="CompilingStandInFor"/>).
 	/// </summary>
-	public const string StandInShader = "shaders/complex.shader";
+	public const string CompilingStandInShader = "shaders/complex.shader";
 
-	/// <summary>Whether compiling package materials draw the standard surface meanwhile (on); off with <c>-no-stand-in-shader</c>, for comparisons.</summary>
-	public bool StandIns { get; set; } = !HasSwitch( "-no-stand-in-shader" );
+	/// <summary>Whether compiling package materials draw the standard surface meanwhile (on); off with <c>-no-compiling-stand-in</c>, for comparisons.</summary>
+	public bool CompilingStandIns { get; set; } = !HasSwitch( "-no-compiling-stand-in" );
 
 	/// <summary>Draws the stand-in made in place of a compiling package material, for reports and tests.</summary>
-	public long StandInDraws => Interlocked.Read( ref standInDraws );
+	public long CompilingStandInDraws => Interlocked.Read( ref compilingStandInDraws );
 
-	long standInDraws;
+	long compilingStandInDraws;
 
-	internal void CountStandIn() => Interlocked.Increment( ref standInDraws );
+	internal void CountCompilingStandIn() => Interlocked.Increment( ref compilingStandInDraws );
 
-	readonly System.Runtime.CompilerServices.ConditionalWeakTable<BackendMaterial, StrongBox<SurfaceMaterial>> standIns = new();
+	readonly System.Runtime.CompilerServices.ConditionalWeakTable<BackendMaterial, StrongBox<SurfaceMaterial>> compilingStandIns = new();
 
 	/// <summary>
 	/// What draws <paramref name="material"/> while its shader's module compiles: its own material file on the standard
-	/// surface (<see cref="StandInShader"/>), the same textures, values and features by name, as the material would be had it
+	/// surface (<see cref="CompilingStandInShader"/>), the same textures, values and features by name, as the material would be had it
 	/// been made with the standard shader. Only for a package shader's module that's a model surface in the engine's standard
-	/// layout (<see cref="IShaderModules.StandsIn"/>) with an opaque pixel stage; null otherwise (it draws nothing meanwhile, as
+	/// layout (<see cref="IShaderModules.CoveredByStandardSurface"/>) with an opaque pixel stage; null otherwise (it draws nothing meanwhile, as
 	/// before), and for materials made in code (no file). Made once per material, on the first draw that needs it.
 	/// </summary>
-	internal SurfaceMaterial StandInFor( BackendMaterial material )
+	internal SurfaceMaterial CompilingStandInFor( BackendMaterial material )
 	{
-		if ( !StandIns ) return null;
-		if ( standIns.TryGetValue( material, out var known ) ) return known.Value;
-		lock ( standIns )
+		if ( !CompilingStandIns ) return null;
+		if ( compilingStandIns.TryGetValue( material, out var known ) ) return known.Value;
+		lock ( compilingStandIns )
 		{
-			if ( standIns.TryGetValue( material, out known ) ) return known.Value;
+			if ( compilingStandIns.TryGetValue( material, out known ) ) return known.Value;
 			SurfaceMaterial made = null;
-			if ( material.File is { } file && material.Shader is { Outdated: not null, Modes.Count: > 0 } shader && Shaders.Modules is { } modules && modules.StandsIn( shader ) && Surfaces.HasConversions
+			if ( material.File is { } file && material.Shader is { Outdated: not null, Modes.Count: > 0 } shader && Shaders.Modules is { } modules && modules.CoveredByStandardSurface( shader ) && Surfaces.HasConversions
 				&& Shaders.PixelState( shader, shader.Modes[0].Name, material.Features ) is { Translucent: false } )
 			{
-				var standard = new MaterialFile { Name = file.Name, Shader = StandInShader, Ints = file.Ints, Floats = file.Floats, Vectors = file.Vectors, Textures = file.Textures, IntAttributes = file.IntAttributes, ShaderVersion = file.ShaderVersion };
+				var standard = new MaterialFile { Name = file.Name, Shader = CompilingStandInShader, Ints = file.Ints, Floats = file.Floats, Vectors = file.Vectors, Textures = file.Textures, IntAttributes = file.IntAttributes, ShaderVersion = file.ShaderVersion };
 				made = Converted( $"{material.Name} (stand-in)", standard );
 			}
 
-			standIns.Add( material, new StrongBox<SurfaceMaterial>( made ) );
+			compilingStandIns.Add( material, new StrongBox<SurfaceMaterial>( made ) );
 			return made;
 		}
 	}

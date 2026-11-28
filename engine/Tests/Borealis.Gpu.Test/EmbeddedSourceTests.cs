@@ -105,9 +105,10 @@ public class EmbeddedSourceTests : GpuTest
 	}
 
 	/// <summary>
-	/// An offline compile (<c>name.slang_c</c>) beside a module made from a package shader's embedded source, made ahead from
-	/// that module (as a backend job could for every package), is read like any <c>_c</c>: the package mounts and draws with no
-	/// compile at run time.
+	/// A package shader compiled offline from its <c>.shader_c</c> (<see cref="PassModules.CompileEmbeddedOfflineAsync"/>, as
+	/// publishing or a backend job could for every package): the module made from its embedded source and its offline compile
+	/// beside it, in the device's embedded folder, are read like any <c>_c</c>: the package mounts and draws with no compile at
+	/// run time.
 	/// </summary>
 	[TestMethod]
 	[TestCategory( "Slow" )]
@@ -116,18 +117,13 @@ public class EmbeddedSourceTests : GpuTest
 		var folder = Folder();
 		try
 		{
-			string module;
-			using ( var first = Backend( folder, out var current ) )
-			{
-				Write( folder, Outdated( current, Embedded( File.ReadAllText( Source() ) ) ) );
-				Assert.IsTrue( first.Passes.Has( first.Shaders.Load( "shaders/package_vignette.shader" ) ), "a module from its embedded source" );
-				module = Directory.EnumerateFiles( Path.Combine( folder, "embedded" ), "package_vignette.*.shader" ).Single();
-			}
+			using ( Backend( folder, out var current ) ) Write( folder, Outdated( current, Embedded( File.ReadAllText( Source() ) ) ) );
 
 			var core = ShaderFileTests.Files.Roots.First( r => File.Exists( Path.Combine( r, "shaders", "sbox", "pass.slangh" ) ) );
-			var offline = new Sandbox.ShaderCompiler.SlangCompiler( EngineFolders.NativeIn( Path.GetDirectoryName( core ) ), [Path.Combine( core, "shaders" )] ) { CacheFolder = Path.Combine( folder, "offline" ), UseOffline = false };
+			var offline = new Sandbox.ShaderCompiler.SlangCompiler( EngineFolders.NativeIn( Path.GetDirectoryName( core ) ), [Path.Combine( core, "shaders" )] ) { CacheFolder = Path.Combine( folder, "offline" ), UseOffline = false, Unvalidated = _ => true };
 			var log = new List<string>();
-			Assert.AreEqual( Sandbox.ShaderCompiler.OfflineResult.Compiled, offline.CompileOfflineAsync( module, log: log.Add ).GetAwaiter().GetResult(), string.Join( "\n", log ) );
+			var result = PassModules.CompileEmbeddedOfflineAsync( Path.Combine( folder, "shaders", "package_vignette.shader_c" ), Path.Combine( folder, "embedded" ), offline, log.Add ).GetAwaiter().GetResult();
+			Assert.AreEqual( Sandbox.ShaderCompiler.OfflineResult.Compiled, result, string.Join( "\n", log ) );
 
 			using var backend = Backend( folder, out _ );
 			backend.Passes.CacheFolder = Path.Combine( folder, "passes2" );

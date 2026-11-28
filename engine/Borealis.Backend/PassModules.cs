@@ -379,15 +379,60 @@ public sealed partial class PassModules : IShaderModules
 		return PassConverter.StandIn( material && color is not null, color );
 	}
 
-	PassModule MakeEmbedded( ShaderFile shader, IReadOnlyDictionary<string, string> source )
+	/// <summary>
+	/// The module made from an outdated shader's embedded source, and the file name it's written as (<c>stem.hash.shader</c>,
+	/// by its contents) in <see cref="EmbeddedFolder"/>: where the device compiles it, and where an offline compile of it
+	/// (<see cref="CompileEmbeddedOfflineAsync"/>, <c>stem.hash.shader_c</c> beside it) is read from first.
+	/// </summary>
+	public static (string FileName, string Text) EmbeddedModuleFile( ShaderFile shader, IReadOnlyDictionary<string, string> source )
 	{
 		// A package's file is name.hash.shader_c
 		var stem = System.Text.RegularExpressions.Regex.Replace( Path.GetFileName( shader.Name ).Split( '.' )[0], "[^a-zA-Z0-9_]", "_" );
 		var features = (shader.Features?.StaticCombos ?? []).Select( c => (c.Name, c.Min, c.Max) );
 		var text = PassConverter.FromEmbedded( source, features, stem );
 		var hash = Convert.ToHexString( System.Security.Cryptography.SHA256.HashData( System.Text.Encoding.UTF8.GetBytes( text ) ), 0, 8 ).ToLowerInvariant();
+		return ($"{stem}.{hash}.shader", text);
+	}
+
+	/// <summary>
+	/// Compile a package's outdated shader (<paramref name="compiledFile"/>, its <c>.shader_c</c>) offline, as publishing or a
+	/// build service would: the module made from its embedded source written into <paramref name="folder"/>, and its offline
+	/// compile beside it (<see cref="SlangCompiler.CompileOfflineAsync"/>: every stage, every combination its rules allow). Put
+	/// in a device's <see cref="EmbeddedFolder"/>, its draws read their stages from it and nothing compiles at run time, while
+	/// the converter, the compiler and the engine's shaders are the ones it was made with: otherwise it's stale and the
+	/// device compiles as before. Null (with why, to <paramref name="log"/>) for a file that isn't outdated or has no module.
+	/// </summary>
+	public static async Task<OfflineResult?> CompileEmbeddedOfflineAsync( string compiledFile, string folder, SlangCompiler compiler, Action<string> log = null )
+	{
+		ShaderFile shader;
+		try
+		{
+			shader = ShaderFile.LoadOutdated( compiledFile );
+		}
+		catch ( Exception e ) when ( e is InvalidDataException or IOException or EndOfStreamException )
+		{
+			log?.Invoke( $"{Path.GetFileName( compiledFile )}: unreadable, {e.Message}" );
+			return null;
+		}
+
+		if ( shader.Outdated is null || shader.EmbeddedSource is not { } source || PassConverter.RefuseEmbedded( source ) is { } refused )
+		{
+			log?.Invoke( $"{Path.GetFileName( compiledFile )}: no module to compile{(shader.Outdated is null ? " (not outdated)" : "")}" );
+			return null;
+		}
+
+		var (name, text) = EmbeddedModuleFile( shader, source );
+		Directory.CreateDirectory( folder );
+		var path = Path.Combine( folder, name );
+		if ( !File.Exists( path ) ) File.WriteAllText( path, text );
+		return await compiler.CompileOfflineAsync( path, log: log ).ConfigureAwait( false );
+	}
+
+	PassModule MakeEmbedded( ShaderFile shader, IReadOnlyDictionary<string, string> source )
+	{
+		var (name, text) = EmbeddedModuleFile( shader, source );
 		var folder = EmbeddedFolder ?? Path.Combine( Path.GetDirectoryName( Core ), ".source2", "borealisembedded" );
-		var path = Path.Combine( folder, $"{stem}.{hash}.shader" );
+		var path = Path.Combine( folder, name );
 
 		try
 		{
@@ -451,7 +496,7 @@ public sealed partial class PassModules : IShaderModules
 	/// (<c>common/vertex.hlsl</c> and <c>common/pixel.hlsl</c>): Rust Legacy's lit, animal, bark, leaves, rocks and grass, not
 	/// its terrain (its own vertex input), sky or post-processing.
 	/// </remarks>
-	public bool StandsIn( ShaderFile shader )
+	public bool CoveredByStandardSurface( ShaderFile shader )
 	{
 		if ( shader.Outdated is null || ModuleOf( shader ) is not { } module ) return false;
 		return standsIn.GetValue( module, static m => m.Text.Contains( "\"common/vertex.hlsl\"", StringComparison.Ordinal ) && m.Text.Contains( "\"common/pixel.hlsl\"", StringComparison.Ordinal ) ? m : null ) is not null;

@@ -28,6 +28,8 @@ namespace Sandbox.BorealisLab;
 /// <item><c>-convert-passes a,b|all</c> - write a pass module beside each named non-material shader and compile it (<see cref="PassConversion"/>).</item>
 /// <item><c>-package-shaders folder -package-roots "a;b"</c> - sort package shaders by what the converter makes of them (<see cref="PackageShaders"/>).</item>
 /// <item><c>-package-mount-cost folder -package-roots "a;b"</c> - time compiling each package's shaders on mount, cold and warm (<see cref="PackageMountCost"/>).</item>
+/// <item><c>-package-time "a.shader_c;b.shader_c"</c> - time each stage of package shaders' embedded modules as the device compiles them, per compile phase (<see cref="PackageCompileTime"/>).</item>
+/// <item><c>-package-precompile "a;b" -package-precompile-out folder</c> - compile package shaders' embedded modules offline, every combination, for a device's borealisembedded folder (<see cref="PackagePrecompile"/>).</item>
 /// <item><c>-convert-local folder -local-roots "a;b"</c> - make each local VFX .shader a standalone module and compile it (<see cref="LocalShaders"/>).</item>
 /// <item><c>-crowd</c> - SceneLab's Crowd Near, animated, on a Borealis.Gpu device in a window, timed (<see cref="CrowdRun"/>).</item>
 /// <item><c>-cook-meshlets out</c> - copy a compiled map package with the meshlets the resource compiler cooks added to its meshes (<see cref="Maps.MeshletCook"/>).</item>
@@ -63,6 +65,7 @@ internal static class BorealisLabApp
 		if ( PackageShaders.Requested ) return PackageShaders.Run();
 		if ( PackageMountCost.Requested ) return PackageMountCost.Run();
 		if ( PackageCompileTime.Requested ) return PackageCompileTime.Run();
+		if ( PackagePrecompile.Requested ) return PackagePrecompile.Run();
 		if ( LocalShaders.Requested ) return LocalShaders.Run();
 
 		// Posing skinned presets and models takes the animation system, which only the longer list of native modules starts

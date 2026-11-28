@@ -80,7 +80,8 @@ internal static class PackageCompileTime
 				try
 				{
 					var compiled = compiler.CompilePass( module, job.Stage, job.Values );
-					result = $"{compiled.Stage.Spirv.Length / 1024} KiB SPIR-V";
+					var bindings = string.Join( ",", compiled.Stage.Bindings.Select( x => $"{x.Variable}@{x.Set}.{x.Binding}" ).Order( StringComparer.Ordinal ) );
+					result = $"{compiled.Stage.Spirv.Length / 1024} KiB SPIR-V, {compiled.Stage.Bindings.Count} bindings {System.Convert.ToHexString( System.Security.Cryptography.SHA256.HashData( System.Text.Encoding.UTF8.GetBytes( bindings ) ), 0, 4 )}";
 					var changedName = string.Join( '_', job.Values.Where( v => v.Value != 0 ).Select( v => $"{v.Key}{v.Value}" ) );
 					File.WriteAllBytes( Path.Combine( output, $"{stem}.{job.Stage}.{changedName}.spv" ), compiled.Stage.Spirv );
 				}
