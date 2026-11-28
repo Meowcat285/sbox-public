@@ -338,11 +338,11 @@ public sealed unsafe partial class Device
 
 	/// <summary>
 	/// Make a compute pipeline on the builder threads now, ahead of where it's asked for: <see cref="CreateComputePipeline"/>
-	/// with the same shader (by its SPIR-V), entry point, constants and set layouts takes it then, or waits for the builder
-	/// making it. For pipelines a load knows its frames will ask for (a cull, a cube filter), so a frame's thread doesn't make
-	/// them: hundreds of milliseconds each with an empty driver cache. Each is queued once a run, before parts made ahead;
-	/// does nothing without a part manifest (pipeline libraries and a cache folder) or once the pipeline was made. False when
-	/// it queued nothing: no manifest, or the pipeline was made, is being made or was queued before.
+	/// with the same shader (by its SPIR-V, or by its module without a part manifest), entry point, constants and set layouts
+	/// takes it then, or waits for the builder making it. For pipelines a load knows its frames will ask for (a cull, a cube
+	/// filter), so a frame's thread doesn't make them: hundreds of milliseconds each with an empty driver cache. Each is
+	/// queued once a run, before parts made ahead; does nothing once the pipeline was made. False when it queued nothing:
+	/// shader statistics are kept, or the pipeline was made, is being made or was queued before.
 	/// </summary>
 	public bool QueueComputePipeline( in ComputePipelineInfo info )
 	{
@@ -375,13 +375,19 @@ public sealed unsafe partial class Device
 		}
 	}
 
-	/// <summary>The manifest line for a compute pipeline, or null without a manifest (or when a set's layout went).</summary>
+	/// <summary>
+	/// The line for a compute pipeline, which keys one made ahead (<see cref="QueueComputePipeline"/>) and the part manifest's
+	/// record of it; null when a set's layout went. Without the manifest (no pipeline libraries, as on NVIDIA) modules aren't
+	/// hashed, and the line keys it within this run only, by its module's handle: a pipeline a load queued was otherwise made
+	/// where it was first dispatched, 0.1-0.8 s of a recording worker each with an empty driver cache.
+	/// </summary>
 	string ComputeLine( in ComputePipelineInfo info )
 	{
-		if ( partManifest is null || shaderStatistics ) return null;
+		if ( shaderStatistics || !info.Shader.IsValid ) return null;
 		try
 		{
-			return PipelinePartManifest.WriteCompute( info, ShaderHash( info.Shader ), SlotsOf( info.Sets ) );
+			var shader = partManifest is null ? new UInt128( info.Shader.Generation, info.Shader.Index ) : ShaderHash( info.Shader );
+			return PipelinePartManifest.WriteCompute( info, shader, SlotsOf( info.Sets ) );
 		}
 		catch ( ArgumentException )
 		{

@@ -1031,7 +1031,7 @@ public sealed unsafe partial class Device
 		var layout = PipelineLayout( info.Sets, graphics: false );
 		var started = System.Diagnostics.Stopwatch.GetTimestamp();
 
-		// Made ahead from the part manifest (a builder making it now is waited for), else made here and recorded
+		// Made ahead (QueueComputePipeline, or the part manifest; a builder making it now is waited for), else made here and recorded
 		var line = ComputeLine( info );
 		var pipeline = line is null ? 0 : TakeComputeAhead( line );
 		if ( pipeline == 0 )
@@ -1042,7 +1042,7 @@ public sealed unsafe partial class Device
 		}
 
 		CountPipeline( started );
-		if ( line is not null ) partManifest.Use( line, ShaderHash( info.Shader ) );
+		if ( line is not null ) partManifest?.Use( line, ShaderHash( info.Shader ) );
 		SetName( VkObjectType.Pipeline, pipeline, info.Name );
 		if ( shaderStatistics ) KeepStatistics( pipeline, info.Name );
 

@@ -895,6 +895,35 @@ public class PipelineLibraryTests : GpuTest
 	}
 
 	/// <summary>
+	/// Without pipeline libraries or a part manifest (pipelines made whole, as on NVIDIA) a compute pipeline queued ahead is
+	/// still made on a builder, and creating it then takes that pipeline.
+	/// </summary>
+	[TestMethod]
+	public void QueuedComputePipelineIsMadeAheadWithoutLibraries()
+	{
+		var errors = new List<string>();
+		using var device = Device.Create( new DeviceOptions
+		{
+			Presentation = false,
+			Validation = true,
+			PipelineLibraries = false,
+			PipelinePartManifest = false,
+			Message = m => { if ( m.Severity == MessageSeverity.Error ) lock ( errors ) errors.Add( $"{m.Id}: {m.Text}" ); },
+		} );
+
+		var info = new ComputePipelineInfo { Shader = device.CreateShader( Load( "pattern.cs.spv" ), "pattern" ), Entry = "MainCs" };
+		Assert.IsTrue( device.QueueComputePipeline( info ), "queued" );
+		Assert.IsTrue( device.WaitForPendingPipelines( TimeSpan.FromSeconds( 60 ) ) );
+		Assert.AreEqual( 0, device.ComputePipelinesQueued );
+		Assert.AreEqual( 1, device.ComputePipelineCreation.Made, "made on a builder" );
+
+		var pipeline = device.CreateComputePipeline( info );
+		Assert.AreEqual( 1, device.ComputePipelineCreation.Made, "creating it took the one made ahead" );
+		device.Destroy( pipeline );
+		Assert.AreEqual( 0, errors.Count, string.Join( "\n", errors.Take( 5 ) ) );
+	}
+
+	/// <summary>
 	/// The SPIR-V kept beside the manifest is made into modules on a loader thread, which queues their parts after making
 	/// each: a module of the same SPIR-V made meanwhile finds it made and queues nothing, so waiting for pending pipelines
 	/// waits for the loader too.
