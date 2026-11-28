@@ -896,6 +896,31 @@ public class MemoryAllocatorTests : GpuTest
 	}
 
 	/// <summary>
+	/// Blocks of upload pages (buffers that are content in memory the host sees) grow to <see cref="MemoryAllocator.PageBlockSize"/>
+	/// at most, so the few pages steady frames take after a load don't keep a 16 MiB block; other upload buffers' grow to a
+	/// whole small block.
+	/// </summary>
+	[TestMethod]
+	public void UploadPageBlocksStaySmall()
+	{
+		using var allocator = new MemoryAllocator( Device.Vk, Device.Allocator.MemoryProperties, false ) { QuietSeconds = 0, MakeBlocksAhead = false };
+		var quarter = new VkMemoryRequirements { size = 256 << 10, alignment = 256, memoryTypeBits = ~0u };
+		var pages = new List<Allocation>();
+		var others = new List<Allocation>();
+		for ( int i = 0; i < 64; i++ )
+		{
+			pages.Add( allocator.Allocate( quarter, MemoryLocation.Upload, image: false, content: true ) );
+			others.Add( allocator.Allocate( quarter, MemoryLocation.Upload, image: false ) );
+		}
+
+		Assert.IsTrue( pages.All( p => p.Block.Size <= MemoryAllocator.PageBlockSize ), $"page blocks: {string.Join( ", ", pages.Select( p => p.Block.Size >> 20 ).Distinct() )} MiB" );
+		Assert.IsTrue( pages.All( p => others.All( o => o.Block != p.Block ) ), "pages apart from the other buffers" );
+		Assert.IsTrue( others.Any( o => o.Block.Size == allocator.BlockSize ), "the others' blocks grow to a whole small block" );
+
+		foreach ( var allocation in pages.Concat( others ) ) allocator.Free( allocation );
+	}
+
+	/// <summary>
 	/// Spare upload pages leave a block (<see cref="MemoryAllocator.PagesMayMove"/>) when it holds nothing but pages, is at
 	/// most a quarter full, and the kind's other blocks have room for them.
 	/// </summary>

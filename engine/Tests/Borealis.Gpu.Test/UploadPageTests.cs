@@ -125,6 +125,33 @@ public class UploadPageTests : GpuTest
 	}
 
 	/// <summary>
+	/// Upload pages don't share blocks with long-lived upload buffers: a small table made among a load's pages kept a 16 MiB
+	/// block each once the pages around it had gone (Construct's meshlet runs, 29 MiB at the menu).
+	/// </summary>
+	[TestMethod]
+	public void PagesAreKeptApartFromLongLivedBuffers()
+	{
+		var list = Device.BeginCommandList( QueueType.Graphics, "Pages" );
+		list.AllocateUpload( 1024 );
+		Device.Wait( Device.Submit( list ) );
+		for ( int i = 0; i <= Device.FramesInFlight; i++ ) Device.BeginFrame();
+		Assert.IsTrue( Device.FreePages[0].TryPeek( out var page ), "a small page is free" );
+
+		var table = Device.CreateBuffer( new BufferInfo { Size = 64 << 10, Usage = BufferUsage.Storage, Memory = MemoryLocation.Upload, Name = "Long-lived table" } );
+		try
+		{
+			var pageBlock = Device.Get( page.Buffer ).Memory.Block;
+			var tableBlock = Device.Get( table ).Memory.Block;
+			Assert.AreNotSame( pageBlock, tableBlock );
+			Assert.IsTrue( pageBlock.Content && !tableBlock.Content, "pages in blocks of their own kind" );
+		}
+		finally
+		{
+			Device.Destroy( table );
+		}
+	}
+
+	/// <summary>
 	/// With <see cref="CommandList.SharedPages"/>, a burst's biggest pages share large blocks rather than each being a driver
 	/// allocation of its own, and still go back once idle.
 	/// </summary>

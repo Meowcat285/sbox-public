@@ -1720,7 +1720,9 @@ public sealed unsafe class CommandList
 	/// <summary>
 	/// A new upload page of <paramref name="pageSize"/> bytes (of <see cref="PageSizes"/> class <paramref name="pageClass"/>,
 	/// or -1 for one big request), on any thread. The biggest are each their own allocation, so pages freed as fewer are
-	/// needed leave no holes in shared blocks, or share large blocks (<see cref="SharedPages"/>).
+	/// needed leave no holes in shared blocks, or share large blocks (<see cref="SharedPages"/>). Pages are kept apart from
+	/// long-lived buffers (as content is): a small table made among a load's pages (the meshlet runs) kept a 16 MiB upload
+	/// block each at the menu after the pages around it had gone, 29 MiB in all after Construct.
 	/// </summary>
 	internal static UploadPage CreatePage( Device device, long pageSize, int pageClass )
 	{
@@ -1735,6 +1737,7 @@ public sealed unsafe class CommandList
 				Usage = BufferUsage.Uniform | BufferUsage.Storage | BufferUsage.Vertex | BufferUsage.Index | BufferUsage.Indirect,
 				Memory = MemoryLocation.Upload,
 				Name = "Upload page",
+				Content = true,
 			} );
 		}
 		finally

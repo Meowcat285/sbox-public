@@ -596,6 +596,14 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	/// </summary>
 	public bool GrowBlocks { get; init; } = true;
 
+	/// <summary>
+	/// The most a block of upload pages grows to (<see cref="GrowBlocks"/>; buffers that are content in memory the host sees,
+	/// <see cref="CommandList.CreatePage"/>): a 16 MiB one held the few pages steady frames take at the menu after a load had
+	/// made it, with no other block of pages to move them into, 14 MiB of it unused. Smaller, the spares in the emptiest go
+	/// at a trim (<see cref="Device"/>'s <c>FreeLonePages</c>) and the blocks a load added drain one by one.
+	/// </summary>
+	public const ulong PageBlockSize = 4ul << 20;
+
 	/// <summary>The first small block of a kind (<see cref="GrowBlocks"/>).</summary>
 	public const ulong FirstBlockSize = 2ul << 20, FirstReadbackBlockSize = 1ul << 20;
 
@@ -631,9 +639,10 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 
 		var flags = properties.Type( type ).propertyFlags;
 		var readback = (flags & Vk.MemoryHostCached) != 0 && (flags & Vk.MemoryDeviceLocal) == 0;
-		var next = largest == 0 ? (readback ? FirstReadbackBlockSize : FirstBlockSize) : Math.Min( largest * 2, blockSize );
-		while ( next < fits && next < blockSize ) next *= 2;
-		return Math.Min( next, blockSize );
+		var most = !image && content && (flags & Vk.MemoryHostVisible) != 0 ? PageBlockSize : blockSize;
+		var next = largest == 0 ? (readback ? FirstReadbackBlockSize : FirstBlockSize) : Math.Min( largest * 2, most );
+		while ( next < fits && next < most ) next *= 2;
+		return Math.Max( Math.Min( next, most ), Math.Min( fits, blockSize ) );
 	}
 
 	/// <summary>
