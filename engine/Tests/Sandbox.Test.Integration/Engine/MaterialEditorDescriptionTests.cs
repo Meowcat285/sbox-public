@@ -9,20 +9,26 @@ namespace EngineTests;
 
 /// <summary>
 /// The material editor reads a shader only a Slang module describes from the module's MATERIAL_INPUTS block
-/// (MaterialEditorDescription, through IAssetSystem::DescribeModuleShader). While a surface's .shader is still compiled, its
-/// CVfx is the reference: the same features and rules, and in every feature state checked (each feature's values alone,
-/// and every pair) the same UI variables with the same types, UI, groups, defaults, ranges and texture inputs, and the
-/// same literal attributes.
+/// (MaterialEditorDescription, through IAssetSystem::DescribeModuleShader). The reference is what each surface's VFX .shader
+/// compiled to before it was Slang, frozen in Data/MaterialDescriptions: the same features and rules, and in every feature
+/// state checked (each feature's values alone, and every pair) the same UI variables with the same types, UI, groups,
+/// defaults, ranges and texture inputs, and the same literal attributes.
 /// </summary>
 [TestClass]
 public class MaterialEditorDescriptionTests
 {
+	/// <summary>
+	/// Set to a game folder whose .shader_c files are vfx compiles (a master build's, e.g. sbox-native-master/game) to take
+	/// the snapshots again from them. Only for a change the reference itself should follow: the engine's own shaders are
+	/// Slang now, so no compile of today's checkout can stand in.
+	/// </summary>
+	const string Update = "SBOX_UPDATE_MATERIAL_DESCRIPTIONS";
+
 	static string Game => Environment.GetEnvironmentVariable( "FACEPUNCH_ENGINE" );
 
 	/// <summary>
 	/// Attributes only Borealis reads, which modules declare and no .shader ever did (AnimatesVertices keeps foliage and fur
-	/// out of static shadow caches). A module may have them over its compiled .shader, which can be left from before they were
-	/// added (a CI runner's kept workspace still holds .shader_c files whose .shader is gone).
+	/// out of static shadow caches).
 	/// </summary>
 	static readonly string[] ModuleOnlyAttributes = ["AnimatesVertices"];
 
@@ -45,8 +51,7 @@ public class MaterialEditorDescriptionTests
 	[DataRow( "addons/citizen/Assets/shaders/citizen_eye" )]
 	public void ModulesDescribeTheirMaterialsAsTheirShaders( string shaderPath )
 	{
-		var stem = Path.Combine( Game, shaderPath );
-		Check( stem + ".shader", stem, [], [], shaderPath.EndsWith( "citizen_eye" ) ? CitizenEyeControls : [] );
+		Check( shaderPath + ".shader", shaderPath, [], [], shaderPath.EndsWith( "citizen_eye" ) ? CitizenEyeControls : [] );
 	}
 
 	/// <summary>The procedural eye's artist controls, fields of its surface that citizen_eye.shader never had.</summary>
@@ -54,62 +59,153 @@ public class MaterialEditorDescriptionTests
 
 	/// <summary>
 	/// standard.shader describes the materials of complex, simple and generic, which stand for it (ShaderAliases), with
-	/// complex's inputs: while complex.shader is still compiled (a checkout from before it went), its CVfx is the reference,
-	/// less the features the standard surface doesn't do and what only they use.
+	/// complex's inputs: complex.shader's description is the reference, less the features the standard surface doesn't do
+	/// and what only they use.
 	/// </summary>
 	[TestMethod]
 	public void StandardDescribesComplexMaterialsLessWhatItDoesNotDo()
 	{
-		var shaders = Path.Combine( Game, "core", "shaders" );
-		Check( Path.Combine( shaders, "standard.shader" ), Path.Combine( shaders, "complex" ),
+		Check( "core/shaders/standard.shader", "core/shaders/complex",
 			["F_ANISOTROPIC_GLOSS", "F_RETRO_REFLECTIVE", "F_ENABLE_NORMAL_SELF_SHADOW", "F_USE_BENT_NORMALS", "F_SECONDARY_UV", "F_DIFFUSE_WRAP", "F_CLOTH_SHADING", "F_PARALLAX_OCCLUSION"],
-			["g_flLightRangeForSelfShadowNormals"] );
+			["g_flLightRangeForSelfShadowNormals"], [] );
 	}
 
 	/// <summary>
-	/// The module at <paramref name="modulePath"/> described as the compiled shader at <paramref name="referenceStem"/> is,
-	/// less <paramref name="notOffered"/> features (their rules too) and <paramref name="notOfferedVariables"/>, plus
-	/// <paramref name="moduleOnlyVariables"/>.
+	/// The module at <paramref name="modulePath"/> described as the snapshot of the shader at <paramref name="referencePath"/>
+	/// says, less <paramref name="notOffered"/> features (their rules too) and <paramref name="notOfferedVariables"/>, plus
+	/// <paramref name="moduleOnlyVariables"/>. Paths are relative to the game folder.
 	/// </summary>
-	static void Check( string modulePath, string referenceStem, string[] notOffered, string[] notOfferedVariables, string[] moduleOnlyVariables = null )
+	static void Check( string modulePath, string referencePath, string[] notOffered, string[] notOfferedVariables, string[] moduleOnlyVariables )
 	{
-		moduleOnlyVariables ??= [];
-		var name = Path.GetFileName( referenceStem );
-		if ( !File.Exists( referenceStem + ".shader_c" ) ) Missing.Content( $"{name}.shader isn't compiled: nothing to check the module against" );
-		// The shader's own Slang compile (SLGC) isn't a reference: only a vfx compile from before it was Slang is
-		if ( Sandbox.ShaderCompiler.ShaderFormat.IsSlangCompiledFile( referenceStem + ".shader_c" ) ) Assert.Inconclusive( $"{name}.shader_c is its Slang compile: no vfx compile to check the module against" );
-		var module = PassModule.Read( modulePath, [Path.GetDirectoryName( modulePath ), Path.Combine( Game, "core", "shaders" )] );
+		var name = Path.GetFileName( referencePath );
+		var moduleFile = Path.Combine( Game, modulePath );
+		if ( !File.Exists( moduleFile ) ) Missing.Content( $"No {modulePath}" );
+		var module = PassModule.Read( moduleFile, [Path.GetDirectoryName( moduleFile ), Path.Combine( Game, "core", "shaders" )] );
 		bool Offered( string line ) => !notOffered.Any( f => line.Split( '\t', ' ', '=' ).Contains( f ) ) && !notOfferedVariables.Any( v => line.Split( '\t' )[0] == v );
 
-		var shader = new Shader();
-		try
+		var source = Environment.GetEnvironmentVariable( Update );
+		var snapshot = string.IsNullOrEmpty( source ) ? Snapshot.Read( SnapshotFile( name ) ) : Snapshot.Take( Path.Combine( source, referencePath ), notOffered, SnapshotFile( name, source: true ) );
+
+		// Features and rules: the module's FEATURES lines, read as the editor reads them
+		var reference = snapshot[""];
+		var featureLines = MaterialEditorDescription.Describe( module, new Dictionary<string, int>() ).Split( '\n' ).First( l => l.StartsWith( "featurelines\t" ) )["featurelines\t".Length..].Replace( "\\n", "\n" );
+		var features = Records( CVfx.DescribeFeatureText( name, featureLines ) );
+		CollectionAssert.AreEquivalent( Lines( reference, "feature" ).Where( Offered ).ToList(), Lines( features, "feature" ), "features" );
+		CollectionAssert.AreEquivalent( Lines( reference, "rule" ).Where( Offered ).ToList(), Lines( features, "rule" ), "rules" );
+
+		var mismatches = new List<string>();
+		foreach ( var state in States( features ) )
 		{
-			Assert.IsTrue( shader.LoadCompiledForRecompile( referenceStem + ".shader" ) );
-
-			// Features and rules: the module's FEATURES lines, read as the editor reads them
-			var reference = Records( shader.native.DescribeUi( "" ) );
-			var featureLines = MaterialEditorDescription.Describe( module, new Dictionary<string, int>() ).Split( '\n' ).First( l => l.StartsWith( "featurelines\t" ) )["featurelines\t".Length..].Replace( "\\n", "\n" );
-			var features = Records( CVfx.DescribeFeatureText( name, featureLines ) );
-			CollectionAssert.AreEquivalent( Lines( reference, "feature" ).Where( Offered ).ToList(), Lines( features, "feature" ), "features" );
-			CollectionAssert.AreEquivalent( Lines( reference, "rule" ).Where( Offered ).ToList(), Lines( features, "rule" ), "rules" );
-
-			var mismatches = new List<string>();
-			foreach ( var state in States( features ) )
+			if ( !snapshot.TryGetValue( Snapshot.Key( state ), out var expected ) )
 			{
-				var expected = Records( shader.native.DescribeUi( state ) );
-				var actual = Records( MaterialEditorDescription.Describe( module, MaterialEditorDescription.ParseFeatureValues( state ) ) );
-				foreach ( var kind in new[] { "variable", "attribute" } )
-				{
-					var e = Lines( expected, kind ).Where( Offered ).ToList();
-					var a = Lines( actual, kind ).Where( l => !(kind == "attribute" ? ModuleOnlyAttributes : moduleOnlyVariables).Contains( l.Split( '\t' )[0] ) ).ToList();
-					foreach ( var missing in e.Except( a ) ) mismatches.Add( $"[{state}] {kind} the module lacks or differs: {missing}" );
-					foreach ( var extra in a.Except( e ) ) mismatches.Add( $"[{state}] {kind} only the module has: {extra}" );
-				}
+				mismatches.Add( $"[{state}] not in the snapshot: the module offers a feature state {name}.shader didn't" );
+				continue;
 			}
 
-			Assert.AreEqual( 0, mismatches.Count, string.Join( "\n", mismatches.Distinct().Take( 60 ) ) );
+			var actual = Records( MaterialEditorDescription.Describe( module, MaterialEditorDescription.ParseFeatureValues( state ) ) );
+			foreach ( var kind in new[] { "variable", "attribute" } )
+			{
+				var e = Lines( expected, kind ).Where( Offered ).ToList();
+				var a = Lines( actual, kind ).Where( l => !(kind == "attribute" ? ModuleOnlyAttributes : moduleOnlyVariables).Contains( l.Split( '\t' )[0] ) ).ToList();
+				foreach ( var missing in e.Except( a ) ) mismatches.Add( $"[{state}] {kind} the module lacks or differs: {missing}" );
+				foreach ( var extra in a.Except( e ) ) mismatches.Add( $"[{state}] {kind} only the module has: {extra}" );
+			}
 		}
-		finally { shader.Destroy(); }
+
+		Assert.AreEqual( 0, mismatches.Count, string.Join( "\n", mismatches.Distinct().Take( 60 ) ) );
+	}
+
+	/// <summary>
+	/// The snapshot of <paramref name="name"/>.shader: the copy beside the test assembly, or with <paramref name="source"/>
+	/// the checked-in one under engine/Tests, which <see cref="Update"/> writes.
+	/// </summary>
+	static string SnapshotFile( string name, bool source = false ) => source
+		? Path.Combine( Path.GetDirectoryName( Path.GetFullPath( Game ) ), "engine", "Tests", "Sandbox.Test.Integration", "Data", "MaterialDescriptions", name + ".txt" )
+		: Path.Combine( AppContext.BaseDirectory, "Data", "MaterialDescriptions", name + ".txt" );
+
+	/// <summary>
+	/// A vfx compile's description in every feature state the test asks about, as text. The no-features state ("") holds the
+	/// features, rules, variables and attributes; every other state only the variable and attribute records it adds
+	/// (<c>+</c>) to or drops (<c>-</c>) from the no-features state's, so the files stay small.
+	/// </summary>
+	static class Snapshot
+	{
+		static readonly string[] Kinds = ["feature", "rule", "variable", "attribute"];
+
+		public static Dictionary<string, List<string[]>> Read( string path )
+		{
+			if ( !File.Exists( path ) ) Assert.Fail( $"No snapshot at {path}: take it with {Update}=<game folder with vfx compiles>" );
+			var states = new Dictionary<string, List<string>>( StringComparer.Ordinal );
+			List<string> lines = null;
+			foreach ( var raw in File.ReadAllLines( path ) )
+			{
+				if ( raw.Length == 0 || raw[0] == '#' ) continue;
+				if ( raw == "==" || raw.StartsWith( "== ", StringComparison.Ordinal ) )
+				{
+					var state = raw.Length > 3 ? raw[3..] : "";
+					lines = state.Length == 0 ? [] : [.. states[""].Where( IsValue )];
+					states[Key( state )] = lines;
+				}
+				else if ( raw[0] == '+' ) lines.Add( raw[1..] );
+				else if ( raw[0] == '-' ) lines.Remove( raw[1..] );
+				else lines.Add( raw );
+			}
+
+			if ( !states.ContainsKey( "" ) ) Assert.Fail( $"{path} has no no-features state" );
+			return states.ToDictionary( s => s.Key, s => Records( string.Join( "\n", s.Value ) ), StringComparer.Ordinal );
+		}
+
+		/// <summary>A state's features in one order, so a module that lists its features in another finds the same state.</summary>
+		public static string Key( string state ) => string.Join( " ", state.Split( ' ', StringSplitOptions.RemoveEmptyEntries ).Order( StringComparer.Ordinal ) );
+
+		/// <summary>A variable or attribute record, which changes with the feature state.</summary>
+		static bool IsValue( string line ) => line.StartsWith( "variable\t", StringComparison.Ordinal ) || line.StartsWith( "attribute\t", StringComparison.Ordinal );
+
+		/// <summary>
+		/// Describes the vfx compile at <paramref name="referenceStem"/> (.shader_c) in the states of its features less
+		/// <paramref name="notOffered"/>, writes the snapshot to <paramref name="path"/> and returns it.
+		/// </summary>
+		public static Dictionary<string, List<string[]>> Take( string referenceStem, string[] notOffered, string path )
+		{
+			var name = Path.GetFileName( referenceStem );
+			if ( !File.Exists( referenceStem + ".shader_c" ) ) Assert.Fail( $"{referenceStem}.shader_c isn't there to take the snapshot from" );
+			if ( ShaderFormat.IsSlangCompiledFile( referenceStem + ".shader_c" ) ) Assert.Fail( $"{referenceStem}.shader_c is a Slang compile: the snapshot is taken from a vfx compile" );
+
+			var shader = new Shader();
+			try
+			{
+				Assert.IsTrue( shader.LoadCompiledForRecompile( referenceStem + ".shader" ), $"vfx didn't load {referenceStem}.shader_c" );
+				string Describe( string state ) => string.Join( "\n", Records( shader.native.DescribeUi( state ) ).Where( r => Kinds.Contains( r[0] ) ).Select( r => string.Join( "\t", r ) ) );
+
+				var none = Describe( "" );
+				var baseLines = none.Split( '\n', StringSplitOptions.RemoveEmptyEntries ).ToList();
+				var baseValues = baseLines.Where( IsValue ).ToList();
+				var offeredFeatures = Records( none ).Where( r => (r[0] == "feature" || r[0] == "rule") && !notOffered.Any( f => string.Join( "\t", r.Skip( 1 ) ).Split( '\t', ' ', '=' ).Contains( f ) ) ).ToList();
+
+				// Where it came from, without the machine's own folders: the last folders of the path
+				var source = string.Join( "/", referenceStem.Replace( '\\', '/' ).Split( '/' ).TakeLast( 5 ) ) + ".shader_c";
+				var text = new List<string>
+				{
+					$"# The material editor description of {name}.shader's vfx compile (.../{source}) in each feature state",
+					$"# MaterialEditorDescriptionTests checks, taken with {Update}. The no-features state (==) is whole; the others",
+					"# list the variables and attributes they add (+) to it or drop (-) from it.",
+					"==",
+				};
+				text.AddRange( baseLines );
+				foreach ( var state in States( offeredFeatures ).Skip( 1 ) )
+				{
+					var lines = Describe( state ).Split( '\n', StringSplitOptions.RemoveEmptyEntries ).Where( IsValue ).ToList();
+					text.Add( "== " + state );
+					text.AddRange( lines.Except( baseValues ).Select( l => "+" + l ) );
+					text.AddRange( baseValues.Except( lines ).Select( l => "-" + l ) );
+				}
+
+				Directory.CreateDirectory( Path.GetDirectoryName( path ) );
+				File.WriteAllText( path, string.Join( "\r\n", text ) + "\r\n" );
+				return Read( path );
+			}
+			finally { shader.Destroy(); }
+		}
 	}
 
 	/// <summary>Each feature's values alone and every pair of features, from the module's features (the reference's, less those not offered).</summary>
