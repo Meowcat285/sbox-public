@@ -321,7 +321,7 @@ public static class ContentBuilder
 
 			var root = Path.GetFullPath( dir ).TrimEnd( Path.DirectorySeparatorChar ) + Path.DirectorySeparatorChar;
 			var path = Path.GetFullPath( Path.Combine( root, key[(colon + 1)..] ) );
-			return path.StartsWith( root, StringComparison.OrdinalIgnoreCase ) ? path : null;
+			return path.StartsWith( root, StringComparison.OrdinalIgnoreCase ) ? DiskCase.Respell( root, path ) : null;
 		}
 	}
 
