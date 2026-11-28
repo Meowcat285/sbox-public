@@ -1,6 +1,6 @@
-// rock.slang with a vertex stage of its own (IVertexStageSurface): the engine's transform written out, the uv passed on as
+// rock.shader with a vertex stage of its own (IVertexStageSurface): the engine's transform written out, the uv passed on as
 // a Varying and read with its derivatives, and a clip plane at ClipHeight (below everything by default). Drawn against
-// rock.slang, it must draw the same; with ClipHeight raised, only what's above it.
+// rock.shader, it must draw the same; with ClipHeight raised, only what's above it.
 import sbox.surface;
 
 public struct RockStageVertex
@@ -48,7 +48,7 @@ public struct RockStage : IVertexStageSurface
 
 	public Material Evaluate( SurfaceInput i, RockStageVaryings v, Derivatives<RockStageVaryings> d )
 	{
-		// The colour with the Varying's own derivatives, the rest as rock.slang reads them
+		// The colour with the Varying's own derivatives, the rest as rock.shader reads them
 		float4 color = Color.SampleGrad( g_MaterialFiltering, v.Uv, d.Ddx.Uv, d.Ddy.Uv );
 		float3 rma = i.Sample( Rma, i.Uv ).rgb;
 		float2 n = i.Sample( Normal, i.Uv ).xy * 2 - 1;

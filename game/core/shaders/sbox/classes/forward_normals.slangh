@@ -3,7 +3,7 @@
 
 //-------------------------------------------------------------------------------------------------------------------------------------------------------------
 // Normals and Roughness for Borealis's screen-space reflections, in place of common/classes/Normals.hlsl: the pass modules
-// screen_space_reflections_cs.slang and screen_space_reflections_classify_cs.slang include this first. Borealis draws no
+// screen_space_reflections_cs.shader and screen_space_reflections_classify_cs.shader include this first. Borealis draws no
 // depth-normals prepass. Its opaque pass writes each surface's normal and roughness beside colour while reflections are on
 // (sbox/surface_passes.slangh, SurfaceKeepNormals: octahedral normal in red and green, roughness in blue, alpha 1 where
 // written), and the trace, which runs before this frame's opaque pass, reads last frame's where this frame's surface was

@@ -46,7 +46,7 @@ public class SlangOutputTests
 	string Compiled( string name, int size = 16, int apiLevel = ShaderApi.Level )
 	{
 		var path = Path.Combine( folder, name );
-		SlangOutput.Write( path, "test", Text, true, [], [new KeyValuePair<string, byte[]>( "stage", Entry( size ) )], null, [(Path.GetFileNameWithoutExtension( name ) + ".slang", Text)], apiLevel );
+		SlangOutput.Write( path, "test", Text, true, [], [new KeyValuePair<string, byte[]>( "stage", Entry( size ) )], null, [(Path.GetFileNameWithoutExtension( name ) + ".shader", Text)], apiLevel );
 		return path;
 	}
 

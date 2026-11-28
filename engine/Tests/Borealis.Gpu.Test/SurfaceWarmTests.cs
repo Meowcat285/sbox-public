@@ -16,15 +16,15 @@ public class SurfaceWarmTests : GpuTest
 	public void WarmReadsTheDefaultSurfacesModules()
 	{
 		using var backend = new BackendDevice( Device );
-		var core = backend.Content.Roots.FirstOrDefault( r => File.Exists( Path.Combine( r, "shaders", "skin.slang" ) ) ) ?? throw Missing.ContentError( "No core shaders" );
-		var skin = Path.GetFullPath( Path.Combine( core, "shaders", "skin.slang" ) );
+		var core = backend.Content.Roots.FirstOrDefault( r => File.Exists( Path.Combine( r, "shaders", "skin.shader" ) ) ) ?? throw Missing.ContentError( "No core shaders" );
+		var skin = Path.GetFullPath( Path.Combine( core, "shaders", "skin.shader" ) );
 		backend.Surfaces.ConvertShaders = true;
 		backend.Surfaces.CompileInBackground = true;
 		backend.Surfaces.Warm();
 
 		var clock = System.Diagnostics.Stopwatch.StartNew();
 		while ( !ConvertedMaterial.HasModule( skin ) && clock.Elapsed.TotalSeconds < 120 ) System.Threading.Thread.Sleep( 50 );
-		Assert.IsTrue( ConvertedMaterial.HasModule( skin ), "skin.slang's module wasn't read ahead" );
+		Assert.IsTrue( ConvertedMaterial.HasModule( skin ), "skin.shader's module wasn't read ahead" );
 		backend.Surfaces.WarmingModules?.Wait( TimeSpan.FromSeconds( 120 ) );
 		backend.Surfaces.WaitForCompiles( TimeSpan.FromSeconds( 120 ) );
 	}

@@ -1,15 +1,17 @@
-// rock.slang shading itself (IShadedSurface): its material lit through the engine's lighting and fogged as the standard
-// shading model does. Drawn against rock.slang, it must draw the same.
+// rock.shader with a light term of its own: wrapped diffuse past the terminator, from every light the engine's light loop
+// shades the pixel with. At zero WrapStrength it draws exactly as Rock does.
 import sbox.surface;
 
 [Material]
-public struct RockShaded : IShadedSurface
+public struct RockLit : ILitSurface
 {
 	[Group( "Color" ), Srgb, Opacity] Texture2D Color;
 	[Group( "Normal" )] Texture2D Normal;
 	[Group( "Roughness" )] Texture2D Rma;
 	[Group( "Color" ), Default3( 1, 1, 1 )] float3 Tint;
 	[Group( "Roughness" ), Range( 0, 2 ), Default( 1 )] float RoughnessScale;
+	[Group( "Wrap" ), Range( 0, 1 ), Default( 0.5 )] float WrapAmount;
+	[Group( "Wrap" ), Range( 0, 2 ), Default( 0 )] float WrapStrength;
 
 	public Material Evaluate( SurfaceInput i )
 	{
@@ -27,11 +29,10 @@ public struct RockShaded : IShadedSurface
 		return m;
 	}
 
-	public float4 Shade<L : ISurfaceLighting>( SurfaceInput i, L lighting, out Material m )
+	public float3 Light( Material m, SurfaceInput i, LightSample light )
 	{
-		m = lighting.ApplyDecals( Evaluate( i ) );
-		float3 color = lighting.LightMaterial( m ).Color( m );
-		if ( lighting.FogEnabled() ) color = lighting.VolumetricFog( lighting.Fog( color ) );
-		return float4( color, m.Opacity );
+		float ndl = dot( m.Normal, light.Direction );
+		float wrapped = saturate( ( ndl + WrapAmount ) / ( 1.0 + WrapAmount ) );
+		return m.Albedo * light.Color * max( wrapped - saturate( ndl ), 0.0 ) * WrapStrength * light.Attenuation * light.Visibility;
 	}
 }

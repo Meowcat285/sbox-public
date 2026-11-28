@@ -37,7 +37,7 @@ public static partial class ShaderUpgrade
 
 	/// <summary>Where a geometry stage's rewrite is described, and the engine's own shaders rewritten that way.</summary>
 	public const string ExpandPrimitivesHelp = "Rewrite the geometry stage in the vertex stage with ExpandPrimitives: docs/reference/borealis-pass-modules.md, \"Shaders with a geometry stage\"; "
-		+ "the engine's shaders ported that way are core/shaders/gizmo/gizmo_line.slang, core/shaders/tools_wireframe.slang and core/shaders/postprocess/ObjectHighlight/ObjectHighlight.slang";
+		+ "the engine's shaders ported that way are core/shaders/gizmo/gizmo_line.shader, core/shaders/tools_wireframe.shader and core/shaders/postprocess/ObjectHighlight/ObjectHighlight.shader";
 
 	/// <summary>Where an upgrade keeps the VFX source it replaced: <c>name.shader.legacy</c>, which nothing compiles.</summary>
 	public static string LegacyPath( string shaderPath ) => shaderPath + ".legacy";

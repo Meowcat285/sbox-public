@@ -13,7 +13,7 @@ namespace Borealis.Backend;
 /// The shader corpus gate (spec 2.3, docs/reference/shader-api.md): every shader authors' code depends on, compiled with
 /// this engine's library and compiler and compared with the last accepted run. A shader that compiled then and doesn't
 /// now is a break. The corpus is the core shaders (every Slang source under <c>core/shaders</c> but the library), the
-/// BorealisLab surfaces, and what folders given by path hold: published Slang shaders (a <c>.slang</c> or a Slang
+/// BorealisLab surfaces, and what folders given by path hold: published Slang shaders (a Slang
 /// <c>.shader</c>, or its compile alone, from the source it embeds) and package <c>.shader_c</c> files (the pass module made from their embedded source,
 /// as Borealis.Gpu draws them). Run by <c>ShaderCompiler -slang-corpus</c>, which <c>SboxBuild shader-corpus</c> runs in CI.
 /// </summary>
@@ -132,7 +132,7 @@ public static class ShaderCorpus
 
 	/// <summary>
 	/// What the corpus of <paramref name="game"/> and <paramref name="folders"/> holds, by id: the Slang shaders (sources, a
-	/// <c>.slang</c> or a <c>.shader</c> that's Slang by content, and compiles shipped alone, compiled from the source they
+	/// <c>.shader</c> that's Slang by content, and compiles shipped alone, compiled from the source they
 	/// embed) and the package <c>.shader_c</c> files (vfx compiles, not <c>SLGC</c>). Told by content, never by extension.
 	/// </summary>
 	internal static (List<(string Id, string Path)> Slang, List<(string Id, string Path, string Root)> Packages) Collect( string game, IReadOnlyList<string> folders, Action<string> log )
@@ -161,7 +161,8 @@ public static class ShaderCorpus
 			{
 				var id = $"{name}/{Relative( folder, file )}";
 				var compiled = file.EndsWith( SlangOutput.Suffix, StringComparison.OrdinalIgnoreCase );
-				if ( file.EndsWith( ".slang", StringComparison.OrdinalIgnoreCase ) || (file.EndsWith( ".shader", StringComparison.OrdinalIgnoreCase ) && ShaderFormat.IsSlangSourceFile( file )) ) slang.Add( ($"slang/{id}", file) );
+				// A Slang .shader is a shader; a .slang is a module, compiled only through what imports it
+				if ( ShaderFormat.Classify( file ) == ShaderFileKind.Slang ) slang.Add( ($"slang/{id}", file) );
 				else if ( compiled && ShaderFormat.IsSlangCompiledPath( file ) )
 				{
 					// A Slang compile: its source beside it is in the corpus already; alone, it compiles from the source it embeds
@@ -221,7 +222,7 @@ public static class ShaderCorpus
 		{
 			var stem = Regex.Replace( Path.GetFileName( path ).Split( '.' )[0], "[^a-zA-Z0-9_]", "_" );
 			var text = PassConverter.FromEmbedded( source, (shader.Features?.StaticCombos ?? []).Select( c => (c.Name, c.Min, c.Max) ), stem );
-			var module = Path.Combine( modules, $"{stem}.{Hash( id )}.slang" );
+			var module = Path.Combine( modules, $"{stem}.{Hash( id )}.shader" );
 			File.WriteAllText( module, text );
 			var pass = PassModule.FromText( module, text, [shaders, root] );
 			var stages = 0;

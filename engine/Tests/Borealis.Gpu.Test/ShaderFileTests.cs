@@ -293,7 +293,7 @@ public class ShaderDrawTests : GpuTest
 	}
 
 	/// <summary>
-	/// A compiled shader with no .shader where a Slang file stands in its place is a leftover (a package's copy of an engine
+	/// A compiled shader with no .shader where a Slang compile stands in its place is a leftover (a package's copy of an engine
 	/// shader the module replaced, or a stale local one) and isn't loaded; with its .shader (a VFX source) it is.
 	/// </summary>
 	[TestMethod]
@@ -305,7 +305,8 @@ public class ShaderDrawTests : GpuTest
 		try
 		{
 			System.IO.File.WriteAllBytes( System.IO.Path.Combine( shaders, "leftover_test.shader_c" ), ShaderFileTests.Files.Read( "shaders/unlit.shader" ) );
-			System.IO.File.WriteAllText( System.IO.Path.Combine( shaders, "leftover_test.slang" ), "import sbox.surface;\n" );
+			// The module: a Slang compile from before shaders were .shader files (the only Slang file a VFX .shader_c can sit beside)
+			System.IO.File.WriteAllText( System.IO.Path.Combine( shaders, "leftover_test.slang_c" ), "SLGC" );
 			using ( var backend = new Borealis.Backend.BackendDevice( Device ) )
 			{
 				backend.Content.Add( folder );
@@ -341,7 +342,8 @@ public class ShaderDrawTests : GpuTest
 		try
 		{
 			System.IO.File.WriteAllBytes( System.IO.Path.Combine( shaders, "leftover_test.shader_c" ), ShaderFileTests.Files.Read( "shaders/unlit.shader" ) );
-			System.IO.File.WriteAllText( System.IO.Path.Combine( shaders, "leftover_test.slang" ), "import sbox.surface;\n" );
+			// The module: a Slang compile from before shaders were .shader files (the only Slang file a VFX .shader_c can sit beside)
+			System.IO.File.WriteAllText( System.IO.Path.Combine( shaders, "leftover_test.slang_c" ), "SLGC" );
 			System.IO.File.WriteAllText( System.IO.Path.Combine( shaders, "leftover_test.shader" ), "MODES\n{\n\tDefault();\n}\nPS\n{\n}\n" );
 			using ( var backend = new Borealis.Backend.BackendDevice( Device ) )
 			{
@@ -378,7 +380,7 @@ public class ShaderDrawTests : GpuTest
 			foreach ( var name in new[] { "late_engine_a", "late_engine_b" } )
 			{
 				System.IO.File.WriteAllBytes( System.IO.Path.Combine( shaders, name + ".shader_c" ), ShaderFileTests.Files.Read( "shaders/unlit.shader" ) );
-				System.IO.File.WriteAllText( System.IO.Path.Combine( shaders, name + ".slang" ), "import sbox.surface;\n" );
+				System.IO.File.WriteAllText( System.IO.Path.Combine( shaders, name + ".slang_c" ), "SLGC" );
 				System.IO.File.WriteAllText( System.IO.Path.Combine( shaders, name + ".shader" ), "MODES\n{\n\tDefault();\n}\nPS\n{\n}\n" );
 			}
 
@@ -408,7 +410,7 @@ public class ShaderDrawTests : GpuTest
 		System.IO.Directory.CreateDirectory( shaders );
 		try
 		{
-			System.IO.File.WriteAllText( System.IO.Path.Combine( shaders, "surface_only_test.slang" ), "import sbox.surface;\n" );
+			System.IO.File.WriteAllText( System.IO.Path.Combine( shaders, "surface_only_test.shader" ), "import sbox.surface;\n" );
 			using var backend = new Borealis.Backend.BackendDevice( Device );
 			backend.Content.Add( folder );
 			var mountLookups = 0;

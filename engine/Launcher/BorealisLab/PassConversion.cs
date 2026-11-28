@@ -28,28 +28,32 @@ internal static class PassConversion
 		var failed = 0;
 		foreach ( var name in Args.String( "-convert-passes" ).Split( ',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries ) )
 		{
-			var source = Path.Combine( shaders, name + ".shader" );
-			var target = Path.ChangeExtension( source, ".slang" );
-			if ( !File.Exists( source ) && !Args.Has( "-compile-only" ) && !(Args.Has( "-standalone" ) && File.Exists( target )) )
+			// The module takes the .shader's place (Slang shaders are .shader files too); the VFX source is kept as name.shader.legacy,
+			// which -overwrite converts again
+			var target = Path.Combine( shaders, name + ".shader" );
+			var legacy = target + ".legacy";
+			var vfx = ShaderFormat.Classify( target ) == ShaderFileKind.Vfx;
+			if ( !File.Exists( target ) )
 			{
-				Console.WriteLine( $"{name}: no {source}" );
+				Console.WriteLine( $"{name}: no {target}" );
 				failed++;
 				continue;
 			}
 
-			if ( !Args.Has( "-compile-only" ) && (Args.Has( "-overwrite" ) || !File.Exists( target )) )
+			if ( !Args.Has( "-compile-only" ) && (vfx || (Args.Has( "-overwrite" ) && File.Exists( legacy ))) )
 			{
-				var text = File.ReadAllText( source );
+				var text = File.ReadAllText( vfx ? target : legacy );
 				if ( PassConverter.Refuse( text ) is { } why )
 				{
 					Console.WriteLine( $"{name}: not converted, {why}" );
 					continue;
 				}
 
-				var stem = Path.GetFileNameWithoutExtension( source );
+				var stem = Path.GetFileNameWithoutExtension( target );
+				if ( vfx ) File.WriteAllText( legacy, text );
 				File.WriteAllText( target, (Args.Has( "-standalone" ) ? PassConverter.ConvertStandalone( text, stem ) : PassConverter.Convert( text, stem )).Replace( "\n", "\r\n" ) );
 			}
-			else if ( !Args.Has( "-compile-only" ) && Args.Has( "-standalone" ) && File.Exists( target ) )
+			else if ( !Args.Has( "-compile-only" ) && Args.Has( "-standalone" ) )
 			{
 				// A module that's there already: its modes become declarations, nothing else changes
 				var text = File.ReadAllText( target );

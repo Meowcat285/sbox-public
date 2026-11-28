@@ -3,7 +3,7 @@ using Sandbox.Rendering;
 namespace Sandbox;
 
 /// <summary>
-/// The standard effects the uber post pass draws (<c>shaders/postprocess/pp_uber.slang</c>): its <c>UberEffects</c> bits.
+/// The standard effects the uber post pass draws (<c>shaders/postprocess/pp_uber.shader</c>): its <c>UberEffects</c> bits.
 /// </summary>
 [Flags]
 internal enum UberPostEffect

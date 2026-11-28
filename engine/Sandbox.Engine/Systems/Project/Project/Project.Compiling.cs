@@ -536,7 +536,7 @@ public partial class Project
 
 	/// <summary>
 	/// The project's Slang surfaces described for their typed classes (<see cref="Borealis.Backend.OfflineShaders.DescribeGameSurfaces"/>),
-	/// as the code archive carries them: <c>surfaces/shaders/rock.surface</c> for <c>shaders/rock.slang</c>.
+	/// as the code archive carries them: <c>surfaces/shaders/rock.surface</c> for <c>shaders/rock.shader</c>.
 	/// </summary>
 	static IEnumerable<CodeArchive.AdditionalFile> SurfaceDescriptions( string assets )
 	{

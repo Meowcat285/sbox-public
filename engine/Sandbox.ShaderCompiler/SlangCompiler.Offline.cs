@@ -23,8 +23,8 @@ public enum OfflineResult
 public sealed partial class SlangCompiler
 {
 	/// <summary>
-	/// Compile the <c>.slang</c> at <paramref name="source"/> offline, into its <see cref="SlangOutput"/> (<paramref name="output"/>,
-	/// <c>name.slang_c</c> beside it unless given): a surface's or raw module's every pass and layout, or every stage of a pass
+	/// Compile the Slang <c>.shader</c> at <paramref name="source"/> offline, into its <see cref="SlangOutput"/> (<paramref name="output"/>,
+	/// <c>name.shader_c</c> beside it unless given): a surface's or raw module's every pass and layout, or every stage of a pass
 	/// module with every combination of its combos' values that its rules allow and that has an entry point, as vfx compiles
 	/// a <c>.shader</c>. Nothing is compiled when the output was made from this source and compiler and every file it read is
 	/// unchanged. <see cref="CacheFolder"/> is used for what's already compiled. Errors go to <paramref name="log"/>.

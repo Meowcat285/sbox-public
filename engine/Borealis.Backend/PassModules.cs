@@ -8,9 +8,8 @@ using Sandbox.ShaderCompiler;
 namespace Borealis.Backend;
 
 /// <summary>
-/// Pass modules on a device: a <c>.shader</c> that isn't a material (post-processing, UI, tools, compute, the engine's
-/// fullscreen passes) with a Slang module beside it (<c>pp_vignette.slang</c> beside <c>pp_vignette.shader</c>, including
-/// <c>sbox/pass.slangh</c>) draws from that module, compiled per stage and combo values with the engine's Slang. A module
+/// Pass modules on a device: a Slang <c>.shader</c> that isn't a material (post-processing, UI, tools, compute, the engine's
+/// fullscreen passes, including <c>sbox/pass.slangh</c>) draws from its module, compiled per stage and combo values with the engine's Slang. A module
 /// that doesn't compile is reported once (<see cref="Error"/>) and its shader draws from its compiled programs, as with
 /// <see cref="BackendDevice.SlangPasses"/> off. See docs/reference/borealis-slang-materials.md ("Pass modules").
 /// </summary>
@@ -26,15 +25,17 @@ public sealed partial class PassModules : IShaderModules
 	{
 		if ( slangPaths.TryGetValue( compiledPath, out var known ) ) return known;
 
-		// x.slang, or x.shader when that's a Slang source rather than a VFX one (ShaderFormat)
+		// x.shader when that's a Slang source rather than a VFX one (ShaderFormat)
 		var name = compiledPath;
 		if ( name.EndsWith( "_c", StringComparison.OrdinalIgnoreCase ) ) name = name[..^2];
-		var path = Path.GetFullPath( ShaderFormat.SlangSourceBeside( name ) ?? Path.ChangeExtension( name, ".slang" ) );
+		var path = Path.GetFullPath( ShaderFormat.SlangSourceBeside( name ) ?? Path.ChangeExtension( name, ".shader" ) );
 
-		// Only its compiled file (a package's .slang_c, or a .shader_c that's a Slang compile by content): the source it embeds (CompiledAlone)
-		if ( !File.Exists( path ) )
+		// Only its compiled file (a package's SLGC .shader_c, or a .slang_c from before shaders were .shader files): the
+		// source it embeds (CompiledAlone)
+		if ( !File.Exists( path ) || !ShaderFormat.IsSlangSourceFile( path ) )
 		{
-			var alone = File.Exists( SlangOutput.PathOf( path ) ) ? path : ShaderFormat.IsSlangCompiledFile( SlangOutput.PathOf( name ) ) ? Path.GetFullPath( name ) : null;
+			var older = Path.ChangeExtension( path, ".slang" );
+			var alone = ShaderFormat.IsSlangCompiledFile( SlangOutput.PathOf( path ) ) ? path : File.Exists( SlangOutput.PathOf( older ) ) ? older : null;
 			if ( alone is not null ) path = CompiledAlone.SourceFor( alone, Path.GetDirectoryName( Core ), Error ) ?? path;
 		}
 
@@ -174,7 +175,7 @@ public sealed partial class PassModules : IShaderModules
 		} );
 	}
 
-	/// <summary>The core Slang sources <see cref="Warm"/> reads: every <c>.slang</c> under its shaders, and every <c>.shader</c> that's Slang by content.</summary>
+	/// <summary>The core Slang shaders <see cref="Warm"/> reads: every <c>.shader</c> under its shaders that's Slang by content.</summary>
 	internal static IEnumerable<string> WarmSources( string core ) => ShaderFormat.SlangSources( Path.Combine( core, "shaders" ), SearchOption.AllDirectories );
 
 	/// <summary>
@@ -186,7 +187,7 @@ public sealed partial class PassModules : IShaderModules
 		return shader.Outdated is not null ? EmbeddedModule( shader ) : ModuleBeside( shader.Name );
 	}
 
-	/// <summary>The pass module beside a compiled file's path (<c>x.slang</c> for <c>x.shader_c</c>), or null.</summary>
+	/// <summary>The pass module of a compiled file's path (the Slang <c>x.shader</c> for <c>x.shader_c</c>), or null.</summary>
 	PassModule ModuleBeside( string compiledPath )
 	{
 		var path = SlangPathOf( compiledPath );
@@ -340,7 +341,7 @@ public sealed partial class PassModules : IShaderModules
 		var text = PassConverter.FromEmbedded( source, features, stem );
 		var hash = Convert.ToHexString( System.Security.Cryptography.SHA256.HashData( System.Text.Encoding.UTF8.GetBytes( text ) ), 0, 8 ).ToLowerInvariant();
 		var folder = EmbeddedFolder ?? Path.Combine( Path.GetDirectoryName( Core ), ".source2", "borealisembedded" );
-		var path = Path.Combine( folder, $"{stem}.{hash}.slang" );
+		var path = Path.Combine( folder, $"{stem}.{hash}.shader" );
 
 		try
 		{

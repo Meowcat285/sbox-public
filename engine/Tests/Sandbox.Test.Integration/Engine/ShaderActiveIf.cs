@@ -33,7 +33,7 @@ public class ShaderActiveIfTest
 			}
 			else
 			{
-				var module = Sandbox.ShaderCompiler.PassModule.Read( System.IO.Path.Combine( shaders, $"{Borealis.Source2.Shaders.ShaderAliases.Resolve( name )}.slang" ), [shaders] );
+				var module = Sandbox.ShaderCompiler.PassModule.Read( System.IO.Path.Combine( shaders, $"{Borealis.Source2.Shaders.ShaderAliases.Resolve( name )}.shader" ), [shaders] );
 				active = ( variable, f, value ) => Sandbox.ShaderCompiler.MaterialEditorDescription.Describe( module, new Dictionary<string, int> { [f] = value } )
 					.Split( '\n' ).Any( l => l.StartsWith( $"variable\t{variable}\t", StringComparison.Ordinal ) );
 			}

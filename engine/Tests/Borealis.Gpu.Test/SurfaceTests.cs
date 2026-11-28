@@ -68,7 +68,7 @@ public class SurfaceTests : GpuTest
 
 	/// <summary>
 	/// A sampler without a filter is native's default sampler state (<c>DefaultSamplerStateDesc</c>): anisotropic and
-	/// wrapped. blendable.shader samples every layer with such a sampler (<c>g_sDefault</c>), so blendable.slang's
+	/// wrapped. blendable.shader samples every layer with such a sampler (<c>g_sDefault</c>), so blendable.shader's
 	/// sampler filters anisotropically too, or ground seen at a glancing angle (Construct's grass) blurs along depth.
 	/// </summary>
 	[TestMethod]
@@ -87,7 +87,7 @@ public class SurfaceTests : GpuTest
 		Assert.AreEqual( 1, BackendContext.SurfaceSampler( annotations["Trilinear"] ).MaxAnisotropy );
 		Assert.AreEqual( 8, BackendContext.SurfaceSampler( annotations["Aniso"] ).MaxAnisotropy );
 
-		var blendable = Compiler().CompileSurface( Path.Combine( Core, "shaders", "blendable.slang" ) );
+		var blendable = Compiler().CompileSurface( Path.Combine( Core, "shaders", "blendable.shader" ) );
 		var filtering = blendable.Pass( ShaderPasses.Forward ).Pixel.Bindings.First( b => b.Kind == BindingKind.Sampler && b.Variable == "g_BlendableFiltering" );
 		var state = BackendContext.SurfaceSampler( filtering.Annotations );
 		Assert.AreEqual( BackendContext.DefaultAnisotropy, state.MaxAnisotropy );
@@ -189,7 +189,7 @@ public class SurfaceTests : GpuTest
 		Directory.CreateDirectory( folder );
 		try
 		{
-			var module = Path.Combine( folder, "My Surface-2.slang" );
+			var module = Path.Combine( folder, "My Surface-2.shader" );
 			File.WriteAllText( module, """
 				import sbox.surface;
 
@@ -236,7 +236,7 @@ public class SurfaceTests : GpuTest
 	[TestMethod]
 	public void SurfaceCompilesEveryPass()
 	{
-		var rock = Compiler().CompileSurface( Path.Combine( Surfaces, "rock.slang" ) );
+		var rock = Compiler().CompileSurface( Path.Combine( Surfaces, "rock.shader" ) );
 
 		Assert.AreEqual( ShaderTier.Surface, rock.Tier );
 		Assert.AreEqual( 28, rock.Material.Size );
@@ -288,7 +288,7 @@ public class SurfaceTests : GpuTest
 	[TestMethod]
 	public void GuessesAreTheNotedMaterialsPasses()
 	{
-		var rock = Compiler().CompileSurface( Path.Combine( Surfaces, "rock.slang" ) );
+		var rock = Compiler().CompileSurface( Path.Combine( Surfaces, "rock.shader" ) );
 		Assert.IsNull( rock.GpuDrivenError, rock.GpuDrivenError );
 		using var backend = new BackendDevice( Device );
 		using var program = new SurfaceProgram( backend, rock );
@@ -306,13 +306,13 @@ public class SurfaceTests : GpuTest
 	}
 
 	/// <summary>
-	/// An interpolated surface (blendable.slang) reads its Varyings from the mesh by semantic and passes them to the pixel
+	/// An interpolated surface (blendable.shader) reads its Varyings from the mesh by semantic and passes them to the pixel
 	/// stage; its fields say which .vmat value they take.
 	/// </summary>
 	[TestMethod]
 	public void InterpolatedSurfaceReadsItsVaryings()
 	{
-		var blendable = Compiler().CompileSurface( Path.Combine( Core, "shaders", "blendable.slang" ) );
+		var blendable = Compiler().CompileSurface( Path.Combine( Core, "shaders", "blendable.shader" ) );
 		var inputs = blendable.Pass( ShaderPasses.Forward ).Vertex.Inputs;
 		Assert.IsTrue( inputs.Any( i => i.Semantic == "TEXCOORD" && i.SemanticIndex == 4 && i.Components == 4 ) );
 		Assert.IsTrue( inputs.Any( i => i.Semantic == "TEXCOORD" && i.SemanticIndex == 5 && i.Components == 4 ) );
@@ -324,7 +324,7 @@ public class SurfaceTests : GpuTest
 	}
 
 	/// <summary>
-	/// An interpolated surface that also moves its vertices (fur.slang, IInterpolatedVertexSurface): every vertex stage reads
+	/// An interpolated surface that also moves its vertices (fur.shader, IInterpolatedVertexSurface): every vertex stage reads
 	/// its Varyings (the mesh's colour), opaque depth included, and the device knows it displaces, so depth and the ids
 	/// prepass don't place its vertices from their positions alone.
 	/// </summary>
@@ -332,7 +332,7 @@ public class SurfaceTests : GpuTest
 	[TestCategory( "Slow" )]
 	public void InterpolatedVertexSurfaceDisplacesWithItsVaryings()
 	{
-		var fur = Compiler().CompileSurface( Path.Combine( Core, "shaders", "fur.slang" ) );
+		var fur = Compiler().CompileSurface( Path.Combine( Core, "shaders", "fur.shader" ) );
 		StringAssert.Contains( fur.Generated, "SurfaceOutputDisplacedWith<Fur>" );
 		foreach ( var name in new[] { ShaderPasses.Forward, ShaderPasses.Depth, ShaderPasses.DepthAlphaTest } )
 			Assert.IsTrue( fur.Pass( name ).Vertex.Inputs.Any( i => i.Semantic == "COLOR" && i.SemanticIndex == 0 ), $"{name} doesn't read the mesh's colour" );
@@ -352,7 +352,7 @@ public class SurfaceTests : GpuTest
 	[TestMethod]
 	public void OpaqueSurfacesDrawDepthOnlyOnceTheirProgramIsKnown()
 	{
-		var compiled = Compiler().CompileSurface( Path.Combine( Surfaces, "rock.slang" ) );
+		var compiled = Compiler().CompileSurface( Path.Combine( Surfaces, "rock.shader" ) );
 		using var backend = new BackendDevice( Device );
 		using var program = new SurfaceProgram( backend, compiled );
 		Assert.IsFalse( program.Displaces );
@@ -399,7 +399,7 @@ public class SurfaceTests : GpuTest
 	[TestMethod]
 	public void ForwardAfterThePrepassDoesntWriteDepth()
 	{
-		var compiled = Compiler().CompileSurface( Path.Combine( Surfaces, "rock.slang" ) );
+		var compiled = Compiler().CompileSurface( Path.Combine( Surfaces, "rock.shader" ) );
 		using var backend = new BackendDevice( Device );
 		using var program = new SurfaceProgram( backend, compiled );
 		var pass = program.Pass( ShaderPasses.Forward );
@@ -429,7 +429,7 @@ public class SurfaceTests : GpuTest
 	[TestMethod]
 	public void StaticOverlayColourKeepsItsDepthBias()
 	{
-		var compiled = Compiler().CompileSurface( Path.Combine( Core, "shaders", "static_overlay.slang" ) );
+		var compiled = Compiler().CompileSurface( Path.Combine( Core, "shaders", "static_overlay.shader" ) );
 		var state = compiled.Material.States().Resolve( new byte[compiled.Material.Size] );
 		Assert.IsFalse( state.DepthWrite, "NoDepthWrite" );
 		Assert.AreEqual( 250f, state.DepthBias );
@@ -451,7 +451,7 @@ public class SurfaceTests : GpuTest
 	[TestMethod]
 	public void PixelModuleWithoutNormalsIsMadeWithTheProgram()
 	{
-		var compiled = Compiler().CompileSurface( Path.Combine( Surfaces, "rock.slang" ) );
+		var compiled = Compiler().CompileSurface( Path.Combine( Surfaces, "rock.shader" ) );
 		using var backend = new BackendDevice( Device );
 		using var program = new SurfaceProgram( backend, compiled );
 		var pass = program.Pass( ShaderPasses.Forward );
@@ -474,7 +474,7 @@ public class SurfaceTests : GpuTest
 	[TestMethod]
 	public void ManifestMakesRecordedPipelinesAhead()
 	{
-		var rock = Compiler().CompileSurface( Path.Combine( Surfaces, "rock.slang" ) );
+		var rock = Compiler().CompileSurface( Path.Combine( Surfaces, "rock.shader" ) );
 		var folder = Path.Combine( Path.GetTempPath(), $"borealis-manifest-{Guid.NewGuid():N}" );
 		var file = Path.Combine( folder, "surface-pipelines.txt" );
 		try
@@ -485,28 +485,28 @@ public class SurfaceTests : GpuTest
 				null, null, 42, state, false, false, false, false );
 
 			// The first run: a draw's pipeline, recorded and saved
-			using ( var first = new SurfaceProgram( backend, rock ) { SourceFile = "rock.slang" } )
+			using ( var first = new SurfaceProgram( backend, rock ) { SourceFile = "rock.shader" } )
 			{
 				var written = new SurfacePipelineManifest( file );
-				written.Record( "rock.slang", RequestFor( first ) );
-				written.Record( "rock.slang", RequestFor( first ) );
+				written.Record( "rock.shader", RequestFor( first ) );
+				written.Record( "rock.shader", RequestFor( first ) );
 				Assert.AreEqual( 1, written.Recorded, "a request is kept once" );
 				Assert.IsTrue( written.Save() );
 				Assert.IsFalse( written.Save(), "nothing new to write" );
 			}
 
 			var good = File.ReadAllLines( file )[1];
-			var noSuchPass = "rock.slang\tNoSuchPass" + good[("rock.slang\t" + ShaderPasses.Forward).Length..];
-			File.AppendAllLines( file, ["not a line of the manifest", "rock.slang\t" + string.Join( '\t', Enumerable.Repeat( "x", 22 ) ), noSuchPass] );
+			var noSuchPass = "rock.shader\tNoSuchPass" + good[("rock.shader\t" + ShaderPasses.Forward).Length..];
+			File.AppendAllLines( file, ["not a line of the manifest", "rock.shader\t" + string.Join( '\t', Enumerable.Repeat( "x", 22 ) ), noSuchPass] );
 
 			// The next run: made ahead as the program compiles, found made by the draw that asks for it
-			using var program = new SurfaceProgram( backend, rock ) { SourceFile = "rock.slang" };
+			using var program = new SurfaceProgram( backend, rock ) { SourceFile = "rock.shader" };
 			var read = new SurfacePipelineManifest( file );
 			Assert.AreEqual( 3, read.Loaded, "lines without a file aren't read" );
-			var requests = read.Take( "rock.slang", program );
+			var requests = read.Take( "rock.shader", program );
 			Assert.AreEqual( 1, requests.Count );
 			Assert.AreEqual( 2, read.Dropped, "a line that doesn't read and one naming a pass the program lacks are dropped" );
-			Assert.IsNull( read.Take( "rock.slang", program ), "taken once" );
+			Assert.IsNull( read.Take( "rock.shader", program ), "taken once" );
 
 			program.Prewarm( requests );
 			var deadline = DateTime.UtcNow.AddSeconds( 30 );
@@ -538,7 +538,7 @@ public class SurfaceTests : GpuTest
 	[TestMethod]
 	public void LightmappedPassesReadTheLightmapUv()
 	{
-		var rock = Compiler().CompileSurface( Path.Combine( Surfaces, "rock.slang" ) );
+		var rock = Compiler().CompileSurface( Path.Combine( Surfaces, "rock.shader" ) );
 		static bool ReadsLightmapUv( CompiledStage vertex ) => vertex.Inputs.Any( i => i.Semantic == "TEXCOORD" && i.SemanticIndex == 3 );
 
 		// Opaque depth reads the position alone, lightmapped or not
@@ -560,7 +560,7 @@ public class SurfaceTests : GpuTest
 	[TestMethod]
 	public void SurfacesHaveGpuDrivenPasses()
 	{
-		foreach ( var path in new[] { Path.Combine( Surfaces, "rock.slang" ), Path.Combine( Core, "shaders", "foliage.slang" ), Path.Combine( Core, "shaders", "blendable.slang" ) } )
+		foreach ( var path in new[] { Path.Combine( Surfaces, "rock.shader" ), Path.Combine( Core, "shaders", "foliage.shader" ), Path.Combine( Core, "shaders", "blendable.shader" ) } )
 		{
 			var surface = Compiler().CompileSurface( path );
 			Assert.IsNull( surface.GpuDrivenError, surface.GpuDrivenError );
@@ -591,8 +591,8 @@ public class SurfaceTests : GpuTest
 		Directory.CreateDirectory( folder );
 		try
 		{
-			var module = Path.Combine( folder, "cached_rock.slang" );
-			File.WriteAllText( module, File.ReadAllText( Path.Combine( Surfaces, "rock.slang" ) ).Replace( "public struct Rock", "public struct CachedRock", StringComparison.Ordinal ) );
+			var module = Path.Combine( folder, "cached_rock.shader" );
+			File.WriteAllText( module, File.ReadAllText( Path.Combine( Surfaces, "rock.shader" ) ).Replace( "public struct Rock", "public struct CachedRock", StringComparison.Ordinal ) );
 			var bin = EngineFolders.NativeIn( Path.GetDirectoryName( Core ) );
 			var compiler = new SlangCompiler( bin, [Path.Combine( Core, "shaders" )] ) { CacheFolder = Path.Combine( folder, "cache" ) };
 
@@ -654,9 +654,9 @@ public class SurfaceTests : GpuTest
 	{
 		Compiler();
 		var bin = EngineFolders.NativeIn( Path.GetDirectoryName( Core ) );
-		var files = new[] { Path.Combine( Surfaces, "rock.slang" ), Path.Combine( Core, "shaders", "glass.slang" ), Path.Combine( Surfaces, "rock_raw.slang" ) };
+		var files = new[] { Path.Combine( Surfaces, "rock.shader" ), Path.Combine( Core, "shaders", "glass.shader" ), Path.Combine( Surfaces, "rock_raw.shader" ) };
 		var compiler = new SlangCompiler( bin, [Path.Combine( Core, "shaders" )] );
-		CompiledShader Compile( string file ) => file.EndsWith( "_raw.slang", StringComparison.Ordinal ) ? compiler.CompileRaw( file ) : compiler.CompileSurface( file );
+		CompiledShader Compile( string file ) => file.EndsWith( "_raw.shader", StringComparison.Ordinal ) ? compiler.CompileRaw( file ) : compiler.CompileSurface( file );
 		var alone = files.Select( Compile ).ToArray();
 		var together = files.AsParallel().AsOrdered().WithDegreeOfParallelism( files.Length ).Select( Compile ).ToArray();
 		for ( int i = 0; i < files.Length; i++ )
@@ -680,8 +680,8 @@ public class SurfaceTests : GpuTest
 	public void AlphaTestedDepthSkipsDecals()
 	{
 		var compiler = Compiler();
-		var rock = compiler.CompileSurface( Path.Combine( Surfaces, "rock.slang" ) );
-		var standard = compiler.CompileSurface( Path.Combine( Core, "shaders", "standard.slang" ) );
+		var rock = compiler.CompileSurface( Path.Combine( Surfaces, "rock.shader" ) );
+		var standard = compiler.CompileSurface( Path.Combine( Core, "shaders", "standard.shader" ) );
 		foreach ( var (name, shader) in new[] { ("rock", rock), ("standard", standard) } )
 		{
 			Assert.IsTrue( shader.Pass( ShaderPasses.Forward ).Pixel.Bindings.Any( b => b.Variable == "DecalBuffer" ), $"{name} forward applies decals" );
@@ -705,7 +705,7 @@ public class SurfaceTests : GpuTest
 		Directory.CreateDirectory( folder );
 		try
 		{
-			var path = Path.Combine( folder, "dead_binding.slang" );
+			var path = Path.Combine( folder, "dead_binding.shader" );
 			File.WriteAllText( path, """
 				// MODES: Default();
 				#include "sbox/pass.slangh"
@@ -765,7 +765,7 @@ public class SurfaceTests : GpuTest
 			{
 				var result = ShaderConverter.Convert( File.ReadAllText( Path.Combine( game, relative ) ), name, Include );
 				Assert.IsNotNull( result.Source, name );
-				var path = Path.Combine( folder, name + ".slang" );
+				var path = Path.Combine( folder, name + ".shader" );
 				File.WriteAllText( path, result.Source );
 				var compiled = compiler.CompileSurface( path );
 				Assert.IsNotNull( compiled.Pass( ShaderPasses.Forward ), name );
@@ -816,9 +816,9 @@ public class SurfaceTests : GpuTest
 		{
 			var header = Path.Combine( shaders, "describe_rock_types.slangh" );
 			File.WriteAllText( header, "typealias DescribeGloss = float;\n" );
-			File.WriteAllText( Path.Combine( shaders, "describe_rock.slang" ), "import sbox.surface;\n#include \"describe_rock_types.slangh\"\n\n[Material]\npublic struct DescribeRock : ISurface\n{\n\t[Group( \"Color\" )] DescribeGloss Gloss;\n\n\tpublic Material Evaluate( SurfaceInput i )\n\t{\n\t\tMaterial m = {};\n\t\tm.Albedo = float3( 1, 1, 1 );\n\t\tm.Opacity = 1;\n\t\tm.Roughness = 0.5;\n\t\treturn m;\n\t}\n}\n" );
+			File.WriteAllText( Path.Combine( shaders, "describe_rock.shader" ), "import sbox.surface;\n#include \"describe_rock_types.slangh\"\n\n[Material]\npublic struct DescribeRock : ISurface\n{\n\t[Group( \"Color\" )] DescribeGloss Gloss;\n\n\tpublic Material Evaluate( SurfaceInput i )\n\t{\n\t\tMaterial m = {};\n\t\tm.Albedo = float3( 1, 1, 1 );\n\t\tm.Opacity = 1;\n\t\tm.Roughness = 0.5;\n\t\treturn m;\n\t}\n}\n" );
 			var game = Path.GetDirectoryName( Core );
-			string Description() => OfflineShaders.DescribeGameSurfaces( game, folder ).Where( d => d.Path == "shaders/describe_rock.slang" ).Select( d => d.Description ).SingleOrDefault();
+			string Description() => OfflineShaders.DescribeGameSurfaces( game, folder ).Where( d => d.Path == "shaders/describe_rock.shader" ).Select( d => d.Description ).SingleOrDefault();
 
 			var scalar = Description();
 			Assert.IsNotNull( scalar, "the surface describes" );
@@ -857,11 +857,11 @@ public class SurfaceTests : GpuTest
 		Directory.CreateDirectory( Path.Combine( shaders, "sub" ) );
 		try
 		{
-			var rock = File.ReadAllText( Path.Combine( Surfaces, "rock.slang" ) );
+			var rock = File.ReadAllText( Path.Combine( Surfaces, "rock.shader" ) );
 			string Surface( string name, string type ) { var path = Path.Combine( shaders, name ); File.WriteAllText( path, rock.Replace( "public struct Rock", $"public struct {type}", StringComparison.Ordinal ) ); return Path.GetFullPath( path ); }
-			var water = Surface( Path.Combine( "mygame", "water.slang" ), "PackageWater" );
-			var glass = Surface( "glass.slang", "PackageGlass" );
-			var nested = Surface( Path.Combine( "sub", "package_nested.slang" ), "PackageNested" );
+			var water = Surface( Path.Combine( "mygame", "water.shader" ), "PackageWater" );
+			var glass = Surface( "glass.shader", "PackageGlass" );
+			var nested = Surface( Path.Combine( "sub", "package_nested.shader" ), "PackageNested" );
 
 			using var backend = new BackendDevice( Device );
 			var errors = new List<string>();
@@ -916,22 +916,22 @@ public class SurfaceTests : GpuTest
 		Directory.CreateDirectory( folder );
 		try
 		{
-			var module = Path.Combine( folder, "hot_rock.slang" );
-			File.WriteAllText( module, File.ReadAllText( Path.Combine( Surfaces, "rock.slang" ) ).Replace( "public struct Rock", "public struct HotRock", StringComparison.Ordinal ) );
+			var module = Path.Combine( folder, "hot_rock.shader" );
+			File.WriteAllText( module, File.ReadAllText( Path.Combine( Surfaces, "rock.shader" ) ).Replace( "public struct Rock", "public struct HotRock", StringComparison.Ordinal ) );
 			using var backend = new BackendDevice( Device );
 			backend.Surfaces.CacheFolder = Path.Combine( folder, "cache" );
 			backend.Surfaces.AddFolder( folder );
 
-			var before = backend.Surfaces.Compile( "hot_rock.slang" );
+			var before = backend.Surfaces.Compile( "hot_rock.shader" );
 			Assert.IsNotNull( before );
-			Assert.AreSame( before, backend.Surfaces.Compile( "hot_rock.slang" ) );
+			Assert.AreSame( before, backend.Surfaces.Compile( "hot_rock.shader" ) );
 
 			File.AppendAllText( module, "\n// changed\n" );
 			var clock = System.Diagnostics.Stopwatch.StartNew();
 			while ( backend.Surfaces.Hotloads == 0 && clock.Elapsed.TotalSeconds < 10 ) System.Threading.Thread.Sleep( 50 );
 			Assert.IsTrue( backend.Surfaces.Hotloads >= 1, "the change wasn't seen" );
 
-			var after = backend.Surfaces.Compile( "hot_rock.slang" );
+			var after = backend.Surfaces.Compile( "hot_rock.shader" );
 			Assert.AreNotSame( before, after );
 			Assert.IsFalse( after.FromCache );
 		}
@@ -961,7 +961,7 @@ public class SurfaceTests : GpuTest
 			backend.Surfaces.UseOffline = false;
 			backend.Surfaces.CompileInBackground = true;
 
-			var layout = backend.Surfaces.Layout( "rock_lit.slang" );
+			var layout = backend.Surfaces.Layout( "rock_lit.shader" );
 			Assert.IsNotNull( layout );
 			Assert.AreEqual( 0, layout.Passes.Count, "the layout comes alone" );
 
@@ -979,7 +979,7 @@ public class SurfaceTests : GpuTest
 			Assert.IsNotNull( program );
 			Assert.IsNotNull( program.Pass( ShaderPasses.Forward ) );
 			Assert.AreSame( program, backend.Surfaces.For( material ) );
-			Assert.AreEqual( layout.Material.Size, backend.Surfaces.Layout( "rock_lit.slang" ).Material.Size, "the program's layout is the one reflected alone" );
+			Assert.AreEqual( layout.Material.Size, backend.Surfaces.Layout( "rock_lit.shader" ).Material.Size, "the program's layout is the one reflected alone" );
 		}
 		finally
 		{
@@ -1049,7 +1049,7 @@ public class SurfaceTests : GpuTest
 		{
 			var include = Path.Combine( folder, "states.slangh" );
 			File.WriteAllText( include, "RenderState( DepthBias, 4 );\n" );
-			var path = Path.Combine( folder, "kept.slang" );
+			var path = Path.Combine( folder, "kept.shader" );
 			var text = "#include \"states.slangh\"\n[shader( \"pixel\" )] float4 MainPs() : SV_Target0 { return 1; }\n";
 			var cache = Path.Combine( folder, "derived" );
 			PassModule Run()
@@ -1100,7 +1100,7 @@ public class SurfaceTests : GpuTest
 		{
 			var include = Path.Combine( folder, "states.slangh" );
 			File.WriteAllText( include, "RenderState( DepthBias, 4 );\n" );
-			var path = Path.Combine( folder, "edited.slang" );
+			var path = Path.Combine( folder, "edited.shader" );
 			var module = PassModule.FromText( path, "#include \"states.slangh\"\n[shader( \"pixel\" )] float4 MainPs() : SV_Target0 { return 1; }\n", [folder] );
 			var values = new Dictionary<string, int>();
 			CollectionAssert.AreEqual( new[] { ("DepthBias", "4") }, module.RenderStates( values ).ToArray() );
@@ -1258,7 +1258,7 @@ public class SurfaceTests : GpuTest
 			}
 
 			var kept = File.ReadAllLines( Path.Combine( cache, PassModules.StagesFile ) );
-			Assert.IsTrue( kept.Skip( 1 ).Any( l => l.Contains( "clutter_cull_cs.slang\tCompute\t", StringComparison.Ordinal ) ), string.Join( "\n", kept ) );
+			Assert.IsTrue( kept.Skip( 1 ).Any( l => l.Contains( "clutter_cull_cs.shader\tCompute\t", StringComparison.Ordinal ) ), string.Join( "\n", kept ) );
 
 			using var second = new BackendDevice( Device );
 			second.Passes.CacheFolder = cache;
@@ -1292,21 +1292,21 @@ public class SurfaceTests : GpuTest
 			var last = 20;
 			var stages = new Dictionary<string, int>
 			{
-				["C:/a.slang\tPixel\tD_X=1;S_MODE_DEPTH=0"] = last,
-				["C:/b.slang\tCompute\t"] = last - PassModules.KeptRuns + 1,
-				["C:/old.slang\tVertex\tS_MODE_DEPTH=1"] = last - PassModules.KeptRuns,
+				["C:/a.shader\tPixel\tD_X=1;S_MODE_DEPTH=0"] = last,
+				["C:/b.shader\tCompute\t"] = last - PassModules.KeptRuns + 1,
+				["C:/old.shader\tVertex\tS_MODE_DEPTH=1"] = last - PassModules.KeptRuns,
 			};
 			File.WriteAllText( path, PassModules.WriteStages( last, stages ) + "garbage line\n" );
 
 			var ahead = PassModules.ReadStages( path, out var run, out var version, out var kept );
 			Assert.AreEqual( last + 1, run );
 			Assert.AreEqual( SlangCompiler.Version, version );
-			CollectionAssert.AreEquivalent( new[] { "C:/a.slang", "C:/b.slang" }, ahead.Select( a => a.Path ).ToArray() );
-			var pixel = ahead.Single( a => a.Path == "C:/a.slang" );
+			CollectionAssert.AreEquivalent( new[] { "C:/a.shader", "C:/b.shader" }, ahead.Select( a => a.Path ).ToArray() );
+			var pixel = ahead.Single( a => a.Path == "C:/a.shader" );
 			Assert.AreEqual( StageKind.Pixel, pixel.Kind );
 			Assert.AreEqual( 1, pixel.Values["D_X"] );
 			Assert.AreEqual( 0, pixel.Values["S_MODE_DEPTH"] );
-			Assert.AreEqual( 0, ahead.Single( a => a.Path == "C:/b.slang" ).Values.Count );
+			Assert.AreEqual( 0, ahead.Single( a => a.Path == "C:/b.shader" ).Values.Count );
 			Assert.AreEqual( 2, kept.Count );
 
 			Assert.AreEqual( 0, PassModules.ReadStages( path + ".missing", out run, out _, out _ ).Count );
@@ -1334,13 +1334,13 @@ public class SurfaceTests : GpuTest
 		{
 			var bin = EngineFolders.NativeIn( Path.GetDirectoryName( Core ) );
 			var shaders = Path.Combine( Core, "shaders" );
-			var module = Path.Combine( folder, "offline_rock.slang" );
-			File.WriteAllText( module, File.ReadAllText( Path.Combine( Surfaces, "rock.slang" ) ).Replace( "public struct Rock", "public struct OfflineRock", StringComparison.Ordinal ) );
-			var pass = PassModule.Read( Path.Combine( shaders, "depthresolve.slang" ), [shaders] );
+			var module = Path.Combine( folder, "offline_rock.shader" );
+			File.WriteAllText( module, File.ReadAllText( Path.Combine( Surfaces, "rock.shader" ) ).Replace( "public struct Rock", "public struct OfflineRock", StringComparison.Ordinal ) );
+			var pass = PassModule.Read( Path.Combine( shaders, "depthresolve.shader" ), [shaders] );
 			var log = new List<string>();
 			var offline = new SlangCompiler( bin, [folder, shaders] ) { CacheFolder = Path.Combine( folder, "cache1" ), UseOffline = false };
 			Assert.AreEqual( OfflineResult.Compiled, offline.CompileOfflineAsync( module, log: log.Add ).GetAwaiter().GetResult(), string.Join( "\n", log ) );
-			Assert.AreEqual( OfflineResult.Compiled, offline.CompileOfflineAsync( pass.Path, Path.Combine( folder, "depthresolve.slang_c" ), log.Add ).GetAwaiter().GetResult(), string.Join( "\n", log ) );
+			Assert.AreEqual( OfflineResult.Compiled, offline.CompileOfflineAsync( pass.Path, Path.Combine( folder, "depthresolve.shader_c" ), log.Add ).GetAwaiter().GetResult(), string.Join( "\n", log ) );
 			Assert.AreEqual( OfflineResult.UpToDate, offline.CompileOfflineAsync( module ).GetAwaiter().GetResult() );
 			Assert.IsTrue( File.Exists( SlangOutput.PathOf( module ) ) );
 
@@ -1390,22 +1390,22 @@ public class SurfaceTests : GpuTest
 		{
 			var bin = EngineFolders.NativeIn( Path.GetDirectoryName( Core ) );
 			var shaders = Path.Combine( Core, "shaders" );
-			var module = Path.Combine( folder, "cause_rock.slang" );
-			File.WriteAllText( module, File.ReadAllText( Path.Combine( Surfaces, "rock.slang" ) ).Replace( "public struct Rock", "public struct CauseRock", StringComparison.Ordinal ) );
+			var module = Path.Combine( folder, "cause_rock.shader" );
+			File.WriteAllText( module, File.ReadAllText( Path.Combine( Surfaces, "rock.shader" ) ).Replace( "public struct Rock", "public struct CauseRock", StringComparison.Ordinal ) );
 			var told = new List<RuntimeCompile>();
 			SlangCompiler Game( string cache ) => new( bin, [folder, shaders] ) { CacheFolder = Path.Combine( folder, cache ), Compiled = c => { lock ( told ) told.Add( c ); } };
 
 			Game( "cache1" ).CompileSurface( module );
 			Assert.AreEqual( 1, told.Count, string.Join( "; ", told ) );
 			Assert.AreEqual( RuntimeCompileCause.NoCompiled, told[0].Cause );
-			Assert.AreEqual( "cause_rock.slang", told[0].What );
+			Assert.AreEqual( "cause_rock.shader", told[0].What );
 			Assert.IsFalse( told[0].Failed );
 			Assert.IsTrue( told[0].Milliseconds > 0 );
 
 			var offline = new SlangCompiler( bin, [folder, shaders] ) { CacheFolder = Path.Combine( folder, "offline" ), UseOffline = false };
-			var pass = PassModule.Read( Path.Combine( shaders, "depthresolve.slang" ), [shaders] );
+			var pass = PassModule.Read( Path.Combine( shaders, "depthresolve.shader" ), [shaders] );
 			Assert.AreEqual( OfflineResult.Compiled, offline.CompileOfflineAsync( module ).GetAwaiter().GetResult() );
-			Assert.AreEqual( OfflineResult.Compiled, offline.CompileOfflineAsync( pass.Path, Path.Combine( folder, "depthresolve.slang_c" ) ).GetAwaiter().GetResult() );
+			Assert.AreEqual( OfflineResult.Compiled, offline.CompileOfflineAsync( pass.Path, Path.Combine( folder, "depthresolve.shader_c" ) ).GetAwaiter().GetResult() );
 
 			told.Clear();
 			var game = Game( "cache2" );
@@ -1419,7 +1419,7 @@ public class SurfaceTests : GpuTest
 			Assert.IsFalse( game.CompilePass( pass, StageKind.Pixel, values ).Offline );
 			Assert.AreEqual( 1, told.Count, string.Join( "; ", told ) );
 			Assert.AreEqual( RuntimeCompileCause.MissingVariant, told[0].Cause );
-			StringAssert.StartsWith( told[0].What, "depthresolve.slang Pixel " );
+			StringAssert.StartsWith( told[0].What, "depthresolve.shader Pixel " );
 
 			told.Clear();
 			File.AppendAllText( module, "\n// changed\n" );
@@ -1437,14 +1437,14 @@ public class SurfaceTests : GpuTest
 	[TestMethod]
 	public void LitSurfaceHooksTheLightLoop()
 	{
-		var lit = Compiler().CompileSurface( Path.Combine( Surfaces, "rock_lit.slang" ) );
+		var lit = Compiler().CompileSurface( Path.Combine( Surfaces, "rock_lit.shader" ) );
 		StringAssert.Contains( lit.Generated, "#define SURFACE_LIGHT_HOOK 1" );
 		StringAssert.Contains( lit.Generated, "s_LitSurface = m;" );
 		StringAssert.Contains( lit.Generated, "s_LitSurface.Light( SurfaceLitMaterial(), SurfaceLitInput(), light )" );
 		Assert.IsNotNull( lit.Pass( ShaderPasses.Forward ).Pixel.Spirv );
 
 		// A sun-lit surface (foliage) lights once, outside the loop, and leaves the loop alone
-		var sunLit = Compiler().CompileSurface( Path.Combine( Core, "shaders", "foliage.slang" ) );
+		var sunLit = Compiler().CompileSurface( Path.Combine( Core, "shaders", "foliage.shader" ) );
 		StringAssert.Contains( sunLit.Generated, "SurfaceForwardSunLit<Foliage, true>" );
 		Assert.IsFalse( sunLit.Generated.Contains( "SURFACE_LIGHT_HOOK", StringComparison.Ordinal ) );
 	}
@@ -1453,14 +1453,14 @@ public class SurfaceTests : GpuTest
 	public void GeneratedClassesAreCurrent()
 	{
 		var compiler = Compiler();
-		var rock = compiler.CompileSurface( Path.Combine( Surfaces, "rock.slang" ) );
-		var raw = compiler.CompileRaw( Path.Combine( Surfaces, "rock_raw.slang" ) );
+		var rock = compiler.CompileSurface( Path.Combine( Surfaces, "rock.shader" ) );
+		var raw = compiler.CompileRaw( Path.Combine( Surfaces, "rock_raw.shader" ) );
 
 		Assert.AreEqual( ShaderTier.Raw, raw.Tier );
 		CollectionAssert.AreEqual( rock.Material.Fields.Select( f => (f.Kind, f.Offset) ).ToArray(), raw.Material.Fields.Select( f => (f.Kind, f.Offset) ).ToArray() );
-		var lit = compiler.CompileSurface( Path.Combine( Surfaces, "rock_lit.slang" ) );
-		var stage = compiler.CompileSurface( Path.Combine( Surfaces, "rock_stage.slang" ) );
-		var shaded = compiler.CompileSurface( Path.Combine( Surfaces, "rock_shaded.slang" ) );
+		var lit = compiler.CompileSurface( Path.Combine( Surfaces, "rock_lit.shader" ) );
+		var stage = compiler.CompileSurface( Path.Combine( Surfaces, "rock_stage.shader" ) );
+		var shaded = compiler.CompileSurface( Path.Combine( Surfaces, "rock_shaded.shader" ) );
 		foreach ( var (shader, file) in new[] { (rock, "rock.g.cs"), (raw, "rock_raw.g.cs"), (lit, "rock_lit.g.cs"), (stage, "rock_stage.g.cs"), (shaded, "rock_shaded.g.cs") } )
 		{
 			var expected = MaterialClassWriter.Write( shader, "Sandbox.BorealisLab.Surfaces" ).Replace( "\r\n", "\n" );
@@ -1480,6 +1480,7 @@ public class SurfaceTests : GpuTest
 		using var backend = new BackendDevice( Device );
 		var scope = Core is { } core ? Path.GetFullPath( Path.Combine( core, "..", "addons", "content", "Assets", "weapons", "usp", "materials", "glass_scope.shader_c" ) ) : null;
 		if ( scope is null || !File.Exists( scope ) ) Missing.Content( "glass_scope isn't compiled" );
+		if ( Sandbox.ShaderCompiler.ShaderFormat.IsSlangCompiledFile( scope ) ) Missing.Content( "glass_scope is a Slang shader: no vfx compile to read" );
 		var file = Borealis.Source2.Shaders.ShaderFile.Load( scope );
 		List<SamplerInfo> Samplers( int filtering )
 		{
@@ -1675,14 +1676,14 @@ public class SurfaceTests : GpuTest
 	}
 
 	/// <summary>
-	/// A surface that owns its vertex stage (rock_stage.slang, IVertexStageSurface): its vertex input is its own struct's,
+	/// A surface that owns its vertex stage (rock_stage.shader, IVertexStageSurface): its vertex input is its own struct's,
 	/// read in every pass, with the instance transform; its Varyings' float fields get derivatives and its integer ones
 	/// don't; its clip distance is in the depth stage too; it has no skinned or GPU-driven passes, so it draws classic.
 	/// </summary>
 	[TestMethod]
 	public void VertexStageSurfaceOwnsItsPasses()
 	{
-		var stage = Compiler().CompileSurface( Path.Combine( Surfaces, "rock_stage.slang" ) );
+		var stage = Compiler().CompileSurface( Path.Combine( Surfaces, "rock_stage.shader" ) );
 		Assert.IsNull( stage.GpuDrivenError, stage.GpuDrivenError );
 		StringAssert.Contains( stage.Generated, "SurfaceStageVertex<RockStage>" );
 		StringAssert.Contains( stage.Generated, "#define SURFACE_CLIP_DISTANCES 1" );
@@ -1713,20 +1714,20 @@ public class SurfaceTests : GpuTest
 		Assert.IsTrue( program.Displaces );
 		Assert.IsNull( program.GpuDrivenPass( false, false, false ) );
 
-		// A shaded surface (rock_shaded.slang, IShadedSurface) is lit by its own Shade
-		var shaded = Compiler().CompileSurface( Path.Combine( Surfaces, "rock_shaded.slang" ) );
+		// A shaded surface (rock_shaded.shader, IShadedSurface) is lit by its own Shade
+		var shaded = Compiler().CompileSurface( Path.Combine( Surfaces, "rock_shaded.shader" ) );
 		StringAssert.Contains( shaded.Generated, "SurfaceForwardShaded<RockShaded, false>" );
 		Assert.IsNull( shaded.GpuDrivenError, shaded.GpuDrivenError );
 	}
 
 	/// <summary>
-	/// terrain_surface.slang (terrain.shader as a surface that owns its vertex stage) compiles: its vertex stage reads the
+	/// terrain_surface.shader (terrain.shader as a surface that owns its vertex stage) compiles: its vertex stage reads the
 	/// meshlet mesh's position alone, every pass clips holes, and the layers sample with the local position's derivatives.
 	/// </summary>
 	[TestMethod]
 	public void TerrainSurfaceCompiles()
 	{
-		var terrain = Compiler().CompileSurface( Path.Combine( Core, "shaders", "terrain_surface.slang" ) );
+		var terrain = Compiler().CompileSurface( Path.Combine( Core, "shaders", "terrain_surface.shader" ) );
 		StringAssert.Contains( terrain.Generated, "d.Ddx.LocalPosition = ddx( v.LocalPosition );" );
 		foreach ( var name in new[] { ShaderPasses.Forward, ShaderPasses.Depth } )
 		{
@@ -1742,14 +1743,14 @@ public class SurfaceTests : GpuTest
 	}
 
 	/// <summary>
-	/// water_surface.slang (water.shader as a surface that owns its vertex stage and shades itself) compiles: its vertex stage
+	/// water_surface.shader (water.shader as a surface that owns its vertex stage and shades itself) compiles: its vertex stage
 	/// reads the clipmap mesh's cells and levels, its forward pass lights two-sided ([Lighting( "S_DIFFUSE_TWO_SIDED" )])
 	/// and shades itself, and its material takes the .vmat's values by name.
 	/// </summary>
 	[TestMethod]
 	public void WaterSurfaceCompiles()
 	{
-		var water = Compiler().CompileSurface( Path.Combine( Core, "shaders", "water_surface.slang" ) );
+		var water = Compiler().CompileSurface( Path.Combine( Core, "shaders", "water_surface.shader" ) );
 		StringAssert.Contains( water.Generated, "#define S_DIFFUSE_TWO_SIDED 1" );
 		StringAssert.Contains( water.Generated, "SurfaceForwardShaded<SurfaceWithStageShaded<Water, Water>, false>" );
 		StringAssert.Contains( water.Generated, "d.Ddx.Rest = ddx( v.Rest );" );
@@ -1771,8 +1772,8 @@ public class SurfaceTests : GpuTest
 	}
 
 	/// <summary>
-	/// rock.slang written with a vertex stage of its own (rock_stage.slang: the engine's transform, its uv a Varying read with
-	/// its derivatives) and shading itself (rock_shaded.slang: the engine's lighting and fog) draws as rock.slang does; the
+	/// rock.shader written with a vertex stage of its own (rock_stage.shader: the engine's transform, its uv a Varying read with
+	/// its derivatives) and shading itself (rock_shaded.shader: the engine's lighting and fog) draws as rock.shader does; the
 	/// vertex stage's clip distance cuts the box below its middle.
 	/// </summary>
 	[TestMethod]
@@ -1852,8 +1853,8 @@ public class SurfaceTests : GpuTest
 			var source = Convert( "simple", out notes );
 			Assert.IsNotNull( source, string.Join( "; ", notes ) );
 			StringAssert.Contains( source, "ICombinerSurface" );
-			File.WriteAllText( Path.Combine( folder, "simple.slang" ), source );
-			var compiled = compiler.CompileSurface( Path.Combine( folder, "simple.slang" ) );
+			File.WriteAllText( Path.Combine( folder, "simple.shader" ), source );
+			var compiled = compiler.CompileSurface( Path.Combine( folder, "simple.shader" ) );
 			Assert.IsTrue( compiled.Generated.Contains( "SurfaceForwardCombiner", StringComparison.Ordinal ) );
 			foreach ( var field in new[] { "UseMetalnessTexture", "UseAmbientOcclusionTexture", "Metalness", "MetalnessMap", "AmbientOcclusion", "Color", "Normal" } )
 				Assert.IsNotNull( compiled.Material.Field( field ), field );
@@ -1890,7 +1891,7 @@ public class SurfaceTests : GpuTest
 	[TestMethod]
 	public void StandardSurfaceSpecializesForItsMaterials()
 	{
-		var compiled = Compiler().CompileSurface( Path.Combine( Core, "shaders", "standard.slang" ) );
+		var compiled = Compiler().CompileSurface( Path.Combine( Core, "shaders", "standard.shader" ) );
 		Assert.AreEqual( "UseUnlit", string.Join( ", ", compiled.Material.Features.Select( f => f.Name ) ), "only [Specialize] fields are specialised for" );
 		StringAssert.Contains( compiled.Generated, "SurfaceSpecialize( m );" );
 
@@ -1928,7 +1929,7 @@ public class SurfaceTests : GpuTest
 			{
 				var plain = DrawMaterial( path, false, out _, out var none );
 				var specialized = DrawMaterial( path, true, out var material, out var made );
-				StringAssert.EndsWith( material.Shader, "standard.slang", path );
+				StringAssert.EndsWith( material.Shader, "standard.shader", path );
 				var record = new byte[material.RecordSize];
 				material.WriteRecord( record, ( _, _ ) => 0 );
 				Assert.AreEqual( packing, BitConverter.ToInt32( record, material.Program.Compiled.Material.Field( "Packing" ).Offset ), $"{path}: packing" );
@@ -2058,7 +2059,7 @@ public class SurfaceTests : GpuTest
 			return;
 		}
 
-		StringAssert.EndsWith( material.Shader, "water_simple.slang" );
+		StringAssert.EndsWith( material.Shader, "water_simple.shader" );
 		var compiled = backend.Surfaces.Layout( material.Shader );
 		var record = new byte[material.RecordSize];
 		material.WriteRecord( record, ( _, _ ) => 0 );
@@ -2072,7 +2073,7 @@ public class SurfaceTests : GpuTest
 		// Material.FromShader of a surface alone is the surface with its defaults (the terrain material preview's)
 		var preview = backend.MaterialFromShader( "shaders/terrain_preview.shader" ) as SurfaceMaterial;
 		Assert.IsNotNull( preview, "terrain_preview from its shader" );
-		StringAssert.EndsWith( preview.Shader, "terrain_preview.slang" );
+		StringAssert.EndsWith( preview.Shader, "terrain_preview.shader" );
 		Assert.AreEqual( 0, errors.Count, string.Join( "\n", errors ) );
 	}
 
@@ -2127,7 +2128,7 @@ public class SurfaceTests : GpuTest
 		var folder = Fixtures.Folder( "surface-state" );
 		try
 		{
-			var path = Path.Combine( folder, "decal_state.slang" );
+			var path = Path.Combine( folder, "decal_state.shader" );
 			File.WriteAllText( path, "import sbox.surface;\n[Material, NoDepthWrite, DepthBias( 250, 0.5 )]\npublic struct DecalState : ISurface\n{\n"
 				+ "\t[RenderState( \"Blend\" )] int Blending;\n"
 				+ "\t[Source( \"F_TRANSLUCENT\" ), RenderState( \"Blend: Alpha\" )] bool Translucent;\n"
@@ -2181,7 +2182,7 @@ public class SurfaceTests : GpuTest
 	}
 
 	/// <summary>
-	/// glass.slang: every glass material draws in the translucent layer whatever its quality, as glass.shader defines
+	/// glass.shader: every glass material draws in the translucent layer whatever its quality, as glass.shader defines
 	/// S_TRANSLUCENT itself: refractive glass unblended, simple glass blended by opacity, layered glass premultiplied, all
 	/// writing depth as glass.shader does; its depth and shadows dithered by an opacity of its own (IShadowSurface). Its
 	/// forward pass reads the frame-buffer copy, the depth chain and the BRDF lookup by attribute; a surface that doesn't
@@ -2191,7 +2192,7 @@ public class SurfaceTests : GpuTest
 	[TestCategory( "Slow" )]
 	public void GlassDrawsTranslucentFromTheFrameBufferCopy()
 	{
-		var glass = Compiler().CompileSurface( Path.Combine( Core, "shaders", "glass.slang" ) );
+		var glass = Compiler().CompileSurface( Path.Combine( Core, "shaders", "glass.shader" ) );
 		var layout = glass.Material;
 		Assert.AreEqual( true, layout.RenderState.DepthWrite );
 
@@ -2213,12 +2214,12 @@ public class SurfaceTests : GpuTest
 		foreach ( var suffix in new[] { "", ShaderPasses.Lightmapped, ShaderPasses.Skinned } )
 			Assert.IsTrue( glass.Pass( ShaderPasses.Depth + "Translucent" + suffix ) is { Pixel: { } dithered } && dithered.Bindings.Any( b => b.Name == "BRDFLookup" ), suffix );
 
-		var complex = Compiler().CompileSurface( Path.Combine( Core, "shaders", "standard.slang" ) ).Pass( ShaderPasses.Forward ).Pixel;
+		var complex = Compiler().CompileSurface( Path.Combine( Core, "shaders", "standard.shader" ) ).Pass( ShaderPasses.Forward ).Pixel;
 		Assert.IsFalse( complex.Bindings.Any( b => b.Name == "FrameBufferCopyTexture" ), string.Join( ", ", complex.Bindings.Select( b => b.Name ) ) );
 
 		// A glass material is translucent without F_TRANSLUCENT
 		using var backend = new BackendDevice( Device );
-		var material = (SurfaceMaterial)backend.Surfaces.CreateMaterial( Path.Combine( Core, "shaders", "glass.slang" ), null, new Dictionary<string, float[]>() );
+		var material = (SurfaceMaterial)backend.Surfaces.CreateMaterial( Path.Combine( Core, "shaders", "glass.shader" ), null, new Dictionary<string, float[]>() );
 		Assert.IsTrue( material.IsTranslucent );
 		Assert.IsTrue( material.RenderState is { Blend: SurfaceBlend.Opaque, Translucent: true } );
 	}
@@ -2299,8 +2300,8 @@ public class SurfaceTests : GpuTest
 		var trim = MaterialOf( "shaders/blendable.shader", new() { ["F_MULTIBLEND"] = 1, ["F_ADDITIVE_BLEND"] = 1 } );
 		using var trimMaterial = new BackendMaterial( "trim", declares, trim, null );
 		Assert.IsFalse( trimMaterial.IsTranslucent, "a material blends by a feature its shader doesn't read" );
-		var surface = Compiler().CompileSurface( Path.Combine( Core, "shaders", "blendable.slang" ) );
-		Assert.IsTrue( ConvertedMaterial.Accepts( surface, trim, declares ), "blendable.slang doesn't take the material" );
+		var surface = Compiler().CompileSurface( Path.Combine( Core, "shaders", "blendable.shader" ) );
+		Assert.IsTrue( ConvertedMaterial.Accepts( surface, trim, declares ), "blendable.shader doesn't take the material" );
 
 		using var additive = new BackendMaterial( "additive", reads, trim, null );
 		Assert.IsTrue( additive.IsTranslucent, "a material whose shader reads F_ADDITIVE_BLEND is opaque" );
@@ -2323,7 +2324,7 @@ public class SurfaceTests : GpuTest
 		try
 		{
 			var grey = backend.CreateMaterial( "Glass shadow grey", Color.Gray );
-			var glass = backend.Surfaces.CreateMaterial( Path.Combine( Core, "shaders", "glass.slang" ), null, new Dictionary<string, float[]>() );
+			var glass = backend.Surfaces.CreateMaterial( Path.Combine( Core, "shaders", "glass.shader" ), null, new Dictionary<string, float[]>() );
 			Assert.IsTrue( glass.IsTranslucent, "a glass material without F_TRANSLUCENT is translucent" );
 
 			var none = FloorUnder( backend, grey, null );
@@ -2357,7 +2358,7 @@ public class SurfaceTests : GpuTest
 		try
 		{
 			var grey = backend.CreateMaterial( "Glass shadow grey", Color.Gray );
-			var glass = backend.Surfaces.CreateMaterial( Path.Combine( Core, "shaders", "glass.slang" ), null, new Dictionary<string, float[]>() );
+			var glass = backend.Surfaces.CreateMaterial( Path.Combine( Core, "shaders", "glass.shader" ), null, new Dictionary<string, float[]>() );
 
 			var none = FloorUnder( backend, grey, null );
 			var opaque = FloorUnder( backend, grey, grey );
@@ -2437,7 +2438,7 @@ public class SurfaceTests : GpuTest
 
 	/// <summary>
 	/// The converter's render state: a .shader's RenderState lines evaluated per feature value become the struct's
-	/// attributes and rules on the features' fields, as static_overlay.slang and standard.slang declare them by hand.
+	/// attributes and rules on the features' fields, as static_overlay.shader and standard.shader declare them by hand.
 	/// </summary>
 	[TestMethod]
 	public void ConverterTranslatesRenderStates()

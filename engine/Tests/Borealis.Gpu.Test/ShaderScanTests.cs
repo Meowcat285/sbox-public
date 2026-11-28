@@ -5,10 +5,10 @@ using System.IO;
 namespace BorealisGpuTests;
 
 /// <summary>
-/// Every place that looks for Slang shaders in a folder finds a Slang source named <c>.shader</c> (told by content,
-/// <see cref="ShaderFormat"/>) as it finds a <c>.slang</c>, and a Slang compile named <c>.shader_c</c> (<c>SLGC</c>) as it
-/// finds a <c>.slang_c</c>, while a VFX <c>.shader</c> and a vfx <c>.shader_c</c> stay legacy: so renaming <c>.slang</c>
-/// to <c>.shader</c> is only a rename.
+/// Every place that looks for Slang shaders in a folder finds a Slang <c>.shader</c> (told by content,
+/// <see cref="ShaderFormat"/>) and never a <c>.slang</c>, which is a module compiled only through what imports it; a Slang
+/// compile alone is an <c>SLGC</c> <c>.shader_c</c>, or a <c>.slang_c</c> from before shaders were <c>.shader</c> files
+/// unless what replaced it is beside it. A VFX <c>.shader</c> and a vfx <c>.shader_c</c> stay legacy.
 /// </summary>
 [TestClass]
 public class ShaderScanTests
@@ -29,7 +29,7 @@ public class ShaderScanTests
 		Directory.CreateDirectory( Path.Combine( shaders, "sbox" ) );
 		Directory.CreateDirectory( package );
 
-		// Core: a .slang, a Slang .shader, a VFX .shader and a library file
+		// Core: a .slang module (never a shader, whatever it holds), a Slang .shader, a VFX .shader and a library file
 		File.WriteAllText( Path.Combine( shaders, "plain.slang" ), Surface );
 		File.WriteAllText( Path.Combine( shaders, "renamed.shader" ), Surface );
 		File.WriteAllText( Path.Combine( shaders, "legacy.shader" ), Vfx );
@@ -40,6 +40,10 @@ public class ShaderScanTests
 		Compile( Path.Combine( package, "renamed.shader_c" ), "renamed.shader", Surface );
 		Compile( Path.Combine( package, "alone.shader_c" ), "alone.shader", Surface );
 		Compile( Path.Combine( package, "older.slang_c" ), "older.slang", Surface );
+		// Older compiles beside what replaced them: the renamed source, and a converted surface's own SLGC compile
+		Compile( Path.Combine( package, "renamed.slang_c" ), "renamed.slang", Surface );
+		Compile( Path.Combine( package, "converted.slang_c" ), "converted.slang", Surface );
+		Compile( Path.Combine( package, "converted.shader_c" ), "converted.shader", Surface );
 		Compile( Path.Combine( package, "passes.shader_c" ), "passes.shader", Pass );
 		File.WriteAllText( Path.Combine( package, "legacy.shader" ), Vfx );
 		File.WriteAllBytes( Path.Combine( package, "legacy.shader_c" ), [0x56, 0x43, 0x53, 0x32, 0, 0, 0, 0, 1, 2, 3, 4] );
@@ -58,8 +62,13 @@ public class ShaderScanTests
 	[TestMethod]
 	public void FormatFindsSourcesAndCompilesByContent()
 	{
-		CollectionAssert.AreEqual( new[] { "plain.slang", "renamed.shader" }, Names( ShaderFormat.SlangSources( shaders ), shaders ) );
-		CollectionAssert.AreEqual( new[] { "alone.shader_c", "older.slang_c", "passes.shader_c" }, Names( ShaderFormat.CompiledAlone( package ), package ) );
+		CollectionAssert.AreEqual( new[] { "renamed.shader" }, Names( ShaderFormat.SlangSources( shaders ), shaders ) );
+		CollectionAssert.AreEqual( new[] { "alone.shader_c", "converted.shader_c", "older.slang_c", "passes.shader_c" }, Names( ShaderFormat.CompiledAlone( package ), package ) );
+		Assert.IsTrue( ShaderFormat.IsStaleSlangCompile( Path.Combine( package, "renamed.slang_c" ) ), "beside its renamed source" );
+		Assert.IsTrue( ShaderFormat.IsStaleSlangCompile( Path.Combine( package, "converted.slang_c" ) ), "beside its SLGC .shader_c" );
+		Assert.IsFalse( ShaderFormat.IsStaleSlangCompile( Path.Combine( package, "older.slang_c" ) ), "alone" );
+		Assert.IsFalse( ShaderFormat.IsSlangCompiledPath( Path.Combine( package, "renamed.slang_c" ) ) );
+		Assert.IsTrue( ShaderFormat.IsSlangCompiledPath( Path.Combine( package, "older.slang_c" ) ) );
 		Assert.IsTrue( ShaderFormat.IsSlangSourcePath( Path.Combine( package, "renamed.shader" ) ) );
 		Assert.IsFalse( ShaderFormat.IsSlangSourcePath( Path.Combine( package, "legacy.shader" ) ) );
 		Assert.IsTrue( ShaderFormat.IsSlangCompiledPath( Path.Combine( package, "alone.shader_c" ) ) );
@@ -73,13 +82,13 @@ public class ShaderScanTests
 	[TestMethod]
 	public void PassModulesWarmTheRenamedSource()
 	{
-		CollectionAssert.AreEqual( new[] { "plain.slang", "renamed.shader", "sbox/library.slang" }, Names( PassModules.WarmSources( core ), shaders ) );
+		CollectionAssert.AreEqual( new[] { "renamed.shader" }, Names( PassModules.WarmSources( core ), shaders ) );
 	}
 
 	[TestMethod]
 	public void OfflineShadersCompileTheRenamedSource()
 	{
-		CollectionAssert.AreEqual( new[] { "plain.slang", "renamed.shader", "sbox/library.slang" }, Names( OfflineShaders.SlangSources( shaders ), shaders ) );
+		CollectionAssert.AreEqual( new[] { "renamed.shader" }, Names( OfflineShaders.SlangSources( shaders ), shaders ) );
 	}
 
 	[TestMethod]
@@ -87,7 +96,7 @@ public class ShaderScanTests
 	{
 		var (slang, packages) = ShaderCorpus.Collect( game, [package], null );
 		CollectionAssert.AreEqual(
-			new[] { "core/plain.slang", "core/renamed.shader", "slang/package/alone.shader", "slang/package/older.slang", "slang/package/passes.shader", "slang/package/renamed.shader" },
+			new[] { "core/renamed.shader", "slang/package/alone.shader", "slang/package/converted.shader", "slang/package/older.slang", "slang/package/passes.shader", "slang/package/renamed.shader" },
 			slang.Select( s => s.Id ).Order( StringComparer.Ordinal ).ToArray() );
 		Assert.AreEqual( Path.Combine( package, "alone.shader_c" ), slang.Single( s => s.Id == "slang/package/alone.shader" ).Path, "compiled alone: from the source it embeds" );
 		Assert.AreEqual( Path.Combine( package, "renamed.shader" ), slang.Single( s => s.Id == "slang/package/renamed.shader" ).Path, "with its source: the source" );
@@ -98,7 +107,7 @@ public class ShaderScanTests
 	public void SurfaceMountCompilesTheRenamedSourceAndCompileAlone()
 	{
 		// The pass module compiled alone isn't a surface; the legacy files are vfx's
-		CollectionAssert.AreEqual( new[] { "alone.shader", "older.slang", "renamed.shader" }, Names( SurfaceShaders.MountFiles( package ), package ) );
+		CollectionAssert.AreEqual( new[] { "alone.shader", "converted.shader", "older.slang", "renamed.shader" }, Names( SurfaceShaders.MountFiles( package ), package ) );
 		Assert.AreEqual( 0, SurfaceShaders.MountFiles( Path.Combine( game, "missing" ) ).Length );
 	}
 

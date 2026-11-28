@@ -4,7 +4,8 @@ using Sandbox.ShaderCompiler;
 namespace Borealis.Backend;
 
 /// <summary>
-/// Slang shaders shipped compiled alone: a package's <c>name.slang_c</c> with no <c>name.slang</c> beside it. They compile
+/// Slang shaders shipped compiled alone: a package's SLGC <c>name.shader_c</c> with no <c>name.shader</c> beside it (or a
+/// <c>name.slang_c</c>, what one compiled to before shaders were <c>.shader</c> files, read as it is). They compile
 /// from the source the compiled file embeds (<see cref="SlangOutput.SourceOf"/>), written out under
 /// <c>game/.source2/borealisslangsource</c>: while the compiler that made the file is this one its entries are used as they
 /// are, and when it isn't (an engine update) the text compiles again, cached per compiler. One that can't (compiled for a
@@ -16,8 +17,8 @@ internal static class CompiledAlone
 	static readonly HashSet<string> rejected = new( StringComparer.OrdinalIgnoreCase );
 
 	/// <summary>
-	/// The source to compile for the module at <paramref name="source"/> (<c>x.slang</c>) when only its compiled file
-	/// (<c>x.slang_c</c>) is there, under <paramref name="game"/>'s cache; null when there's no compiled file either, or after
+	/// The source to compile for the shader at <paramref name="source"/> (<c>x.shader</c>, or <c>x.slang</c> for an older
+	/// compile) when only its compiled file (<c>x.shader_c</c>, <c>x.slang_c</c>) is there, under <paramref name="game"/>'s cache; null when there's no compiled file either, or after
 	/// telling <paramref name="error"/> once why it can't be used (<see cref="ShaderApi.Rejection"/>, naming
 	/// <paramref name="package"/> when known).
 	/// </summary>

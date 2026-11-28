@@ -207,7 +207,7 @@ public class ObjectAttributeTests : RenderGpuTest
 	}
 
 	/// <summary>
-	/// A blendable material compiled for shader version 1 (<c>m_shaderVersion</c>, which blendable.slang's <c>Version</c>
+	/// A blendable material compiled for shader version 1 (<c>m_shaderVersion</c>, which blendable.shader's <c>Version</c>
 	/// reads through <c>Source( "ShaderVersion" )</c>) takes its roughness from its normal map's blue channel. Version 0's
 	/// layout would read it from the metalness channel (black in <c>simple_blend</c>), so its roughness view
 	/// (<c>ToolsVisMode</c> 12) is lit only with the version filled in. The view is a specialization constant: changing it
@@ -273,7 +273,7 @@ public class ObjectAttributeTests : RenderGpuTest
 	}
 
 	/// <summary>
-	/// blendable.slang reads either packing a material's <c>ShaderVersion</c> names: version 1's hemi-octahedral normal with
+	/// blendable.shader reads either packing a material's <c>ShaderVersion</c> names: version 1's hemi-octahedral normal with
 	/// roughness in its blue, and version 0's normal map with roughness, metalness, occlusion and the blend mask in the
 	/// second texture. The same textures read the other way draw another normal and roughness. Each frame, lit and in the
 	/// albedo, roughness, occlusion and normal views, with the vertex paint's tint in the tint masks or after the layers, is

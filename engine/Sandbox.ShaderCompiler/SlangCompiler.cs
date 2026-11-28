@@ -226,7 +226,7 @@ public sealed partial class SlangCompiler
 	}
 
 	/// <summary>
-	/// Whether compiles read a source's offline compile (<see cref="SlangOutput"/>: <c>name.slang_c</c> beside it, or in the
+	/// Whether compiles read a source's offline compile (<see cref="SlangOutput"/>: <c>name.shader_c</c> beside it, or in the
 	/// first search path for a source made at run time) before <see cref="CacheFolder"/>.
 	/// </summary>
 	public bool UseOffline { get; init; } = true;

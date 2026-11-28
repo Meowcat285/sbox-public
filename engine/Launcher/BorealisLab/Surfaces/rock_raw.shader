@@ -1,4 +1,4 @@
-// The raw tier: rock.slang's material with its author owning the entry points. It uses the engine's vertex processing
+// The raw tier: rock.shader's material with its author owning the entry points. It uses the engine's vertex processing
 // and lighting from today's includes (sbox/engine.slangh) and could do anything else instead; its parameters are still
 // a [Material] struct, read with LoadMaterial, so its material is one record with bindless textures exactly as a
 // surface's is. Vertex entry points are compiled with PROGRAM 1 and pixel ones with PROGRAM 2, as a .shader's VS and PS

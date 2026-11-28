@@ -23,9 +23,9 @@ public class PassModuleTests : GpuTest
 	{
 		if ( Core is null ) Missing.Content( "No game content with pass modules" );
 		var shaders = Path.Combine( Core, "shaders" );
-		return Directory.EnumerateFiles( shaders, "*.slang", SearchOption.AllDirectories )
+		return ShaderFormat.SlangSources( shaders, SearchOption.AllDirectories )
 			.Where( f => File.ReadAllText( f ).Contains( "sbox/pass.slangh", StringComparison.Ordinal ) )
-			.Select( f => Path.GetRelativePath( Core, Path.ChangeExtension( f, ".shader" ) ).Replace( '\\', '/' ) )
+			.Select( f => Path.GetRelativePath( Core, f ).Replace( '\\', '/' ) )
 			.Order( StringComparer.Ordinal )
 			.ToList();
 	}
@@ -40,7 +40,7 @@ public class PassModuleTests : GpuTest
 		StringAssert.Contains( module, "[shader( \"compute\" )] void MainCs( uint2 id : SV_DispatchThreadID )" );
 		Assert.AreEqual( 1, module.Split( "[shader(" ).Length - 1 );
 
-		var read = PassModule.FromText( "x.slang", module );
+		var read = PassModule.FromText( "x.shader", module );
 		Assert.IsTrue( read.Has( StageKind.Compute ) );
 		Assert.IsFalse( read.Has( StageKind.Pixel ) );
 		Assert.AreEqual( "D_A", read.Combos( StageKind.Compute ).Single().Name );
@@ -55,7 +55,7 @@ public class PassModuleTests : GpuTest
 	public void RenderStatesFollowTheCombos()
 	{
 		const string text = "#include \"sbox/pass.slangh\"\n#if ( PROGRAM == VFX_PROGRAM_PS )\nDynamicCombo( D_X, 0..2, Sys( ALL ) );\nFeature( F_BACK, 0..1, \"x\" );\n#if ( D_X == 2 )\nRenderState( BlendEnable, true );\n#else\nRenderState( BlendEnable, false );\n#endif\nRenderState( CullMode, F_BACK ? NONE : BACK );\n[shader( \"pixel\" )] float4 MainPs() : SV_Target0 { return 0; }\n#endif\n";
-		var module = PassModule.FromText( "x.slang", text );
+		var module = PassModule.FromText( "x.shader", text );
 		Assert.AreEqual( 2, module.Combos( StageKind.Pixel ).Single().Max );
 		CollectionAssert.AreEqual( new[] { ("BlendEnable", "1"), ("CullMode", "BACK") }, module.RenderStates( new Dictionary<string, int> { ["D_X"] = 2 } ).ToArray() );
 		CollectionAssert.AreEqual( new[] { ("BlendEnable", "0"), ("CullMode", "NONE") }, module.RenderStates( new Dictionary<string, int> { ["F_BACK"] = 1 } ).ToArray() );
@@ -65,7 +65,7 @@ public class PassModuleTests : GpuTest
 	public void CombosFollowTheirRules()
 	{
 		const string text = "#include \"sbox/pass.slangh\"\n#if ( PROGRAM == VFX_PROGRAM_PS )\nStaticCombo( S_TOOLS, 0..1, Sys( ALL ) );\nDynamicCombo( D_FOG, 0..2, Sys( ALL ) );\nDynamicCombo( D_ANGLE, 0..1, Sys( ALL ) );\nDynamicCombo( D_QUAD, 0..1, Sys( ALL ) );\nDynamicComboRule( Requires1( D_ANGLE, D_FOG == 2 ) );\nDynamicComboRule( Allow1( S_TOOLS, D_FOG ) );\nDynamicComboRule( Requires1( D_QUAD, S_TOOLS ) );\n[shader( \"pixel\" )] float4 MainPs() : SV_Target0 { return 0; }\n#endif\n";
-		var module = PassModule.FromText( "x.slang", text );
+		var module = PassModule.FromText( "x.shader", text );
 		bool Allows( int tools, int fog, int angle, int quad ) => module.Allows( StageKind.Pixel, new Dictionary<string, int> { ["S_TOOLS"] = tools, ["D_FOG"] = fog, ["D_ANGLE"] = angle, ["D_QUAD"] = quad } );
 		Assert.IsTrue( Allows( 0, 2, 1, 0 ) );
 		Assert.IsFalse( Allows( 0, 1, 1, 0 ) );
@@ -79,7 +79,7 @@ public class PassModuleTests : GpuTest
 	public void ExpansionFollowsTheCombos()
 	{
 		const string text = "#include \"sbox/pass.slangh\"\n#if ( PROGRAM == VFX_PROGRAM_VS )\nDynamicCombo( D_THICK, 0..1, Sys( ALL ) );\n#if ( D_THICK )\nExpandPrimitives( LINES, 4, TRIANGLE_STRIP );\n#endif\n[shader( \"vertex\" )] float4 MainVs() : SV_Position { return 0; }\n#endif\n";
-		var module = PassModule.FromText( "x.slang", text );
+		var module = PassModule.FromText( "x.shader", text );
 		Assert.IsNull( module.Expansion( new Dictionary<string, int> { ["D_THICK"] = 0 } ) );
 		var (from, vertices, topology) = module.Expansion( new Dictionary<string, int> { ["D_THICK"] = 1 } ).Value;
 		var expansion = PrimitiveExpansion.Parse( from, vertices, topology );
@@ -505,7 +505,7 @@ public class PassModuleTests : GpuTest
 	public void StaticComboRulesTakeFeaturesBack()
 	{
 		const string text = "#include \"sbox/pass.slangh\"\nFeature( F_TRANSLUCENT, 0..1, \"x\" );\nStaticCombo( S_MODE_DEPTH, 0..1, Sys( ALL ) );\nStaticCombo( S_TRANSLUCENT, F_TRANSLUCENT, Sys( ALL ) );\nStaticComboRule( Allow1( S_MODE_DEPTH, S_TRANSLUCENT ) );\n#if ( PROGRAM == VFX_PROGRAM_PS )\n[shader( \"pixel\" )] float4 MainPs() : SV_Target0 { return 0; }\n#endif\n";
-		var module = PassModule.FromText( "x.slang", text );
+		var module = PassModule.FromText( "x.shader", text );
 		Assert.IsFalse( module.AllowsStatic( StageKind.Pixel, new Dictionary<string, int> { ["S_MODE_DEPTH"] = 1, ["S_TRANSLUCENT"] = 1 } ) );
 		Assert.IsTrue( module.AllowsStatic( StageKind.Pixel, new Dictionary<string, int> { ["S_MODE_DEPTH"] = 1, ["S_TRANSLUCENT"] = 0 } ) );
 		Assert.IsTrue( module.Allows( StageKind.Pixel, new Dictionary<string, int> { ["S_MODE_DEPTH"] = 1, ["S_TRANSLUCENT"] = 1 } ), "a static rule isn't a dynamic one" );

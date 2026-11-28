@@ -46,7 +46,7 @@ public class EmbeddedCompatibilityTests
 	static void Compiles( string pixel, string name, Dictionary<string, int> values = null )
 	{
 		var (compiler, shaders) = Compiler();
-		var module = PassModule.FromText( Path.Combine( Path.GetTempPath(), name + ".slang" ), Module( pixel, name ), [shaders] );
+		var module = PassModule.FromText( Path.Combine( Path.GetTempPath(), name + ".shader" ), Module( pixel, name ), [shaders] );
 		values ??= [];
 		foreach ( var stage in new[] { StageKind.Vertex, StageKind.Pixel } )
 		{
@@ -230,7 +230,7 @@ public class EmbeddedCompatibilityTests
 		try
 		{
 			File.WriteAllText( Path.Combine( folder, "embedded_branch_samplers.hlsl" ), header );
-			var module = PassModule.FromText( Path.Combine( folder, "embedded_branches.slang" ), Module( pixel, "embedded_branches" ), [shaders] );
+			var module = PassModule.FromText( Path.Combine( folder, "embedded_branches.shader" ), Module( pixel, "embedded_branches" ), [shaders] );
 			var stage = compiler.CompilePass( module, StageKind.Pixel, new Dictionary<string, int>() ).Stage;
 			Annotations Of( string name ) => stage.Bindings.Single( b => b.Kind == BindingKind.Sampler && b.Variable == name ).Annotations;
 			Assert.AreEqual( "POINT", Of( "Chosen" ).Filter?.Trim(), "the branch the module's #define takes" );
@@ -300,7 +300,7 @@ public class EmbeddedCompatibilityTests
 			""";
 		var (compiler, shaders) = Compiler();
 		var text = PassConverter.FromEmbedded( new Dictionary<string, string> { ["VFX_PROGRAM_VS"] = vertex, ["VFX_PROGRAM_PS"] = "#include \"system.fxc\"\nfloat4 MainPs() : SV_Target0 { return 1; }\n" }, [("F_TEXTURE_FILTERING", 0, 4)], "embedded_extra_data" );
-		var module = PassModule.FromText( Path.Combine( Path.GetTempPath(), "embedded_extra_data.slang" ), text, [shaders] );
+		var module = PassModule.FromText( Path.Combine( Path.GetTempPath(), "embedded_extra_data.shader" ), text, [shaders] );
 		try
 		{
 			Assert.IsTrue( compiler.CompilePass( module, StageKind.Vertex, new Dictionary<string, int>() ).Stage.Spirv.Length > 0 );
@@ -327,7 +327,7 @@ public class EmbeddedCompatibilityTests
 			#endif
 			float4 MainPs( PS_INPUT i ) : SV_Target0 { return 1; }
 			""";
-		var module = PassModule.FromText( "embedded_disabled.slang", Module( pixel, "embedded_disabled" ) );
+		var module = PassModule.FromText( "embedded_disabled.shader", Module( pixel, "embedded_disabled" ) );
 		Assert.IsTrue( module.Has( StageKind.Pixel, new Dictionary<string, int> { ["S_MODE_DEPTH"] = 0 } ) );
 		Assert.IsFalse( module.Has( StageKind.Pixel, new Dictionary<string, int> { ["S_MODE_DEPTH"] = 1 } ) );
 		Compiles( pixel, "embedded_disabled", new Dictionary<string, int> { ["S_MODE_DEPTH"] = 0 } );
@@ -524,7 +524,7 @@ public class EmbeddedCompatibilityTests
 		// pipeline leaves it out (BackendDevice.FitOutputs)
 		var (compiler, shaders) = Compiler();
 		var bark = Path.Combine( AppContext.BaseDirectory, "Data", "bark.shader" );
-		var module = PassModule.FromText( Path.Combine( Path.GetTempPath(), "bark_normals.slang" ), PassConverter.Convert( File.ReadAllText( bark ), "bark_normals" ), [shaders] );
+		var module = PassModule.FromText( Path.Combine( Path.GetTempPath(), "bark_normals.shader" ), PassConverter.Convert( File.ReadAllText( bark ), "bark_normals" ), [shaders] );
 		var pixel = compiler.CompilePass( module, StageKind.Pixel, new Dictionary<string, int>() ).Stage;
 		var reflection = SpirvReflection.Read( pixel.Spirv );
 		CollectionAssert.Contains( reflection.SpecializationIds.ToArray(), BackendDevice.NormalsOutputId );

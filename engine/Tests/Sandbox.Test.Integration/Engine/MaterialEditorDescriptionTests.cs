@@ -46,14 +46,14 @@ public class MaterialEditorDescriptionTests
 	public void ModulesDescribeTheirMaterialsAsTheirShaders( string shaderPath )
 	{
 		var stem = Path.Combine( Game, shaderPath );
-		Check( stem + ".slang", stem, [], [], shaderPath.EndsWith( "citizen_eye" ) ? CitizenEyeControls : [] );
+		Check( stem + ".shader", stem, [], [], shaderPath.EndsWith( "citizen_eye" ) ? CitizenEyeControls : [] );
 	}
 
 	/// <summary>The procedural eye's artist controls, fields of its surface that citizen_eye.shader never had.</summary>
 	static readonly string[] CitizenEyeControls = ["g_vIrisColor", "g_flDetailSeed", "g_flPupilSize", "g_flIrisRadius", "g_vIrisCenter"];
 
 	/// <summary>
-	/// standard.slang describes the materials of complex, simple and generic, which stand for it (ShaderAliases), with
+	/// standard.shader describes the materials of complex, simple and generic, which stand for it (ShaderAliases), with
 	/// complex's inputs: while complex.shader is still compiled (a checkout from before it went), its CVfx is the reference,
 	/// less the features the standard surface doesn't do and what only they use.
 	/// </summary>
@@ -61,7 +61,7 @@ public class MaterialEditorDescriptionTests
 	public void StandardDescribesComplexMaterialsLessWhatItDoesNotDo()
 	{
 		var shaders = Path.Combine( Game, "core", "shaders" );
-		Check( Path.Combine( shaders, "standard.slang" ), Path.Combine( shaders, "complex" ),
+		Check( Path.Combine( shaders, "standard.shader" ), Path.Combine( shaders, "complex" ),
 			["F_ANISOTROPIC_GLOSS", "F_RETRO_REFLECTIVE", "F_ENABLE_NORMAL_SELF_SHADOW", "F_USE_BENT_NORMALS", "F_SECONDARY_UV", "F_DIFFUSE_WRAP", "F_CLOTH_SHADING", "F_PARALLAX_OCCLUSION"],
 			["g_flLightRangeForSelfShadowNormals"] );
 	}
@@ -76,6 +76,8 @@ public class MaterialEditorDescriptionTests
 		moduleOnlyVariables ??= [];
 		var name = Path.GetFileName( referenceStem );
 		if ( !File.Exists( referenceStem + ".shader_c" ) ) Missing.Content( $"{name}.shader isn't compiled: nothing to check the module against" );
+		// The shader's own Slang compile (SLGC) isn't a reference: only a vfx compile from before it was Slang is
+		if ( Sandbox.ShaderCompiler.ShaderFormat.IsSlangCompiledFile( referenceStem + ".shader_c" ) ) Missing.Content( $"{name}.shader_c is its Slang compile: no vfx compile to check the module against" );
 		var module = PassModule.Read( modulePath, [Path.GetDirectoryName( modulePath ), Path.Combine( Game, "core", "shaders" )] );
 		bool Offered( string line ) => !notOffered.Any( f => line.Split( '\t', ' ', '=' ).Contains( f ) ) && !notOfferedVariables.Any( v => line.Split( '\t' )[0] == v );
 

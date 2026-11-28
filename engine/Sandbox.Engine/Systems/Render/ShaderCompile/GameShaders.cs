@@ -66,9 +66,9 @@ internal static partial class GameShaders
 
 		var relativePath = path.Replace( '\\', '/' ).TrimStart( '/' );
 
-		var slangFile = relativePath.EndsWith( ".slang", StringComparison.OrdinalIgnoreCase );
-		if ( !slangFile && !relativePath.EndsWith( ".shader", StringComparison.OrdinalIgnoreCase ) )
-			throw new ArgumentException( $"{path} isn't a .shader or .slang file", nameof( path ) );
+		// A .slang is a module other Slang imports, never compiled on its own
+		if ( !relativePath.EndsWith( ".shader", StringComparison.OrdinalIgnoreCase ) )
+			throw new ArgumentException( $"{path} isn't a .shader file", nameof( path ) );
 
 		if ( relativePath.Split( '/' ).Contains( ".." ) )
 			throw new ArgumentException( $"{path} can't use ..", nameof( path ) );
@@ -76,8 +76,8 @@ internal static partial class GameShaders
 		if ( !fileSystem.FileExists( relativePath ) )
 			throw new FileNotFoundException( $"Couldn't find {path}", path );
 
-		// Slang (a .slang, or a .shader written in Slang) compiles with Slang, with the Slang files beside it for its imports
-		if ( slangFile || IsSlang( fileSystem.ReadAllText( relativePath ) ) )
+		// A .shader written in Slang compiles with Slang, with the Slang files beside it for its imports
+		if ( IsSlang( fileSystem.ReadAllText( relativePath ) ) )
 			return await CompileSlang( relativePath, fileSystem.ReadAllText( relativePath ), SlangSiblings( fileSystem, relativePath ), token );
 
 		var resourceName = (ResourcePrefix + relativePath).ToLowerInvariant();

@@ -22,7 +22,7 @@ public class StandaloneModuleTests : GpuTest
 	{
 		const string text = "#include \"sbox/pass.slangh\"\nMode( Depth );\nMode( Tools, S_MODE_TOOLS, \"other.shader\" );\nFeature( F_A, 0..1, \"x\" );\nStaticCombo( S_A, F_A, Sys( ALL ) );\n"
 			+ "#if ( PROGRAM == VFX_PROGRAM_VS )\nGpuDrivenVariant( !S_A );\n[shader( \"vertex\" )] float4 MainVs() : SV_Position { return 0; }\n#endif\n";
-		var module = PassModule.FromText( "test.slang", text );
+		var module = PassModule.FromText( "test.shader", text );
 		Assert.IsTrue( module.Standalone );
 		CollectionAssert.AreEqual( new[] { "Depth", "Tools" }, module.Modes.Select( m => m.Name ).ToArray() );
 		CollectionAssert.AreEqual( new[] { "S_MODE_TOOLS", "\"other.shader\"" }, module.Modes[1].Arguments );
@@ -33,7 +33,7 @@ public class StandaloneModuleTests : GpuTest
 		var on = new Dictionary<string, int> { [PassModule.GpuDrivenCombo] = 1, ["S_A"] = 0 };
 		Assert.IsTrue( module.Allows( StageKind.Vertex, on ) );
 		Assert.IsFalse( module.Allows( StageKind.Vertex, new Dictionary<string, int>( on ) { ["S_A"] = 1 } ), "the condition rules the GPU-driven form out" );
-		Assert.IsFalse( PassModule.FromText( "converted.slang", "#include \"sbox/pass.slangh\"\n// MODES: Depth();\n" ).Standalone );
+		Assert.IsFalse( PassModule.FromText( "converted.shader", "#include \"sbox/pass.slangh\"\n// MODES: Depth();\n" ).Standalone );
 	}
 
 	/// <summary>depth_only loads from its module alone: its modes and features, no compiled programs.</summary>
@@ -43,7 +43,7 @@ public class StandaloneModuleTests : GpuTest
 		using var backend = new BackendDevice( Device );
 		var shader = backend.Shaders.Load( DepthOnly );
 		Assert.IsNotNull( shader );
-		Assert.IsTrue( shader.ModuleOnly, "described by depth_only.slang, not its .shader_c" );
+		Assert.IsTrue( shader.ModuleOnly, "described by depth_only.shader, not its .shader_c" );
 		CollectionAssert.AreEqual( new[] { "Depth" }, shader.Modes.Select( m => m.Name ).ToArray() );
 		foreach ( var feature in (string[])["F_ALPHA_TEST", "F_TRANSLUCENT", "F_RENDER_BACKFACES"] ) Assert.IsTrue( shader.FeatureIndex( feature ) >= 0, feature );
 		Assert.AreSame( shader, backend.Shaders.GpuDriven( shader ), "its GPU-driven form is the module's" );
@@ -52,7 +52,8 @@ public class StandaloneModuleTests : GpuTest
 		using var skipped = new BackendDevice( Device );
 		skipped.Passes.Skip.Add( "depth_only" );
 		var compiledPath = skipped.Content.Find( DepthOnly );
-		if ( compiledPath is null )
+		// Its own Slang compile (SLGC) isn't a vfx .shader_c to fall back to
+		if ( compiledPath is null || ShaderFormat.IsSlangCompiledFile( compiledPath ) )
 		{
 			var module = skipped.Shaders.Load( DepthOnly );
 			Assert.IsTrue( module is { ModuleOnly: true }, "only the module describes depth_only" );
@@ -151,7 +152,7 @@ public class StandaloneModuleTests : GpuTest
 		Assert.IsFalse( text.Replace( "\r\n", "" ).Contains( '\n' ), "line endings kept" );
 		Assert.AreEqual( text, PassConverter.Standalone( text, "x" ), "standalone already" );
 
-		var module = PassModule.FromText( "x.slang", text );
+		var module = PassModule.FromText( "x.shader", text );
 		Assert.IsTrue( module.Standalone );
 		var modes = PassModules.Modes( module.Modes );
 		CollectionAssert.AreEqual( new[] { "Forward", "Depth", "ToolsShadingComplexity" }, modes.Select( m => m.Name ).ToArray() );
@@ -188,12 +189,12 @@ public class StandaloneModuleTests : GpuTest
 		var differences = new List<string>();
 		var described = 0;
 		var compared = 0;
-		foreach ( var file in Directory.EnumerateFiles( Path.Combine( core, "shaders" ), "*.slang", SearchOption.AllDirectories ).Order( StringComparer.Ordinal ) )
+		foreach ( var file in ShaderFormat.SlangSources( Path.Combine( core, "shaders" ), SearchOption.AllDirectories ).Order( StringComparer.Ordinal ) )
 		{
-			// A .shader_c without its source is a leftover, not a reference for the Slang shader that replaced it.
-			var shaderPath = Path.ChangeExtension( file, ".shader" );
+			// The reference is a vfx compile of the shader left beside it (from before it was Slang); its own SLGC compile isn't one
+			var shaderPath = file;
 			var compiledPath = shaderPath + "_c";
-			if ( !File.Exists( shaderPath ) || !File.Exists( compiledPath ) ) continue;
+			if ( !File.Exists( compiledPath ) || ShaderFormat.IsSlangCompiledFile( compiledPath ) ) continue;
 			var text = File.ReadAllText( file );
 			if ( !text.Contains( "sbox/pass.slangh", StringComparison.Ordinal ) || PassModule.FromText( file, text ) is not { Standalone: true } passModule ) continue;
 
@@ -321,7 +322,7 @@ public class StandaloneModuleTests : GpuTest
 		Directory.CreateDirectory( folder );
 		try
 		{
-			File.WriteAllText( Path.Combine( folder, "x.slang" ), "#include \"sbox/pass.slangh\"\nMode( Forward );\nMode( Depth );\nStaticCombo( S_MODE_DEPTH, 0..1, Sys( ALL ) );\nStaticCombo( S_MODE_TOOLS_WIREFRAME, 0..1, Sys( ALL ) );\n"
+			File.WriteAllText( Path.Combine( folder, "x.shader" ), "#include \"sbox/pass.slangh\"\nMode( Forward );\nMode( Depth );\nStaticCombo( S_MODE_DEPTH, 0..1, Sys( ALL ) );\nStaticCombo( S_MODE_TOOLS_WIREFRAME, 0..1, Sys( ALL ) );\n"
 				+ "#if ( PROGRAM == VFX_PROGRAM_PS )\n[shader( \"pixel\" )] float4 MainPs() : SV_Target0 { return 0; }\n#endif\n" );
 			using var backend = new BackendDevice( Device );
 			var shader = backend.Passes.Describe( Path.Combine( folder, "x.shader_c" ) );

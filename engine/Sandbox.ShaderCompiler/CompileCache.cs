@@ -123,7 +123,7 @@ internal static class CompileCache
 
 /// <summary>
 /// The files a compile read, named in a cache entry relative to where the compiler finds them: <c>&lt;0&gt;/sbox/surface.slang</c>
-/// under its first search path, <c>&lt;m&gt;/rock.slang</c> beside the module. A file elsewhere has no name, and its entry
+/// under its first search path, <c>&lt;m&gt;/rock.shader</c> beside the module. A file elsewhere has no name, and its entry
 /// isn't kept.
 /// </summary>
 internal sealed class DependencyPaths( IReadOnlyList<string> searchPaths, string moduleDirectory )

@@ -4,7 +4,7 @@ using System.Threading;
 namespace Sandbox.ShaderCompiler;
 
 /// <summary>
-/// A <c>.slang</c> file's offline compile (<c>name.slang_c</c> beside it), made by ShaderCompiler from build-shaders and shipped
+/// A Slang <c>.shader</c>'s offline compile (<c>name.shader_c</c> beside it, starting <c>SLGC</c>), made by ShaderCompiler from build-shaders and shipped
 /// as <c>.shader_c</c> files are: every stage of a surface or raw module, or every combo of a pass module, as cache entries
 /// (<see cref="ShaderCacheFile"/>) by key. The game reads it before its own cache and compiles nothing it holds. Its header
 /// names the compiler, the shader API level it compiled against (<see cref="ShaderApi"/>), the source's text and every file

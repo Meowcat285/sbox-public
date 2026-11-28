@@ -14,7 +14,7 @@ public sealed partial class BakedLightmap : ISceneCompile
 	// How far from a triangle a bilinear tap on it reaches. Charts are padded by more
 	const float Reach = 1.42f;
 
-	// Luxel in lightmap_bake_cs.slang
+	// Luxel in lightmap_bake_cs.shader
 	[StructLayout( LayoutKind.Explicit, Size = 64 )]
 	struct Luxel
 	{
@@ -33,7 +33,7 @@ public sealed partial class BakedLightmap : ISceneCompile
 	// Tangent is the material's, with the side its bitangent is on
 	readonly record struct BakeVertex( Vector3 Position, Vector3 Normal, Vector4 Tangent, Vector2 Uv );
 
-	// Surface in lightmap_bake_cs.slang
+	// Surface in lightmap_bake_cs.shader
 	readonly record struct BakeSurface( Vector4 Albedo, Vector4 Emission );
 
 	// A traced triangle: its surface, and its corners in the lightmap with Uv0.x below 0 if it isn't in it

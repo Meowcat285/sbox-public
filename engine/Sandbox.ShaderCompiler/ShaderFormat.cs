@@ -5,8 +5,8 @@ namespace Sandbox.ShaderCompiler;
 /// <summary>
 /// Which format a shader file is, told by its content, never its name: a <c>.shader</c> may be a VFX source (the legacy
 /// format) or a Slang one, and a <c>.shader_c</c> a vfx resource file (a VCS container) or a Slang compile
-/// (<see cref="SlangOutput"/>, <c>SLGC</c>). Every place that picks a route by extension asks here, so renaming
-/// <c>.slang</c> to <c>.shader</c> stays a rename.
+/// (<see cref="SlangOutput"/>, <c>SLGC</c>). Every place that picks a route by extension asks here: a
+/// Slang shader is a <c>.shader</c>, as a VFX one is.
 /// </summary>
 public static class ShaderFormat
 {
@@ -162,33 +162,49 @@ public static class ShaderFormat
 	}
 
 	/// <summary>
-	/// The Slang sources in <paramref name="folder"/>: every <c>.slang</c>, and every <c>.shader</c> that's Slang by content
-	/// (<see cref="IsSlangSourceFile"/>; a VFX one isn't). Nothing when the folder doesn't exist.
+	/// The Slang shaders in <paramref name="folder"/>: every <c>.shader</c> that's Slang by content (<see cref="Classify"/>;
+	/// a VFX one isn't). A <c>.slang</c> is a module, compiled only through what imports it, so it isn't one. Nothing when
+	/// the folder doesn't exist.
 	/// </summary>
 	public static IEnumerable<string> SlangSources( string folder, SearchOption option = SearchOption.TopDirectoryOnly )
 	{
 		if ( !Directory.Exists( folder ) ) return [];
-		return Directory.GetFiles( folder, "*.slang", option ).Concat( Directory.GetFiles( folder, "*.shader", option ).Where( IsSlangSourceFile ) );
+		return Directory.GetFiles( folder, "*.shader", option ).Where( IsSlangSourceFile );
 	}
 
 	/// <summary>
-	/// The Slang compiles in <paramref name="folder"/> shipped without their source (a package's): every <c>.slang_c</c> with
-	/// no <c>.slang</c> beside it, and every <c>.shader_c</c> that's a Slang compile by content (<c>SLGC</c>) with no
-	/// <c>.shader</c> beside it. The compiled files' paths; nothing when the folder doesn't exist.
+	/// The Slang compiles in <paramref name="folder"/> shipped without their source (a package's): every <c>.shader_c</c>
+	/// that's a Slang compile by content (<c>SLGC</c>) with no <c>.shader</c> beside it, and every <c>.slang_c</c> (what a
+	/// Slang shader compiled to before shaders were <c>.shader</c> files, read as it is) with no <c>.slang</c>, no
+	/// <c>.shader</c> and no Slang <c>.shader_c</c> beside it: with either of the last, it's that shader's stale compile
+	/// (<see cref="IsStaleSlangCompile"/>). The compiled files' paths; nothing when the folder doesn't exist.
 	/// </summary>
 	public static IEnumerable<string> CompiledAlone( string folder, SearchOption option = SearchOption.TopDirectoryOnly )
 	{
 		if ( !Directory.Exists( folder ) ) return [];
-		return Directory.GetFiles( folder, "*.slang" + SlangOutput.Suffix, option ).Concat( Directory.GetFiles( folder, "*.shader" + SlangOutput.Suffix, option ).Where( IsSlangCompiledFile ) )
-			.Where( f => !File.Exists( f[..^SlangOutput.Suffix.Length] ) );
+		var older = Directory.GetFiles( folder, "*.slang" + SlangOutput.Suffix, option )
+			.Where( f => !File.Exists( f[..^SlangOutput.Suffix.Length] ) && !File.Exists( ShaderOf( f ) ) && !IsSlangCompiledFile( ShaderOf( f ) + SlangOutput.Suffix ) );
+		return older.Concat( Directory.GetFiles( folder, "*.shader" + SlangOutput.Suffix, option ).Where( f => !File.Exists( f[..^SlangOutput.Suffix.Length] ) && IsSlangCompiledFile( f ) ) );
 	}
 
+	/// <summary>The <c>.shader</c> a <c>name.slang_c</c> from before the rename stands for: <c>name.shader</c>.</summary>
+	static string ShaderOf( string slangCompiled ) => slangCompiled[..^(".slang" + SlangOutput.Suffix).Length] + ".shader";
+
 	/// <summary>
-	/// Whether the file at <paramref name="path"/> is a Slang compile by its name and content: a <c>.slang_c</c>, or a
-	/// <c>.shader_c</c> starting <c>SLGC</c>.
+	/// Whether <paramref name="path"/> is a <c>name.slang_c</c> left from before shaders were <c>.shader</c> files beside what
+	/// replaced it: its shader's Slang <c>name.shader</c>, or that shader's Slang compile <c>name.shader_c</c> (a converted
+	/// surface's, which has no source). Nothing reads it, and the build deletes it.
+	/// </summary>
+	public static bool IsStaleSlangCompile( string path ) =>
+		path.EndsWith( ".slang" + SlangOutput.Suffix, StringComparison.OrdinalIgnoreCase ) && !File.Exists( path[..^SlangOutput.Suffix.Length] )
+		&& (IsSlangSourceFile( ShaderOf( path ) ) || IsSlangCompiledFile( ShaderOf( path ) + SlangOutput.Suffix ));
+
+	/// <summary>
+	/// Whether the file at <paramref name="path"/> is a Slang compile by its name and content: a <c>.shader_c</c> starting
+	/// <c>SLGC</c>, or a <c>.slang_c</c> from before shaders were <c>.shader</c> files that isn't stale (<see cref="IsStaleSlangCompile"/>).
 	/// </summary>
 	public static bool IsSlangCompiledPath( string path ) =>
-		path.EndsWith( ".slang" + SlangOutput.Suffix, StringComparison.OrdinalIgnoreCase )
+		(path.EndsWith( ".slang" + SlangOutput.Suffix, StringComparison.OrdinalIgnoreCase ) && !IsStaleSlangCompile( path ))
 		|| (path.EndsWith( ".shader" + SlangOutput.Suffix, StringComparison.OrdinalIgnoreCase ) && IsSlangCompiledFile( path ));
 
 	/// <summary>
@@ -211,14 +227,12 @@ public static class ShaderFormat
 	}
 
 	/// <summary>
-	/// The Slang module source of a shader named by any of its paths (<c>x.shader</c>, <c>x.shader_c</c>, <c>x.slang</c>): the
-	/// <c>.slang</c> beside it, else a <c>.shader</c> beside it that isn't a VFX source; null when there's neither.
+	/// The Slang source of a shader named by any of its paths (<c>x.shader</c>, <c>x.shader_c</c>): the <c>.shader</c> when
+	/// it isn't a VFX source; null otherwise. A <c>.slang</c> beside it is a module, never the shader.
 	/// </summary>
 	public static string SlangSourceBeside( string path )
 	{
 		var name = path.EndsWith( "_c", StringComparison.OrdinalIgnoreCase ) ? path[..^2] : path;
-		var slang = Path.ChangeExtension( name, ".slang" );
-		if ( File.Exists( slang ) ) return slang;
 		var shader = Path.ChangeExtension( name, ".shader" );
 		return IsSlangSourceFile( shader ) ? shader : null;
 	}

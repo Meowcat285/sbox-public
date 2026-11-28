@@ -503,7 +503,7 @@ public class GpuDrivenTests : RenderGpuTest
 		try
 		{
 			// Stripes of zero opacity, clipped only when the render state's alpha test is on
-			var path = Path.Combine( folder, "clip_stripes.slang" );
+			var path = Path.Combine( folder, "clip_stripes.shader" );
 			File.WriteAllText( path, "import sbox.surface;\n[Material]\npublic struct ClipStripes : ISurface\n{\n"
 				+ "\t[RenderState( \"AlphaTest\" )] bool Clip;\n"
 				+ "\t[RenderState( \"Blend: Opaque, Alpha\" )] int Mode;\n"
@@ -704,7 +704,7 @@ public class GpuDrivenTests : RenderGpuTest
 		var previousHost = RenderHost.Current;
 		try
 		{
-			var path = Path.Combine( folder, "clip_tint.slang" );
+			var path = Path.Combine( folder, "clip_tint.shader" );
 			File.WriteAllText( path, "import sbox.surface;\n[Material]\npublic struct ClipTint : ISurface\n{\n"
 				+ "\t[RenderState( \"AlphaTest\" )] bool Clip;\n"
 				+ "\t[Default3( 1, 1, 1 )] float3 Tint;\n"
@@ -1458,7 +1458,7 @@ public class GpuDrivenTests : RenderGpuTest
 			Assert.IsTrue( forward.Length > 0, "forward drew buckets" );
 			Assert.AreEqual( 1, forward.Select( d => d.Bucket ).Distinct().Count(), "the three materials share one forward bucket" );
 			Assert.AreEqual( Rows, forward[0].BucketMaterials, "of three materials" );
-			Assert.IsTrue( forward.All( d => d.Commands >= 0 && d.Shader == "standard.slang (surface)" ), $"its multi-draws' commands were read back: {string.Join( ", ", forward.Select( d => $"{d.Shader} {d.Commands}" ) )}" );
+			Assert.IsTrue( forward.All( d => d.Commands >= 0 && d.Shader == "standard (surface)" ), $"its multi-draws' commands were read back: {string.Join( ", ", forward.Select( d => $"{d.Shader} {d.Commands}" ) )}" );
 			Assert.IsTrue( census.Draws.Where( d => d.Path == DrawCensus.Path.BucketIds ).Sum( d => d.Triangles ) >= Rows * 4 * 12, "the prepass drew every box in view as ids" );
 
 			var meshDraws = census.Draws.Where( d => d.Path == DrawCensus.Path.Classic && d.Material == "Census mesh boxes" ).ToArray();

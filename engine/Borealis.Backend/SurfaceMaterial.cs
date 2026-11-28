@@ -31,7 +31,7 @@ public abstract class SurfaceMaterial : GpuMaterial, IStreamDependent
 		States = states ?? SurfaceStateLayout.Opaque;
 	}
 
-	/// <summary>The shader's file name (<c>rock.slang</c>).</summary>
+	/// <summary>The shader's file name (<c>rock.shader</c>).</summary>
 	public string Shader { get; }
 
 	/// <summary>The layout fingerprint the class was generated for; the compiled shader's must match.</summary>

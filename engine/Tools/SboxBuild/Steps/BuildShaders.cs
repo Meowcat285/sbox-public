@@ -72,7 +72,7 @@ internal class BuildShaders( bool forced = false, bool seed = false )
 	}
 
 	/// <summary>
-	/// Borealis's Slang shaders compiled offline (<c>name.slang_c</c> beside each <c>.slang</c>): every surface and pass module,
+	/// Borealis's Slang shaders compiled offline (<c>name.shader_c</c> beside each Slang <c>.shader</c>): every surface and pass module,
 	/// so a fresh build or install runs no Slang in game (docs/reference/borealis-slang-materials.md). Only those whose inputs
 	/// changed compile. A failure only warns: Borealis.Gpu compiles what's missing in game.
 	/// </summary>

@@ -117,7 +117,7 @@ internal static class PackageShaders
 		else if ( Args.Has( "-package-skip-today" ) ) row.Today = "not checked";
 		else
 		{
-			var path = Path.Combine( modules, $"{stem}_{Hash( row.Path )}.slang" );
+			var path = Path.Combine( modules, $"{stem}_{Hash( row.Path )}.shader" );
 			var text = PassConverter.FromEmbedded( source, features, stem );
 			File.WriteAllText( path, text );
 			var errors = PassConversion.Compile( compiler, PassModule.FromText( path, text, [shaders, row.Root] ), out var stages );
@@ -140,7 +140,7 @@ internal static class PackageShaders
 		}
 
 		row.Convert = result.Notes.Count == 0 ? "clean" : "with notes";
-		var surfacePath = Path.Combine( converted, surfaceName + ".slang" );
+		var surfacePath = Path.Combine( converted, surfaceName + ".shader" );
 		File.WriteAllText( surfacePath, result.Source );
 		try
 		{

@@ -14,7 +14,7 @@ public class PassModuleKeyTests
 	{
 		var folder = Path.Combine( Path.GetTempPath(), "borealis-module-key" );
 		Directory.CreateDirectory( folder );
-		return PassModule.FromText( Path.Combine( folder, "key.slang" ), "[shader(\"pixel\")] float4 MainPs() : SV_Target { return 0; }\n", [folder] );
+		return PassModule.FromText( Path.Combine( folder, "key.shader" ), "[shader(\"pixel\")] float4 MainPs() : SV_Target { return 0; }\n", [folder] );
 	}
 
 	[TestMethod]

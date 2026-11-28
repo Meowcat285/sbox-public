@@ -49,7 +49,7 @@ public class EmbeddedSourceTests : GpuTest
 			Assert.AreEqual( 0, errors.Count, string.Join( "\n", errors ) );
 			var differences = PassModuleTests.Compare( classic, module ).ToList();
 			Assert.AreEqual( 0, differences.Count, string.Join( "\n", differences ) );
-			Assert.IsTrue( Directory.EnumerateFiles( Path.Combine( folder, "embedded" ), "package_vignette.*.slang" ).Any(), "the module is written down" );
+			Assert.IsTrue( Directory.EnumerateFiles( Path.Combine( folder, "embedded" ), "package_vignette.*.shader" ).Any(), "the module is written down" );
 		}
 		finally
 		{
@@ -122,7 +122,7 @@ public class EmbeddedSourceTests : GpuTest
 			{
 				Write( folder, Outdated( current, Embedded( File.ReadAllText( Source() ) ) ) );
 				Assert.IsTrue( first.Passes.Has( first.Shaders.Load( "shaders/package_vignette.shader" ) ), "a module from its embedded source" );
-				module = Directory.EnumerateFiles( Path.Combine( folder, "embedded" ), "package_vignette.*.slang" ).Single();
+				module = Directory.EnumerateFiles( Path.Combine( folder, "embedded" ), "package_vignette.*.shader" ).Single();
 			}
 
 			var core = ShaderFileTests.Files.Roots.First( r => File.Exists( Path.Combine( r, "shaders", "sbox", "pass.slangh" ) ) );
@@ -291,7 +291,7 @@ public class EmbeddedSourceTests : GpuTest
 			using var backend = Backend( folder, out var current );
 			var errors = new List<string>();
 			backend.Passes.Error = errors.Add;
-			File.Copy( Path.Combine( Fixtures.Core, "shaders", "unlit.slang" ), Path.Combine( folder, "shaders", "moduleonly_vignette.slang" ) );
+			File.Copy( Path.Combine( Fixtures.Core, "shaders", "unlit.shader" ), Path.Combine( folder, "shaders", "moduleonly_vignette.shader" ) );
 
 			var shader = backend.Shaders.Load( "shaders/moduleonly_vignette.shader" );
 			Assert.IsNotNull( shader, "found by its module" );
@@ -421,6 +421,7 @@ public class EmbeddedSourceTests : GpuTest
 		var game = Path.GetDirectoryName( Fixtures.Core );
 		var scope = Path.Combine( game, "addons", "content", "Assets", "weapons", "usp", "materials", "glass_scope.shader" );
 		if ( !File.Exists( scope ) || !File.Exists( scope + "_c" ) ) { Missing.Content( "glass_scope isn't compiled" ); return; }
+		if ( Sandbox.ShaderCompiler.ShaderFormat.IsSlangCompiledFile( scope + "_c" ) ) { Missing.Content( "glass_scope is a Slang shader: no vfx compile to read" ); return; }
 		var folder = Folder();
 		try
 		{
@@ -525,7 +526,7 @@ public class EmbeddedSourceTests : GpuTest
 			backend.Surfaces.ConvertPackages = true;
 			using var surface = backend.LoadMaterial( "materials/package_rock_b.vmat", Material( "b" ) );
 			Assert.IsInstanceOfType<SurfaceMaterial>( surface, string.Join( "; ", errors ) );
-			Assert.AreEqual( 1, Directory.GetFiles( Path.Combine( folder, "surfaces", "packages" ), "package_rock_*.slang" ).Length );
+			Assert.AreEqual( 1, Directory.GetFiles( Path.Combine( folder, "surfaces", "packages" ), "package_rock_*.shader" ).Length );
 		}
 		finally
 		{

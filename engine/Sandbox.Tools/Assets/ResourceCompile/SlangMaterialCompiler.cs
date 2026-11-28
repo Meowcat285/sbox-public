@@ -11,8 +11,7 @@ using System.Runtime.InteropServices;
 namespace Editor;
 
 /// <summary>
-/// Materials of shaders only a Slang module describes (no <c>.shader</c> or <c>.shader_c</c>, a <c>.slang</c> where they
-/// would be), which the native material compiler can't compile: it reads a shader's features, texture inputs and texture
+/// Materials of Slang shaders (a <c>.shader</c> that's Slang by content), which the native material compiler can't compile: it reads a shader's features, texture inputs and texture
 /// processing from its compiled <c>.shader_c</c>. Here they're read from the module (<see cref="MaterialInputs"/>) and the
 /// material is written as the native compiler writes one (<see cref="MaterialCompile"/>), its made textures compiled as
 /// children. Every other material returns false here, so the native compiler compiles it as before.
@@ -36,7 +35,7 @@ internal class SlangMaterialCompiler : ResourceCompiler
 		// A name standing for another shader (complex for standard) compiles as that one's material
 		shader = standsFor;
 		var relative = Context.RelativePath.Replace( '\\', '/' );
-		Context.AddCompileReference( modulePath.EndsWith( ".shader", StringComparison.OrdinalIgnoreCase ) ? shader : Path.ChangeExtension( shader, ".slang" ) );
+		Context.AddCompileReference( shader );
 
 		var module = Module( modulePath, roots );
 		var inputs = Inputs( module, material.Features );
@@ -119,8 +118,8 @@ internal class SlangMaterialCompiler : ResourceCompiler
 	static bool SameFolder( string a, string b ) => Path.GetFullPath( a ).TrimEnd( '/', '\\' ).Equals( Path.GetFullPath( b ).TrimEnd( '/', '\\' ), StringComparison.OrdinalIgnoreCase );
 
 	/// <summary>
-	/// The module of a shader only a module describes (as materialsystem2's <c>ShaderIsSlangModuleOnly</c> decides it): no
-	/// <c>.shader</c> in any root, a <c>.slang</c> in one, where the shader would be or, for a name standing for another
+	/// The module of a shader only a module describes (as materialsystem2's <c>ShaderIsSlangModuleOnly</c> decides it): a
+	/// Slang <c>.shader</c> in a root and no VFX one in front of it, where the shader would be or, for a name standing for another
 	/// (<see cref="ShaderAliases"/>: complex is standard), where that one would be. With it, the shader the material compiles
 	/// for: the one the name stands for. Null otherwise. A <c>.shader_c</c> without its <c>.shader</c> is a leftover (a build
 	/// machine's or a checkout's from before the <c>.shader</c> went) and doesn't count, nor does a VFX <c>.shader</c> in the

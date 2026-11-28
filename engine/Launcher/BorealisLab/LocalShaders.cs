@@ -37,7 +37,7 @@ internal static class LocalShaders
 			{
 				var stem = Path.GetFileNameWithoutExtension( file );
 				var module = PassConverter.ConvertStandalone( text, stem );
-				var path = Path.Combine( folder, stem + ".slang" );
+				var path = Path.Combine( folder, stem + ".shader" );
 				File.WriteAllText( path, module );
 				var assets = Ancestor( file, "Assets" );
 				var errors = PassConversion.Compile( compiler, PassModule.FromText( path, module, assets is null ? [shaders, Path.GetDirectoryName( file )] : [shaders, Path.GetDirectoryName( file ), assets] ), out var stages );

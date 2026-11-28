@@ -12,7 +12,7 @@ namespace Sandbox.BorealisLab;
 /// <summary>
 /// <c>-surface-parity folder [-validation] [-frames N] [-tolerance N] [-surface-classes]</c>: the Slang material tier's
 /// forms against each other, on a Borealis.Gpu device of its own with nothing of the engine started. The same material is
-/// drawn as a surface (<c>Surfaces/rock.slang</c>), as a raw module (<c>Surfaces/rock_raw.slang</c>), with a vertex stage
+/// drawn as a surface (<c>Surfaces/rock.shader</c>), as a raw module (<c>Surfaces/rock_raw.shader</c>), with a vertex stage
 /// of its own and shading itself, each compiled by Sandbox.ShaderCompiler and set from C# through its generated class.
 /// Each picture is compared with the surface's; the run writes <c>surface.png</c>, <c>raw.png</c> and the others with a
 /// diff of each, and exits 1 when a mean difference is over <c>-tolerance</c> (default 0.5, in 8-bit steps) or validation
@@ -70,7 +70,7 @@ internal static class SurfaceParity
 
 		// Compiled up front, so the times are the compiler's and a failure is reported once
 		var lines = new List<string>();
-		foreach ( var file in new[] { "rock.slang", "rock_raw.slang", "rock_lit.slang", "rock_stage.slang", "rock_shaded.slang", "foliage.slang" } )
+		foreach ( var file in new[] { "rock.shader", "rock_raw.shader", "rock_lit.shader", "rock_stage.shader", "rock_shaded.shader", "foliage.shader" } )
 		{
 			if ( device.Surfaces.Compile( file ) is not { } compiled ) return Fail( $"{file} didn't compile" );
 			lines.Add( $"{file}: {compiled.Tier} {compiled.Material.Type}, {compiled.Passes.Count} passes, record {compiled.Material.Size} bytes, compiled in {compiled.Milliseconds:F0} ms" );
@@ -156,10 +156,10 @@ internal static class SurfaceParity
 			}
 
 			// The forward pixel shaders, for register counts (amdllpc)
-			File.WriteAllBytes( Path.Combine( folder, "surface_ps.spv" ), device.Surfaces.Compile( "rock.slang" ).Pass( ShaderPasses.Forward ).Pixel.Spirv );
-			File.WriteAllBytes( Path.Combine( folder, "surface_depth_alphatest_ps.spv" ), device.Surfaces.Compile( "rock.slang" ).Pass( ShaderPasses.DepthAlphaTest ).Pixel.Spirv );
-			File.WriteAllBytes( Path.Combine( folder, "raw_ps.spv" ), device.Surfaces.Compile( "rock_raw.slang" ).Pass( ShaderPasses.Forward ).Pixel.Spirv );
-			File.WriteAllBytes( Path.Combine( folder, "lit_ps.spv" ), device.Surfaces.Compile( "rock_lit.slang" ).Pass( ShaderPasses.Forward ).Pixel.Spirv );
+			File.WriteAllBytes( Path.Combine( folder, "surface_ps.spv" ), device.Surfaces.Compile( "rock.shader" ).Pass( ShaderPasses.Forward ).Pixel.Spirv );
+			File.WriteAllBytes( Path.Combine( folder, "surface_depth_alphatest_ps.spv" ), device.Surfaces.Compile( "rock.shader" ).Pass( ShaderPasses.DepthAlphaTest ).Pixel.Spirv );
+			File.WriteAllBytes( Path.Combine( folder, "raw_ps.spv" ), device.Surfaces.Compile( "rock_raw.shader" ).Pass( ShaderPasses.Forward ).Pixel.Spirv );
+			File.WriteAllBytes( Path.Combine( folder, "lit_ps.spv" ), device.Surfaces.Compile( "rock_lit.shader" ).Pass( ShaderPasses.Forward ).Pixel.Spirv );
 
 			// foliage.shader (alpha test, translucency, grazing fade and wind animation on; sway off, so the picture doesn't depend on
 			// the time) against the same material converted by hand to a surface
@@ -249,13 +249,13 @@ internal static class SurfaceParity
 					lines.Add( $"foliage.shader against itself, 4x, none of them: mean difference {smean:F3}, max {smax}, {sover} pixels over 8" );
 				}
 			}
-			File.WriteAllBytes( Path.Combine( folder, "foliage_surface_ps.spv" ), device.Surfaces.Compile( "foliage.slang" ).Pass( ShaderPasses.Forward + "AlphaTest" ).Pixel.Spirv );
+			File.WriteAllBytes( Path.Combine( folder, "foliage_surface_ps.spv" ), device.Surfaces.Compile( "foliage.shader" ).Pass( ShaderPasses.Forward + "AlphaTest" ).Pixel.Spirv );
 			var foliageVariant = hasFoliageShader ? foliageShader.Variant( device.Shaders, "Forward", "Forward;F", _ => null, _ => null ) : null;
 			if ( foliageVariant?.Pixel?.Bytecode is { } fb && (fb.Spirv ?? fb.Shared?.Spirv) is { } fs ) File.WriteAllBytes( Path.Combine( folder, "foliage_shader_ps.spv" ), fs );
 
-			// blendable.slang against blendable.shader with four layers (F_MULTIBLEND 3), for register counts; their pictures
+			// blendable.shader against blendable.shader with four layers (F_MULTIBLEND 3), for register counts; their pictures
 			// are compared on Construct (-construct -real -surface-convert blendable)
-			if ( device.Surfaces.Compile( Path.Combine( device.Content.Roots[0], "shaders", "blendable.slang" ) ) is { } blendable )
+			if ( device.Surfaces.Compile( Path.Combine( device.Content.Roots[0], "shaders", "blendable.shader" ) ) is { } blendable )
 			{
 				File.WriteAllBytes( Path.Combine( folder, "blendable_surface_ps.spv" ), blendable.Pass( ShaderPasses.Forward ).Pixel.Spirv );
 				var blendableShader = (BackendMaterial)((Borealis.GpuDevice)device).CreateMaterial( "Blendable (.shader)", "shaders/blendable.shader" );
@@ -332,7 +332,7 @@ internal static class SurfaceParity
 
 	/// <summary>
 	/// <c>-convert-materials complex:materials/a.vmat,materials/b.vmat</c>: each <c>.vmat</c> drawn as its <c>.shader</c> and
-	/// through the surface standing in for that shader (<c>shaders/standard.slang</c>), each on a device of its own, into
+	/// through the surface standing in for that shader (<c>shaders/standard.shader</c>), each on a device of its own, into
 	/// <c>materials/</c> in the results folder. <c>-convert-content</c> adds a package folder the materials are in;
 	/// <c>-convert-ground materials/c.vmat</c> draws the ground with that material, under the sun alone and seen from above,
 	/// so a translucent material's shadows show.
@@ -353,7 +353,7 @@ internal static class SurfaceParity
 			if ( convert )
 			{
 				device.Surfaces.AddFolder( Path.Combine( device.Content.Roots[0], "shaders" ) );
-				device.Surfaces.Convert( $"shaders/{shader}.shader", $"{shader}.slang" );
+				device.Surfaces.Convert( $"shaders/{shader}.shader", $"{shader}.shader" );
 			}
 
 			RenderHost.Current = new BackendRenderHost( device );
@@ -382,7 +382,7 @@ internal static class SurfaceParity
 			Save( a, Path.Combine( output, name + "-shader.png" ) );
 			if ( !converted )
 			{
-				lines.Add( $"material {path}: not converted (a feature {shader}.slang doesn't do)" );
+				lines.Add( $"material {path}: not converted (a feature {shader}.shader's surface doesn't do)" );
 				continue;
 			}
 
@@ -446,7 +446,7 @@ internal static class SurfaceParity
 			return;
 		}
 
-		var converted = Path.Combine( output, name + ".slang" );
+		var converted = Path.Combine( output, name + ".shader" );
 		File.WriteAllText( converted, result.Source.Replace( "\n", "\r\n" ) );
 		var compiled = device.Surfaces.Compile( converted );
 		if ( compiled is null )
@@ -455,7 +455,12 @@ internal static class SurfaceParity
 			return;
 		}
 
-		if ( Args.Has( "-convert-shaders-write" ) ) File.WriteAllText( Path.ChangeExtension( source, ".slang" ), result.Source.Replace( "\n", "\r\n" ) );
+		// In the .shader's place, the VFX source kept as name.shader.legacy
+		if ( Args.Has( "-convert-shaders-write" ) )
+		{
+			File.Copy( source, source + ".legacy", true );
+			File.WriteAllText( source, result.Source.Replace( "\n", "\r\n" ) );
+		}
 		File.WriteAllBytes( Path.Combine( output, name + "_surface_ps.spv" ), compiled.Pass( ShaderPasses.Forward ).Pixel.Spirv );
 
 		// Every texture the rope's, both sides' values their defaults

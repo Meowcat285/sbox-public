@@ -50,7 +50,7 @@ internal static class PackageMountCost
 				if ( shader.Outdated is null || shader.EmbeddedSource is not { } source || PassConverter.RefuseEmbedded( source ) is not null ) continue;
 				var stem = Regex.Replace( Path.GetFileName( file ).Split( '.' )[0], "[^a-zA-Z0-9_]", "_" );
 				var text = PassConverter.FromEmbedded( source, (shader.Features?.StaticCombos ?? []).Select( c => (c.Name, c.Min, c.Max) ), stem );
-				var path = Path.Combine( embedded, $"{stem}.{System.Convert.ToHexString( System.Security.Cryptography.SHA256.HashData( System.Text.Encoding.UTF8.GetBytes( text ) ), 0, 8 ).ToLowerInvariant()}.slang" );
+				var path = Path.Combine( embedded, $"{stem}.{System.Convert.ToHexString( System.Security.Cryptography.SHA256.HashData( System.Text.Encoding.UTF8.GetBytes( text ) ), 0, 8 ).ToLowerInvariant()}.shader" );
 				File.WriteAllText( path, text );
 				modules.Add( (PassModule.FromText( path, text, [shaders] ), shader) );
 			}

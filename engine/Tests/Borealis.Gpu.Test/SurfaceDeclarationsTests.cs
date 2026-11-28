@@ -26,11 +26,11 @@ public partial class SurfaceDeclarationsTests
 	{
 		foreach ( var root in Content.Roots )
 		{
-			var path = Path.Combine( root, "shaders", name + ".slang" );
+			var path = Path.Combine( root, "shaders", name + ".shader" );
 			if ( File.Exists( path ) ) return path;
 		}
 
-		Missing.Content( $"No {name}.slang" );
+		Missing.Content( $"No {name}.shader" );
 		return null;
 	}
 

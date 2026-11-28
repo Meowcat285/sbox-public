@@ -8,9 +8,10 @@ namespace Sandbox.Engine.Shaders;
 /// <summary>
 /// Slang source given to <see cref="Shader.CompileAsync(string, string, CancellationToken)"/> and its overloads (a surface, a
 /// raw module or a pass module), told from vfx's <c>.shader</c> text by its content. It's written into the cache folder as
-/// <c>compiled/name.slang</c> and compiled offline there, as the editor compiles a project's (<see cref="OfflineShaders"/>),
-/// so a compile error throws here, and Borealis.Gpu, which finds it under that name, reads the compile instead of compiling
-/// it again. Its materials name it <c>compiled/name.shader</c>, as a vfx shader compiled here.
+/// <c>compiled/name.shader</c>, where vfx text compiled under that name goes too, and compiled offline there into its SLGC
+/// <c>name.shader_c</c>, as the editor compiles a project's (<see cref="OfflineShaders"/>), so a compile error throws here,
+/// and Borealis.Gpu, which finds it under that name, reads the compile instead of compiling it again. Its materials name
+/// it <c>compiled/name.shader</c>, as a vfx shader compiled here.
 /// </summary>
 internal static partial class GameShaders
 {
@@ -30,7 +31,7 @@ internal static partial class GameShaders
 		slangLinks.Clear();
 	}
 
-	/// <summary>The folder the cache's Slang sources are found in by name (<c>compiled/name.slang</c>), for Borealis.Gpu's content.</summary>
+	/// <summary>The folder the cache's Slang shaders are found in by name (<c>compiled/name.shader</c>), for Borealis.Gpu's content.</summary>
 	internal static string SlangFolder => CacheFolder;
 
 	/// <summary>
@@ -42,16 +43,14 @@ internal static partial class GameShaders
 		ThreadSafe.AssertIsMainThread();
 		var stem = relativePath[..^Path.GetExtension( relativePath ).Length];
 		var resourceName = (ResourcePrefix + stem + ".shader").ToLowerInvariant();
-		var slangPath = Path.Combine( CacheFolder, (ResourcePrefix + stem).ToLowerInvariant() + ".slang" );
+		var slangPath = Path.Combine( CacheFolder, resourceName );
 
 		var compiled = await Gated( token, async cancel =>
 		{
-			// The same name compiled from vfx text before: its files and link go, so the Slang module is what the name finds
+			// The same name compiled from vfx text before: its compiled file and link go, so the Slang shader is what the name finds
 			var folder = Path.GetDirectoryName( slangPath );
 			Directory.CreateDirectory( folder );
-			var vfxPath = Path.Combine( CacheFolder, resourceName );
-			File.Delete( vfxPath );
-			File.Delete( vfxPath + "_c" );
+			if ( File.Exists( slangPath + "_c" ) && !ShaderFormat.IsSlangCompiledFile( slangPath + "_c" ) ) File.Delete( slangPath + "_c" );
 			if ( links.Remove( resourceName ) ) NativeEngine.FullFileSystem.RemoveSymLink( resourceName + "_c", "GAME" );
 			foreach ( var (name, data) in siblings )
 			{
@@ -82,9 +81,8 @@ internal static partial class GameShaders
 
 		if ( !compiled || !Graphics.IsAvailable ) return null;
 
-		// On GAME too, so native's material system takes it for a shader only a module describes, not a missing one
-		var slangResource = resourceName[..^".shader".Length] + ".slang";
-		if ( slangLinks.Add( slangResource ) ) NativeEngine.FullFileSystem.AddSymLink( slangResource, "GAME", slangPath );
+		// The .shader on GAME too, so native's material system reads it as Slang (a shader a module describes), not a missing one
+		if ( slangLinks.Add( resourceName ) ) NativeEngine.FullFileSystem.AddSymLink( resourceName, "GAME", slangPath );
 		return Shader.Load( resourceName );
 	}
 
@@ -98,7 +96,7 @@ internal static partial class GameShaders
 			var name = file.Replace( '\\', '/' );
 			var path = folder.Length > 0 ? $"{folder}/{name}" : name;
 			if ( string.Equals( path, relativePath, StringComparison.OrdinalIgnoreCase ) ) continue;
-			// A .shader beside it is Slang or vfx, told by content: only a Slang one can be imported
+			// A .shader beside it is Slang or vfx, told by content: only a Slang one can be imported (as a .slang can)
 			var shader = name.EndsWith( ".shader", StringComparison.OrdinalIgnoreCase );
 			if ( !shader && !name.EndsWith( ".slang", StringComparison.OrdinalIgnoreCase ) && !name.EndsWith( ".slangh", StringComparison.OrdinalIgnoreCase ) ) continue;
 			var data = fileSystem.ReadAllBytes( path ).ToArray();

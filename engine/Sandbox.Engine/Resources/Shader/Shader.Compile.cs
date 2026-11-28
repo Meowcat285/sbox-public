@@ -37,7 +37,7 @@ public partial class Shader
 	}
 
 	/// <summary>
-	/// Compile a .shader or .slang from the game's files (Slang imports what's beside it). Compiling the same path again swaps the new version in, and anything
+	/// Compile a .shader, VFX or Slang by its content, from the game's files (Slang imports what's beside it). Compiling the same path again swaps the new version in, and anything
 	/// using the shader picks it up. Unchanged source isn't compiled again. A dedicated server compiles it too, so
 	/// errors show up there, but returns null, the same as <see cref="Load(string)"/> does there.
 	/// </summary>
@@ -48,7 +48,7 @@ public partial class Shader
 	}
 
 	/// <summary>
-	/// Compile a .shader or .slang from a filesystem, like <see cref="FileSystem.Data"/> for shaders the game writes itself.
+	/// Compile a .shader, VFX or Slang by its content, from a filesystem, like <see cref="FileSystem.Data"/> for shaders the game writes itself.
 	/// Includes are read from the same filesystem, then from the engine's shaders. Compiling the same path again
 	/// swaps the new version in, and anything using the shader picks it up. Unchanged source isn't compiled again.
 	/// A dedicated server compiles it too, so errors show up there, but returns null, the same as <see cref="Load(string)"/>.

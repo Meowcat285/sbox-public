@@ -180,8 +180,8 @@ public sealed class ShaderLibrary : IDisposable
 
 		if ( full is not null )
 		{
-			// A Slang compile (SLGC, told by content) named .shader_c: its module describes it, not a vfx resource
-			if ( Modules is { } compiledModules && IsSlangCompiled( full ) ) return compiledModules.Describe( full ) is { } slang ? (slang, true) : (null, false);
+			// A Slang compile (SLGC, told by content) named .shader_c: its module describes it, never a vfx resource read
+			if ( IsSlangCompiled( full ) ) return Modules?.Describe( full ) is { } slang ? (slang, true) : (null, false);
 
 			// A standalone module describes its shader itself: the compiled file beside it is only Source 2's renderer's
 			if ( !CompiledFirst && Modules?.DescribeStandalone( full ) is { } standalone ) return (standalone, true);
@@ -196,10 +196,9 @@ public sealed class ShaderLibrary : IDisposable
 			if ( modules.Describe( Path.GetFullPath( compiled ) ) is { } described ) return (described, true);
 		}
 
-		// A game's own module (in its files, not a content folder): the .shader itself when it's Slang by content, else a
-		// .slang in its place unless a VFX .shader stands where it would, as native decides
+		// A game's own module (in its files, not a content folder): the .shader itself when it's Slang by content, as native decides
 		if ( shaderPath.EndsWith( ".shader", StringComparison.OrdinalIgnoreCase )
-			&& (Files.FindSource( shaderPath ) is { } shaderFile ? (IsVfxSource( shaderFile ) ? null : shaderFile) : Files.FindSource( shaderPath[..^".shader".Length] + ".slang" )) is { } source
+			&& Files.FindSource( shaderPath ) is { } source && !IsVfxSource( source )
 			&& !Files.Roots.Any( r => source.StartsWith( r, StringComparison.OrdinalIgnoreCase ) )
 			&& modules.Describe( Path.ChangeExtension( source, ".shader_c" ) ) is { } game )
 			return (game, true);
@@ -219,7 +218,8 @@ public sealed class ShaderLibrary : IDisposable
 		if ( relative.EndsWith( ".shader_c", StringComparison.OrdinalIgnoreCase ) ) relative = relative[..^2];
 		if ( !relative.EndsWith( ".shader", StringComparison.OrdinalIgnoreCase ) ) return false;
 		var standsFor = ShaderAliases.Resolve( relative );
-		var slang = standsFor[..^".shader".Length] + ".slang";
+		// A compile from before shaders were .shader files, shipped alone
+		var older = standsFor[..^".shader".Length] + ".slang_c";
 		var module = false;
 		foreach ( var root in Files.Roots )
 		{
@@ -236,7 +236,7 @@ public sealed class ShaderLibrary : IDisposable
 				module = true;
 			}
 
-			module |= File.Exists( Path.Combine( root, slang ) ) || File.Exists( Path.Combine( root, slang + "_c" ) );
+			module |= File.Exists( Path.Combine( root, older ) ) || IsSlangCompiled( Path.Combine( root, standsFor + "_c" ) );
 		}
 
 		return module;
@@ -268,10 +268,25 @@ public sealed class ShaderLibrary : IDisposable
 	public Func<string, bool> IsVfxSource { get; set; } = _ => true;
 
 	/// <summary>
-	/// Whether the compiled file at a path is a Slang compile (<c>SLGC</c>) rather than a vfx resource, by its content: none
-	/// is, unless set (the device sets <c>ShaderFormat.IsSlangCompiledFile</c>).
+	/// Whether the compiled file at a path is a Slang compile (<c>SLGC</c>) rather than a vfx resource, by its content: one that
+	/// starts <c>SLGC</c>, as <c>ShaderFormat.IsSlangCompiled</c> tells it (the device sets <c>ShaderFormat.IsSlangCompiledFile</c>).
 	/// </summary>
-	public Func<string, bool> IsSlangCompiled { get; set; } = _ => false;
+	public Func<string, bool> IsSlangCompiled { get; set; } = StartsSlgc;
+
+	/// <summary>Whether the file at <paramref name="path"/> starts <c>SLGC</c> (a Slang compile); false when it can't be read.</summary>
+	static bool StartsSlgc( string path )
+	{
+		try
+		{
+			using var stream = File.OpenRead( path );
+			Span<byte> start = stackalloc byte[4];
+			return stream.Read( start ) == 4 && start[0] == (byte)'S' && start[1] == (byte)'L' && start[2] == (byte)'G' && start[3] == (byte)'C';
+		}
+		catch ( Exception e ) when ( e is IOException or UnauthorizedAccessException )
+		{
+			return false;
+		}
+	}
 
 	/// <summary>
 	/// Recompiles a shader an older engine compiled (<see cref="ShaderOutdatedException"/>, a package's) from the source

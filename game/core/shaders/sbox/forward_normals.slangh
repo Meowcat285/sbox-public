@@ -1,6 +1,6 @@
 // The opaque pass's normals and roughness for Borealis's screen-space reflections, written beside colour at target 1 while
 // they're on: surfaces' opaque forward entries (sbox/surface_passes.slangh) and lit pass modules that include this
-// (water.slang). A pipeline made for an opaque pass with that target switches it on (kForwardNormalsOutput, which the
+// (water.shader). A pipeline made for an opaque pass with that target switches it on (kForwardNormalsOutput, which the
 // backend finds in the stage's SPIR-V); off, the write is a constant zero to no target and the stage keeps its registers.
 // The reflections' trace decodes it (common/classes/ForwardNormals.hlsl).
 #ifndef SBOX_FORWARD_NORMALS_SLANGH

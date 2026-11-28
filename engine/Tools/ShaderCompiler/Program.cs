@@ -13,7 +13,7 @@ public static partial class Program
 	[STAThread]
 	public static int Main( string[] args )
 	{
-		// Slang: every surface, raw module and pass module under the shaders folders compiled offline into name.slang_c beside
+		// Slang: every surface, raw module and pass module (a Slang .shader) under the shaders folders compiled offline into name.shader_c beside
 		// it (Borealis.Backend.OfflineShaders), only those whose inputs changed. Needs no engine
 		// With --dump-spirv folder, every surface's stages written as SPIR-V for SboxBuild shader-stats as well (the surfaces
 		// among the files named after it, when there are any)

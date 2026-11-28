@@ -24,7 +24,7 @@ public class MaterialCompileTests
 	static PassModule Module( string name )
 	{
 		var shaders = Shaders();
-		return PassModule.Read( Path.Combine( shaders, name + ".slang" ), [shaders] );
+		return PassModule.Read( Path.Combine( shaders, name + ".shader" ), [shaders] );
 	}
 
 	/// <summary>tools_sprite's colour texture is the one its alpha test feature picks, with that one's channels and format.</summary>
@@ -189,11 +189,11 @@ public class MaterialCompileTests
 
 		// Every stage started before any is waited for: the compiler runs them on its own threads, and one after another took 4 s
 		var compiles = new List<System.Threading.Tasks.Task>();
-		var material = compiler.CompileSurfaceAsync( Path.Combine( templates, "material.slang" ) );
+		var material = compiler.CompileSurfaceAsync( Path.Combine( templates, "material.shader" ) );
 		compiles.Add( material );
 		foreach ( var name in new[] { "unlit", "compute" } )
 		{
-			var module = PassModule.Read( Path.Combine( templates, name + ".slang" ), [shaders] );
+			var module = PassModule.Read( Path.Combine( templates, name + ".shader" ), [shaders] );
 			Assert.IsTrue( module.Standalone, name );
 			var compiled = 0;
 			foreach ( var stage in new[] { StageKind.Vertex, StageKind.Pixel, StageKind.Compute } )

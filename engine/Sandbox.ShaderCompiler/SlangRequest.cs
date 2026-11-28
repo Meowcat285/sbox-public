@@ -95,7 +95,7 @@ internal sealed unsafe class SlangRequest : IDisposable
 		var full = Path.GetFullPath( path );
 		if ( !File.Exists( full ) )
 		{
-			// A module named x.shader (Slang by content, not a VFX one): what an import of x, which Slang looks for as x.slang, finds
+			// Imports find x.slang, a module; a Slang x.shader is found too (a surface's instance unit imports its own shader this way)
 			if ( !full.EndsWith( ".slang", StringComparison.OrdinalIgnoreCase ) ) return null;
 			full = Path.ChangeExtension( full, ".shader" );
 			if ( !ShaderFormat.IsSlangSourceFile( full ) ) return null;

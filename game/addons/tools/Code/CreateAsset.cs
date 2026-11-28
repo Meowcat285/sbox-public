@@ -79,9 +79,9 @@ public static class CreateAsset
 			entries.Add( new Entry { Name = "Model", IconImage = AssetType.FromType( typeof( Model ) )?.Icon64, Default = "default.vmdl", Category = "Rendering", Pinned = true } );
 			entries.Add( new Entry { Name = "Map", Icon = "hardware", Default = "default.vmap", Category = "World" } );
 
-			entries.Add( new Entry { Name = "Standard Material Shader", Icon = "brush", Default = "material.slang", Category = "Shader" } );
-			entries.Add( new Entry { Name = "Unlit Shader", Icon = "brush", Default = "unlit.slang", Category = "Shader" } );
-			entries.Add( new Entry { Name = "Compute Shader", Icon = "brush", Default = "compute.slang", Category = "Shader" } );
+			entries.Add( new Entry { Name = "Standard Material Shader", Icon = "brush", Default = "material.shader", Category = "Shader" } );
+			entries.Add( new Entry { Name = "Unlit Shader", Icon = "brush", Default = "unlit.shader", Category = "Shader" } );
+			entries.Add( new Entry { Name = "Compute Shader", Icon = "brush", Default = "compute.shader", Category = "Shader" } );
 			entries.Add( new Entry { Name = "Shader Graph", Icon = "account_tree", Default = "default.shdrgrph", Category = "Shader" } );
 			entries.Add( new Entry { Name = "Shader Graph Function", Icon = "account_tree", Default = "subgraph.shdrfunc", Category = "Shader" } );
 
@@ -142,7 +142,7 @@ public static class CreateAsset
 		return destName;
 	}
 
-	/// <summary>A Slang file's name as a module name: letters, digits and underscores, not starting with a digit.</summary>
+	/// <summary>A Slang shader's file name as a module name: letters, digits and underscores, not starting with a digit.</summary>
 	static string SlangFileName( string fileName )
 	{
 		var stem = Path.GetFileNameWithoutExtension( fileName );
@@ -184,8 +184,8 @@ public static class CreateAsset
 		OpenCreateAssetFlyout( name, defaultName, extension,
 			destName =>
 			{
-				// A Slang module is named by its file, like an identifier, and a surface's struct after it
-				if ( extension == ".slang" )
+				// A Slang shader is named by its file, like an identifier, and a surface's struct after it
+				if ( extension == ".shader" )
 					destName = SlangFileName( destName );
 
 				var destPath = Path.Combine( folder.FullName, destName );
@@ -193,7 +193,7 @@ public static class CreateAsset
 				if ( File.Exists( destPath ) )
 					return;
 
-				if ( extension == ".slang" )
+				if ( extension == ".shader" )
 					File.WriteAllText( destPath, File.ReadAllText( sourceFile ).Replace( "NewMaterial", PascalName( Path.GetFileNameWithoutExtension( destPath ) ) ) );
 				else
 					File.Copy( sourceFile, destPath );

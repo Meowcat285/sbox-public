@@ -112,7 +112,7 @@ public class ShaderUpgradeTests
 			Assert.IsTrue( ShaderUpgrade.IsLegacy( vfxShader ) );
 			Assert.IsFalse( ShaderUpgrade.IsLegacy( slangShader ) );
 			Assert.IsFalse( ShaderUpgrade.IsLegacy( ShaderUpgrade.LegacyPath( vfxShader ) ), "the kept source isn't a shader" );
-			Assert.IsFalse( ShaderUpgrade.IsLegacy( Path.Combine( folder, "layers.slang" ) ) );
+			Assert.IsFalse( ShaderUpgrade.IsLegacy( Path.Combine( folder, "layers.shader" ) ) );
 		}
 		finally
 		{

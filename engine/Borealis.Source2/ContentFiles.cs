@@ -111,14 +111,14 @@ public sealed class ContentFiles
 	}
 
 	/// <summary>
-	/// Asked after the folders for a source file (a game's own <c>shaders/x.slang</c>): where the host's file system has it on
+	/// Asked after the folders for a source file (a game's own <c>shaders/x.shader</c>): where the host's file system has it on
 	/// disk under its own name, with the files beside it (what it imports, its offline compile <c>x.slang_c</c>), or null.
 	/// A package's files are named by their hash on disk, so the host lays them out by name first.
 	/// </summary>
 	public Func<string, string> ResolveSource { get; set; }
 
 	/// <summary>
-	/// The full path of a source file (<c>shaders/x.slang</c>, as named, no <c>_c</c>): in a folder, else where
+	/// The full path of a source file (<c>shaders/x.shader</c>, as named, no <c>_c</c>): in a folder, else where
 	/// <see cref="ResolveSource"/> lays it out, else in a fallback folder; null when there's none.
 	/// </summary>
 	public string FindSource( string path )

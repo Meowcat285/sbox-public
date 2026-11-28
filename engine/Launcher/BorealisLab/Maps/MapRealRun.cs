@@ -19,7 +19,7 @@ namespace Sandbox.BorealisLab.Maps;
 /// object changes (the same material with another object's lightmap, probe or attributes), multi-draws and descriptor
 /// sets written. Prints and saves a table, and what the materials' draws bind. <c>-nobaked</c> leaves the map's
 /// lightmaps and probes out; <c>-occlusion</c> turns on the GPU occlusion cull; <c>-surface-convert blendable,...</c>
-/// draws those shaders' materials with the Slang surfaces beside them (<c>shaders/blendable.slang</c>).
+/// draws those shaders' materials with the Slang surfaces beside them (<c>shaders/blendable.shader</c>).
 /// <c>-drawcensus &lt;dir&gt;</c> also counts one warm frame of each run's every draw (<see cref="DrawCensus"/>) into that folder.
 /// </summary>
 internal static class MapRealRun

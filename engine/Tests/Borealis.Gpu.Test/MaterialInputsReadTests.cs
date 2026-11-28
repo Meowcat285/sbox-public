@@ -56,7 +56,7 @@ public class MaterialInputsReadTests
 	public void CodeOfEveryCoreModuleReadsAsTheCommentRegexes()
 	{
 		var shaders = Shaders();
-		foreach ( var path in Directory.GetFiles( shaders, "*.slang*", SearchOption.AllDirectories ) )
+		foreach ( var path in Directory.GetFiles( shaders, "*.slang*", SearchOption.AllDirectories ).Concat( ShaderFormat.SlangSources( shaders, SearchOption.AllDirectories ) ) )
 		{
 			var lines = File.ReadAllText( path ).Replace( "\r\n", "\n" ).Split( '\n' );
 			Assert.AreEqual( RegexCode( lines ), MaterialInputs.Code( lines ), path );
@@ -76,7 +76,7 @@ public class MaterialInputsReadTests
 		];
 
 		var read = 0;
-		foreach ( var path in Directory.GetFiles( shaders, "*.slang" ) )
+		foreach ( var path in ShaderFormat.SlangSources( shaders ) )
 		{
 			PassModule module;
 			try
@@ -143,7 +143,7 @@ public class MaterialInputsReadTests
 			"last" );
 
 		var included = new List<string>();
-		var lines = PassPreprocessor.ActiveLines( "/m.slang", text, new Dictionary<string, int>(), ( from, name ) =>
+		var lines = PassPreprocessor.ActiveLines( "/m.shader", text, new Dictionary<string, int>(), ( from, name ) =>
 		{
 			included.Add( name );
 			return name == "quoted.h" ? ("/quoted.h", "#define QUOTED\nfrom quoted") : null;

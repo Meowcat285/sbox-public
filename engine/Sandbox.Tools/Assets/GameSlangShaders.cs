@@ -7,8 +7,8 @@ using System.Threading;
 namespace Editor;
 
 /// <summary>
-/// A game project's own Slang shaders (<c>.slang</c> surfaces, raw modules and pass modules under its assets), compiled
-/// offline into <c>name.slang_c</c> beside each (<see cref="OfflineShaders.CompileGameShaderAsync"/>) when the project
+/// A game project's own Slang shaders (Slang <c>.shader</c> surfaces, raw modules and pass modules under its assets), compiled
+/// offline into <c>name.shader_c</c> beside each (<see cref="OfflineShaders.CompileGameShaderAsync"/>) when the project
 /// loads, when one of them (or a header they include) is saved, and before publishing, which ships them with their
 /// sources. Players' devices read the offline compile instead of compiling the shader on its first draw.
 /// </summary>

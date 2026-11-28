@@ -85,11 +85,11 @@ internal sealed partial class MapWorld : IDisposable
 		Backend = new BackendDevice( gpu, content ) { GpuDrivenGeometry = gpuDriven };
 		made?.Invoke( Backend );
 
-		// -surface-convert blendable,...: those .shaders' materials drawn with the surfaces beside them (blendable.slang)
+		// -surface-convert blendable,...: those .shaders' materials drawn with the surfaces beside them (blendable.shader)
 		foreach ( var shader in (Args.String( "-surface-convert" ) ?? "").Split( ',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries ) )
 		{
 			if ( Backend.Surfaces.Folders.Count == 0 ) Backend.Surfaces.AddFolder( Path.Combine( core.Roots[0], "shaders" ) );
-			Backend.Surfaces.Convert( $"shaders/{shader}.shader", $"{shader}.slang" );
+			Backend.Surfaces.Convert( $"shaders/{shader}.shader", $"{shader}.shader" );
 		}
 
 		// -surface-convert-match a,b: only materials whose path contains one of these convert (for finding a difference)

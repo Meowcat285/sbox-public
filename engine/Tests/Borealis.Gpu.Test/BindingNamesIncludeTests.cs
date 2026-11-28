@@ -29,7 +29,7 @@ public class BindingNamesIncludeTests
 		var folder = Path.Combine( Path.GetTempPath(), "borealis-angled-include" );
 		Directory.CreateDirectory( folder );
 		File.WriteAllText( Path.Combine( folder, "angled.slangh" ), "#if F_ANGLED\nfloat angled;\n#endif\n" );
-		var module = PassModule.FromText( Path.Combine( folder, "angled.slang" ), "#include <angled.slangh>\n[shader(\"pixel\")] float4 MainPs() : SV_Target { return 0; }\n", [folder] );
+		var module = PassModule.FromText( Path.Combine( folder, "angled.shader" ), "#include <angled.slangh>\n[shader(\"pixel\")] float4 MainPs() : SV_Target { return 0; }\n", [folder] );
 		Assert.IsTrue( module.BindingNames().Contains( "F_ANGLED" ) );
 	}
 
@@ -111,7 +111,7 @@ public class BindingNamesIncludeTests
 		if ( shader?.EmbeddedSource is not { } source || PassConverter.RefuseEmbedded( source ) is not null ) return null;
 		var stem = Regex.Replace( Path.GetFileName( path ).Split( '.' )[0], "[^a-zA-Z0-9_]", "_" );
 		var text = PassConverter.FromEmbedded( source, (shader.Features?.StaticCombos ?? []).Select( c => (c.Name, c.Min, c.Max) ), stem );
-		var file = Path.Combine( work, $"{stem}.{(uint)id.GetHashCode()}.slang" );
+		var file = Path.Combine( work, $"{stem}.{(uint)id.GetHashCode()}.shader" );
 		File.WriteAllText( file, text );
 		return PassModule.FromText( file, text, [shaders, root] );
 	}

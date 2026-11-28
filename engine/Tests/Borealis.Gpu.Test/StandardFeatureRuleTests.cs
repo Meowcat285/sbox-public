@@ -8,7 +8,7 @@ namespace BorealisGpuTests;
 
 /// <summary>
 /// The feature rules of complex.shader, simple.shader and generic.shader (deleted; their names are standard's now) as
-/// standard.slang's own block declares them (<see cref="FeatureRules"/>): each rule of the original shaders, listed here as
+/// standard.shader's own block declares them (<see cref="FeatureRules"/>): each rule of the original shaders, listed here as
 /// they were, is in the block in its order, the material compiler honours it (a material setting a forbidden pair compiles
 /// as the one the rule leaves) and a standard surface material drawn for the shader takes its features through it.
 /// </summary>
@@ -88,10 +88,10 @@ public class StandardFeatureRuleTests
 
 	internal static PassModule Standard()
 	{
-		var core = ContentFiles.FindGame().Roots.FirstOrDefault( r => File.Exists( Path.Combine( r, "shaders", "standard.slang" ) ) );
+		var core = ContentFiles.FindGame().Roots.FirstOrDefault( r => File.Exists( Path.Combine( r, "shaders", "standard.shader" ) ) );
 		if ( core is null ) Missing.Content( "No core shaders" );
 		var shaders = Path.Combine( core, "shaders" );
-		return PassModule.Read( Path.Combine( shaders, "standard.slang" ), [shaders] );
+		return PassModule.Read( Path.Combine( shaders, "standard.shader" ), [shaders] );
 	}
 
 	static string Text( FeatureRules.Rule rule ) => $"{rule.Kind}{rule.Count}( {string.Join( ", ", rule.Arguments.Select( a => a.Value == -1 ? a.Feature : $"{a.Feature} == {a.Value}" ) )} )";

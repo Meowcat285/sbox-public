@@ -3,8 +3,8 @@ using System.IO;
 namespace Sandbox;
 
 /// <summary>
-/// A game's own shader sources (<c>shaders/rock.slang</c>, or a <c>rock.shader</c> that's Slang by content, and what it
-/// imports, with the offline compile the editor made beside it, <c>rock.slang_c</c> or <c>rock.shader_c</c>), found on
+/// A game's own shader sources (a <c>shaders/rock.shader</c> that's Slang by content, and the <c>.slang</c> modules and
+/// headers it imports, with the offline compile the editor made beside it, <c>rock.shader_c</c>), found on
 /// disk for Borealis.Gpu (<see cref="Borealis.Source2.ContentFiles.ResolveSource"/>).
 /// A local project's are where they are. A package's are in the download cache, each named by its hash, so the folder
 /// they're in is laid out once by name under <c>.source2/gamesources</c>: there an import finds its file, and the compiler

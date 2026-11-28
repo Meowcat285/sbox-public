@@ -62,7 +62,7 @@ public class ShaderCacheFileTests
 		{
 			const string text = "#include \"sbox/pass.slangh\"\n#include \"private.fxc\"\n#if ( PROGRAM == VFX_PROGRAM_VS )\nDynamicCombo( D_OWN, 0..1, Sys( ALL ) );\n[shader( \"vertex\" )] float4 MainVs() : SV_Position { return 0; }\n#endif\n";
 			var header = Path.Combine( folder, "private.fxc" );
-			var path = Path.Combine( folder, "private_pass.slang" );
+			var path = Path.Combine( folder, "private_pass.shader" );
 			File.WriteAllText( header, "DynamicCombo( D_PRIVATE, 0..1, Sys( ALL ) );\nfloat g_flPrivateValue;\n" );
 			File.WriteAllText( path, text );
 			static string[] Names( PassModule module ) => module.Combos( StageKind.Vertex ).Select( c => c.Name ).Order( StringComparer.Ordinal ).ToArray();

@@ -209,9 +209,9 @@ internal class ShaderStats( string[] asics, string[] shaders )
 			}
 		}
 
-		// .shader files through vfx; the Slang surfaces (.slang) through their own compile, a combo per pass
-		// (a .shader that's a Slang source by content, Sandbox.ShaderCompiler.ShaderFormat, is a Slang target)
-		static bool IsSlang( string x ) => x.EndsWith( ".slang", StringComparison.OrdinalIgnoreCase ) || (x.EndsWith( ".shader", StringComparison.OrdinalIgnoreCase ) && Sandbox.ShaderCompiler.ShaderFormat.IsSlangSourceFile( x ));
+		// VFX .shader files through vfx; Slang ones (told by content, Sandbox.ShaderCompiler.ShaderFormat) through their own
+		// compile, a combo per pass
+		static bool IsSlang( string x ) => Sandbox.ShaderCompiler.ShaderFormat.Classify( x ) == Sandbox.ShaderCompiler.ShaderFileKind.Slang;
 		var vfxTargets = targets.Where( x => !IsSlang( x ) ).ToArray();
 		var slangTargets = targets.Where( IsSlang ).ToArray();
 		var failed = new List<string>();
@@ -454,10 +454,10 @@ internal class ShaderStats( string[] asics, string[] shaders )
 		md.AppendLine( "constants baked in), then to AMD ISA by `amdllpc`, the AMDVLK pipeline compiler behind the offline Vulkan mode of the" );
 		md.AppendLine( $"[Radeon GPU Analyzer](https://gpuopen.com/rga/) {RgaVersion} ({Gfx10RgaVersion} for GFX10 targets, which {RgaVersion} dropped)." );
 		md.AppendLine( "Each stage is compiled on its own without the real" );
-		md.AppendLine( "pipeline state, so treat the numbers as close, not exact. A Slang surface (`name.slang`) is compiled the same way, its" );
+		md.AppendLine( "pipeline state, so treat the numbers as close, not exact. A Slang surface (a Slang `name.shader`) is compiled the same way, its" );
 		md.AppendLine( "passes as its combos (Forward the default) and its material's features at the record's values, as in a pipeline that" );
 		md.AppendLine( "isn't specialised for a material: its uniform branches keep every feature's code. A standalone pass module" );
-		md.AppendLine( "(`terrain.slang`) is compiled as its offline compile makes it, a combo per combination of its combos. Columns:" );
+		md.AppendLine( "(`terrain.shader`) is compiled as its offline compile makes it, a combo per combination of its combos. Columns:" );
 		md.AppendLine();
 		md.AppendLine( "- **Worst** is the combo with the most VGPRs; the combo is named by the values that differ from the default." );
 		md.AppendLine( "  **Default** is the first combo, every combo at its minimum." );

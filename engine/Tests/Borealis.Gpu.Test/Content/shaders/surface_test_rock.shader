@@ -1,11 +1,11 @@
 //
 // Borealis's test material for the Slang material tier, written as today's .shader: the same material as the surface in
-// engine/Launcher/BorealisLab/Surfaces/rock.slang (colour, normal map, roughness-metalness-occlusion, tint, roughness
+// engine/Launcher/BorealisLab/Surfaces/rock.shader (colour, normal map, roughness-metalness-occlusion, tint, roughness
 // scale), lit by ShadingModelStandard. borealislab -surface-parity draws the two side by side and compares them.
 //
 HEADER
 {
-	Description = "Borealis surface test: rock.slang as a .shader";
+	Description = "Borealis surface test: rock.shader as a .shader";
 	DevShader = true;
 }
 

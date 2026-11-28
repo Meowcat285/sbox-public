@@ -9,9 +9,9 @@ using Sandbox.ShaderCompiler;
 namespace Borealis.Backend;
 
 /// <summary>
-/// The engine's Slang shaders compiled offline (<see cref="SlangOutput"/>, <c>name.slang_c</c>): every surface, raw module and
+/// The engine's Slang shaders compiled offline (<see cref="SlangOutput"/>, <c>name.shader_c</c>): every surface, raw module and
 /// pass module under the content roots' <c>shaders</c> folders and the repo's addons' assets, and the surfaces converted
-/// from core <c>.shader</c> files (<c>bark.slang_c</c> in the core shaders). Made by build-shaders through
+/// from core VFX shaders (<c>bark.shader_c</c> in the core shaders). Made by build-shaders through
 /// <c>ShaderCompiler -slang</c> and shipped as <c>.shader_c</c> files are, so Borealis.Gpu runs Slang in game only for
 /// hotload, game code's compiles, package shaders without a current offline compile, and what has none.
 /// See docs/reference/borealis-slang-materials.md.
@@ -36,6 +36,7 @@ public static class OfflineShaders
 		SlangCompiler.CompileThreads = Environment.ProcessorCount;
 		if ( UpdateRecords( game, log ) != 0 ) return 1;
 		var sources = Sources( game, log );
+		RemoveStaleCompiles( sources.Select( s => Path.GetDirectoryName( s.Output ?? s.Source ) ), log );
 		var compiler = new SlangCompiler( EngineFolders.NativeIn( game ), [shaders] ) { CacheFolder = Path.Combine( game, ".source2", "borealisoffline" ), UseOffline = false, Warning = log };
 		var results = Task.WhenAll( sources.Select( s => Task.Run( async () =>
 		{
@@ -72,7 +73,7 @@ public static class OfflineShaders
 
 	/// <summary>
 	/// Compile a game project's Slang shader <paramref name="source"/> (a surface, raw module or pass module, by its full
-	/// path) offline into <c>name.slang_c</c> beside it (<see cref="SlangOutput"/>), as build-shaders does the engine's, so
+	/// path) offline into <c>name.shader_c</c> beside it (<see cref="SlangOutput"/>), as build-shaders does the engine's, so
 	/// players read it instead of compiling it: the editor does on save and at publish. Nothing is compiled when the output
 	/// is current; a module others import (one with no <c>[Material]</c> or declarations) is skipped. Errors go to
 	/// <paramref name="log"/>.
@@ -89,13 +90,42 @@ public static class OfflineShaders
 	}
 
 	/// <summary>
-	/// <see cref="CompileGameShaderAsync"/> for every <c>.slang</c> under a game project's folder <paramref name="folder"/>
+	/// The compiles shaders left before they were <c>.shader</c> files (<c>name.slang_c</c> beside the renamed
+	/// <c>name.shader</c>, <see cref="ShaderFormat.IsStaleSlangCompile"/>) deleted from <paramref name="folders"/>: the
+	/// shader compiles into <c>name.shader_c</c> now, and nothing reads them.
+	/// </summary>
+	static void RemoveStaleCompiles( IEnumerable<string> folders, Action<string> log )
+	{
+		var removed = 0;
+		foreach ( var folder in folders.Where( f => f is not null ).Distinct( StringComparer.OrdinalIgnoreCase ).Where( Directory.Exists ) )
+		{
+			foreach ( var file in Directory.EnumerateFiles( folder, "*.slang" + SlangOutput.Suffix ) )
+			{
+				if ( !ShaderFormat.IsStaleSlangCompile( file ) ) continue;
+				try
+				{
+					File.Delete( file );
+					removed++;
+				}
+				catch ( Exception e ) when ( e is IOException or UnauthorizedAccessException )
+				{
+					log?.Invoke( $"{file}: stale compile not removed ({e.Message})" );
+				}
+			}
+		}
+
+		if ( removed > 0 ) log?.Invoke( $"Slang offline: removed {removed} .slang_c left from before shaders were .shader files" );
+	}
+
+	/// <summary>
+	/// <see cref="CompileGameShaderAsync"/> for every Slang <c>.shader</c> under a game project's folder <paramref name="folder"/>
 	/// (its assets), a few at a time. Returns how many didn't fully compile.
 	/// </summary>
 	public static async Task<int> CompileGameShadersAsync( string game, string folder, Action<string> log, CancellationToken cancel = default )
 	{
 		if ( !Directory.Exists( folder ) ) return 0;
 		var sources = SlangSources( folder ).Where( f => !IsHidden( folder, f ) ).ToList();
+		RemoveStaleCompiles( sources.Select( Path.GetDirectoryName ), log );
 		var failed = 0;
 		using var gate = new SemaphoreSlim( Math.Max( 1, Environment.ProcessorCount / 4 ) );
 		await Task.WhenAll( sources.Select( async s =>
@@ -127,7 +157,7 @@ public static class OfflineShaders
 
 	/// <summary>
 	/// The surfaces and raw modules under a game project's folder <paramref name="folder"/> (its assets), each described for
-	/// game code's typed class (<see cref="MaterialClassWriter.Describe"/>) by its path there (<c>shaders/rock.slang</c>):
+	/// game code's typed class (<see cref="MaterialClassWriter.Describe"/>) by its path there (<c>shaders/rock.shader</c>):
 	/// from its offline compile's layout when it's current, else one Slang reflection, kept while the compiler, its text and
 	/// every file the reflection read are the same (<see cref="SlangCompiler.DependencyFingerprint"/>). One that doesn't
 	/// compile is left out (its errors are the editor's to show) until a file it read, or any of the project's shader files,
@@ -204,12 +234,12 @@ public static class OfflineShaders
 	static bool IsHidden( string folder, string file ) =>
 		Path.GetRelativePath( folder, file ).Split( Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar ).SkipLast( 1 ).Any( d => d.StartsWith( '.' ) || d.Equals( "obj", StringComparison.OrdinalIgnoreCase ) );
 
-	/// <summary>The Slang sources under a folder: every <c>.slang</c>, and every <c>.shader</c> that's Slang by content (<see cref="ShaderFormat"/>).</summary>
+	/// <summary>The Slang shaders under a folder: every <c>.shader</c> that's Slang by content (<see cref="ShaderFormat"/>); a <c>.slang</c> is a module.</summary>
 	internal static IEnumerable<string> SlangSources( string folder ) => ShaderFormat.SlangSources( folder, SearchOption.AllDirectories );
 
 	/// <summary>
 	/// The Slang sources <see cref="CompileAll"/> compiles, each with where its offline compile goes (null: beside it): every
-	/// <c>.slang</c> under the content roots' <c>shaders</c> folders but the surface library, every one in the addons' assets
+	/// Slang <c>.shader</c> under the content roots' <c>shaders</c> folders but the surface library, every one in the addons' assets
 	/// (<see cref="AddonSources"/>), and the surfaces converted from core <c>.shader</c> files at run time, compiled from the
 	/// same text and kept in the core shaders.
 	/// </summary>
@@ -259,7 +289,7 @@ public static class OfflineShaders
 	/// for <c>SboxBuild shader-stats</c>, in the shape it reads for a <c>.shader</c> (Sandbox.Engine's SpirvDump):
 	/// <c>programs/{shader}.{stage}.json</c> per surface and stage with a combo per pass (Forward first), naming each module
 	/// once in <c>spirv/{hash}.spv</c>. Specialization constants keep their defaults, as in a pipeline that isn't specialised
-	/// for a material's features. A standalone pass module (<c>terrain.slang</c>) has a combo per combination of its combos,
+	/// for a material's features. A standalone pass module (<c>terrain.shader</c>) has a combo per combination of its combos,
 	/// as its offline compile makes them. Returns how many sources failed.
 	/// </summary>
 	public static int DumpSurfaces( string game, string folder, IReadOnlyCollection<string> only, Action<string> log )

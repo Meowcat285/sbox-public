@@ -157,7 +157,7 @@ public sealed partial class SurfaceShaders : IDisposable
 
 	/// <summary>
 	/// Draw <c>.vmat</c> materials of the <c>.shader</c> <paramref name="shader"/> (<c>shaders/blendable.shader</c>) with the
-	/// surface in <paramref name="file"/> (<c>blendable.slang</c>) instead, from materials loaded after this. Each field
+	/// surface in <paramref name="file"/> (<c>blendable.shader</c>) instead, from materials loaded after this. Each field
 	/// takes the material's value of its <c>[Source]</c>, or of its name with a vfx prefix (<c>g_tColorA</c> for
 	/// <c>ColorA</c>); the shader's defaults where the material sets none.
 	/// </summary>
@@ -198,10 +198,10 @@ public sealed partial class SurfaceShaders : IDisposable
 
 	/// <summary>
 	/// A game's own surface or raw module for <paramref name="shader"/> (<c>shaders/rock.shader</c>): that <c>.shader</c> when it's
-	/// Slang by content, else its <c>shaders/rock.slang</c> where there's no <c>.shader</c> for it, as native's material system
+	/// Slang by content, else its <c>shaders/rock.shader</c> where there's no <c>.shader</c> for it, as native's material system
 	/// finds a shader only a module describes, found in
 	/// the content and the game's files (<see cref="Borealis.Source2.ContentFiles.FindSource"/>), so its offline compile
-	/// (<c>rock.slang_c</c>, which the editor makes) is beside it. Null for anything else: pass modules draw through their
+	/// (<c>rock.shader_c</c>, which the editor makes) is beside it. Null for anything else: pass modules draw through their
 	/// shader (<see cref="PassModules"/>). Kept once found; looked for again while not.
 	/// </summary>
 	string GameSurface( string shader )
@@ -211,9 +211,9 @@ public sealed partial class SurfaceShaders : IDisposable
 		if ( CoreName( name ) is not null ) return null;
 
 		var content = device.Content;
-		// The .shader itself when it's Slang (told by content below: a VFX one isn't ours), else a .slang in its place
-		var shaderFile = content.FindSource( name );
-		if ( (shaderFile ?? content.FindSource( name[..^".shader".Length] + ".slang" )) is not { } path ) return null;
+		// The .shader itself when it's Slang (told by content below: a VFX one isn't ours), by its full path as other lookups give it
+		if ( content.FindSource( name ) is not { } found ) return null;
+		var path = Path.GetFullPath( found );
 		lock ( gameSurfaces )
 		{
 			// Kept by the file found, a surface or not: a pass module's materials ask again on every load
@@ -224,7 +224,7 @@ public sealed partial class SurfaceShaders : IDisposable
 		try
 		{
 			var text = File.ReadAllText( path );
-			if ( (shaderFile is null || !ShaderFormat.IsVfxSource( text )) && !text.Contains( "sbox/pass.slangh", StringComparison.Ordinal ) && MaterialStruct().IsMatch( text ) ) surface = path;
+			if ( !ShaderFormat.IsVfxSource( text ) && !text.Contains( "sbox/pass.slangh", StringComparison.Ordinal ) && MaterialStruct().IsMatch( text ) ) surface = path;
 		}
 		catch ( Exception e ) when ( e is IOException or UnauthorizedAccessException )
 		{
@@ -291,34 +291,34 @@ public sealed partial class SurfaceShaders : IDisposable
 
 		var hash = System.Convert.ToHexString( System.Security.Cryptography.SHA256.HashData( System.Text.Encoding.UTF8.GetBytes( result.Source ) ), 0, 6 ).ToLowerInvariant();
 		Directory.CreateDirectory( folder );
-		var path = Path.Combine( folder, $"{stem}_{hash}.slang" );
+		var path = Path.Combine( folder, $"{stem}_{hash}.shader" );
 		if ( !File.Exists( path ) ) File.WriteAllText( path, result.Source );
 		return path;
 	}
 
 	/// <summary>
 	/// The shaders drawn as surfaces by default (<see cref="ConvertShaders"/>): by the surface written beside them
-	/// (<c>standard.slang</c>; in the core shaders, else in a content folder's, as the citizen's <c>citizen_eye.shader</c>),
+	/// (<c>standard.shader</c>; in the core shaders, else in a content folder's, as the citizen's <c>citizen_eye.shader</c>),
 	/// or, for null, by what <see cref="ShaderConverter"/> makes of the core <c>.shader</c>. complex, simple and generic are
 	/// standard (<see cref="ShaderAliases"/>).
 	/// </summary>
 	static readonly Dictionary<string, string> DefaultSurfaces = new( StringComparer.OrdinalIgnoreCase )
 	{
-		["standard"] = "standard.slang",
-		["blendable"] = "blendable.slang",
-		["vertex_color"] = "vertex_color.slang",
-		["static_overlay"] = "static_overlay.slang",
-		["glass"] = "glass.slang",
-		["foliage"] = "foliage.slang",
-		["fur"] = "fur.slang",
-		["skin"] = "skin.slang",
-		["eyeball"] = "eyeball_surface.slang",
-		["citizen_eye"] = "citizen_eye.slang",
+		["standard"] = "standard.shader",
+		["blendable"] = "blendable.shader",
+		["vertex_color"] = "vertex_color.shader",
+		["static_overlay"] = "static_overlay.shader",
+		["glass"] = "glass.shader",
+		["foliage"] = "foliage.shader",
+		["fur"] = "fur.shader",
+		["skin"] = "skin.shader",
+		["eyeball"] = "eyeball_surface.shader",
+		["citizen_eye"] = "citizen_eye.shader",
 		["bark"] = null,
-		["terrain_preview"] = "terrain_preview.slang",
-		["water_simple"] = "water_simple.slang",
-		["terrain"] = "terrain_surface.slang",
-		["water"] = "water_surface.slang",
+		["terrain_preview"] = "terrain_preview.shader",
+		["water_simple"] = "water_simple.shader",
+		["terrain"] = "terrain_surface.shader",
+		["water"] = "water_surface.shader",
 	};
 
 	/// <summary>
@@ -425,7 +425,7 @@ public sealed partial class SurfaceShaders : IDisposable
 
 		// Written only when it changed, so its compile is cached too
 		Directory.CreateDirectory( converted );
-		var path = Path.Combine( converted, key + ".slang" );
+		var path = Path.Combine( converted, key + ".shader" );
 		var text = result.Source.Replace( "\n", "\r\n" );
 		if ( !File.Exists( path ) || File.ReadAllText( path ) != text ) File.WriteAllText( path, text );
 		return path;
@@ -758,9 +758,9 @@ public sealed partial class SurfaceShaders : IDisposable
 	}
 
 	/// <summary>
-	/// What <see cref="Mount"/> compiles in <paramref name="folder"/>: its Slang sources (a <c>.slang</c>, or a <c>.shader</c>
-	/// that's Slang by content) and the sources its compiles shipped alone stand for (<c>x.slang</c> for <c>x.slang_c</c>,
-	/// <c>x.shader</c> for a <c>SLGC</c> <c>x.shader_c</c>), but pass modules (<c>sbox/pass.slangh</c>), which aren't surfaces
+	/// What <see cref="Mount"/> compiles in <paramref name="folder"/>: its Slang shaders (each <c>.shader</c> that's Slang by
+	/// content) and the sources its compiles shipped alone stand for (<c>x.shader</c> for a <c>SLGC</c> <c>x.shader_c</c>,
+	/// <c>x.slang</c> for an older <c>x.slang_c</c>), but pass modules (<c>sbox/pass.slangh</c>), which aren't surfaces
 	/// and compile per variant where their shader draws.
 	/// </summary>
 	internal static string[] MountFiles( string folder )

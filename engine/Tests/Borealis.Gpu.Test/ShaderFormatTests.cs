@@ -86,14 +86,13 @@ public class ShaderFormatTests
 		return root;
 	}
 
-	/// <summary>The legacy VFX <c>.shader</c> files the checkout ships: test fixtures, and the lightmapper's bake until it's converted.</summary>
-	static bool ExpectedVfx( string relative ) =>
-		relative.StartsWith( "engine/Tests/", StringComparison.OrdinalIgnoreCase ) || relative.Equals( "game/core/shaders/lightmap_bake_cs.shader", StringComparison.OrdinalIgnoreCase );
+	/// <summary>The legacy VFX <c>.shader</c> files the checkout ships: the test fixtures.</summary>
+	static bool ExpectedVfx( string relative ) => relative.StartsWith( "engine/Tests/", StringComparison.OrdinalIgnoreCase );
 
 	/// <summary>
-	/// Every shader the checkout ships is classified as what it is: each <c>.shader</c> that's a test fixture or the
-	/// lightmapper's bake reads as VFX and every other as Slang, and every Slang file (each <c>.slang</c>, read as the
-	/// <c>.shader</c> it would be) reads as Slang. Compiled files beside them are told by their header.
+	/// Every shader the checkout ships is classified as what it is: each <c>.shader</c> that's a test fixture reads as VFX
+	/// and every other as Slang, and every <c>.slang</c> module's text reads as Slang. Compiled files beside them are told
+	/// by their header.
 	/// </summary>
 	[TestMethod]
 	public void EveryShippedShaderIsClassifiedRightly()
@@ -181,24 +180,24 @@ public class ShaderFormatTests
 		if ( core is null ) Missing.Content( "No core shaders" );
 		var game = Path.GetDirectoryName( core );
 
-		var slang = Directory.GetFiles( Path.Combine( core, "shaders" ), "*.slang", SearchOption.AllDirectories );
+		var slang = ShaderFormat.SlangSources( Path.Combine( core, "shaders" ), SearchOption.AllDirectories ).Concat( Directory.GetFiles( Path.Combine( core, "shaders" ), "*.slang", SearchOption.AllDirectories ) ).ToArray();
 		Assert.IsTrue( slang.Length > 50 );
 		var vfx = slang.Where( ShaderFormat.IsVfxSourceFile ).ToList();
 		Assert.AreEqual( 0, vfx.Count, "Slang read as VFX: " + string.Join( ", ", vfx ) );
 
 		var addons = Path.Combine( game, "addons" );
 		var shaders = Directory.Exists( addons ) ? Directory.GetFiles( addons, "*.shader", SearchOption.AllDirectories ) : [];
-		var notVfx = shaders.Where( s => !ShaderFormat.IsVfxSourceFile( s ) ).ToList();
-		Assert.AreEqual( 0, notVfx.Count, "VFX read as Slang: " + string.Join( ", ", notVfx ) );
+		var vfxAddons = shaders.Where( ShaderFormat.IsVfxSourceFile ).ToList();
+		Assert.AreEqual( 0, vfxAddons.Count, "the addons' shaders are all Slang: " + string.Join( ", ", vfxAddons ) );
 
-		var compiled = slang.Select( SlangOutput.PathOf ).Where( File.Exists ).ToList();
+		var compiled = slang.Where( s => s.EndsWith( ".shader", StringComparison.OrdinalIgnoreCase ) ).Select( SlangOutput.PathOf ).Where( File.Exists ).ToList();
 		if ( compiled.Count > 0 ) Assert.IsTrue( compiled.TrueForAll( ShaderFormat.IsSlangCompiledFile ), "an offline compile is SLGC" );
 		var vcs = Directory.GetFiles( game, "*.shader_c", SearchOption.AllDirectories ).Take( 20 ).ToList();
 		Assert.IsFalse( vcs.Exists( ShaderFormat.IsSlangCompiledFile ), "a vfx .shader_c isn't" );
 	}
 
 	[TestMethod]
-	public void SlangSourceBesideIsTheSlangFileOrASlangShader()
+	public void SlangSourceBesideIsASlangShaderNeverAModule()
 	{
 		var folder = Path.Combine( Path.GetTempPath(), $"borealis-format-{Guid.NewGuid():N}" );
 		Directory.CreateDirectory( folder );
@@ -211,7 +210,7 @@ public class ShaderFormatTests
 
 			Assert.IsNull( ShaderFormat.SlangSourceBeside( Path.Combine( folder, "legacy.shader_c" ) ) );
 			Assert.AreEqual( Path.Combine( folder, "renamed.shader" ), ShaderFormat.SlangSourceBeside( Path.Combine( folder, "renamed.shader_c" ) ) );
-			Assert.AreEqual( Path.Combine( folder, "both.slang" ), ShaderFormat.SlangSourceBeside( Path.Combine( folder, "both.shader" ) ) );
+			Assert.IsNull( ShaderFormat.SlangSourceBeside( Path.Combine( folder, "both.shader" ) ), "a .slang beside a VFX .shader is a module, not the shader" );
 			Assert.IsNull( ShaderFormat.SlangSourceBeside( Path.Combine( folder, "missing.shader_c" ) ) );
 		}
 		finally

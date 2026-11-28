@@ -121,15 +121,15 @@ public class LegacyShaderTests
 			var compiler = new SlangCompiler( native, paths );
 			var values = new Dictionary<string, int>();
 
-			var own = Path.Combine( engine, "own_module.slang" );
+			var own = Path.Combine( engine, "own_module.shader" );
 			File.WriteAllText( own, Module );
 			Assert.ThrowsException<ShaderCompileException>( () => compiler.CompilePass( PassModule.Read( own, paths ), StageKind.Compute, values ) );
 
-			var theirs = Path.Combine( author, "author_module.slang" );
+			var theirs = Path.Combine( author, "author_module.shader" );
 			File.WriteAllText( theirs, Module );
 			Assert.IsTrue( compiler.CompilePass( PassModule.Read( theirs, paths ), StageKind.Compute, values ).Stage.Spirv.Length > 0 );
 
-			var converted = Path.Combine( engine, "converted_module.slang" );
+			var converted = Path.Combine( engine, "converted_module.shader" );
 			File.WriteAllText( converted, "// converted.shader as a pass module: Borealis.Gpu draws this\n" + Module );
 			Assert.IsTrue( compiler.CompilePass( PassModule.Read( converted, paths ), StageKind.Compute, values ).Stage.Spirv.Length > 0 );
 		}
@@ -192,7 +192,7 @@ public class LegacyShaderTests
 		Directory.CreateDirectory( folder );
 		try
 		{
-			var source = Path.Combine( folder, "unlit.slang" );
+			var source = Path.Combine( folder, "unlit.shader" );
 			File.WriteAllText( source, AuthorsModule );
 
 			var shaders = Path.Combine( core, "shaders" );

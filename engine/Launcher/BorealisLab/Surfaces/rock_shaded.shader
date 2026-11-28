@@ -1,11 +1,9 @@
-// A material written as a surface: colour, normal map, roughness-metalness-occlusion, the job of simple.shader.
-// Compiled by Sandbox.ShaderCompiler into the engine's forward, depth and alpha-tested depth passes; the same material as
-// a .shader is engine/Tests/Borealis.Gpu.Test/Content/shaders/surface_test_rock.shader (the tests'), and as a raw module
-// rock_raw.slang.
+// rock.shader shading itself (IShadedSurface): its material lit through the engine's lighting and fogged as the standard
+// shading model does. Drawn against rock.shader, it must draw the same.
 import sbox.surface;
 
 [Material]
-public struct Rock : ISurface
+public struct RockShaded : IShadedSurface
 {
 	[Group( "Color" ), Srgb, Opacity] Texture2D Color;
 	[Group( "Normal" )] Texture2D Normal;
@@ -27,5 +25,13 @@ public struct Rock : ISurface
 		m.AmbientOcclusion = rma.b;
 		m.Normal = i.ToWorld( float3( n, sqrt( saturate( 1 - dot( n, n ) ) ) ) );
 		return m;
+	}
+
+	public float4 Shade<L : ISurfaceLighting>( SurfaceInput i, L lighting, out Material m )
+	{
+		m = lighting.ApplyDecals( Evaluate( i ) );
+		float3 color = lighting.LightMaterial( m ).Color( m );
+		if ( lighting.FogEnabled() ) color = lighting.VolumetricFog( lighting.Fog( color ) );
+		return float4( color, m.Opacity );
 	}
 }
