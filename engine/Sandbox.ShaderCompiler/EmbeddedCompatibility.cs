@@ -66,6 +66,10 @@ public static partial class EmbeddedCompatibility
 		// engine structs were classes once, and packages derive from them (class ShadingModelX : ShadingModelStandard).
 		body = ClassKeyword().Replace( body, "struct" );
 
+		// A greater-than before a C cast (x < (int)a || y > (int)b) reads to Slang as the close of generic arguments the
+		// less-than opened, applied to the cast's parenthesis; a zero added first leaves the comparison as HLSL read it
+		body = GreaterThanCast().Replace( body, "> 0 + (${type})" );
+
 		// Today's pixel input has the face's side as face in every pixel shader, as any material can be two-sided: a member of
 		// the shader's own for it beside the include is that one (two would be two members of one name, or two front-face
 		// inputs), and older engines' bIsFrontFace is too. A shader that reads its own turns its back faces' normals itself,
@@ -212,6 +216,10 @@ public static partial class EmbeddedCompatibility
 
 	[GeneratedRegex( @"(?<!\benum\s+)\bclass(?=\s+\w+\s*[:{\n])" )]
 	private static partial Regex ClassKeyword();
+
+	// A comparison's > (not ->, >>, >= or the close of a template's arguments before a name) and a C cast to a scalar
+	[GeneratedRegex( @"(?<=[\w\)\]]\s*)(?<![-=<>])>(?![>=])\s*\(\s*(?<type>int|uint|float|half)\s*\)" )]
+	private static partial Regex GreaterThanCast();
 
 	[GeneratedRegex( @"\bPCFDiscSamples(?:5|12|29)\b" )]
 	private static partial Regex PcfDiscUse();

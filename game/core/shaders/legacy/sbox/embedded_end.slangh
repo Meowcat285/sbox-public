@@ -213,11 +213,13 @@ extension vector<float, 3>
 	__implicit_conversion( 900 ) __init( float4 v ) { this = v.xyz; }
 }
 
-// A float4 where a float goes (a float function returning float4( ... )) is its x, as HLSL takes it; dearer than the
-// truncations above, so a vector keeps to a vector where it can
+// A float4, float3 or float2 where a float goes (a float function returning float4( ... ), a float3 product put in a
+// float) is its x, as HLSL takes it; dearer than the truncations above, so a vector keeps to a vector where it can
 extension float
 {
 	__implicit_conversion( 950 ) __init( float4 v ) { this = v.x; }
+	__implicit_conversion( 950 ) __init( float3 v ) { this = v.x; }
+	__implicit_conversion( 950 ) __init( float2 v ) { this = v.x; }
 }
 
 // common/classes/ScreenSpaceTrace.hlsl's result before the trace gave a screen uv: the hit with its uv in xy, and whether
