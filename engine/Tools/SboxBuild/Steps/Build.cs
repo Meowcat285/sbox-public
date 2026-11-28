@@ -40,9 +40,6 @@ internal static class Build
 
 		yield return ("Bindings", new InteropGen( skipNative: isPublicSource ).Run);
 
-		if ( !isPublicSource )
-			yield return ("Shader packing", new ShaderProc().Run);
-
 		if ( !shouldSkipNative )
 		{
 			// Public distributions skip this with the rest of the native build - they link

@@ -17,13 +17,6 @@ namespace EngineTests;
 [TestClass]
 public class MaterialEditorDescriptionTests
 {
-	/// <summary>
-	/// Set to a game folder whose .shader_c files are vfx compiles (a master build's, e.g. sbox-native-master/game) to take
-	/// the snapshots again from them. Only for a change the reference itself should follow: the engine's own shaders are
-	/// Slang now, so no compile of today's checkout can stand in.
-	/// </summary>
-	const string Update = "SBOX_UPDATE_MATERIAL_DESCRIPTIONS";
-
 	static string Game => Environment.GetEnvironmentVariable( "FACEPUNCH_ENGINE" );
 
 	/// <summary>
@@ -83,8 +76,7 @@ public class MaterialEditorDescriptionTests
 		var module = PassModule.Read( moduleFile, [Path.GetDirectoryName( moduleFile ), Path.Combine( Game, "core", "shaders" )] );
 		bool Offered( string line ) => !notOffered.Any( f => line.Split( '\t', ' ', '=' ).Contains( f ) ) && !notOfferedVariables.Any( v => line.Split( '\t' )[0] == v );
 
-		var source = Environment.GetEnvironmentVariable( Update );
-		var snapshot = string.IsNullOrEmpty( source ) ? Snapshot.Read( SnapshotFile( name ) ) : Snapshot.Take( Path.Combine( source, referencePath ), notOffered, SnapshotFile( name, source: true ) );
+		var snapshot = Snapshot.Read( SnapshotFile( name ) );
 
 		// Features and rules: the module's FEATURES lines, read as the editor reads them
 		var reference = snapshot[""];
@@ -116,12 +108,10 @@ public class MaterialEditorDescriptionTests
 	}
 
 	/// <summary>
-	/// The snapshot of <paramref name="name"/>.shader: the copy beside the test assembly, or with <paramref name="source"/>
-	/// the checked-in one under engine/Tests, which <see cref="Update"/> writes.
+	/// The snapshot of <paramref name="name"/>.shader beside the test assembly (checked in under engine/Tests). Nothing
+	/// compiles with vfx any more, so they're frozen: a change the reference should follow is made in the file by hand.
 	/// </summary>
-	static string SnapshotFile( string name, bool source = false ) => source
-		? Path.Combine( Path.GetDirectoryName( Path.GetFullPath( Game ) ), "engine", "Tests", "Sandbox.Test.Integration", "Data", "MaterialDescriptions", name + ".txt" )
-		: Path.Combine( AppContext.BaseDirectory, "Data", "MaterialDescriptions", name + ".txt" );
+	static string SnapshotFile( string name ) => Path.Combine( AppContext.BaseDirectory, "Data", "MaterialDescriptions", name + ".txt" );
 
 	/// <summary>
 	/// A vfx compile's description in every feature state the test asks about, as text. The no-features state ("") holds the
@@ -130,11 +120,9 @@ public class MaterialEditorDescriptionTests
 	/// </summary>
 	static class Snapshot
 	{
-		static readonly string[] Kinds = ["feature", "rule", "variable", "attribute"];
-
 		public static Dictionary<string, List<string[]>> Read( string path )
 		{
-			if ( !File.Exists( path ) ) Assert.Fail( $"No snapshot at {path}: take it with {Update}=<game folder with vfx compiles>" );
+			if ( !File.Exists( path ) ) Assert.Fail( $"No snapshot at {path}" );
 			var states = new Dictionary<string, List<string>>( StringComparer.Ordinal );
 			List<string> lines = null;
 			foreach ( var raw in File.ReadAllLines( path ) )
@@ -160,52 +148,6 @@ public class MaterialEditorDescriptionTests
 
 		/// <summary>A variable or attribute record, which changes with the feature state.</summary>
 		static bool IsValue( string line ) => line.StartsWith( "variable\t", StringComparison.Ordinal ) || line.StartsWith( "attribute\t", StringComparison.Ordinal );
-
-		/// <summary>
-		/// Describes the vfx compile at <paramref name="referenceStem"/> (.shader_c) in the states of its features less
-		/// <paramref name="notOffered"/>, writes the snapshot to <paramref name="path"/> and returns it.
-		/// </summary>
-		public static Dictionary<string, List<string[]>> Take( string referenceStem, string[] notOffered, string path )
-		{
-			var name = Path.GetFileName( referenceStem );
-			if ( !File.Exists( referenceStem + ".shader_c" ) ) Assert.Fail( $"{referenceStem}.shader_c isn't there to take the snapshot from" );
-			if ( ShaderFormat.IsSlangCompiledFile( referenceStem + ".shader_c" ) ) Assert.Fail( $"{referenceStem}.shader_c is a Slang compile: the snapshot is taken from a vfx compile" );
-
-			var shader = new Sandbox.Engine.Shaders.VfxShader();
-			try
-			{
-				Assert.IsTrue( shader.LoadCompiledForRecompile( referenceStem + ".shader" ), $"vfx didn't load {referenceStem}.shader_c" );
-				string Describe( string state ) => string.Join( "\n", Records( shader.native.DescribeUi( state ) ).Where( r => Kinds.Contains( r[0] ) ).Select( r => string.Join( "\t", r ) ) );
-
-				var none = Describe( "" );
-				var baseLines = none.Split( '\n', StringSplitOptions.RemoveEmptyEntries ).ToList();
-				var baseValues = baseLines.Where( IsValue ).ToList();
-				var offeredFeatures = Records( none ).Where( r => (r[0] == "feature" || r[0] == "rule") && !notOffered.Any( f => string.Join( "\t", r.Skip( 1 ) ).Split( '\t', ' ', '=' ).Contains( f ) ) ).ToList();
-
-				// Where it came from, without the machine's own folders: the last folders of the path
-				var source = string.Join( "/", referenceStem.Replace( '\\', '/' ).Split( '/' ).TakeLast( 5 ) ) + ".shader_c";
-				var text = new List<string>
-				{
-					$"# The material editor description of {name}.shader's vfx compile (.../{source}) in each feature state",
-					$"# MaterialEditorDescriptionTests checks, taken with {Update}. The no-features state (==) is whole; the others",
-					"# list the variables and attributes they add (+) to it or drop (-) from it.",
-					"==",
-				};
-				text.AddRange( baseLines );
-				foreach ( var state in States( offeredFeatures ).Skip( 1 ) )
-				{
-					var lines = Describe( state ).Split( '\n', StringSplitOptions.RemoveEmptyEntries ).Where( IsValue ).ToList();
-					text.Add( "== " + state );
-					text.AddRange( lines.Except( baseValues ).Select( l => "+" + l ) );
-					text.AddRange( baseValues.Except( lines ).Select( l => "-" + l ) );
-				}
-
-				Directory.CreateDirectory( Path.GetDirectoryName( path ) );
-				File.WriteAllText( path, string.Join( "\r\n", text ) + "\r\n" );
-				return Read( path );
-			}
-			finally { shader.Dispose(); }
-		}
 	}
 
 	/// <summary>Each feature's values alone and every pair of features, from the module's features (the reference's, less those not offered).</summary>

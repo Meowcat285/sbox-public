@@ -175,7 +175,6 @@ internal class UploadBuildArtifacts
 		"bin/win64/slang.dll",
 		"bin/win64/steam_api64.dll",
 		"bin/win64/tier0.dll",
-		"bin/win64/vfx_vulkan.dll",
 
 		// Shader includes, plus the error assets the engine loads at startup (the error shader is its Slang module alone)
 		"core/shaders/**/*.fxc",

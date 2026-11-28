@@ -19,20 +19,8 @@ public struct ShaderCompileOptions
 	public bool ConsoleOutput { get; set; }
 
 	/// <summary>
-	/// Write each combo's SPIR-V under this folder instead of writing the <c>.shader_c</c>, for offline analysis
-	/// (<c>SboxBuild shader-stats</c>). Up to date shaders are compiled anyway. See <see cref="SpirvDump"/>.
+	/// Not used: shaders compile with Slang (<c>ShaderCompiler -slang --dump-spirv</c> writes SPIR-V for
+	/// <c>SboxBuild shader-stats</c>). Kept so code that sets it still builds.
 	/// </summary>
 	public string SpirvDumpPath { get; set; }
-
-	/// <summary>
-	/// Compile Borealis's GPU-driven variant (<c>BOREALIS_GPU_DRIVEN</c>, entry points wrapped to pull vertices and read
-	/// materials from tables) into <c>name.gpudriven.shader_c</c> beside the shader, leaving its <c>.shader_c</c> alone.
-	/// See docs/reference/borealis-gpu-driven.md.
-	/// </summary>
-	internal bool GpuDriven { get; set; }
-
-	/// <summary>
-	/// Called as each combo is compiled, from the threads compiling them, for progress
-	/// </summary>
-	internal Action ComboCompiled { get; set; }
 }
