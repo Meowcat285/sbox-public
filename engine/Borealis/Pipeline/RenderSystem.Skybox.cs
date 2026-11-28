@@ -77,10 +77,73 @@ public sealed partial class RenderSystem
 	/// </summary>
 	void PrepareSkybox( RenderWorld world, RenderView view )
 	{
+		if ( !StartSkybox( world, view ) ) return;
+		CollectSkybox();
+		FinishSkybox( world, view );
+	}
+
+	// The skybox's collect and prepare on a worker, from BeginSkybox until EndSkybox
+	JobHandle skyboxJob;
+	bool skyboxBegun, skyboxStarted;
+	RenderWorld skyboxWorld;
+
+	/// <summary>
+	/// Start the 3D skybox's collect and prepare on a worker, beside this system's own: the skybox has its own world, view,
+	/// features and transforms, and reads nothing this system's collect and prepare write. <see cref="Prepare(RenderWorld, RenderView)"/> joins it
+	/// where it would otherwise prepare the skybox itself, and takes it into the frame there, so the frame comes out the
+	/// same. Serial recording prepares it there as before.
+	/// </summary>
+	void BeginSkybox( RenderWorld world, RenderView view )
+	{
+		if ( !ParallelRecording || JobDispatcher.MaxDegreeOfParallelism <= 1 ) return;
+
+		skyboxBegun = true;
+		skyboxStarted = StartSkybox( world, view );
+		if ( !skyboxStarted ) return;
+
+		skyboxJob = JobDispatcher.Begin( 1, this, static ( system, _ ) =>
+		{
+			using var rendering = RenderHost.Rendering( system.Host );
+			using var zone = Zones.SkyboxCollect.Start();
+			system.CollectSkybox();
+		} );
+	}
+
+	/// <summary>Join the skybox's work begun by <see cref="BeginSkybox"/> and take it into the frame.</summary>
+	void EndSkybox( RenderWorld world, RenderView view )
+	{
+		JoinSkybox();
+		if ( skyboxStarted ) FinishSkybox( world, view );
+		skyboxStarted = false;
+	}
+
+	/// <summary>Wait for the skybox's work if it's still begun: a frame that throws before its prepare joins it here.</summary>
+	void JoinSkybox()
+	{
+		if ( !skyboxBegun ) return;
+		skyboxBegun = false;
+		var job = skyboxJob;
+		skyboxJob = default;
+		job.Join();
+	}
+
+	readonly ref struct SkyboxHeld( RenderSystem system )
+	{
+		public void Dispose()
+		{
+			system.JoinSkybox();
+			system.skyboxStarted = false;
+		}
+	}
+
+	/// <summary>Whether the frame draws a 3D skybox, with its system and view ready to collect if so.</summary>
+	bool StartSkybox( RenderWorld world, RenderView view )
+	{
 		frame.Skybox = null;
 		lastDrewSkybox = false;
+		skyboxWorld = null;
 		var sky = world.Skybox3D;
-		if ( isSkybox || !Draw3DSkybox || sky is null || sky.Scale <= 0 || !ShowsSkies( view ) ) return;
+		if ( isSkybox || !Draw3DSkybox || sky is null || sky.Scale <= 0 || !ShowsSkies( view ) ) return false;
 
 		skybox ??= new RenderSystem( Host )
 		{
@@ -102,16 +165,30 @@ public sealed partial class RenderSystem
 		FillSkyboxView( skyboxView, view, sky );
 		skyboxView.Update();
 
-		var stats = new RenderStats { Objects = sky.World.Count };
-		var skyFrame = skybox.frame;
-		skyFrame.Begin( sky.World, skyboxView, frame.Output, null );
+		skybox.frame.Begin( sky.World, skyboxView, frame.Output, null );
 		skybox.RenderNumber = RenderNumber;
-		skybox.Collect( sky.World, skyboxView, ref stats );
-		skybox.Prepare( sky.World, skyboxView );
+		skyboxWorld = sky.World;
+		return true;
+	}
+
+	/// <summary>The skybox system's collect and prepare: only its own state, so it may run on a worker.</summary>
+	void CollectSkybox()
+	{
+		var world = skyboxWorld;
+		var stats = new RenderStats { Objects = world.Count };
+		skybox.Collect( world, skyboxView, ref stats );
+		skybox.Prepare( world, skyboxView );
 		stats.Lights = skybox.lightBinner.Count;
 		skybox.Stats = stats;
+	}
+
+	/// <summary>Take the prepared skybox into the frame, once this system's lights and fog are chosen.</summary>
+	void FinishSkybox( RenderWorld world, RenderView view )
+	{
+		var sky = world.Skybox3D;
 
 		// Inherit main-world ambient and scaled fog.
+		var skyFrame = skybox.frame;
 		skyFrame.Space = new ViewEnvironment.ViewSpace { Lighting = world.Lighting, Scale = sky.Scale, OffsetZ = sky.Origin.z, Fog = fog, FogView = view, FogSun = shadows.Directional, Origin = sky.Origin };
 		frame.Skybox = skyFrame;
 		lastDrewSkybox = true;

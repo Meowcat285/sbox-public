@@ -394,6 +394,10 @@ public sealed partial class RenderSystem : IDisposable
 
 		var allocStart = GC.GetAllocatedBytesForCurrentThread();
 		var start = Stopwatch.GetTimestamp();
+
+		// The 3D skybox collects and prepares on a worker meanwhile, joined at the end of Prepare
+		using var skyboxHeld = new SkyboxHeld( this );
+		BeginSkybox( world, view );
 		using ( Zones.Collect.Start() ) Collect( world, view, ref stats );
 		var collected = Stopwatch.GetTimestamp();
 		var allocCollected = GC.GetAllocatedBytesForCurrentThread();
@@ -1081,7 +1085,11 @@ public sealed partial class RenderSystem : IDisposable
 		frameBufferCopyNew = false;
 
 		// Skyboxes use their own system and view.
-		using ( Zones.SkyboxPrepare.Start() ) PrepareSkybox( world, view );
+		using ( Zones.SkyboxPrepare.Start() )
+		{
+			if ( skyboxBegun ) EndSkybox( world, view );
+			else PrepareSkybox( world, view );
+		}
 	}
 
 	internal void Prepare( RenderWorld world, ViewPass view, TransformBuffer transforms )
