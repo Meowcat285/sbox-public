@@ -743,7 +743,14 @@ internal sealed class LodStore : IDisposable
 		if ( shrinkTo > 0 ) ShrinkTable( list, shrinkTo );
 
 		// Slices views took last frame, ready for this one's
-		foreach ( var slice in clears ) list.FillBuffer( state, 0, StateHeaderBytes + (long)slice * StateSliceBytes, StateSliceBytes );
+		// Once each: a slice let go and taken by another view before this upload is queued twice, and two fills of it with no
+		// barrier between are a write-after-write hazard
+		Array.Sort( clears );
+		for ( int i = 0; i < clears.Length; i++ )
+		{
+			if ( i > 0 && clears[i] == clears[i - 1] ) continue;
+			list.FillBuffer( state, 0, StateHeaderBytes + (long)clears[i] * StateSliceBytes, StateSliceBytes );
+		}
 		lock ( sliceOwners )
 		{
 			foreach ( var slice in clears ) sliceReady[slice] = true;
