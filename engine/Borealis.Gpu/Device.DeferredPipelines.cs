@@ -598,11 +598,22 @@ public sealed unsafe partial class Device
 				buildersYield = value;
 				if ( builders is null || stopBuilding ) return;
 				foreach ( var builder in builders ) builder.Priority = BuilderPriority;
+				Monitor.PulseAll( buildQueue );
 			}
 		}
 	}
 
 	ThreadPriority BuilderPriority => builderPriority ?? (buildersYield ? ThreadPriority.BelowNormal : ThreadPriority.Normal);
+
+	/// <summary>
+	/// Builders making things ahead at once, at most (under the queue's lock): all but the last two. While they yield
+	/// (<see cref="BuildersYield"/>) where a thread's priority does nothing (outside Windows .NET leaves every thread at the
+	/// same nice value), a quarter of the processors: with an empty driver cache the pipeline manifest's replay at startup,
+	/// six builders on eight processors, made the menu show 3.5 s later.
+	/// </summary>
+	int AheadLimit => buildersYield && builderPriority is null && !OperatingSystem.IsWindows()
+		? Math.Max( Math.Min( Environment.ProcessorCount / 4, builders.Length - ReservedBuilders ), 1 )
+		: Math.Max( builders.Length - ReservedBuilders, 1 );
 
 	/// <summary>The builder threads' priorities (none until the first is needed), for tests.</summary>
 	internal ThreadPriority[] BuilderPriorities
@@ -642,7 +653,7 @@ public sealed unsafe partial class Device
 			lock ( buildQueue )
 			{
 				// Parts made ahead never take the last builders: a draw's pipeline asked for meanwhile starts at once
-				while ( (holdBuilders || urgentQueue.Count == 0 && buildQueue.Count == 0 && (prepareQueue.Count == 0 && speculativeQueue.Count == 0 || buildingAhead >= Math.Max( builders.Length - ReservedBuilders, 1 ))) && !stopBuilding ) Monitor.Wait( buildQueue );
+				while ( (holdBuilders || urgentQueue.Count == 0 && buildQueue.Count == 0 && (prepareQueue.Count == 0 && speculativeQueue.Count == 0 || buildingAhead >= AheadLimit)) && !stopBuilding ) Monitor.Wait( buildQueue );
 				if ( stopBuilding ) return;
 
 				// Pipelines draws skip first, in the order asked for, each made by one builder; a fragment part split off for one

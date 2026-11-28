@@ -73,6 +73,9 @@ public static partial class Graphics
 			// Material textures stream with them, tails first, unless -borealisgpu-nostream; -borealisgpu-texturebudget <MiB> caps them
 			_borealisGpu.Services.StreamTextures = _borealisGpu.Services.AsyncModels && !Sandbox.Utility.CommandLine.HasSwitch( "-borealisgpu-nostream" );
 			if ( Sandbox.Utility.CommandLine.GetSwitchInt( "-borealisgpu-texturebudget", 0 ) is > 0 and var budget ) _borealisGpu.Services.TextureBudgetBytes = (long)budget << 20;
+			// Frames are watched from the first, the menu's: what's made ahead from here on yields to them until a load says
+			// otherwise (the host sets it each frame)
+			_borealisGpu.Device.BuildersYield = true;
 			_borealisGpu.Services.Surfaces.Warm();
 			_borealisGpu.Services.Passes.Warm();
 
