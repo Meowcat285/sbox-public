@@ -632,9 +632,14 @@ public sealed partial class SurfaceShaders : IDisposable
 			var game = Path.GetDirectoryName( Path.GetDirectoryName( shaders ) );
 			Watch( shaders );
 			CompileZones.Install();
+			var cache = CacheFolder ?? Path.Combine( game, ".source2", "borealissurfaces" );
+			RuntimeShaderCompiles.AddEngineFolder( shaders );
+			RuntimeShaderCompiles.AddEngineFolder( Path.Combine( game, "addons" ) );
+			// The core shaders converted to surfaces (DefaultSurface): build-shaders compiles them into the core shaders
+			RuntimeShaderCompiles.AddEngineFolder( Path.Combine( cache, "converted" ) );
 			return compiler = new SlangCompiler( EngineFolders.NativeIn( game ), [shaders] )
 			{
-				CacheFolder = CacheFolder ?? Path.Combine( game, ".source2", "borealissurfaces" ),
+				CacheFolder = cache,
 				UseOffline = UseOffline,
 				Compiled = compile => RuntimeShaderCompiles.Record( compile, Info ),
 				Warning = message => Info?.Invoke( $"Borealis.Gpu: {message}" ),

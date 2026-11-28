@@ -1086,6 +1086,8 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		if ( !File.Exists( compiler ) || core is null ) return;
 
 		var game = Path.GetDirectoryName( core );
+		RuntimeShaderCompiles.AddEngineFolder( Path.Combine( core, "shaders" ) );
+		RuntimeShaderCompiles.AddEngineFolder( Path.Combine( game, "addons" ) );
 		Shaders.GpuDrivenCache = Path.Combine( game, ".source2", "borealisgpudriven" );
 		// The variant's form, the wrapper it appends and the vfx_vulkan that rewrites it: a stale variant from an older
 		// rewriter, whose record offsets may not be the ones the backend writes, can read a bindless index out of range

@@ -144,6 +144,8 @@ public sealed partial class PassModules : IShaderModules
 			if ( compiler is not null ) return compiler;
 			var game = Path.GetDirectoryName( Core );
 			CompileZones.Install();
+			RuntimeShaderCompiles.AddEngineFolder( Path.Combine( Core, "shaders" ) );
+			RuntimeShaderCompiles.AddEngineFolder( Path.Combine( game, "addons" ) );
 			return compiler = new SlangCompiler( EngineFolders.NativeIn( game ), [Path.Combine( Core, "shaders" )] )
 			{
 				CacheFolder = CacheFolder ?? Path.Combine( game, ".source2", "borealispasses" ),
