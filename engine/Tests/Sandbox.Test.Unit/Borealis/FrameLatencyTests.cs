@@ -80,4 +80,27 @@ public class FrameLatencyTests
 			BorealisGpuFrameLatency.GpuFinished( f, At( now + 8 ) );
 		}
 	}
+
+	/// <summary>
+	/// The watcher's count wakes it once per frame presented, however the presents and its waits interleave, and its wait
+	/// sleeps until a present comes.
+	/// </summary>
+	[TestMethod]
+	public void WatcherCountWakesOncePerPresent()
+	{
+		var count = new BorealisGpuFrameLatency.WakeCount();
+		count.Release();
+		count.Release();
+		count.Wait();
+		count.Wait();
+
+		var woken = 0;
+		var waiter = new System.Threading.Thread( () => { count.Wait(); System.Threading.Interlocked.Increment( ref woken ); } );
+		waiter.Start();
+		System.Threading.Thread.Sleep( 50 );
+		Assert.AreEqual( 0, System.Threading.Volatile.Read( ref woken ), "woke without a present" );
+		count.Release();
+		Assert.IsTrue( waiter.Join( 5000 ), "the present woke it" );
+		Assert.AreEqual( 1, woken );
+	}
 }

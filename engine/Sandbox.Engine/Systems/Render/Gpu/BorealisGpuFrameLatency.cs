@@ -54,10 +54,38 @@ internal static class BorealisGpuFrameLatency
 		public readonly Device Device;
 		public readonly (ulong Frame, SyncPoint Point)[] Presented = new (ulong, SyncPoint)[Ring];
 		public long Written, Read;
-		public readonly SemaphoreSlim Count = new( 0 );
+		public readonly WakeCount Count = new();
 		public readonly Lock DeviceUse = new();
 		public volatile bool Stopped;
 		public Thread Thread;
+	}
+
+	/// <summary>
+	/// A count the watcher sleeps on until it's above zero. Unlike a <see cref="SemaphoreSlim"/> it doesn't spin before it
+	/// sleeps: the watcher waits most of a frame each time, so a spin only burned the core (a few hundred yields a frame).
+	/// </summary>
+	internal sealed class WakeCount
+	{
+		readonly object gate = new();
+		int count;
+
+		public void Release()
+		{
+			lock ( gate )
+			{
+				count++;
+				Monitor.Pulse( gate );
+			}
+		}
+
+		public void Wait()
+		{
+			lock ( gate )
+			{
+				while ( count == 0 ) Monitor.Wait( gate );
+				count--;
+			}
+		}
 	}
 
 	// The game window's device's watcher, and the lock its start and end take
