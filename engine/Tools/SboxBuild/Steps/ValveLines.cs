@@ -57,9 +57,10 @@ internal static partial class ValveLines
 
 		if ( count < baseline )
 		{
-			Log.Error( $"Valve lines went down by {baseline - count:N0} ({count:N0}, baseline {baseline:N0}). Lower the baseline: run `SboxBuild valve-lines --update` and commit {BaselinePath}." );
+			// Removing Valve code is the point: it passes, and the note asks for the baseline to come down with it
+			Log.Warning( $"Valve lines went down by {baseline - count:N0} ({count:N0}, baseline {baseline:N0}). Lower the baseline: run `SboxBuild valve-lines --update` and commit {BaselinePath}." );
 			GitHubActions.Note( $"Removes {baseline - count:N0} Valve lines: update {BaselinePath}" );
-			return ExitCode.Failure;
+			return ExitCode.Success;
 		}
 
 		Log.Info( $"Valve lines match the baseline ({baseline:N0})" );
