@@ -161,6 +161,9 @@ internal sealed partial class BackendContext
 		/// </summary>
 		public int MeshletChunks32, MeshletChunks16;
 
+		/// <summary>Indices of its batches' largest fragment (an aggregate's largest): whether forward's compaction can meet a large one.</summary>
+		public uint LargestIndices;
+
 		/// <summary>The visibility-driven prepass draws it with ids (<see cref="BackendContext.DrawIds"/>).</summary>
 		public bool Ids;
 
@@ -1325,7 +1328,7 @@ internal sealed partial class BackendContext
 			// The view's list of large fragments: none listed, then a group a fragment (the cull's arguments), each large one
 			// listed instead; then a group a part of each listed, to count, decide and copy
 			var largeList = visibility is not null ? device.CompactLargeFor( visibility ) : default;
-			var large = largeList.IsValid;
+			var large = largeList.IsValid && LargestFragmentIndices() / 3 > CompactLargeTriangles;
 			cullAttributes.SetById( Ids.BorealisCompactLarge, large ? largeList : compacted );
 			if ( large )
 			{
@@ -1569,6 +1572,7 @@ internal sealed partial class BackendContext
 	void CountMeshletChunks( GpuDrivenBucket bucket, in GpuDrivenBatch batch, int fragments, IndexFormat format )
 	{
 		var indexCount = !batch.Instances && batch.Owner is AggregateObject aggregate ? aggregate.MaxIndexCount : (uint)Math.Max( batch.Draw.IndexCount, 0 );
+		bucket.LargestIndices = Math.Max( bucket.LargestIndices, indexCount );
 		var chunks = fragments * MeshletChunksOf( indexCount );
 		if ( format == IndexFormat.UInt32 ) bucket.MeshletChunks32 += chunks;
 		else bucket.MeshletChunks16 += chunks;
@@ -2517,6 +2521,22 @@ internal sealed partial class BackendContext
 	/// <see cref="CompactMaxParts"/> groups.
 	/// </summary>
 	internal static long CompactLargeBytes( int parts, int fragments ) => 48 + parts * 4L + fragments * (4 + CompactMaxParts) * 4L + CompactBitsParts( parts ) * 256L;
+	/// <summary>
+	/// Triangles a fragment of the call must be able to exceed for forward's compaction to take its list of large fragments
+	/// (<c>D_PARTS</c> 1 to 4). That list costs three more dispatches, each waiting on the one before; a group scans 2048
+	/// triangles at once, so one taking a fragment of fewer whole finishes first (a 3D skybox's, a small map's). The same
+	/// triangles are drawn either way.
+	/// </summary>
+	internal const uint CompactLargeTriangles = 49152;
+
+	/// <summary>Indices of the largest fragment the current call's buckets can list (<see cref="GpuDrivenBucket.LargestIndices"/>).</summary>
+	uint LargestFragmentIndices()
+	{
+		var largest = 0u;
+		for ( int b = 0; b < gpuDrivenBucketCount; b++ ) largest = Math.Max( largest, gpuDrivenBuckets[b].LargestIndices );
+		return largest;
+	}
+
 	internal static int CompactBitsParts( int parts ) => Math.Min( parts, 2048 );
 	internal const uint CompactMaxParts = 64;
 	/// <summary>The attribute ids the GPU-driven passes' own dispatches bind by: found once, not by name each dispatch.</summary>
@@ -2993,6 +3013,7 @@ internal sealed partial class BackendContext
 		made.Own = own;
 		made.Fragments = 0;
 		made.MeshletChunks32 = made.MeshletChunks16 = 0;
+		made.LargestIndices = 0;
 		return made;
 	}
 

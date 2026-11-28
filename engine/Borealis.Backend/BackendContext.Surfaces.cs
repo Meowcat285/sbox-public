@@ -213,6 +213,7 @@ internal sealed partial class BackendContext
 		made.Own = own;
 		made.Fragments = 0;
 		made.MeshletChunks32 = made.MeshletChunks16 = 0;
+		made.LargestIndices = 0;
 		return made;
 	}
 
