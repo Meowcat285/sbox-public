@@ -240,6 +240,65 @@ public class EmbeddedCompatibilityTests
 	}
 
 	/// <summary>
+	/// An older engine's material shader (goback_material's older copies), which read Material.CommonInputs.hlsl's textures,
+	/// tint and sampler through common/pixel.hlsl, in both of its branches, and gave Material::From its samples: it has them
+	/// again, and Material.CommonInputs.hlsl goes in before each common/pixel.hlsl include.
+	/// </summary>
+	[TestMethod]
+	public void OlderCommonMaterialInputsCompile()
+	{
+		const string pixel = """
+			#include "system.fxc"
+			#include "common.fxc"
+			#include "common/shared.hlsl"
+			struct PixelInput
+			{
+				#include "common/pixelinput.hlsl"
+			};
+			#if S_MODE_DEPTH
+				#include "common/pixel.hlsl"
+				float4 MainPs( PixelInput i ) : SV_Target0 { return Tex2DS( g_tColor, TextureFiltering, i.vTextureCoords.xy ).a; }
+			#else
+				#include "common/pixel.hlsl"
+				float4 MainPs( PixelInput i ) : SV_Target0
+				{
+					float2 uv = i.vTextureCoords.xy;
+					Material m = Material::From( i, Tex2DS( g_tColor, TextureFiltering, uv ), Tex2DS( g_tNormal, TextureFiltering, uv ), Tex2DS( g_tRma, TextureFiltering, uv ), g_flTintColor * i.vVertexColor.rgb );
+					return ShadingModelStandard::Shade( i, m );
+				}
+			#endif
+			""";
+		var text = Module( pixel, "embedded_common_inputs" );
+		Assert.AreEqual( 2, System.Text.RegularExpressions.Regex.Matches( text, "#include \"common/utils/Material.CommonInputs.hlsl\"" ).Count, text );
+		ModuleCompiles( text, "embedded_common_inputs" );
+		ModuleCompiles( text, "embedded_common_inputs_depth", new() { ["S_MODE_DEPTH"] = 1 } );
+	}
+
+	/// <summary>
+	/// HLSL's truncation of a vector into a scalar (a float3 product put in a float) and a comparison before a C cast after a
+	/// less-than (<c>x &lt; (int)a || y &gt; (int)b</c>, which Slang reads as generic arguments): both compile as HLSL took them.
+	/// </summary>
+	[TestMethod]
+	public void ScalarTruncationAndComparedCastsCompile()
+	{
+		const string pixel = """
+			#include "system.fxc"
+			#include "common.fxc"
+			Texture2D g_tColor < Attribute( "Color" ); >;
+			float3 g_vScale < Default3( 1, 1, 1 ); >;
+			struct PS_INPUT { float4 vPositionPs : SV_Position; float3 vPositionWs : TEXCOORD1; float2 vUv : TEXCOORD0; };
+			float4 MainPs( PS_INPUT i ) : SV_Target0
+			{
+				float r = g_tColor.Sample( g_sBilinearClamp, i.vUv ).r * g_vScale;
+				int2 px = int2( i.vPositionPs.xy );
+				if ( px.x < (int)i.vPositionWs.x || px.x > (int)i.vPositionWs.y ) discard;
+				return float4( r, 0, 0, 1 );
+			}
+			""";
+		Compiles( pixel, "embedded_scalar_truncation" );
+	}
+
+	/// <summary>
 	/// A sampler an include declares in two <c>#if</c> branches (embedded_end.slangh's TextureFiltering) has the active
 	/// branch's states, as vfx reads them from the preprocessed program, wherever the other branch is in the file.
 	/// </summary>
