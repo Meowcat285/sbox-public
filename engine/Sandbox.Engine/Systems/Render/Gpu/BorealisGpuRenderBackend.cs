@@ -862,6 +862,11 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		drawer.ReleasePass();
 		ReleaseModelAttributes();
 		ReleaseSheets();
+		// The last few materials looked up hold them past the leak check at shutdown
+		Array.Clear( nameKeys );
+		Array.Clear( nameValues );
+		Array.Clear( backingKeys );
+		Array.Clear( backingValues );
 	}
 
 	// The block's attributes, which a draw's own are layered over, as Source 2's contexts layer them
