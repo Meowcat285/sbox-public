@@ -165,16 +165,27 @@ internal partial class Test( bool noBuild = true, string filter = null )
 		StringBuilder currentFailedTestInfo = new();
 		var isCollectingFailedTestInfo = false;
 
+		var environment = new Dictionary<string, string>
+		{
+			{ "FACEPUNCH_ENGINE", project.NeedsEngine ? gameDir : null },
+			{ "DOTNET_TieredCompilation", project.Isolated ? "0" : null },
+		};
+
+		// Steam's game server finds steamclient.so through the loader's path (or ~/.steam/sdk64), which is read once at
+		// process start, so the test host needs the engine's native folder on it from the beginning
+		if ( project.NeedsEngine && OperatingSystem.IsLinux() )
+		{
+			var native = Path.Combine( gameDir, "bin", System.Runtime.InteropServices.RuntimeInformation.OSArchitecture == System.Runtime.InteropServices.Architecture.Arm64 ? "linuxsteamrtarm64" : "linuxsteamrt64" );
+			var existing = Environment.GetEnvironmentVariable( "LD_LIBRARY_PATH" );
+			environment["LD_LIBRARY_PATH"] = string.IsNullOrEmpty( existing ) ? native : $"{native}:{existing}";
+		}
+
 		var timer = Stopwatch.StartNew();
 		bool success = Utility.RunProcess(
 			"dotnet",
 			testArgs,
 			engineDir,
-			new Dictionary<string, string>
-			{
-				{ "FACEPUNCH_ENGINE", project.NeedsEngine ? gameDir : null },
-				{ "DOTNET_TieredCompilation", project.Isolated ? "0" : null },
-			},
+			environment,
 			onDataReceived: ( sender, e ) =>
 			{
 				if ( e.Data == null )
