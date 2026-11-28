@@ -77,6 +77,8 @@ internal static class Zones
 	public static readonly Zone ObjectWrite = new( "Borealis Object Write", Color.Cyan );
 	public static readonly Zone WorldLighting = new( "Borealis World Lighting", Color.Cyan );
 	public static readonly Zone ChildView = new( "Borealis Child View", Color.Blue );
+	public static readonly Zone ShadowsFirst = new( "Borealis Submit Shadows First", Color.Blue );
+	public static readonly Zone SubmitThroughWait = new( "Borealis Submit Through Wait", Color.Gray );
 	public static readonly Zone DrawCallbacks = new( "Borealis Draw Callbacks", Color.White );
 	public static readonly Zone GpuTimingsRead = new( "Borealis GPU Timings Read", Color.Gray );
 

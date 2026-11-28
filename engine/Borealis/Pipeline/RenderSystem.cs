@@ -382,7 +382,10 @@ public sealed partial class RenderSystem : IDisposable
 		BeginRenderNumber();
 
 		// A child view of a frame this thread is recording: the parent's shadow maps go to the GPU first, so it uses them
-		if ( recordingHere is { } parent && parent != this ) parent.SubmitShadowsFor( view );
+		if ( recordingHere is { } parent && parent != this )
+		{
+			using ( Zones.ShadowsFirst.Start() ) parent.SubmitShadowsFor( view );
+		}
 
 		view.Update();
 		frame.Begin( world, view, output, stages );

@@ -941,8 +941,8 @@ internal sealed partial class FrameRecorder : IDisposable
 		{
 			RecordClaimed( i );
 
-			var spin = new SpinWait();
-			while ( Volatile.Read( ref segmentStates[i] ) != Recorded ) spin.SpinOnce();
+			using var _ = Zones.SubmitThroughWait.Start();
+			WaitRecorded( ref segmentStates[i] );
 		}
 
 		if ( segmentFailed ) return false;
@@ -952,6 +952,20 @@ internal sealed partial class FrameRecorder : IDisposable
 		submittedSegments = last + 1;
 		return true;
 	}
+
+	/// <summary>
+	/// Wait for a worker to finish the segment whose state is <paramref name="state"/>: spinning, then yielding, never
+	/// sleeping. The wait is the rest of one segment's recording, which a millisecond's sleep (<see cref="SpinWait.SpinOnce()"/>'s
+	/// after twenty spins) overshoots by up to a timer period.
+	/// </summary>
+	internal static void WaitRecorded( ref int state )
+	{
+		var spin = new SpinWait();
+		while ( Volatile.Read( ref state ) != Recorded ) spin.SpinOnce( sleep1Threshold: -1 );
+	}
+
+	/// <summary>A segment's state once it's recorded, for the tests.</summary>
+	internal const int RecordedState = Recorded;
 
 	/// <summary>The last segment recording one of <paramref name="frame"/>'s non-mesh layers of type <typeparamref name="T"/>, or -1.</summary>
 	public int LastSegmentOf<T>( RenderFrame frame ) where T : RenderLayer
