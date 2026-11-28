@@ -118,7 +118,7 @@ internal sealed class VolumetricFog : IDisposable
 			return;
 		}
 
-		// SetParams( SceneVolumetricFogParameters2_t ): scattering scaled into what the shader wants
+		// SetParams: scattering scaled into what the shader wants
 		scattering = settings.Scattering * 0.0022f;
 		farClip = settings.DrawDistance;
 		fadeInStart = settings.FadeInStart;
