@@ -95,6 +95,36 @@ public class UploadPageTests : GpuTest
 	}
 
 	/// <summary>
+	/// The extra free pages a size keeps for pages made again after a trim go once it's made none for
+	/// <see cref="Device.ExtraFreeUploadPagesQuietTrims"/> trims in a row: each map load made again the pages the menu's trims
+	/// freed, so every load kept one more of each size for good.
+	/// </summary>
+	[TestMethod]
+	public void ExtraPagesGoOnceTheSizeGoesUnmade()
+	{
+		for ( ulong i = 0; i <= 2 * Device.UploadPageIdleFrames; i++ ) Device.BeginFrame();
+
+		// Bursts, each trimmed and made again: a load after the menu, a few times
+		for ( int round = 0; round < 3; round++ )
+		{
+			var list = Device.BeginCommandList( QueueType.Graphics, "Burst" );
+			for ( int i = 0; i < 4; i++ ) list.AllocateUpload( 3 << 20 );
+			Device.Wait( Device.Submit( list ) );
+			Device.BeginFrame();
+			var clock = System.Diagnostics.Stopwatch.StartNew();
+			while ( Device.MakingUploadPagesAhead && clock.Elapsed.TotalSeconds < 30 ) System.Threading.Thread.Sleep( 5 );
+			for ( ulong i = 1; i <= 2 * Device.UploadPageIdleFrames; i++ ) Device.BeginFrame();
+		}
+
+		Assert.IsTrue( Device.ExtraFreeUploadPages[2] > 0, "bursts made again after trims keep more" );
+
+		// Idle: no page of the size made, trim after trim
+		for ( ulong i = 0; i <= (ulong)(Device.MaxExtraFreeUploadPages + 1) * Device.ExtraFreeUploadPagesQuietTrims * Device.UploadPageIdleFrames; i++ ) Device.BeginFrame();
+		Assert.AreEqual( 0, Device.ExtraFreeUploadPages[2], "the extra kept goes once the size goes unmade" );
+		Assert.AreEqual( Device.KeptFreeUploadPages, Device.FreePages[2].Count, "down to the one spare" );
+	}
+
+	/// <summary>
 	/// With <see cref="CommandList.SharedPages"/>, a burst's biggest pages share large blocks rather than each being a driver
 	/// allocation of its own, and still go back once idle.
 	/// </summary>

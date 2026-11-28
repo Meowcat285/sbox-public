@@ -488,8 +488,23 @@ public sealed unsafe partial class Device
 	/// </summary>
 	internal const int MaxExtraFreeUploadPages = 4;
 
-	/// <summary>Free pages of each size kept past <see cref="KeptFreeUploadPages"/>, for pages trimmed and made again (<see cref="MaxExtraFreeUploadPages"/>).</summary>
+	/// <summary>
+	/// Free pages of each size kept past <see cref="KeptFreeUploadPages"/>, for pages trimmed and made again
+	/// (<see cref="MaxExtraFreeUploadPages"/>); one fewer after each <see cref="ExtraFreeUploadPagesQuietTrims"/> trims in a row
+	/// that made none of the size.
+	/// </summary>
 	internal readonly int[] ExtraFreeUploadPages = new int[3];
+
+	/// <summary>
+	/// Trims in a row that made no page of a size before it keeps one fewer extra (<see cref="ExtraFreeUploadPages"/>): each map
+	/// load made again pages the menu's trims had freed, so every load kept one more of each size for good (Construct, five
+	/// loads: 26 MiB of spare pages at the menu). A frame that needs more every few seconds makes them within a trim or two.
+	/// </summary>
+	internal const int ExtraFreeUploadPagesQuietTrims = 4;
+
+	// Pages made of each size when the last trim looked, and trims in a row since that made none
+	readonly long[] madeAtTrim = new long[3];
+	readonly int[] quietTrims = new int[3];
 
 	/// <summary>Pages of each size made because none was free, from any thread (<see cref="CommandList"/>'s page misses).</summary>
 	internal readonly long[] UploadPagesMadeBySize = new long[3];
@@ -565,6 +580,15 @@ public sealed unsafe partial class Device
 			{
 				ExtraFreeUploadPages[c] = Math.Min( ExtraFreeUploadPages[c] + 1, MaxExtraFreeUploadPages );
 				madeWhenTrimmed[c] = -1;
+			}
+
+			// None of this size made for a while (a map's load is over): keep one fewer extra
+			quietTrims[c] = made == madeAtTrim[c] ? quietTrims[c] + 1 : 0;
+			madeAtTrim[c] = made;
+			if ( quietTrims[c] >= ExtraFreeUploadPagesQuietTrims && ExtraFreeUploadPages[c] > 0 )
+			{
+				ExtraFreeUploadPages[c]--;
+				quietTrims[c] = 0;
 			}
 
 			var excess = freePagesLow[c] - KeptFreeUploadPages - ExtraFreeUploadPages[c];
