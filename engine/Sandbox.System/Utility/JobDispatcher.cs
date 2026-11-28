@@ -592,6 +592,13 @@ internal static class JobDispatcher
 		/// .NET 10: <c>LowLevelLifoSemaphore( int initialSignalCount, int maximumSignalCount, int spinCount, Action onWait )</c>,
 		/// <c>bool Wait( int timeoutMs, bool spinWait )</c> and <c>void Release( int count )</c>.
 		/// </summary>
+		/// <summary>
+		/// The spins a worker makes before it sleeps: the first ten are short pauses (tens of microseconds in all), the rest
+		/// yield the core. The thread pool's 70 had every worker yield some 60 times between batches, about a quarter of
+		/// their CPU time on Construct, for no faster wake than the pauses give.
+		/// </summary>
+		internal const int SpinCount = 10;
+
 		static Semaphore Net10( Type type )
 		{
 			try
@@ -601,7 +608,7 @@ internal static class JobDispatcher
 				var release = type.GetMethod( "Release", Members, [typeof( int )] );
 				if ( constructor is null || wait?.ReturnType != typeof( bool ) || release is null ) return null;
 
-				var instance = constructor.Invoke( [0, int.MaxValue, 70, new Action( () => { } )] );
+				var instance = constructor.Invoke( [0, int.MaxValue, SpinCount, new Action( () => { } )] );
 				var waitFor = wait.CreateDelegate<Func<int, bool, bool>>( instance );
 				return new Semaphore( () => waitFor( -1, true ), release.CreateDelegate<Action<int>>( instance ), "net10" );
 			}

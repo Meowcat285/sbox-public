@@ -274,6 +274,25 @@ public class JobDispatcherTest
 		if ( !OperatingSystem.IsWindows() ) Assert.AreEqual( 0u, FloatingPointMode.Current );
 	}
 
+	/// <summary>
+	/// Workers bound to the runtime's LIFO semaphore spin only briefly before they sleep: its default of 70 had them yield
+	/// the core some 60 times between every two batches.
+	/// </summary>
+	[TestMethod]
+	public void WorkersSpinBrieflyBeforeTheySleep()
+	{
+		var type = typeof( object ).Assembly.GetType( "System.Threading.LowLevelLifoSemaphore" );
+		var semaphore = type is null ? null : JobDispatcher.Semaphore.Bind( type );
+		if ( semaphore?.Binding != "net10" ) Assert.Inconclusive( "the runtime's semaphore isn't the .NET 10 shape" );
+
+		var lifo = semaphore.GetType().GetField( "lifoWait", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic ).GetValue( semaphore ) as Delegate;
+		var target = lifo.Target.GetType().GetFields( System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic )
+			.Select( f => f.GetValue( lifo.Target ) ).OfType<Delegate>().Select( d => d.Target ).First( t => t?.GetType() == type );
+		var spinCount = type.GetField( "_spinCount", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic ).GetValue( target );
+		Assert.AreEqual( JobDispatcher.Semaphore.SpinCount, Convert.ToInt32( spinCount ) );
+		Assert.IsTrue( JobDispatcher.Semaphore.SpinCount <= 10 );
+	}
+
 	[TestMethod]
 	public void JobsDoNotChangeTheCallersContext()
 	{
