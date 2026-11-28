@@ -59,7 +59,9 @@ listener.OnEvent = e =>
 	if ( e.EventId == 1 )
 	{
 		var p = e.Payload;
-		lock ( gate ) starts.Add( (Now(), Convert.ToInt64( p[0] ), Convert.ToInt32( p[1] ), Convert.ToInt32( p[2] ), Renderer(), GC.GetTotalAllocatedBytes( false )) );
+		// When it started (the event comes a little after, on the listener's thread)
+		var at = Now() - Math.Max( 0, (DateTime.UtcNow - e.TimeStamp.ToUniversalTime()).TotalSeconds );
+		lock ( gate ) starts.Add( (at, Convert.ToInt64( p[0] ), Convert.ToInt32( p[1] ), Convert.ToInt32( p[2] ), Renderer(), GC.GetTotalAllocatedBytes( false )) );
 	}
 	else if ( e.EventId == 10 && Volatile.Read( ref inWindow ) )
 	{
@@ -87,6 +89,7 @@ var watch = new System.Threading.Thread( () =>
 
 		// The screen went: the window
 		var t0 = Now();
+		var unix0 = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
 		var up = t0 - shownAt;
 		shownAt = 0;
 		var frame0 = Application.FrameCount;
@@ -129,7 +132,7 @@ var watch = new System.Threading.Thread( () =>
 		var renderer = Renderer() - renderer0;
 		var lines = new System.Collections.Generic.List<string>
 		{
-			$"screen up {up:F1} s; the {seconds} s after it went: {Application.FrameCount - frame0} frames, {allocated >> 10} KiB allocated, the renderer's {renderer >> 10} KiB; {(GC.GetTotalPauseDuration() - pause0).TotalMilliseconds:F0} ms paused"
+			$"screen up {up:F1} s, went at unix {unix0:F3} (for a trace); the {seconds} s after it went: {Application.FrameCount - frame0} frames, {allocated >> 10} KiB allocated, the renderer's {renderer >> 10} KiB; {(GC.GetTotalPauseDuration() - pause0).TotalMilliseconds:F0} ms paused"
 		};
 		System.Collections.Generic.List<(double At, long Count, int Depth, int Reason, long Renderer, long Allocated)> all;
 		System.Collections.Generic.List<(int Tid, string Type, long Bytes)> window;

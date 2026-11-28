@@ -97,12 +97,20 @@ internal static class ClosedGameMemory
 
 		var full = GC.CollectionCount( GC.MaxGeneration );
 		Return();
-		if ( GC.CollectionCount( GC.MaxGeneration ) == full )
-		{
-			GC.Collect( 1, GCCollectionMode.Forced, blocking: true );
-			GC.Collect( 1, GCCollectionMode.Forced, blocking: true );
-		}
+		if ( GC.CollectionCount( GC.MaxGeneration ) == full ) CollectYoung();
 		_ = SettleAfterLoad( load, scene );
+	}
+
+	/// <summary>
+	/// The young generations collected twice, blocking, so what they hold is in the oldest: once collected, a load's last
+	/// moments would be copied again by the first collections in play, a gen1 of 30-40 ms. Not on a dedicated server, in a
+	/// terminal, a test or a benchmark.
+	/// </summary>
+	internal static void CollectYoung()
+	{
+		if ( Application.IsDedicatedServer || Application.IsHeadless || Application.IsUnitTest || Application.IsBenchmark ) return;
+		GC.Collect( 1, GCCollectionMode.Forced, blocking: true );
+		GC.Collect( 1, GCCollectionMode.Forced, blocking: true );
 	}
 
 	/// <summary>Seconds after a load's compaction before the second one: what the first frames and the editor's own work after the load leave.</summary>

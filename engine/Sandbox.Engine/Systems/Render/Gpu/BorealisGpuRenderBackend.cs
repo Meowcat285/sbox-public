@@ -379,6 +379,10 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 				ready = making() || capturing ? 0 : ready + 1;
 			}
 
+			// What the frames behind the screen made (the probes' captures, the game's first ticks) goes to the oldest generation
+			// before the first frame shown, as the load's did (ClosedGameMemory.CompactAfterLoad): the first collection in play
+			// was a gen1 of 30-35 ms copying it (Mow the Lawn, 10 s in)
+			ClosedGameMemory.CollectYoung();
 			LoadingScreen.IsVisible = false;
 		}
 		finally
