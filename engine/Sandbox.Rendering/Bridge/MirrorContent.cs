@@ -144,7 +144,7 @@ internal static class MirrorContent
 
 	/// <summary>
 	/// The device's copies of the materials whose files reloaded since this last ran take their files again
-	/// (<see cref="BackendDevice.ReloadMaterial"/>), which moves their <see cref="GpuMaterial.Changed"/> on, so the meshes and
+	/// (<see cref="BackendDevice.ReloadMaterial"/>), which moves their <see cref="GpuMaterial.ChangedAt"/> on, so the meshes and
 	/// objects drawing them are classified again. Between frames, at a world's sync, before it looks for stale meshes.
 	/// </summary>
 	public static void ReloadMaterials()

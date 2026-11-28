@@ -76,10 +76,10 @@ public abstract class GpuMaterial : IDisposable
 	/// last changed: 0 if it never has. A mesh made from its flags at an earlier stamp is out of date
 	/// (<see cref="RenderMesh.MaterialsChanged"/>).
 	/// </summary>
-	internal int Changed => System.Threading.Volatile.Read( ref changed );
+	internal int ChangedAt => System.Threading.Volatile.Read( ref changed );
 
 	/// <summary>
-	/// One counter every material's <see cref="Changed"/> is taken from, so it only moves on: what was made at a stamp is
+	/// One counter every material's <see cref="ChangedAt"/> is taken from, so it only moves on: what was made at a stamp is
 	/// out of date once any of its materials has a later one.
 	/// </summary>
 	internal static int ChangeStamp => System.Threading.Volatile.Read( ref changeStamps );

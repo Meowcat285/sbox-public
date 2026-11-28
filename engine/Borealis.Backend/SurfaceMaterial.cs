@@ -249,7 +249,7 @@ public abstract class SurfaceMaterial : GpuMaterial, IStreamDependent
 
 	/// <summary>
 	/// After a field its render state reads changed: when that moved it into another pass (opaque to glass, alpha tested or
-	/// not), its <see cref="GpuMaterial.Changed"/> moves on, so meshes made from its old flags are made again. Values code
+	/// not), its <see cref="GpuMaterial.ChangedAt"/> moves on, so meshes made from its old flags are made again. Values code
 	/// sets every frame (a weapon's glow) aren't render state and don't come here.
 	/// </summary>
 	void Classify()

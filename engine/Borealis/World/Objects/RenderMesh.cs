@@ -245,7 +245,7 @@ public sealed class RenderMesh
 
 	/// <summary>
 	/// <see cref="GpuMaterial.ChangeStamp"/> when it was made: a draw whose material has changed since
-	/// (<see cref="GpuMaterial.Changed"/>) may be classified as it was before.
+	/// (<see cref="GpuMaterial.ChangedAt"/>) may be classified as it was before.
 	/// </summary>
 	readonly int madeAt = GpuMaterial.ChangeStamp;
 
@@ -262,7 +262,7 @@ public sealed class RenderMesh
 			{
 				foreach ( var draw in lod )
 				{
-					if ( draw.Material is { } material && material.Changed > madeAt ) return true;
+					if ( draw.Material is { } material && material.ChangedAt > madeAt ) return true;
 				}
 			}
 
@@ -285,7 +285,7 @@ public sealed class RenderMesh
 			made[lod] = lods[lod].ToArray();
 			for ( int d = 0; d < made[lod].Length; d++ )
 			{
-				if ( made[lod][d].Material is { } material && material.Changed > madeAt ) made[lod][d] = Classified( made[lod][d] );
+				if ( made[lod][d].Material is { } material && material.ChangedAt > madeAt ) made[lod][d] = Classified( made[lod][d] );
 			}
 		}
 
