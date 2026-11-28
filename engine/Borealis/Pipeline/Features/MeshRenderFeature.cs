@@ -423,10 +423,15 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 	GpuMaterial depthOnlyMaterial, depthOnlyTwoSided;
 	bool depthOnlyLoaded;
 
-	// One default material for every render system, made by the first: a child view's system starts in the middle of its
-	// parent's frame, where the engine makes no materials. Freed with the last system using it
-	static GpuMaterial s_defaultMaterial;
-	static int s_defaultMaterialUsers;
+	// One default material for every render system on a device, made by the first: a child view's system starts in the middle
+	// of its parent's frame, where the engine makes no materials. Freed with the last system using it
+	sealed class SharedDefault
+	{
+		public GpuMaterial Material;
+		public int Users;
+	}
+
+	static readonly System.Runtime.CompilerServices.ConditionalWeakTable<GpuDevice, SharedDefault> s_defaultMaterials = new();
 
 	/// <summary>
 	/// Collects the main view's rigid opaque instances for occlusion culling. Null when not culling, and never set for shadow views.
@@ -1303,15 +1308,20 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 	internal override void Setup( GpuContext context, RenderWorld world, ViewPass view )
 	{
 		// On the main thread: draws may record on worker threads, where materials can't be made
+		var device = Renderer.Device;
 		if ( defaultMaterial is null )
 		{
-			defaultMaterial = s_defaultMaterial ??= RenderHost.Current.Device.CreateMaterial( "scene_renderer_default", DefaultShader );
-			s_defaultMaterialUsers++;
+			var shared = s_defaultMaterials.GetValue( device, static _ => new SharedDefault() );
+			lock ( shared )
+			{
+				defaultMaterial = shared.Material ??= device.CreateMaterial( "scene_renderer_default", DefaultShader );
+				shared.Users++;
+			}
 		}
 		if ( !depthOnlyLoaded )
 		{
-			depthOnlyMaterial = LoadDepthOnly( RenderHost.Current.Device );
-			depthOnlyTwoSided = LoadDepthOnlyTwoSided( RenderHost.Current.Device, depthOnlyMaterial );
+			depthOnlyMaterial = LoadDepthOnly( device );
+			depthOnlyTwoSided = LoadDepthOnlyTwoSided( device, depthOnlyMaterial );
 			depthOnlyLoaded = true;
 		}
 
@@ -1415,10 +1425,16 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 
 	internal override void Dispose()
 	{
-		if ( defaultMaterial is not null && --s_defaultMaterialUsers == 0 )
+		if ( defaultMaterial is not null && s_defaultMaterials.TryGetValue( Renderer.Device, out var shared ) )
 		{
-			s_defaultMaterial.Dispose();
-			s_defaultMaterial = null;
+			lock ( shared )
+			{
+				if ( --shared.Users == 0 )
+				{
+					shared.Material.Dispose();
+					shared.Material = null;
+				}
+			}
 		}
 
 		defaultMaterial = null;

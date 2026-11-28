@@ -92,6 +92,44 @@ public class OwnershipTests : GpuTest
 	}
 
 	/// <summary>
+	/// The sample scene (meshes, models, materials, sun cascades, lights) on this device, rendered while another device's host
+	/// is current, draws as it does alone: lit and shadowed ground, sky above it, shadow maps drawn, and no handle of the other
+	/// device's anywhere in it.
+	/// </summary>
+	[TestMethod]
+	public void ASceneRendersOnItsOwnDeviceWhileAnotherIsCurrent()
+	{
+		const int width = 320, height = 200;
+		using var mine = new BorealisGpuSample.BorealisScene( Device );
+		using var theirs = new BorealisGpuSample.BorealisScene( Other );
+
+		// The other scene's host is current now: each frame of this one goes by its own
+		GpuTexture color = null;
+		for ( int frame = 0; frame < 3; frame++ )
+		{
+			Device.BeginFrame();
+			Other.BeginFrame();
+			(_, _, color) = mine.Render( width, height, frame * 0.1f );
+			theirs.Render( width, height, frame * 0.1f );
+		}
+
+		var stats = mine.Stats;
+		Device.WaitIdle();
+		Other.WaitIdle();
+		var (texture, layout) = BackendDevice.Unwrap( color );
+		var halfs = ReadBack( texture, layout );
+		var pixels = new byte[width * height * 4];
+		for ( int i = 0; i < pixels.Length; i++ )
+			pixels[i] = (byte)Math.Clamp( MathF.Pow( Math.Clamp( (float)BitConverter.ToHalf( halfs, i * 2 ), 0, 1 ), 1 / 2.2f ) * 255 + 0.5f, 0, 255 );
+
+		Assert.IsTrue( stats.Draws > 0 && stats.DepthDraws > 0 && stats.ShadowDraws > 0, $"forward, prepass and shadows drew: {stats.Draws} {stats.DepthDraws} {stats.ShadowDraws}" );
+		var sky = Pixel( pixels, width, width / 2, 2 );
+		var ground = Pixel( pixels, width, width / 2, height - 3 );
+		Assert.IsTrue( sky.B > sky.R, $"sky is the clear colour: {sky}" );
+		Assert.AreNotEqual( sky, ground, "the ground is drawn" );
+	}
+
+	/// <summary>
 	/// Two render systems on two devices, each rendered while the other's host is current: each clears its own target on its
 	/// own device, and neither device sees a handle of the other's.
 	/// </summary>

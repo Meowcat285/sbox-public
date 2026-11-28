@@ -15,6 +15,9 @@ internal sealed class BorealisScene : IDisposable
 {
 	readonly BackendDevice backend;
 	readonly RenderHost previousHost;
+
+	// Its own host: its frames and target go by it whichever host is current when it renders
+	readonly RenderHost host;
 	readonly RenderSystem system;
 	readonly RenderWorld world = new();
 	readonly RenderView view = new() { Name = "Borealis.Gpu sample", FieldOfView = 70, ZNear = 4, ZFar = 4000, ClearColor = new Color( 0.32f, 0.42f, 0.55f ) };
@@ -50,7 +53,7 @@ internal sealed class BorealisScene : IDisposable
 	{
 		backend = new BackendDevice( gpu );
 		previousHost = RenderHost.Current;
-		RenderHost.Current = new BackendRenderHost( backend );
+		RenderHost.Current = host = new BackendRenderHost( backend );
 
 		// One context, recorded in order: the backend tracks layouts as it records (see BackendContext)
 		system = new RenderSystem { ParallelRecording = false };
@@ -136,7 +139,10 @@ internal sealed class BorealisScene : IDisposable
 		if ( target is null || target.Size.x != width || target.Size.y != height )
 		{
 			target?.Dispose();
+			var current = RenderHost.Current;
+			RenderHost.Current = host;
 			target = ViewTarget.Create( new Vector2Int( width, height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Borealis.Gpu sample" );
+			RenderHost.Current = current;
 		}
 
 		foreach ( var (obj, position, speed) in spinning )
@@ -147,7 +153,7 @@ internal sealed class BorealisScene : IDisposable
 		view.Rotation = Rotation.LookAt( -view.Position.WithZ( view.Position.z - 40 ) );
 		view.Viewport = new Rect( 0, 0, width, height );
 
-		RenderHost.Current.NextFrame();
+		host.NextFrame();
 		system.Render( world, view, target );
 
 		var (texture, layout) = BackendDevice.Unwrap( target.Color );
