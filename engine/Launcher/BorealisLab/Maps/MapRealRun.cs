@@ -30,7 +30,7 @@ internal static class MapRealRun
 	/// A way of drawing it: recording on one thread or several, material objects or binding by reflection, whether static
 	/// geometry casts sun shadows, and whether aggregates draw GPU-driven (<c>-gpudriven</c>).
 	/// </summary>
-	sealed record Variant( string Name, bool Parallel, bool MaterialObjects, bool Shadows, bool GpuDriven = false, bool MaterialBuckets = false, bool CpuCulling = false, bool NoCompaction = false, bool FullVertices = false, bool Visibility = false, bool FreezeFar = false, bool? FarCache = null, bool NoTiles = false, bool NoFrameBufferMips = false, bool NoContactShadows = false, bool NoSkybox = false, bool NoSkyboxPrepass = false, bool NoLeftCull = false );
+	sealed record Variant( string Name, bool Parallel, bool MaterialObjects, bool Shadows, bool GpuDriven = false, bool MaterialBuckets = false, bool CpuCulling = false, bool NoCompaction = false, bool FullVertices = false, bool Visibility = false, bool FreezeFar = false, bool? FarCache = null, bool NoTiles = false, bool NoFrameBufferMips = false, bool NoContactShadows = false, bool NoSkybox = false, bool NoSkyboxPrepass = false, bool NoLeftCull = false, bool HiZ = false );
 
 	static readonly Variant[] Variants =
 	[
@@ -63,6 +63,9 @@ internal static class MapRealRun
 		new( "real-parallel-gpudriven-shadows-skyboxnoprepass", true, true, true, true, Visibility: true, NoSkyboxPrepass: true ),
 		new( "real-parallel-gpudriven-shadows-noleftcull", true, true, true, true, Visibility: true, NoLeftCull: true ),
 		new( "real-parallel-gpudriven-shadows-notiles", true, true, true, true, Visibility: true, NoTiles: true ),
+		// With two-phase Hi-Z occlusion (BackendDevice.HiZOcclusion), against the same variants without it; never run by default
+		new( "real-parallel-gpudriven-shadows-hiz", true, true, true, true, Visibility: true, HiZ: true ),
+		new( "real-parallel-gpudriven-visibility-hiz", true, true, false, true, Visibility: true, HiZ: true ),
 		new( "real-parallel-gpudriven-visibility-notiles", true, true, false, true, Visibility: true, NoTiles: true ),
 		new( "real-parallel-gpudriven-fullvertices", true, true, false, true, FullVertices: true ),
 		new( "real-serial-fullvertices", false, true, false, FullVertices: true ),
@@ -79,7 +82,7 @@ internal static class MapRealRun
 		var only = Args.String( "-variants" )?.Split( ',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries );
 		var gpuDriven = Args.Has( "-gpudriven" ) || (only?.Any( v => v.Contains( "-gpudriven", StringComparison.OrdinalIgnoreCase ) ) ?? false);
 		// In the order -variants names them, so runs can alternate which goes first
-		var variants = only is null ? Variants.Where( v => gpuDriven || !v.GpuDriven ).ToArray()
+		var variants = only is null ? Variants.Where( v => (gpuDriven || !v.GpuDriven) && !v.HiZ ).ToArray()
 			: only.Select( name => Variants.FirstOrDefault( v => v.Name.Equals( name, StringComparison.OrdinalIgnoreCase ) ) ).Where( v => v is not null ).ToArray();
 		if ( variants.Length == 0 )
 		{
@@ -298,10 +301,13 @@ internal static class MapRealRun
 		var passTables = new StringBuilder();
 		var passCsv = new StringBuilder( "view,variant,scope,kind,ms,per_frame,primitives,vertex_invocations,fragment_invocations,draws,pipelines,sets,rendering_scopes,barriers\n" );
 
+		// -hiz-occlusion turns it on in every variant; the -hiz variants turn it on in theirs
+		var hizSwitch = map.Backend.HiZOcclusion;
 		foreach ( var view in options.Views )
 		{
 			foreach ( var variant in variants )
 			{
+				map.Backend.HiZOcclusion = hizSwitch || variant.HiZ;
 				map.System.ParallelRecording = variant.Parallel;
 				map.Backend.MaterialObjects = variant.MaterialObjects;
 				map.Backend.GpuDriven = variant.GpuDriven;
@@ -392,6 +398,14 @@ internal static class MapRealRun
 				var cullFromIds = map.Backend.ResidentCullListsFromIds;
 				const int Counted = 10;
 				for ( int i = 0; i < Counted; i++ ) RenderFrame( view );
+				var hizLine = "";
+				if ( map.Backend.HiZOcclusion )
+				{
+					gpu.WaitIdle();
+					var (candidates, occluded) = map.Backend.HiZCounts();
+					hizLine = $"Hi-Z: {candidates} candidates, {occluded} occluded in the last frame; ";
+				}
+
 				(planHits, planBuilds) = (map.Backend.GpuDrivenPlanHits - planHits, map.Backend.GpuDrivenPlanBuilds - planBuilds);
 				(cullCalls, cullDispatches, cullViews, cullEntries) = (map.Backend.ResidentCullCalls - cullCalls, map.Backend.ResidentCullDispatches - cullDispatches, map.Backend.ResidentCullViews - cullViews, map.Backend.ResidentCullEntries - cullEntries);
 				cullFromIds = map.Backend.ResidentCullListsFromIds - cullFromIds;
@@ -420,6 +434,7 @@ internal static class MapRealRun
 				var cpu = M( f => f.Render + f.Copy );
 				var line = $"{view.Name,-9} {variant.Name,-22} collect {M( f => f.Collect ),6:0.000} prepare {M( f => f.Prepare ),6:0.000} setup {M( f => f.Setup ),6:0.000} record {M( f => f.Record ),6:0.000} (workers {M( f => f.WorkerRecord ):0.000}, prepass {M( f => f.Prepass ):0.000}) submit {M( f => f.Submit ),6:0.000} render {M( f => f.Render ),6:0.000} copy {M( f => f.Copy ),5:0.000} wait {M( f => f.Wait ),6:0.000} frame {Percentile( frameTimes, 0.5 ),6:0.000} gpu {M( f => f.Gpu ),6:0.000}  "
 					+ $"{stats.Draws}+{stats.DepthDraws} depth+{stats.ShadowDraws} shadow draws ({stats.TranslucentDraws} translucent, {stats.Instances} instances), {stats.ObjectsVisible} objects visible, {stats.Triangles / 1e6:0.00}M tris; {modelDraws} model draws, {binds} binds, {objectChanges} object changes, {fragmentDraws} fragment draws ({nsBind:0} ns a bind, {nsObjectChange:0} ns an object change, {nsRepeat:0} ns a repeat draw, timed), {setsPerFrame:0.0} sets written/frame, {gcs} GCs; {countsLine}; {gpuDrivenLine}{(map.System.SkyboxStats is { } sky ? $"3D skybox {sky.Draws}+{sky.DepthDraws} depth draws of {sky.ObjectsVisible} visible objects of {sky.Objects} ({sky.ObjectsFrustumCulled} frustum culled, {sky.ObjectsSizeCulled} size culled, {sky.ObjectsTagCulled} tag culled, {sky.ObjectsOcclusionCulled} occlusion culled)" : "no 3D skybox drawn")}; draws that recorded nothing: {failed}";
+				line += hizLine.Length > 0 ? $"; {hizLine.TrimEnd( ' ', ';' )}" : "";
 				Console.WriteLine( line );
 				Console.WriteLine( map.Backend.MeshletReport );
 				Console.WriteLine( map.Backend.LodReport );
