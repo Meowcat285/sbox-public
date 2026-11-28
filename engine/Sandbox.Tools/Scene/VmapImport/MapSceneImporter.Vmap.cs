@@ -441,7 +441,7 @@ static partial class MapSceneImporter
 						break;
 					case "CMapCable":
 						node.Kind = NodeKind.Other;
-						node.Meshes = ReadCable( element, node.Transform );
+						node.Cable = ReadCable( element, node.Transform );
 						break;
 					case "CTrajectoryPath":
 						node.EntityKeys = ReadProperties( element, "modelPath", "finalTime", "numTimeSteps", "minThrust", "maxThrust", "specificImpulse", "initialMass", "gravity" );
@@ -455,11 +455,7 @@ static partial class MapSceneImporter
 					case "CMapPath":
 						var pathKeys = element.Get<Element>( "entity_properties", null );
 						ReadEntityKeys( pathKeys, ref node.EntityKeys );
-						if ( pathKeys?.Get( "classname", "" ) == "path_particle_rope" )
-						{
-							node.Meshes = ReadCable( element, node.Transform );
-							node.ImportWarning = $"Particle rope '{node.Name}' was baked to a static cable. Its particle simulation requires a scene equivalent.";
-						}
+						if ( pathKeys?.Get( "classname", "" ) == "path_particle_rope" ) node.Cable = ReadCable( element, node.Transform );
 						if ( pathKeys?.GetValueOrDefault( "targetname" ) is string { Length: > 0 } pathName ) node.Name = pathName;
 						goto case "CMapGroup";
 					case "CMapPathNode":
@@ -492,6 +488,8 @@ static partial class MapSceneImporter
 						throw new NotSupportedException( $"Cannot convert {element.ClassName} in '{filename}' (node {node.NodeId})." );
 				}
 				var children = element.SceneChildren;
+				// A cable's path nodes are its spline's points.
+				if ( node.Cable is not null ) children = children.Where( c => c.ClassName != "CMapPathNode" ).ToArray();
 				if ( children.Length > 0 )
 				{
 					var generated = node.Children;

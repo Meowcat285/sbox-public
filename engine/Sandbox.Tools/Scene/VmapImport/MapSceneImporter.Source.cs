@@ -14,6 +14,13 @@ static partial class MapSceneImporter
 
 	internal enum NodeKind { World, Instance, GameObject, Entity, GroupOrMesh, Other }
 
+	/// <summary>
+	/// A Hammer cable or particle rope: its path as spline points in the node's unscaled frame, and the tube around it.
+	/// </summary>
+	internal sealed record CableData( Spline.Point[] Points, float Radius, int Sides, float Spacing, Material Material, Color Tint,
+		bool Collision, Surface CollisionSurface, string Tags, bool Static, bool HorizontalTexture, float TextureScale,
+		float TextureRepeats, float TextureOffsetAlong, float TextureOffsetAround );
+
 	// A VMAP can reference the same node from its tree and from multiple instance placements.
 	internal sealed class SourceNode
 	{
@@ -47,6 +54,7 @@ static partial class MapSceneImporter
 		public Guid ObjectId;
 		public MapLoader.ObjectEntry Entity;
 		public IReadOnlyList<SceneMeshData> Meshes;
+		public CableData Cable;
 		public IEnumerable<JsonObject> EmbeddedObjects = [];
 
 		public SourceNode ShallowCopy() => (SourceNode)MemberwiseClone();

@@ -414,7 +414,7 @@ internal static partial class MapSceneImporter
 				result.Enabled = false;
 				result.WorldTransform = transform;
 				if ( node.Kind == NodeKind.GameObject ) UpdateMissingPrefabTransform( result );
-				var meshCount = ConvertMeshes( node, result );
+				var meshCount = ConvertMeshes( node, result ) + (node.Cable is { } cable ? ConvertCable( result, cable ) : 0);
 				if ( node.ImagePlane is { } image ) conversion.ConvertImagePlane( result, transform, image.Map, image.Path, image.Opacity );
 				if ( node.Kind == NodeKind.Entity && node.Entity.TypeName == "skybox_reference" )
 				{
