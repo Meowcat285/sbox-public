@@ -227,6 +227,7 @@ public sealed unsafe class CommandList
 
 	internal void Begin( string name, bool gate = true )
 	{
+		ResetPools();
 		Name = name;
 		gated = gate && device.EnterGate();
 		LayoutChangeCount = 0;
@@ -326,21 +327,27 @@ public sealed unsafe class CommandList
 		device.ExitGate();
 	}
 
-	/// <summary>Its frame has finished: reset it for reuse.</summary>
-	internal void Recycle()
+	/// <summary>
+	/// Its frame has finished: reset it for reuse. Its upload pages and any descriptor pools past its first go back to the
+	/// device now; with <paramref name="resetOnBegin"/> the driver's resets of its own command pool and first descriptor pool
+	/// wait for its next <see cref="Begin"/>, on whichever thread takes it (the frame switch recycles every list of the frame,
+	/// and the parallel recorders take most of them again).
+	/// </summary>
+	internal void Recycle( bool resetOnBegin = false )
 	{
 		if ( recording ) throw new InvalidOperationException( "A recording command list can't be recycled" );
 		LeaveGate();
 
-		vk.vkResetCommandPool( vk.Device, pool, 0 ).Check( "vkResetCommandPool" );
-
 		// One pool stays with the list (most lists use one); the rest go back to the device's spares for any list
-		foreach ( var p in descriptorPools ) vk.vkResetDescriptorPool( vk.Device, p, 0 );
 		for ( int i = descriptorPools.Count - 1; i >= 1; i-- )
 		{
+			vk.vkResetDescriptorPool( vk.Device, descriptorPools[i], 0 );
 			device.ReturnDescriptorPool( descriptorPools[i] );
 			descriptorPools.RemoveAt( i );
 		}
+
+		poolsToReset = true;
+		if ( !resetOnBegin ) ResetPools();
 
 		descriptorPool = 0;
 		descriptorPoolHasSets = false;
@@ -364,6 +371,17 @@ public sealed unsafe class CommandList
 
 		pages.Clear();
 		page = null;
+	}
+
+	// Whether its command pool and kept descriptor pool still hold the last recording's (Recycle)
+	bool poolsToReset;
+
+	void ResetPools()
+	{
+		if ( !poolsToReset ) return;
+		poolsToReset = false;
+		vk.vkResetCommandPool( vk.Device, pool, 0 ).Check( "vkResetCommandPool" );
+		if ( descriptorPools.Count > 0 ) vk.vkResetDescriptorPool( vk.Device, descriptorPools[0], 0 );
 	}
 
 	internal void Destroy()

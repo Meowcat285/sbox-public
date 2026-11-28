@@ -426,7 +426,7 @@ public sealed unsafe partial class Device
 
 		foreach ( var list in recycle )
 		{
-			list.Recycle();
+			list.Recycle( resetOnBegin: true );
 			freeLists[(int)list.Queue].Add( list );
 		}
 
