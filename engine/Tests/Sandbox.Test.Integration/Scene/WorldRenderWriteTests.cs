@@ -316,6 +316,44 @@ public class WorldRenderWriteTests
 	}
 
 	/// <summary>
+	/// What a game changes at <see cref="GameObjectSystem.Stage.PrepareRender"/> (Rust Legacy sets its viewmodel's bounds there)
+	/// comes after the frame's sync point. With writes deferred for a render thread it must still reach the frame being prepared,
+	/// not wait for the next frame's sync point, by which time the next update has changed it again.
+	/// </summary>
+	[TestMethod]
+	public void ChangesMadeWhileTheFramePreparesAreWrittenForIt()
+	{
+		typeof( ThreadSafe ).GetMethod( "MarkMainThread", Any ).Invoke( null, null );
+
+		var scene = new Scene();
+		using var scope = scene.Push();
+		var render = (System.IDisposable)System.Activator.CreateInstance( RenderType, [scene.SceneWorld] );
+		var deferred = RenderSync.DeferWrites;
+		try
+		{
+			var box = new SceneObject( scene.SceneWorld, Model.Load( "models/dev/box.vmdl" ) );
+			var prepare = RenderType.GetMethod( "Prepare", Any );
+			var find = RenderType.GetMethod( "Find", Any );
+			prepare.Invoke( render, null );
+			var boxObject = (Borealis.MeshObject)find.Invoke( render, [box] );
+
+			RenderSync.DeferWrites = true;
+			var moved = new Vector3( 10, 20, 30 );
+			using var hook = scene.AddHook( GameObjectSystem.Stage.PrepareRender, 0, () => box.Position = moved,
+				nameof( WorldRenderWriteTests ), "Move at render preparation" );
+			RenderSync.Run();
+			scene.PreCameraRender();
+			Assert.AreEqual( moved, boxObject.Transform.Position, "the frame being prepared draws it moved" );
+		}
+		finally
+		{
+			RenderSync.DeferWrites = deferred;
+			render.Dispose();
+			scene.Destroy();
+		}
+	}
+
+	/// <summary>
 	/// A native tool's world (Hammer's, ModelDoc's, <see cref="SceneWorld.WrittenByItsViews"/>) isn't written at the sync point:
 	/// native may have destroyed objects whose changes wait by then (Hammer's view crashed writing one there, once the editor's
 	/// scene view drew on the render thread). Its changes wait for the view drawing it, which writes them as it prepares.

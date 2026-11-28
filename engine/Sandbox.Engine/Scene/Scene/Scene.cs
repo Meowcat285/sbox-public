@@ -542,6 +542,11 @@ public partial class Scene : GameObject
 			BorealisGpuRenderBackend.JoinRenderThread();
 			TakeRenderSnapshots();
 			Signal( GameObjectSystem.Stage.PrepareRender );
+
+			// What the stage changed (a game's viewmodel bounds, modulated lights) is for this frame, and the frame's sync point
+			// has run: write it now, or a frame handed to the render thread draws it a frame late, after the next update has
+			// changed it again
+			Rendering.RenderSync.Run();
 		}
 
 		// Alpha is used to lerp between IBL and fixed ambient light
