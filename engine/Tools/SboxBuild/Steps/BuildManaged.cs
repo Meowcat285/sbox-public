@@ -188,7 +188,7 @@ internal class BuildManaged( bool clean = false )
 		if ( Directory.Exists( bundle ) ) Directory.Delete( bundle, true );
 		Directory.CreateDirectory( Path.GetDirectoryName( executable ) );
 		File.WriteAllBytes( executable, host );
-		File.SetUnixFileMode( executable, File.GetUnixFileMode( Path.Combine( gameDir, name ) ) );
+		if ( !OperatingSystem.IsWindows() ) File.SetUnixFileMode( executable, File.GetUnixFileMode( Path.Combine( gameDir, name ) ) );
 
 		var icns = IcnsFromIco( iconPath );
 		if ( icns is null )
