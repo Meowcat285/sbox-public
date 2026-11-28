@@ -142,9 +142,13 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 		var eye = camera.WorldPosition;
 		EnvmapProbe best = null;
 		var bestScore = 0f;
-		foreach ( var envmap in scene.EnvmapProbes() )
+
+		// Every probe each frame, most of them clean: whether it's dirty first, then whether it's still valid
+		var probes = scene.EnvmapProbeList;
+		var count = probes?.Count ?? 0;
+		for ( int i = 0; i < count; i++ )
 		{
-			if ( !envmap.Dirty ) continue;
+			if ( probes[i] is not EnvmapProbe { Dirty: true } envmap || !envmap.IsValid ) continue;
 
 			// Its influence as a sphere: anything visible inside it can sample it
 			var transform = envmap.WorldTransform;

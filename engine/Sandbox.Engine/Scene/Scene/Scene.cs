@@ -515,6 +515,13 @@ public partial class Scene : GameObject
 	internal bool HasEnvmapProbes => GetIndexSet( typeof( EnvmapProbe ) ) is { Count: > 0 };
 
 	/// <summary>
+	/// The scene's active envmap probes as the index holds them, unfiltered (a destroyed one can be in it until it's removed),
+	/// or null for none: for a caller that looks at every probe each frame and checks its own condition first. Not to be kept,
+	/// or read while probes are added or removed.
+	/// </summary>
+	internal IReadOnlyList<object> EnvmapProbeList => GetIndexSet( typeof( EnvmapProbe ) )?.List;
+
+	/// <summary>
 	/// Cache all enabled and disabled cameras in the scene.
 	/// Registered/Deregistered in CameraComponent.OnAwake and OnDestroy.
 	/// </summary>
