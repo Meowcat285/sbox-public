@@ -24,6 +24,12 @@ internal sealed partial class BackendContext
 
 	BackendParameters skyAttributes;
 
+	public override void WarmSharedMeshes()
+	{
+		_ = device.SkyBox;
+		_ = device.FullscreenQuad;
+	}
+
 	public override bool DrawSky( GpuMaterial skyMaterial, Color tint, Rotation rotation, in SkyFog fog, StringToken shaderMode )
 	{
 		if ( skyMaterial is not BackendMaterial { Shader: { } shader } material || shader.Modes.Count == 0 ) return false;

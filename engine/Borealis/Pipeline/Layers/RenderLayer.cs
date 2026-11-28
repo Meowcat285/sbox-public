@@ -63,6 +63,12 @@ internal abstract class RenderLayer
 	public virtual bool RecordsOffMainThread => false;
 
 	/// <summary>
+	/// <see cref="RecordsOffMainThread"/> for this frame, asked when the frame is planned: a layer that draws custom objects
+	/// only in some frames records on workers in the others.
+	/// </summary>
+	public virtual bool RecordsOffMainThreadIn( RenderFrame frame ) => RecordsOffMainThread;
+
+	/// <summary>
 	/// A compute layer's graphics preparation: what it reads made readable by compute, what it writes cleared.
 	/// Recorded on the main thread into a graphics context submitted before the batch. Only external inputs may be
 	/// transitioned here; inputs made by earlier compute layers are made readable by those layers when recorded.

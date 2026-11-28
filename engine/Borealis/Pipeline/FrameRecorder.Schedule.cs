@@ -201,7 +201,7 @@ internal sealed partial class FrameRecorder
 		else
 		{
 			// A layer that records on workers doesn't share a segment with one that can't; serial frames record all of them alike
-			var onMain = !Parallel || !planned.Layer.RecordsOffMainThread;
+			var onMain = !Parallel || !planned.OffMainThread;
 			if ( !separate && segmentCount > 0 && segments[segmentCount - 1] is { Kind: SegmentKind.Layers, Async: false } last
 				&& last.Frame == planned.Frame && last.Index + last.Count == index && last.OnMainThread == onMain )
 				segments[segmentCount - 1].Count++;

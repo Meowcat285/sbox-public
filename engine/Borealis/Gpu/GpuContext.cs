@@ -211,6 +211,12 @@ internal abstract class GpuContext : IDisposable
 	/// <summary>Draw the 2D sky into the bound target.</summary>
 	public abstract bool DrawSky( GpuMaterial skyMaterial, Color tint, Rotation rotation, in SkyFog fog, StringToken shaderMode );
 
+	/// <summary>
+	/// Make the meshes <see cref="DrawSky"/> and <see cref="DrawFullscreen"/> draw, here, before segments: contexts recording on
+	/// workers then find them made.
+	/// </summary>
+	public virtual void WarmSharedMeshes() { }
+
 	/// <summary>Copy the resolved HDR frame into a texture output (<see cref="RenderOutput.Texture"/>).</summary>
 	public abstract void CopyToOutput( in RenderOutput output, Rect viewport );
 

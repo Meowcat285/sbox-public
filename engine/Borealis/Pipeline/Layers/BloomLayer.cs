@@ -30,6 +30,7 @@ internal sealed class BloomLayer : MeshLayer
 		ShaderMode = ForwardMode;
 		Runs = MeshRuns.Bloom;
 		LayerType = MeshLayerType.Opaque;
+		RecordsOffMainThreadWithoutCustom = true;
 	}
 
 	public override bool IsShared => false;
@@ -48,6 +49,7 @@ internal sealed class BloomLayer : MeshLayer
 	public override void BeforeSegments( RenderFrame frame, GpuContext frameContext )
 	{
 		SharedPasses.WarmUp();
+		frameContext.WarmSharedMeshes();
 		var viewport = frame.View.Viewport;
 		Viewport = new Rect( 0, 0, Math.Max( 1, (int)viewport.Width / 4 ), Math.Max( 1, (int)viewport.Height / 4 ) );
 		var transients = frame.System.Transients;
@@ -100,6 +102,9 @@ internal sealed class QuarterDepthDownsampleLayer : RenderLayer
 	public override bool IsNeeded( RenderFrame frame ) => bloom.IsNeeded( frame );
 
 	public override FrameResources Writes => FrameResources.QuarterDepth;
+
+	// A full-screen draw of a shared pass (the pass and quad warmed by the bloom layer's BeforeSegments) into its targets, through its own context
+	public override bool RecordsOffMainThread => true;
 
 	/// <summary>
 	/// Clear and downsample depth using the bloom viewport's constants.

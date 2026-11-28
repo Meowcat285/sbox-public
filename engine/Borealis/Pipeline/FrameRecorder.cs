@@ -135,6 +135,9 @@ internal sealed partial class FrameRecorder : IDisposable
 		public FrameResources Reads, Writes;
 		public int WaitForLayer, Segment;
 		public bool SplitAfter;
+
+		// Whether it may record on a worker this frame (RenderLayer.RecordsOffMainThreadIn)
+		public bool OffMainThread;
 	}
 
 	/// <summary>
@@ -572,7 +575,8 @@ internal sealed partial class FrameRecorder : IDisposable
 			WorkFrom = from,
 			WorkTo = workCount,
 			Reads = layer.Reads( frame ),
-			Writes = layer.Writes
+			Writes = layer.Writes,
+			OffMainThread = layer.RecordsOffMainThreadIn( frame ),
 		};
 	}
 

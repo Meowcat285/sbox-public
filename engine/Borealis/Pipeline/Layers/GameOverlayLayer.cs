@@ -23,6 +23,7 @@ internal class GameOverlayLayer : MeshLayer
 		Runs = runs;
 		LayerType = type;
 		TakesToolsPass = true;
+		RecordsOffMainThreadWithoutCustom = true;
 	}
 
 	public override bool IsShared => false;

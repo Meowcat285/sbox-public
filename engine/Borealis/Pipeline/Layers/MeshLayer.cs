@@ -131,6 +131,15 @@ internal abstract class MeshLayer : RenderLayer
 	internal bool DrawsCustomObjectsIn( ViewPass view ) => DrawsCustomObjects;
 
 	/// <summary>
+	/// For a layer that isn't shared (<see cref="RenderLayer.IsShared"/>): whether its <see cref="Begin"/> only binds targets,
+	/// so it records on a worker in a frame where every feature can record its runs there (no custom object or draw callback).
+	/// </summary>
+	protected bool RecordsOffMainThreadWithoutCustom { get; init; }
+
+	public override bool RecordsOffMainThreadIn( RenderFrame frame ) => RecordsOffMainThread
+		|| (RecordsOffMainThreadWithoutCustom && !IsShared && frame.System.CanRecordOffMainThread( frame.MainPass, this ));
+
+	/// <summary>
 	/// A layer whose draws copy the frame buffer reads glass's refraction stencil and the depth chain, which the copy's
 	/// depth-aware mask uses: a translucent forward layer with frame buffer readers in its lists, as
 	/// <see cref="RenderFrame.DrawLayer"/> copies (<see cref="MeshRenderFeature.FrameBufferCopyingLists"/>).

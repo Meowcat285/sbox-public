@@ -13,6 +13,11 @@ internal sealed class SkyLayer : RenderLayer
 	public override bool IsNeeded( RenderFrame frame ) => frame.System.DrawSky && frame.Skybox is null && RenderSystem.ShowsSkies( frame.View ) && !ToolsViews.Counts( frame.View )
 		&& (frame.View.OverridesSky ? frame.View.SkyMaterial : frame.World.Lighting.SkyMaterial) is not null;
 
+	// One draw of the sky's material on the device's sky box (made here first, before segments), through its own context
+	public override bool RecordsOffMainThread => true;
+
+	public override void BeforeSegments( RenderFrame frame, GpuContext frameContext ) => frameContext.WarmSharedMeshes();
+
 	public override void Record( RenderFrame frame, GpuContext rc, ref RenderStats stats )
 	{
 		// Match view constants to the far-plane depth range.
