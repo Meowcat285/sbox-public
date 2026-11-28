@@ -480,7 +480,12 @@ internal static partial class MapSceneImporter
 				if ( data.EditorOnly ) owner.Flags |= GameObjectFlags.EditorOnly;
 				if ( sourceMesh.StaticWorldMesh && (owner != target || sourceMesh.Children.Length == 0) ) owner.IsStatic = true;
 				var component = owner.Components.Create<MeshComponent>();
-				if ( sourceMesh.TypeString == "CMapStaticOverlay" ) prefabOverlayMeshes?.Add( component );
+				if ( sourceMesh.TypeString == "CMapStaticOverlay" )
+				{
+					prefabOverlayMeshes?.Add( component );
+					// The decal tool edits it as a conforming overlay.
+					owner.Tags.Add( SurfaceOverlay.Tag );
+				}
 				component.Collision = data.Physics switch
 				{
 					SceneMeshPhysics.None or SceneMeshPhysics.MultipleHulls or SceneMeshPhysics.ConvexDecomposition => MeshComponent.CollisionType.None,
