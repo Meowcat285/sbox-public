@@ -634,6 +634,25 @@ public class SurfaceTests : GpuTest
 	}
 
 	/// <summary>
+	/// The compiler's identity names Slang's and the optimizer's releases, not their libraries' contents: the build compiles
+	/// the engine's shaders offline on Windows, and Linux and macOS, which ship those files, read them as current rather than
+	/// compiling every engine shader at run time.
+	/// </summary>
+	[TestMethod]
+	public void CacheKeyIsTheSameOnEveryPlatform()
+	{
+		var bin = EngineFolders.NativeIn( Path.GetDirectoryName( Core ) );
+		var identity = CompileCache.Identity( bin );
+		StringAssert.Contains( identity, $":slang {Sandbox.ShaderCompiler.Slang.SlangApi.BuildTag( bin )}:" );
+		StringAssert.Matches( identity, new System.Text.RegularExpressions.Regex( @":slang \d+\.\d+" ) );
+		foreach ( var library in Directory.EnumerateFiles( bin ).Where( f => Path.GetFileName( f ).Contains( "slang", StringComparison.OrdinalIgnoreCase ) || Path.GetFileName( f ).Contains( "spirv_optimizer", StringComparison.OrdinalIgnoreCase ) ) )
+		{
+			var hash = Convert.ToHexString( System.Security.Cryptography.SHA256.HashData( File.ReadAllBytes( library ) ) );
+			Assert.IsFalse( identity.Contains( hash[..16], StringComparison.OrdinalIgnoreCase ), $"the identity holds {Path.GetFileName( library )}'s contents" );
+		}
+	}
+
+	/// <summary>
 	/// What the compiler generates for fixed inputs is as it was when <see cref="SlangCompiler.Version"/> was last raised: a
 	/// change to it must raise the version, or caches would keep shaders compiled the old way.
 	/// </summary>

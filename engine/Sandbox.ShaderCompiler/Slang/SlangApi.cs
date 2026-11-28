@@ -110,6 +110,24 @@ internal static unsafe class SlangApi
 		}
 	}
 
+	/// <summary>
+	/// The release of the Slang in <paramref name="directory"/> (<c>spGetBuildTagString</c>, "2026.14"), the same on every
+	/// platform; null when there's none there.
+	/// </summary>
+	public static string BuildTag( string directory )
+	{
+		try
+		{
+			Load( directory );
+		}
+		catch ( Exception e ) when ( e is FileNotFoundException or DllNotFoundException or BadImageFormatException or EntryPointNotFoundException )
+		{
+			return null;
+		}
+
+		return NativeLibrary.TryGetExport( library, "spGetBuildTagString", out var tag ) ? String( ((delegate* unmanaged< byte* >)tag)() ) : null;
+	}
+
 	/// <summary>Load <c>slang.dll</c> from <paramref name="directory"/>, once.</summary>
 	static void Load( string directory )
 	{

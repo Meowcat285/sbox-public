@@ -36,8 +36,12 @@ internal static unsafe class SpirvOptimizer
 			if ( !string.IsNullOrWhiteSpace( Recipe ) && File.Exists( path ) && NativeLibrary.TryLoad( path, out var library )
 				&& NativeLibrary.TryGetExport( library, "SpirvOptimizerRun", out var run ) && NativeLibrary.TryGetExport( library, "SpirvOptimizerFree", out var free ) )
 			{
-				var hash = Convert.ToHexString( SHA256.HashData( File.ReadAllBytes( path ) ) );
-				result = (run, free, $"{hash}:{Recipe}");
+				// Its version, the same on every platform, so a build's offline compiles made on one are current on another; a
+				// library from before it said its version, by its contents
+				var version = NativeLibrary.TryGetExport( library, "SpirvOptimizerVersion", out var versionOf )
+					? Marshal.PtrToStringUTF8( ((delegate* unmanaged< IntPtr >)versionOf)() )
+					: Convert.ToHexString( SHA256.HashData( File.ReadAllBytes( path ) ) );
+				result = (run, free, $"{version}:{Recipe}");
 			}
 
 			return libraries[directory] = result;
@@ -47,7 +51,10 @@ internal static unsafe class SpirvOptimizer
 	/// <summary>Whether the optimizer in <paramref name="directory"/> runs, so Slang leaves optimizing to it.</summary>
 	public static bool Available( string directory ) => Library( directory ).Run != IntPtr.Zero;
 
-	/// <summary>What the optimizer is, for compile cache keys: the library's contents and the recipe, or "none".</summary>
+	/// <summary>
+	/// What the optimizer is, for compile cache keys: its version (SPIRV-Tools' release and the wrapper's revision, the same on
+	/// every platform) and the recipe, or "none".
+	/// </summary>
 	public static string Identity( string directory ) => Library( directory ).Identity;
 
 	/// <summary>

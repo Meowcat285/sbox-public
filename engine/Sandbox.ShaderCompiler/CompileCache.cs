@@ -20,17 +20,16 @@ internal static class CompileCache
 
 	/// <summary>
 	/// The compiler's identity: <see cref="SlangCompiler.Version"/> (what this assembly makes of a source), the Slang it
-	/// drives (its loader and compiler libraries' contents) and the optimizer after it. Not this assembly's build, so an
-	/// engine build, or a Debug build beside a Release one, keeps every entry whose inputs didn't change.
+	/// drives (its build tag) and the optimizer after it (<see cref="SpirvOptimizer.Identity"/>). Not this assembly's build, so an
+	/// engine build, or a Debug build beside a Release one, keeps every entry whose inputs didn't change; nor the platform's
+	/// libraries, so the offline compiles the build makes on Windows are current on Linux and macOS, which ship them.
 	/// </summary>
 	public static string Identity( string slangDirectory )
 	{
 		lock ( identities )
 		{
 			if ( identities.TryGetValue( slangDirectory, out var known ) ) return known;
-			var libraries = OperatingSystem.IsWindows() ? new[] { "slang.dll", "slang-compiler.dll" } : ["libslang.so", "libslang-compiler.so"];
-			var hashes = libraries.Select( l => Path.Combine( slangDirectory, l ) ).Select( l => File.Exists( l ) ? Convert.ToHexString( SHA256.HashData( File.ReadAllBytes( l ) ) )[..16] : "none" );
-			return identities[slangDirectory] = $"{SlangCompiler.Version}:{string.Join( ':', hashes )}:{SpirvOptimizer.Identity( slangDirectory )}";
+			return identities[slangDirectory] = $"{SlangCompiler.Version}:slang {Slang.SlangApi.BuildTag( slangDirectory ) ?? "none"}:{SpirvOptimizer.Identity( slangDirectory )}";
 		}
 	}
 
