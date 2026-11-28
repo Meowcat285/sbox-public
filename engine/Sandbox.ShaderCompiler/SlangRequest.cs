@@ -97,7 +97,8 @@ internal sealed unsafe class SlangRequest : IDisposable
 	string Load( string path )
 	{
 		var full = Path.GetFullPath( path );
-		if ( !File.Exists( full ) )
+		if ( PathCase.Existing( full ) is { } existing ) full = existing;
+		else
 		{
 			// Imports find x.slang, a module; a Slang x.shader is found too (a surface's instance unit imports its own shader this way)
 			if ( !full.EndsWith( ".slang", StringComparison.OrdinalIgnoreCase ) ) return null;

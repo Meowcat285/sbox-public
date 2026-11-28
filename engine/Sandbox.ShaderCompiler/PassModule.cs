@@ -362,9 +362,8 @@ public sealed partial class PassModule
 		folders.AddRange( searchPaths );
 		foreach ( var folder in folders )
 		{
-			var full = System.IO.Path.GetFullPath( System.IO.Path.Combine( folder, name ) );
+			if ( PathCase.Existing( System.IO.Path.GetFullPath( System.IO.Path.Combine( folder, name ) ) ) is not { } full ) continue;
 			var info = new FileInfo( full );
-			if ( !info.Exists ) continue;
 			lock ( includes )
 			{
 				// Its time and length, as PassCache.FileHash looks: an edit within the file system's clock tick keeps the time
