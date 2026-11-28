@@ -252,12 +252,16 @@ public sealed partial class BackendDevice
 		get => loading;
 		set
 		{
-			if ( value && !loading )
+			// A load starts when it was off for more than the frame start between the host's two calls (the frame's start says no
+			// load is showing, then a scene not shown yet is loaded ahead): set each frame that way, every frame started new
+			// pages and queued the load's pipelines again, for the whole of a map added without a loading screen
+			if ( value && !loading && (loadingEndedFrame is not { } ended || loadFrame > ended + 1) )
 			{
 				gpuDrivenTables?.StartNewPages();
 				QueueLoadPipelines();
 			}
 
+			if ( !value && loading ) loadingEndedFrame = loadFrame;
 			loading = value;
 			if ( streamer is { } textures ) textures.Loading = value;
 			Gpu.HoldRelocation = value;
@@ -266,6 +270,9 @@ public sealed partial class BackendDevice
 	}
 
 	bool loading;
+
+	// The frame (loadFrame) the last load ended in, if one has
+	ulong? loadingEndedFrame;
 
 	/// <summary>Main thread time a frame behind a loading screen may spend making models (<see cref="Loading"/>).</summary>
 	public double LoadingBudgetMs { get; set; } = 100;

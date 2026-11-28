@@ -1519,6 +1519,33 @@ public class GpuDrivenTests : RenderGpuTest
 	}
 
 	/// <summary>
+	/// The host says a load is off at each frame's start, then on again for a scene it loads ahead but hasn't shown (a map
+	/// added without a loading screen): that's still the same load, so it doesn't start new pages each frame. Off for longer,
+	/// the next is a new load.
+	/// </summary>
+	[TestMethod]
+	public void ALoadOffForAFrameStartIsTheSameLoad()
+	{
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
+		var tables = backend.GpuDrivenTables;
+		backend.Loading = true;
+		for ( int i = 0; i < 4; i++ )
+		{
+			backend.Loading = false;
+			backend.BeginFrame();
+			backend.Loading = true;
+		}
+
+		Assert.AreEqual( 1, tables.NewPagesStarted, "one load, though it was off at each frame's start" );
+
+		backend.Loading = false;
+		backend.BeginFrame();
+		backend.BeginFrame();
+		backend.Loading = true;
+		Assert.AreEqual( 2, tables.NewPagesStarted, "off for a whole frame, the next is a new load" );
+	}
+
+	/// <summary>
 	/// A page all of whose meshes have gone (their models freed) is freed at a frame's start, with the records keyed by its
 	/// slot, so a page that takes the slot later doesn't find them; one that still holds a mesh stays. The page being filled
 	/// goes too once it's empty (a map unloaded left two 56 MiB index pages behind), and the next mesh starts a new one.
