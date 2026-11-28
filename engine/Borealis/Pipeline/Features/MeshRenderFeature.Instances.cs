@@ -136,7 +136,7 @@ internal sealed partial class MeshRenderFeature
 
 					instanceDrawn[i] = (byte)lod;
 					lodCounts[lod]++;
-					textures.AccumulateObject( center, extent, ref lodScale[lod], ref lodFallback[lod] );
+					textures.AccumulateObject( center, extent, ref lodScale[lod], ref lodFallback[lod], scales[i] );
 					drawn++;
 				}
 			}

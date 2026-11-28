@@ -65,6 +65,9 @@ internal static unsafe class ToolSceneHost
 
 	static Table* table;
 
+	/// <summary>Mesh hand-overs so far: all, those with nothing to draw, and those for an object with no managed twin (checks).</summary>
+	internal static int MeshCalls, MeshesCleared, MeshesMissed;
+
 	/// <summary>The overlays native has added, by world.</summary>
 	internal static OverlayRegistry Overlays { get; } = new();
 
@@ -111,8 +114,14 @@ internal static unsafe class ToolSceneHost
 		{
 			// Take the material whatever happens: native made a strong handle for us
 			var material = mesh is null || mesh->Material == IntPtr.Zero ? null : Material.FromNative( mesh->Material );
+			MeshCalls++;
+			if ( mesh is null ) MeshesCleared++;
 			var target = Sandbox.HandleIndex.Get<SceneObject>( sceneObject );
-			if ( target is null ) return;
+			if ( target is null )
+			{
+				MeshesMissed++;
+				return;
+			}
 
 			ToolMeshes.Set( target, mesh is null ? null : ToolMeshes.Read( mesh, material ) );
 		}

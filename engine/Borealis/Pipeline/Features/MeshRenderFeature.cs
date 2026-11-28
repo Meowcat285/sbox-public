@@ -876,7 +876,7 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 
 			c = keep.Class;
 			if ( (c.Runs & DistanceSortedLists) != 0 ) c.Distance = TranslucentSortDistance( centers[index], extents[index], sortCamera );
-			(c.TextureScale, c.TextureFallback) = textureSizes.ForObject( centers[index], extents[index] );
+			(c.TextureScale, c.TextureFallback) = textureSizes.ForObject( centers[index], extents[index], TextureSizes.LargestScale( objects[index].Transform ) );
 		}
 
 		if ( made > 0 ) Interlocked.Add( ref objectsClassified, made );

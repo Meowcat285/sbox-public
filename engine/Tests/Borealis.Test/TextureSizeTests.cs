@@ -42,6 +42,21 @@ public class TextureSizeTests
 		Assert.AreEqual( ushort.MaxValue, TextureSizes.ForDraw( 1000, insideScale, insideFallback ) );
 	}
 
+	/// <summary>
+	/// A scaled object's texture repeats span its scale times more of the world: its UV density's size grows with its largest
+	/// scale (Mow the Lawn's ground, a plane scaled 32 times, asked for 32 times too few texels), and its screen size doesn't.
+	/// </summary>
+	[TestMethod]
+	public void ScaledObjectsAskForTheirScale()
+	{
+		var sizes = new TextureSizes( LookingDownX(), LookingDownX() );
+		var (scale, fallback) = sizes.ForObject( new Vector3( 30, 0, 0 ), new Vector3( 1 ) );
+		var (scaled, scaledFallback) = sizes.ForObject( new Vector3( 30, 0, 0 ), new Vector3( 1 ), TextureSizes.LargestScale( new Transform( Vector3.Zero, Rotation.Identity, new Vector3( 32, 8, -40 ) ) ) );
+		Assert.AreEqual( scale * 40, scaled, 1e-3f );
+		Assert.AreEqual( fallback, scaledFallback );
+		Assert.AreEqual( 4 * 500 * 40 / 29, TextureSizes.ForDraw( 4, scaled, scaledFallback ) );
+	}
+
 	[TestMethod]
 	public void OrthographicViewsAskForEveryMip()
 	{

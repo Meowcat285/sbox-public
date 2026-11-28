@@ -3,8 +3,9 @@ namespace Borealis;
 /// <summary>
 /// The size in texels a draw's textures appear at in a view, which texture streaming takes as the mips they need: native's
 /// <c>CMeshDrawPrimitive_t::m_nRequiredTextureSize</c>, worked out the way <c>ISceneObjectDesc::GeneratePrimitivesArgs_t</c>
-/// does. A draw with a UV density (texture texels per world unit, compiled into the model) asks for that density times the
-/// view's pixels per world unit at the object's distance; one without asks for the object's screen size in pixels, scaled up
+/// does. A draw with a UV density (the model units one texture repeat spans, compiled into the model) asks for that density,
+/// times the object's largest scale (a plane scaled 32 times spans 32 times the world with each repeat), times the view's
+/// pixels per world unit at the object's distance; one without asks for the object's screen size in pixels, scaled up
 /// (<see cref="RenderView.FallbackTextureLodScale"/>). Distance and screen size are the root view's, so a shadow view asks for
 /// what the camera sees; the pixels per world unit are the view's own. The bind passes the size to <c>MarkUsed</c> for every
 /// texture it binds, and streaming keeps each texture's largest. A capture's views (an envmap's faces) ask for nothing finer
@@ -44,24 +45,31 @@ internal readonly struct TextureSizes
 	}
 
 	/// <summary>
-	/// An object's sizes from its world bounds: <see cref="ForDraw"/>'s scale and fallback for its draws.
-	/// The default sizing state leaves the size unknown when the device doesn't stream textures.
+	/// An object's sizes from its world bounds and its largest scale (<see cref="LargestScale"/>): <see cref="ForDraw"/>'s
+	/// scale and fallback for its draws. The default sizing state leaves the size unknown when the device doesn't stream textures.
 	/// </summary>
-	public (float Scale, float Fallback) ForObject( Vector3 center, Vector3 extents )
+	public (float Scale, float Fallback) ForObject( Vector3 center, Vector3 extents, float objectScale = 1.0f )
 	{
 		if ( !enabled ) return (-1, ushort.MaxValue);
 
 		// CalcSqrDistanceToAABB
 		var outside = Vector3.Max( (center - camera).Abs() - extents, Vector3.Zero );
 		var distance = MathF.Sqrt( outside.LengthSquared );
-		var scale = viewAreaScale < 0 ? -1 : viewAreaScale / MathF.Max( distance, 1.0f );
+		var scale = viewAreaScale < 0 ? -1 : viewAreaScale * objectScale / MathF.Max( distance, 1.0f );
 		return (scale, ScreenSize( center, extents.Length ) * fallbackScale);
 	}
 
-	/// <summary>Keep the largest size so far for a group of objects sharing a draw.</summary>
-	public void AccumulateObject( Vector3 center, Vector3 extents, ref float scale, ref float fallback )
+	/// <summary>A transform's largest axis scale, which multiplies its model's UV density, as a mesh's LOD takes it.</summary>
+	public static float LargestScale( in Transform transform )
 	{
-		var sizing = ForObject( center, extents );
+		var scale = transform.Scale;
+		return MathF.Max( MathF.Abs( scale.x ), MathF.Max( MathF.Abs( scale.y ), MathF.Abs( scale.z ) ) );
+	}
+
+	/// <summary>Keep the largest size so far for a group of objects sharing a draw.</summary>
+	public void AccumulateObject( Vector3 center, Vector3 extents, ref float scale, ref float fallback, float objectScale = 1.0f )
+	{
+		var sizing = ForObject( center, extents, objectScale );
 		scale = MathF.Max( scale, sizing.Scale );
 		fallback = MathF.Max( fallback, sizing.Fallback );
 	}

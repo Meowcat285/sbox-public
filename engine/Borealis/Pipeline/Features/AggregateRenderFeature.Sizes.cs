@@ -311,7 +311,7 @@ internal sealed class AggregateSizes : ITextureSizeSource, System.Threading.IThr
 			if ( mesh.Mesh is not { } model ) continue;
 
 			var lod = MeshRenderFeature.ChooseLod( mesh, meshCenters[m], camera, tanHalfFov, screenWidth );
-			var (scale, fallback) = textureSizes.ForObject( meshCenters[m], meshExtents[m] );
+			var (scale, fallback) = textureSizes.ForObject( meshCenters[m], meshExtents[m], TextureSizes.LargestScale( mesh.Transform ) );
 			foreach ( ref readonly var draw in model.DrawsForLod( lod ) )
 			{
 				var material = mesh.MaterialOverride ?? draw.Material;
@@ -345,7 +345,7 @@ internal sealed class AggregateSizes : ITextureSizeSource, System.Threading.IThr
 				if ( !frustum.Intersects( center, extent ) || sizeCull.Culls( center, extent ) ) continue;
 
 				var lod = lods > 1 ? MeshRenderFeature.LodOf( model, center, placement.Scales[i], camera, tanHalfFov, screenWidth ) : 0;
-				textureSizes.AccumulateObject( center, extent, ref lodScale[lod], ref lodFallback[lod] );
+				textureSizes.AccumulateObject( center, extent, ref lodScale[lod], ref lodFallback[lod], placement.Scales[i] );
 				seen = true;
 			}
 
