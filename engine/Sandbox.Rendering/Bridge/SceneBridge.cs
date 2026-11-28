@@ -184,6 +184,29 @@ internal sealed partial class SceneBridge : ISceneRenderer
 		render?.Dispose();
 	}
 
+	/// <summary>Whether a render of <paramref name="world"/> is kept, as a main world or an extra one, for the tests.</summary>
+	internal bool Holds( SceneWorld world )
+	{
+		if ( renders.ContainsKey( world ) ) return true;
+		foreach ( var (key, _) in extras )
+		{
+			if ( key.Source == world ) return true;
+		}
+
+		return false;
+	}
+
+	/// <summary>Whether views of <paramref name="camera"/> are kept, for the tests.</summary>
+	internal bool HoldsViewsOf( SceneCamera camera )
+	{
+		foreach ( var (key, _) in views )
+		{
+			if ( key.Camera == camera._cameraId ) return true;
+		}
+
+		return false;
+	}
+
 	/// <summary>
 	/// An extra world (<see cref="SceneCamera.Worlds"/>, <see cref="SceneCamera.DebugWorlds"/>) drawn in a main world's views:
 	/// its own render world, included in the main world's (<see cref="RenderWorld.Include"/>) under a sub-world number.
