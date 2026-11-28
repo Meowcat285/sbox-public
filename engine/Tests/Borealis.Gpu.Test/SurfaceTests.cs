@@ -840,6 +840,72 @@ public class SurfaceTests : GpuTest
 		}
 	}
 
+	/// <summary>
+	/// A package shader that shares a core shader's name is its own: core surfaces are matched by their whole path
+	/// (<c>shaders/water.shader</c>), so <c>shaders/mygame/water.shader</c> draws as the package's surface, with default
+	/// conversion on or off, and isn't a core surface. A mounted package's surface named as a core one compiles as itself,
+	/// kept by its path.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void PackageShadersSharingACoreNameStayTheirOwn()
+	{
+		Compiler();
+		var folder = Path.Combine( Path.GetTempPath(), "borealis-package-names-test-" + Guid.NewGuid().ToString( "N" ) );
+		var shaders = Path.Combine( folder, "shaders" );
+		Directory.CreateDirectory( Path.Combine( shaders, "mygame" ) );
+		Directory.CreateDirectory( Path.Combine( shaders, "sub" ) );
+		try
+		{
+			var rock = File.ReadAllText( Path.Combine( Surfaces, "rock.slang" ) );
+			string Surface( string name, string type ) { var path = Path.Combine( shaders, name ); File.WriteAllText( path, rock.Replace( "public struct Rock", $"public struct {type}", StringComparison.Ordinal ) ); return Path.GetFullPath( path ); }
+			var water = Surface( Path.Combine( "mygame", "water.slang" ), "PackageWater" );
+			var glass = Surface( "glass.slang", "PackageGlass" );
+			var nested = Surface( Path.Combine( "sub", "package_nested.slang" ), "PackageNested" );
+
+			using var backend = new BackendDevice( Device );
+			var errors = new List<string>();
+			backend.Surfaces.Error = errors.Add;
+			backend.Surfaces.CacheFolder = Path.Combine( folder, "cache" );
+			backend.Content.Add( folder );
+
+			foreach ( var shader in new[] { "shaders/water.shader", "water", "shaders/complex.shader", "complex.vfx", "shaders/skin.shader_c" } )
+				Assert.IsTrue( SurfaceShaders.IsCoreSurface( shader ), shader );
+			foreach ( var shader in new[] { "shaders/mygame/water.shader", "shaders/mygame/skin.shader", "shaders/mygame/complex.shader", "materials/glass.shader" } )
+				Assert.IsFalse( SurfaceShaders.IsCoreSurface( shader ), shader );
+
+			foreach ( var convert in new[] { true, false } )
+			{
+				backend.Surfaces.ConvertShaders = convert;
+				Assert.AreEqual( water, backend.Surfaces.ConversionFor( "shaders/mygame/water.shader" ), $"the package's own surface, converting {convert}" );
+				Assert.AreEqual( water, backend.Surfaces.ConversionFor( "shaders/mygame/water.shader_c" ) );
+			}
+
+			backend.Surfaces.ConvertShaders = true;
+			var core = backend.Surfaces.ConversionFor( "shaders/water.shader" );
+			Assert.IsNotNull( core );
+			Assert.AreNotEqual( water, core, "the core water is still the core's" );
+
+			// Converted by path: another folder's shader of that name isn't
+			backend.Surfaces.Convert( "shaders/glass.shader", nested );
+			Assert.AreEqual( nested, backend.Surfaces.ConversionFor( "shaders/glass.shader" ) );
+			Assert.AreNotEqual( nested, backend.Surfaces.ConversionFor( "shaders/mygame/glass.shader" ) );
+
+			// Mounted: the core shaders are searched first, as a lab with -surface-convert has them
+			backend.Surfaces.AddFolder( Path.Combine( Core, "shaders" ) );
+			var mount = backend.Surfaces.Mount( shaders, "test.package" );
+			Assert.IsTrue( mount.Wait( TimeSpan.FromMinutes( 5 ) ) );
+			var made = ((System.Threading.Tasks.Task<SurfaceProgram[]>)mount).Result;
+			Assert.AreEqual( 0, errors.Count, string.Join( "\n", errors ) );
+			CollectionAssert.AreEquivalent( new[] { "PackageGlass" }, made.Select( p => p?.Compiled.Name ).ToArray(), "the package's glass compiled as itself, not the core's" );
+			Assert.AreSame( made.Single( p => p.Compiled.Name == "PackageGlass" ).Compiled, backend.Surfaces.Compile( glass ), "kept by path, where its materials find it" );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
 	/// <summary>Hotload: changing a surface's module drops its program, and the next compile is a fresh one.</summary>
 	[TestMethod]
 	[TestCategory( "Slow" )]

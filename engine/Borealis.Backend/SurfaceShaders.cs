@@ -168,28 +168,28 @@ public sealed partial class SurfaceShaders : IDisposable
 
 	/// <summary>
 	/// Whether <paramref name="shader"/> is a core shader with a surface of its own (standard, complex for it, skin), whether or
-	/// not <see cref="ConvertShaders"/> is on.
+	/// not <see cref="ConvertShaders"/> is on: by its whole path (<c>shaders/skin.shader</c>), so a package's
+	/// <c>shaders/mygame/skin.shader</c> is its own.
 	/// </summary>
-	internal static bool IsCoreSurface( string shader ) => !string.IsNullOrEmpty( shader ) && DefaultSurfaces.ContainsKey( ShaderKey( shader ) );
+	internal static bool IsCoreSurface( string shader ) => !string.IsNullOrEmpty( shader ) && CoreName( shader ) is not null;
 
 	/// <summary>
 	/// Whether a lightmapped draw of <paramref name="shader"/>'s materials reads its lightmaps: a core surface, each compiled
 	/// with lightmapped passes (<c>ForwardLightmapped</c>), but skin and the eyes, whose <c>.shader</c>s had no
 	/// <c>D_BAKED_LIGHTING_FROM_LIGHTMAP</c> combo: a bake lights models of theirs from its probes.
 	/// </summary>
-	internal static bool ReadsLightmaps( string shader ) => !string.IsNullOrEmpty( shader ) && ShaderKey( shader ) is var key && DefaultSurfaces.ContainsKey( key ) && key is not ("skin" or "eyeball" or "citizen_eye");
+	internal static bool ReadsLightmaps( string shader ) => !string.IsNullOrEmpty( shader ) && CoreName( shader ) is { } name && name is not ("skin" or "eyeball" or "citizen_eye");
 
 	/// <summary>The surface standing in for <paramref name="shader"/>, or null.</summary>
 	internal string ConversionFor( string shader )
 	{
 		if ( shader is null ) return null;
-		var key = ShaderKey( shader );
 		lock ( programs )
 		{
-			if ( conversions.TryGetValue( key, out var file ) ) return file;
+			if ( conversions.TryGetValue( ShaderKey( shader ), out var file ) ) return file;
 		}
 
-		if ( ConvertShaders && !NotConvertedByDefault.Contains( key ) && DefaultSurfaces.TryGetValue( key, out var surface ) ) return DefaultSurface( key, surface );
+		if ( ConvertShaders && CoreName( shader ) is { } core && !NotConvertedByDefault.Contains( core ) ) return DefaultSurface( core, DefaultSurfaces[core] );
 		if ( GameSurface( shader ) is { } game ) return game;
 		return ConvertPackages ? PackageSurface( shader ) : null;
 	}
@@ -206,11 +206,9 @@ public sealed partial class SurfaceShaders : IDisposable
 	/// </summary>
 	string GameSurface( string shader )
 	{
-		var name = shader.Replace( '\\', '/' ).TrimStart( '/' );
-		if ( name.EndsWith( "_c", StringComparison.OrdinalIgnoreCase ) ) name = name[..^2];
-		if ( !name.EndsWith( ".shader", StringComparison.OrdinalIgnoreCase ) ) name = name.Contains( '/' ) ? Path.ChangeExtension( name, ".shader" ) : $"shaders/{name}.shader";
+		var name = ShaderPath( shader );
 		// The core surfaces are the defaults' business, whose switches (NotConvertedByDefault) keep them on their .shader
-		if ( DefaultSurfaces.ContainsKey( ShaderKey( name ) ) ) return null;
+		if ( CoreName( name ) is not null ) return null;
 
 		var content = device.Content;
 		// The .shader itself when it's Slang (told by content below: a VFX one isn't ours), else a .slang in its place
@@ -504,8 +502,37 @@ public sealed partial class SurfaceShaders : IDisposable
 
 	internal void CountGpuDriven() => System.Threading.Interlocked.Increment( ref gpuDrivenBatches );
 
-	/// <summary>A shader's name, as the one it stands for when it's an alias (<see cref="ShaderAliases"/>: complex is standard).</summary>
-	static string ShaderKey( string shader ) => Path.GetFileNameWithoutExtension( ShaderAliases.Resolve( shader.Replace( '\\', '/' ) ) ).ToLowerInvariant();
+	/// <summary>
+	/// A shader as the resource path its materials name it by (<c>shaders/rock.shader</c>), whichever way it's written: a bare
+	/// name (<c>rock</c>) is under <c>shaders/</c>, and <c>.shader_c</c>, <c>.vfx</c> or no extension are <c>.shader</c>.
+	/// </summary>
+	internal static string ShaderPath( string shader )
+	{
+		var path = shader.Replace( '\\', '/' ).TrimStart( '/' );
+		if ( path.EndsWith( "_c", StringComparison.OrdinalIgnoreCase ) ) path = path[..^2];
+		if ( !path.Contains( '/' ) ) path = "shaders/" + path;
+		return path.EndsWith( ".shader", StringComparison.OrdinalIgnoreCase ) ? path : Path.ChangeExtension( path, ".shader" );
+	}
+
+	/// <summary>
+	/// A shader's path (<see cref="ShaderPath"/>), as the one it stands for when it's an alias (<see cref="ShaderAliases"/>:
+	/// <c>shaders/complex.shader</c> is <c>shaders/standard.shader</c>), lower case: what conversions are kept by.
+	/// </summary>
+	static string ShaderKey( string shader ) => ShaderAliases.Resolve( ShaderPath( shader ) ).ToLowerInvariant();
+
+	/// <summary>
+	/// The core shader <paramref name="shader"/> is (<c>standard</c> for <c>shaders/complex.shader</c>), by its whole path: a
+	/// core shader's is <c>shaders/name.shader</c>, and one in a folder of its own (a package's <c>shaders/mygame/water.shader</c>)
+	/// is never one, whatever its name. Null for any other.
+	/// </summary>
+	static string CoreName( string shader )
+	{
+		var key = ShaderKey( shader );
+		const string folder = "shaders/";
+		if ( !key.StartsWith( folder, StringComparison.Ordinal ) || key.IndexOf( '/', folder.Length ) >= 0 ) return null;
+		var name = key[folder.Length..^".shader".Length];
+		return DefaultSurfaces.ContainsKey( name ) ? name : null;
+	}
 
 	readonly Dictionary<string, string> conversions = new( StringComparer.OrdinalIgnoreCase );
 
@@ -722,7 +749,9 @@ public sealed partial class SurfaceShaders : IDisposable
 		Task<SurfaceProgram>[] started;
 		lock ( programs )
 		{
-			started = files.Select( f => Path.GetFileName( f ) ).Where( f => !programs.ContainsKey( f ) ).Select( f => compiling.TryGetValue( f, out var running ) ? running : compiling[f] = Start( f, background: true ) ).ToArray();
+			// By path, as its materials' surfaces are found (GameSurface): by name, one in a subfolder wouldn't be found, and one
+			// named as another package's or a core surface would compile that one instead
+			started = files.Select( Key ).Where( f => !programs.ContainsKey( f ) ).Select( f => compiling.TryGetValue( f, out var running ) ? running : compiling[f] = Start( f, background: true ) ).ToArray();
 		}
 
 		return Task.WhenAll( started );
