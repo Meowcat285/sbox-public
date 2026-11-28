@@ -48,6 +48,67 @@ public class ShaderFileTests
 	}
 
 	/// <summary>
+	/// An older compiler's file has eight (offset, size) pairs before its programs, not nine (2023's package shaders:
+	/// fresnel_glow, mtoon, shieldglow): the same file laid out that way reads the same modes and programs.
+	/// </summary>
+	[TestMethod]
+	public void EightProgramHeaderReads()
+	{
+		var bytes = Files.Read( "shaders/line.shader" );
+		var shader = ShaderFile.Read( bytes, "line" );
+		var older = ShaderFile.Read( WithEightPrograms( bytes ), "line" );
+		CollectionAssert.AreEqual( shader.Modes.Select( m => m.Name ).ToArray(), older.Modes.Select( m => m.Name ).ToArray() );
+		for ( int type = 0; type < 9; type++ )
+		{
+			Assert.AreEqual( shader.Programs[type]?.ComboCount, older.Programs[type]?.ComboCount, $"program {(ShaderProgramType)type}" );
+		}
+
+		var vertex = older[ShaderProgramType.Vertex];
+		Assert.AreEqual( 0x07230203u, BitConverter.ToUInt32( vertex.LoadCombo( vertex.ComboIds[0] ).Shaders.First( s => s is not null ).Spirv ) );
+	}
+
+	/// <summary>
+	/// A compiled file with its programs' header as an older compiler wrote it: eight pairs, the ninth (no program) taken out
+	/// and everything after it eight bytes earlier.
+	/// </summary>
+	static byte[] WithEightPrograms( byte[] data )
+	{
+		// The resource header: size, versions, then the block table's offset (from its own field) and count; 12 bytes a block
+		var table = 8 + BitConverter.ToInt32( data, 8 );
+		var count = BitConverter.ToInt32( data, 12 );
+		int Offset( int i ) => table + i * 12 + 4 + BitConverter.ToInt32( data, table + i * 12 + 4 );
+		var block = -1;
+		for ( int i = 0; i < count; i++ )
+		{
+			var name = System.Text.Encoding.ASCII.GetString( data, table + i * 12, 4 );
+			if ( (name == "SPRV" || name == "DATA") && BitConverter.ToInt32( data, table + i * 12 + 8 ) > 0 ) block = i;
+		}
+
+		var start = Offset( block );
+		Assert.AreEqual( 72, BitConverter.ToInt32( data, start ), "nine pairs before the first program" );
+		Assert.AreEqual( 0L, BitConverter.ToInt64( data, start + 64 ), "no ninth program" );
+
+		var result = new List<byte>( data.AsSpan( 0, start + 64 ).ToArray() );
+		result.AddRange( data.AsSpan( start + 72 ).ToArray() );
+		var bytes = result.ToArray();
+		for ( int p = 0; p < 8; p++ )
+		{
+			var at = start + p * 8;
+			if ( BitConverter.ToInt32( bytes, at ) != 0 ) BitConverter.TryWriteBytes( bytes.AsSpan( at ), BitConverter.ToInt32( bytes, at ) - 8 );
+		}
+
+		// The block is eight bytes shorter, and the blocks after it start eight bytes earlier
+		for ( int i = 0; i < count; i++ )
+		{
+			var field = table + i * 12;
+			if ( i == block ) BitConverter.TryWriteBytes( bytes.AsSpan( field + 8 ), BitConverter.ToInt32( bytes, field + 8 ) - 8 );
+			else if ( Offset( i ) > start ) BitConverter.TryWriteBytes( bytes.AsSpan( field + 4 ), BitConverter.ToInt32( bytes, field + 4 ) - 8 );
+		}
+
+		return bytes;
+	}
+
+	/// <summary>
 	/// A lit .shader (surface_test_rock, lit by ShadingModelStandard as material shaders are): its modes and features, the
 	/// constant buffer layouts it was compiled against, and every pixel shader combo read and reflected.
 	/// </summary>

@@ -110,6 +110,9 @@ internal static class PackageShaders
 		else if ( source.ContainsKey( "VFX_PROGRAM_CS" ) && !source.ContainsKey( "VFX_PROGRAM_PS" ) ) row.Kind = "compute";
 		else if ( source.ContainsKey( "VFX_PROGRAM_PS" ) ) row.Kind = "pixel";
 		else row.Kind = "other";
+		// No source: the stand-in the engine draws instead (PassModules.StandInSource), if any
+		var standIn = source is null;
+		if ( standIn ) source = PassModules.StandInSource( shader );
 		if ( source is null ) return;
 
 		// Today's route: the pass module made from the embedded source
@@ -122,7 +125,8 @@ internal static class PackageShaders
 			var text = PassConverter.FromEmbedded( source, features, stem );
 			File.WriteAllText( path, text );
 			var errors = PassConversion.Compile( compiler, PassModule.FromText( path, text, [shaders, row.Root] ), out var stages );
-			row.Today = errors is null ? $"compiles ({stages})" : "fails: " + FirstError( errors );
+			row.Today = (standIn ? "stand-in " : "") + (errors is null ? $"compiles ({stages})" : "fails: " + FirstError( errors ));
+			if ( standIn ) row.Notes = string.Join( "; ", PassConverter.Notes( text ) );
 			if ( errors is not null ) File.WriteAllText( Path.ChangeExtension( path, ".errors.txt" ), errors );
 		}
 
@@ -262,7 +266,7 @@ internal static class PackageShaders
 		var previous = RenderHost.Current;
 		try
 		{
-			foreach ( var row in rows.Where( r => r.Today.StartsWith( "compiles", StringComparison.Ordinal ) ) )
+			foreach ( var row in rows.Where( r => r.Today.StartsWith( "compiles", StringComparison.Ordinal ) || r.Today.StartsWith( "stand-in compiles", StringComparison.Ordinal ) ) )
 			{
 				try
 				{
@@ -283,7 +287,13 @@ internal static class PackageShaders
 					device.Shaders.Unloaded = m => error ??= m;
 					RenderHost.Current = new BackendRenderHost( device );
 
-					var material = (BackendMaterial)((Borealis.GpuDevice)device).CreateMaterial( row.Name, Path.ChangeExtension( relative, ".shader" ) );
+					// A shader the engine has its own of by name (citizen_eye) draws as the engine's, not from the file
+					if ( ((Borealis.GpuDevice)device).CreateMaterial( row.Name, Path.ChangeExtension( relative, ".shader" ) ) is not BackendMaterial material )
+					{
+						row.Drawn = "draws as the engine's own shader of that name";
+						continue;
+					}
+
 					if ( material.Shader is null )
 					{
 						row.Drawn = "doesn't load: " + Flat( error ?? "" );

@@ -72,6 +72,7 @@ public class EmbeddedSourceTests : GpuTest
 			var compiles = new List<string>();
 			backend.Passes.Info = compiles.Add;
 			backend.Passes.UseOffline = false;
+			backend.Passes.StandIns = false;
 
 			Write( folder, Outdated( current, Embedded( File.ReadAllText( Source() ) ) ) );
 			var broken = Embedded( File.ReadAllText( Source() ) );
@@ -171,10 +172,44 @@ public class EmbeddedSourceTests : GpuTest
 			Assert.AreSame( variant, backend.Shaders.Variant( shader, "Default", [] ) );
 			Assert.AreEqual( 1, unloaded.Count, "said once" );
 
-			// No source at all: it doesn't load
+			// No source at all, with stand-ins off (OutdatedShaderWithNoSourceDrawsAStandIn): it doesn't load
+			backend.Passes.StandIns = false;
 			Write( folder, Outdated( current, null ), "package_nosource" );
 			Assert.IsNull( backend.Shaders.Load( "shaders/package_nosource.shader" ) );
 			Assert.AreEqual( 2, unloaded.Count, string.Join( "; ", unloaded ) );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// An outdated shader with no embedded source has nothing to convert: it loads and draws from a stand-in module
+	/// (<see cref="PassModules.StandInSource"/>; unlit has features and a colour texture, so its stand-in is the plain lit
+	/// material coloured by <c>g_tColor</c>) instead of the error shader, and says so once.
+	/// </summary>
+	[TestMethod]
+	public void OutdatedShaderWithNoSourceDrawsAStandIn()
+	{
+		var folder = Folder();
+		try
+		{
+			using var backend = Backend( folder, out var current );
+			var errors = new List<string>();
+			backend.Passes.Error = errors.Add;
+			var info = new List<string>();
+			backend.Passes.Info = info.Add;
+
+			Write( folder, Outdated( current, null ), "package_nosource" );
+			var shader = backend.Shaders.Load( "shaders/package_nosource.shader" );
+			Assert.IsNotNull( shader?.Outdated );
+			Assert.IsNull( shader.EmbeddedSource );
+
+			var variant = backend.Shaders.Variant( shader, "Default", [] );
+			Assert.IsTrue( variant is { FromModule: true }, "drawn from the stand-in" );
+			Assert.AreEqual( 0, errors.Count, string.Join( "\n", errors ) );
+			Assert.AreEqual( 1, info.Count( l => l.Contains( "package_nosource.shader_c: it has no source to convert: a stand-in that draws a plain lit material (colour from g_tColor)", StringComparison.Ordinal ) ), string.Join( "\n", info ) );
 		}
 		finally
 		{

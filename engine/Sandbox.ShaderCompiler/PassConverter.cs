@@ -204,6 +204,76 @@ public static partial class PassConverter
 		return text.ToString();
 	}
 
+	/// <summary>
+	/// Programs to stand in for a compiled shader that embeds no source (an older compiler's, or one that left it out), for
+	/// <see cref="FromEmbedded"/>: there's nothing to convert, so a material shader (<paramref name="material"/>) draws as a
+	/// plain lit material, its colour from <paramref name="colorTexture"/> (the shader's own texture variable, so the
+	/// material's texture binds to it; white without one) times the vertex colour, and any other shader (post-processing)
+	/// draws nothing, leaving the frame as it was. Each says so in a note (<see cref="Notes"/>).
+	/// </summary>
+	public static IReadOnlyDictionary<string, string> StandIn( bool material, string colorTexture )
+	{
+		if ( !material )
+		{
+			const string declarations = """
+				#include "system.fxc"
+				struct VS_INPUT { float3 vPositionOs : POSITION < Semantic( PosXyz ); >; };
+				struct PS_INPUT { float4 vPositionPs : SV_Position; };
+
+				""";
+			return new Dictionary<string, string>
+			{
+				["VFX_PROGRAM_VS"] = declarations + "PS_INPUT MainVs( VS_INPUT i ) { PS_INPUT o; o.vPositionPs = float4( i.vPositionOs.xy, 0, 1 ); return o; }\n",
+				["VFX_PROGRAM_PS"] = NotePrefix + "it has no source to convert: a stand-in that draws nothing (the frame stays as it was)\n" + declarations
+					+ "float4 MainPs( PS_INPUT i ) : SV_Target0 { discard; return 0; }\n",
+			};
+		}
+
+		const string common = """
+			#include "system.fxc"
+			#include "common/shared.hlsl"
+			struct VertexInput
+			{
+				#include "common/vertexinput.hlsl"
+			};
+			struct PixelInput
+			{
+				#include "common/pixelinput.hlsl"
+			};
+
+			""";
+		var texture = colorTexture is null ? "" : $"""
+			CreateInputTexture2D( TextureColor, Srgb, 8, "", "_color", "Color,10/10", Default3( 1.0, 1.0, 1.0 ) );
+			Texture2D {colorTexture} < Channel( RGBA, Box( TextureColor ), Srgb ); OutputFormat( BC7 ); SrgbRead( true ); >;
+
+			""";
+		var color = colorTexture is null ? "float4( 1, 1, 1, 1 )" : $"{colorTexture}.Sample( g_sAniso, i.vTextureCoords.xy )";
+		return new Dictionary<string, string>
+		{
+			["VFX_PROGRAM_VS"] = common + """
+				#include "common/vertex.hlsl"
+				PixelInput MainVs( VertexInput i )
+				{
+					PixelInput o = ProcessVertex( i );
+					return FinalizeVertex( o );
+				}
+
+				""",
+			["VFX_PROGRAM_PS"] = NotePrefix + $"it has no source to convert: a stand-in that draws a plain lit material ({(colorTexture is null ? "white" : $"colour from {colorTexture}")})\n"
+				+ common + "#include \"common/pixel.hlsl\"\n" + texture + $$"""
+				float4 MainPs( PixelInput i ) : SV_Target0
+				{
+					float4 color = {{color}};
+					Material m = Material::Init( i );
+					m.Albedo = color.rgb * i.vVertexColor.rgb;
+					m.Opacity = color.a;
+					return ShadingModelStandard::Shade( i, m );
+				}
+
+				""",
+		};
+	}
+
 	/// <summary><c>[shader( "stage" )]</c> before each definition of the program's entry point.</summary>
 	static string Entries( string body, string program )
 	{

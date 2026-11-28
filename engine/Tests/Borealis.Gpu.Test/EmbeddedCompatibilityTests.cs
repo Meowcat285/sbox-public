@@ -91,6 +91,23 @@ public class EmbeddedCompatibilityTests
 	}
 
 	/// <summary>
+	/// The stand-ins for a compiled shader with no source (<see cref="PassConverter.StandIn"/>) compile in every mode a
+	/// material has: the lit material, coloured by the shader's own texture variable, and the one that draws nothing.
+	/// </summary>
+	[TestMethod]
+	public void StandInsCompile()
+	{
+		var lit = PassConverter.FromEmbedded( PassConverter.StandIn( true, "g_tAlbedoMap" ), [("F_ALPHA_TEST", 0, 1)], "standin_lit" );
+		StringAssert.Contains( PassConverter.Notes( lit ).Single(), "plain lit material (colour from g_tAlbedoMap)" );
+		ModuleCompiles( lit, "standin_lit" );
+		ModuleCompiles( lit, "standin_lit_depth", new() { ["S_MODE_DEPTH"] = 1 } );
+
+		var none = PassConverter.FromEmbedded( PassConverter.StandIn( false, null ), [], "standin_none" );
+		StringAssert.Contains( PassConverter.Notes( none ).Single(), "draws nothing" );
+		ModuleCompiles( none, "standin_none" );
+	}
+
+	/// <summary>
 	/// A package's own lighting code with copies of the view's cbuffers as the older engine had them (each its own, the
 	/// sun's with a bool the engine now reads from its flags) and of a sampler the engine declares: each is declared once,
 	/// by the engine, and the package reads the engine's.

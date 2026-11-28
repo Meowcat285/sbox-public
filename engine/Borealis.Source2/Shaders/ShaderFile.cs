@@ -107,11 +107,14 @@ public sealed class ShaderFile
 			if ( !outdated ) throw new ShaderOutdatedException( Outdated );
 		}
 
-		// The header and programs are in SPRV; resourcecompiler's files had them in DATA
-		var (block, size) = resource.Has( "SPRV" ) && resource.Find( "SPRV" ).Size > 0 ? resource.Find( "SPRV" ) : resource.Find( "DATA" );
+		// The header and programs are in SPRV; resourcecompiler's files had them in DATA, and older Direct3D-only ones in DXBC
+		var (block, size) = resource.Has( "SPRV" ) && resource.Find( "SPRV" ).Size > 0 ? resource.Find( "SPRV" )
+			: resource.Find( "DATA" ).Size == 0 && resource.Has( "DXBC" ) ? resource.Find( "DXBC" ) : resource.Find( "DATA" );
+		// A pair (offset, size) per program, up to the first program: older files have eight (no ninth program), newer nine
 		var header = new ByteReader( data, block, block + size );
 		var offsets = new (int Offset, int Size)[9];
-		for ( int i = 0; i < offsets.Length; i++ ) offsets[i] = (header.Int(), header.Int());
+		var pairs = Math.Clamp( BitConverter.ToInt32( data, block ) / 8, 1, offsets.Length );
+		for ( int i = 0; i < pairs; i++ ) offsets[i] = (header.Int(), header.Int());
 
 		var programCount = 7;
 		Modes = [];

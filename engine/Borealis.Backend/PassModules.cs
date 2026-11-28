@@ -342,12 +342,41 @@ public sealed partial class PassModules : IShaderModules
 
 	/// <summary>
 	/// The module for an outdated shader's embedded source (<see cref="PassConverter.FromEmbedded"/>), made once per shader;
-	/// null when it has none, or it's of a kind modules don't draw (a geometry stage).
+	/// a stand-in's (<see cref="StandInSource"/>) for one that embeds none; null when it's of a kind modules don't draw (no
+	/// pixel or compute stage).
 	/// </summary>
 	PassModule EmbeddedModule( ShaderFile shader )
 	{
-		if ( !FromEmbeddedSource || shader.EmbeddedSource is not { } source || PassConverter.RefuseEmbedded( source ) is not null ) return null;
+		if ( !FromEmbeddedSource ) return null;
+		var source = shader.EmbeddedSource ?? (StandIns ? StandInSource( shader ) : null);
+		if ( source is null || PassConverter.RefuseEmbedded( source ) is not null ) return null;
 		return embedded.GetValue( shader, s => new( MakeEmbedded( s, source ) ) ).Value;
+	}
+
+	/// <summary>
+	/// Whether an outdated shader with no embedded source draws with a stand-in (<see cref="StandInSource"/>) rather than the
+	/// error shader; off with <c>-no-shader-standins</c>, for comparisons.
+	/// </summary>
+	public bool StandIns { get; set; } = !Environment.GetCommandLineArgs().Any( a => a.Equals( "-no-shader-standins", StringComparison.OrdinalIgnoreCase ) );
+
+	/// <summary>
+	/// What stands in for a compiled shader with no embedded source (<see cref="PassConverter.StandIn"/>), from what the file
+	/// says of itself: a material shader (its vertex stage reads a normal, or it has features) with a material texture draws as
+	/// a plain lit material coloured by it (<c>g_tColor</c>, else one named for colour, else its first); anything else with a
+	/// pixel stage (post-processing, and effects with no texture: glows, particles) draws nothing. Null for a shader with no
+	/// pixel stage (compute only).
+	/// </summary>
+	public static IReadOnlyDictionary<string, string> StandInSource( ShaderFile shader )
+	{
+		if ( shader?[ShaderProgramType.Pixel] is not { } pixel ) return null;
+		var inputs = shader[ShaderProgramType.Vertex]?.InputSignatures.SelectMany( s => s ) ?? [];
+		var material = (shader.Features?.StaticCombos.Length ?? 0) > 0 || inputs.Any( e => (e.D3DSemantic ?? "").Contains( "NORMAL", StringComparison.OrdinalIgnoreCase ) || (e.Semantic ?? "").Contains( "Normal", StringComparison.OrdinalIgnoreCase ) );
+
+		var textures = pixel.Variables.Where( v => v.Type == VariableType.Texture2D && v.Source == VariableSource.Material && v.Name.StartsWith( "g_t", StringComparison.Ordinal ) ).Select( v => v.Name ).Distinct().ToList();
+		var color = textures.FirstOrDefault( t => t == "g_tColor" )
+			?? textures.FirstOrDefault( t => System.Text.RegularExpressions.Regex.IsMatch( t, "color|colour|albedo|diffuse|base|main", System.Text.RegularExpressions.RegexOptions.IgnoreCase ) )
+			?? textures.FirstOrDefault();
+		return PassConverter.StandIn( material && color is not null, color );
 	}
 
 	PassModule MakeEmbedded( ShaderFile shader, IReadOnlyDictionary<string, string> source )
