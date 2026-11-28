@@ -924,6 +924,35 @@ public class PipelineLibraryTests : GpuTest
 	}
 
 	/// <summary>
+	/// Without pipeline libraries a graphics pipeline warmed ahead (<see cref="Device.WarmGraphicsPipeline"/>) is made whole
+	/// on a builder, with no validation errors, and creating it afterwards works.
+	/// </summary>
+	[TestMethod]
+	public void WarmedGraphicsPipelineIsMadeAheadWithoutLibraries()
+	{
+		var errors = new List<string>();
+		using var device = Device.Create( new DeviceOptions
+		{
+			Presentation = false,
+			Validation = true,
+			PipelineLibraries = false,
+			PipelinePartManifest = false,
+			Message = m => { if ( m.Severity == MessageSeverity.Error ) lock ( errors ) errors.Add( $"{m.Id}: {m.Text}" ); },
+		} );
+
+		var info = Triangle( device.CreateShader( Load( "triangle.vs.spv" ), "vs" ), device.CreateShader( Load( "triangle.ps.spv" ), "ps" ) );
+		var before = device.PipelineCreation.Made;
+		device.WarmGraphicsPipeline( info );
+		Assert.IsTrue( device.WaitForPendingPipelines( TimeSpan.FromSeconds( 60 ) ) );
+		Assert.AreEqual( before, device.PipelineCreation.Made, "a warmed pipeline isn't one of the device's" );
+
+		var pipeline = device.CreateGraphicsPipeline( info );
+		Assert.IsTrue( pipeline.IsValid );
+		device.Destroy( pipeline );
+		Assert.AreEqual( 0, errors.Count, string.Join( "\n", errors.Take( 5 ) ) );
+	}
+
+	/// <summary>
 	/// The SPIR-V kept beside the manifest is made into modules on a loader thread, which queues their parts after making
 	/// each: a module of the same SPIR-V made meanwhile finds it made and queues nothing, so waiting for pending pipelines
 	/// waits for the loader too.

@@ -366,6 +366,43 @@ public sealed unsafe partial class Device
 		return true;
 	}
 
+	// A whole graphics pipeline made ahead (WarmGraphicsPipeline), on the prepare queue as parts are
+	const PipelineParts WholeAhead = (PipelineParts)0x200;
+
+	/// <summary>
+	/// Make a graphics pipeline ahead on the builder threads, after any pipeline a draw waits for, so creating it later is
+	/// quick: its parts with pipeline libraries (<see cref="QueuePipelineParts"/>); without them (pipelines made whole, as on
+	/// NVIDIA) the whole pipeline, made into the device's pipeline cache and let go, which <see cref="CreateGraphicsPipeline"/>
+	/// then finds at once (one made meanwhile waits for it). For pipelines a frame's thread makes itself when first drawn (a
+	/// draw through a material object): the menu's UI, a load's morph atlas, 0.5-1.2 s each with an empty driver cache.
+	/// Does nothing while shader statistics are kept.
+	/// </summary>
+	public void WarmGraphicsPipeline( in GraphicsPipelineInfo info )
+	{
+		if ( UsesLibraries( info ) )
+		{
+			QueuePipelineParts( info, PipelineParts.All, speculative: false, order: int.MinValue );
+			return;
+		}
+
+		if ( shaderStatistics ) return;
+		lock ( buildQueue )
+		{
+			if ( stopBuilding ) return;
+			prepareQueue.Enqueue( (info, WholeAhead, null), int.MinValue );
+			StartBuilders();
+			Monitor.Pulse( buildQueue );
+		}
+	}
+
+	void MakeWholeAhead( in GraphicsPipelineInfo info )
+	{
+		var layout = PipelineLayout( info.Sets, graphics: true );
+		ulong pipeline;
+		using ( Zone( ZonePipeline ) ) pipeline = MakeGraphics( info, PipelineParts.All, library: false, layout, null, 0, 0 );
+		Vk.vkDestroyPipeline( Vk.Device, pipeline, null );
+	}
+
 	/// <summary>Compute pipelines <see cref="QueueComputePipeline"/> queued that no builder has finished making yet.</summary>
 	public int ComputePipelinesQueued
 	{
@@ -631,6 +668,7 @@ public sealed unsafe partial class Device
 			{
 				if ( isJob ) MakeDeferred( job.Handle, job.Info, job.Layout, job.Frame, job.Requested );
 				else if ( prepare.Parts == PipelinePartManifest.Compute ) MakeComputeAhead( prepare.Info, prepare.Line );
+				else if ( prepare.Parts == WholeAhead ) MakeWholeAhead( prepare.Info );
 				else PrepareParts( prepare.Info, prepare.Parts, guess );
 			}
 			catch ( Exception e ) when ( e is GpuException or InvalidOperationException or ArgumentException )

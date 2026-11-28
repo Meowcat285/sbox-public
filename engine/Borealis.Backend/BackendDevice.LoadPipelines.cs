@@ -129,11 +129,40 @@ public sealed partial class BackendDevice
 
 			foreach ( var (path, combos, color, layout) in objectDraws )
 			{
-				if ( !stopLoadPipelines && library.Load( path ) is { } shader ) QueueParts( gpu, library, shader, combos, color, layout, objects );
+				if ( !stopLoadPipelines && library.Load( path ) is { } shader ) QueueParts( gpu, library, shader, combos, color, layout, objects, loadPipelinesSaid );
 			}
 
 			info?.Invoke( $"Borealis.Gpu: a load queued {loadPipelinesSaid.Count} pipelines ahead: {string.Join( "; ", loadPipelinesSaid )}" );
 			loadPipelinesSaid.Clear();
+		} );
+	}
+
+	// Graphics draws the menu's first frame makes through a material object (the UI's batched boxes, ShaderDrawer.Draw), with
+	// their combos, target format and vertex layout: made there, the box pipeline took 1.1 s of the render thread before the
+	// menu showed with an empty driver cache
+	static readonly (string Shader, (string Name, int Value)[] Combos, Format Color, VertexStreamLayout Layout)[] startupDraws =
+	[
+		("shaders/ui_cssbox_batched.shader", [], Format.RGBA8Unorm, null),
+	];
+
+	Task startupPipelines;
+
+	/// <summary>
+	/// As the device starts, the pipelines the menu's first frame makes whatever the game are made ahead on the device's
+	/// builders (<see cref="Device.WarmGraphicsPipeline"/>), their variants on a worker: the UI's. Once a run.
+	/// </summary>
+	public void QueueStartupPipelines()
+	{
+		if ( !QueuesLoadPipelines || startupPipelines is not null ) return;
+		var library = Shaders;
+		var gpu = Gpu;
+		var objects = MaterialCache;
+		startupPipelines = Task.Run( () =>
+		{
+			foreach ( var (path, combos, color, layout) in startupDraws )
+			{
+				if ( !stopLoadPipelines && library.Load( path ) is { } shader ) QueueParts( gpu, library, shader, combos, color, layout, objects, null );
+			}
 		} );
 	}
 
@@ -147,6 +176,7 @@ public sealed partial class BackendDevice
 		try
 		{
 			loadPipelines?.Wait();
+			startupPipelines?.Wait();
 		}
 		catch ( AggregateException )
 		{
@@ -192,10 +222,11 @@ public sealed partial class BackendDevice
 		}
 	}
 
-	// The parts of the pipeline a draw with these combos makes through a material object (ShaderDrawer.BindForDraw: one
-	// colour target, no depth, one sample, a triangle list, no instance ids), queued on the builders once its variant is made,
-	// so the draw only links them
-	void QueueParts( Device gpu, ShaderLibrary library, ShaderFile shader, (string Name, int Value)[] combos, Format color, VertexStreamLayout layout, MaterialObjectCache objects )
+	// The pipeline a draw with these combos makes through a material object (ShaderDrawer.BindForDraw: one colour target, no
+	// depth, one sample, a triangle list, no instance ids), made ahead on the builders once its variant is made
+	// (Device.WarmGraphicsPipeline: its parts, or the whole pipeline into the pipeline cache), so the draw only links it or
+	// finds it cached. Said into said, when given
+	void QueueParts( Device gpu, ShaderLibrary library, ShaderFile shader, (string Name, int Value)[] combos, Format color, VertexStreamLayout layout, MaterialObjectCache objects, List<string> said )
 	{
 		try
 		{
@@ -204,14 +235,14 @@ public sealed partial class BackendDevice
 				var variant = library.Variant( shader, shader.Modes[0].Name, [], name => Combo( combos, name ), static _ => null, false, out var pending );
 				if ( !pending && variant?.Vertex?.Bytecode is null )
 				{
-					loadPipelinesSaid.Add( $"{System.IO.Path.GetFileNameWithoutExtension( shader.Name )}: no graphics variant" );
+					said?.Add( $"{System.IO.Path.GetFileNameWithoutExtension( shader.Name )}: no graphics variant" );
 					return;
 				}
 				if ( !pending )
 				{
 					var info = ShaderDrawer.GraphicsInfo( variant, color, Format.Unknown, 1, layout, PrimitiveTopology.TriangleList, objects.LayoutOf( variant, immediate: true ).Sets, false, OverlayStencil.None );
-					gpu.QueuePipelineParts( info, PipelineParts.All, speculative: false, order: int.MinValue );
-					loadPipelinesSaid.Add( $"{System.IO.Path.GetFileNameWithoutExtension( shader.Name )} {string.Join( ' ', combos.Select( c => $"{c.Name}={c.Value}" ) )} (parts)" );
+					gpu.WarmGraphicsPipeline( info );
+					said?.Add( $"{System.IO.Path.GetFileNameWithoutExtension( shader.Name )} {string.Join( ' ', combos.Select( c => $"{c.Name}={c.Value}" ) )} (ahead)" );
 					return;
 				}
 
@@ -221,7 +252,7 @@ public sealed partial class BackendDevice
 		catch ( Exception e ) when ( e is not OutOfMemoryException )
 		{
 			// Made where it's drawn instead, which reports what's wrong
-			loadPipelinesSaid.Add( $"{System.IO.Path.GetFileNameWithoutExtension( shader.Name )}: {e.GetType().Name} {e.Message}" );
+			said?.Add( $"{System.IO.Path.GetFileNameWithoutExtension( shader.Name )}: {e.GetType().Name} {e.Message}" );
 		}
 	}
 

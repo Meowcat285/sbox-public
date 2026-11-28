@@ -78,6 +78,9 @@ public static partial class Graphics
 
 			// The pass module stages the last runs' draws asked for, read ahead (or compiled, after an update) on workers
 			_borealisGpu.Services.Passes.Prewarm();
+
+			// The pipelines the menu's first frame draws with, made ahead on the builders
+			_borealisGpu.Services.QueueStartupPipelines();
 			RenderBackend.SetDefault( _borealisGpu );
 			var adapter = _borealisGpu.Device.Adapter;
 			SystemInfo.SetBorealisGpu( adapter.Name, adapter.DriverVersion, adapter.DeviceLocalBytes, adapter.Integrated );
