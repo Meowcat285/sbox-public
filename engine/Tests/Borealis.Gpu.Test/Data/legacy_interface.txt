@@ -3449,6 +3449,7 @@ struct CompactTerrainMaterial{
 #endif
 struct DispatchParameters{
   float SurfaceThickness;
+  float2 FadeFootprint;
   float BilinearThreshold;
   float ShadowContrast;
   bool IgnoreEdgePixels;
