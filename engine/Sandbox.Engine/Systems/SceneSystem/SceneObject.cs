@@ -440,9 +440,9 @@ public partial class SceneObject : IHandle
 	}
 
 	/// <summary>
-	/// What a native buffer object (<c>CreateSceneObjectFromBuffers</c>: draws of its own, no model) is drawn as by
-	/// renderers that draw models: a model of its draws, made by whoever draws it (<c>Editor.ToolSceneViews</c>). Null for
-	/// any other object.
+	/// What a native tool mesh object (<c>CreateToolSceneMeshObject</c>: no draws of its own, its CPU data handed to managed
+	/// code) is drawn as by renderers that draw models: a model of its data, made by whoever draws it
+	/// (<c>Editor.ToolMeshes</c>). Null for any other object.
 	/// </summary>
 	internal Model BufferObjectModel { get; set; }
 

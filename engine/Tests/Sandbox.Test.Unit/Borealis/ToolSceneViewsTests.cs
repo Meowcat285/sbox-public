@@ -24,7 +24,7 @@ public class ToolSceneViewsTests
 		Assert.AreEqual( 132, (int)Marshal.OffsetOf<ToolSceneViews.Request>( nameof( ToolSceneViews.Request.Background ) ) );
 		Assert.AreEqual( 152, (int)Marshal.OffsetOf<ToolSceneViews.Request>( nameof( ToolSceneViews.Request.Pixels ) ) );
 		Assert.AreEqual( 164, (int)Marshal.OffsetOf<ToolSceneViews.Request>( nameof( ToolSceneViews.Request.Handled ) ) );
-		Assert.AreEqual( 168, (int)Marshal.OffsetOf<ToolSceneViews.Request>( nameof( ToolSceneViews.Request.GetGeometry ) ) );
+		Assert.AreEqual( 168, (int)Marshal.OffsetOf<ToolSceneViews.Request>( nameof( ToolSceneViews.Request.Reserved0 ) ) );
 		Assert.AreEqual( 176, (int)Marshal.OffsetOf<ToolSceneViews.Request>( nameof( ToolSceneViews.Request.Reserved ) ) );
 		Assert.AreEqual( 184, (int)Marshal.OffsetOf<ToolSceneViews.Request>( nameof( ToolSceneViews.Request.ScreenSpaceWorld ) ) );
 		Assert.AreEqual( 188, (int)Marshal.OffsetOf<ToolSceneViews.Request>( nameof( ToolSceneViews.Request.ToolsVisMode ) ) );
@@ -80,15 +80,134 @@ public class ToolSceneViewsTests
 	[TestMethod]
 	public unsafe void HostTableMatchesNativeLayout()
 	{
-		Assert.AreEqual( 24, Marshal.SizeOf<ToolSceneHost.Table>() );
+		Assert.AreEqual( 32, Marshal.SizeOf<ToolSceneHost.Table>() );
 		Assert.AreEqual( 8, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.AddOverlay ) ) );
 		Assert.AreEqual( 16, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.RemoveOverlay ) ) );
+		Assert.AreEqual( 24, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.SetMesh ) ) );
+		Assert.AreEqual( 2, ToolSceneHost.Table.CurrentVersion );
 
 		var table = ToolSceneHost.Get();
 		Assert.IsTrue( table == ToolSceneHost.Get() );
 		Assert.AreEqual( ToolSceneHost.Table.CurrentVersion, table->Version );
 		Assert.IsTrue( table->AddOverlay != null );
 		Assert.IsTrue( table->RemoveOverlay != null );
+		Assert.IsTrue( table->SetMesh != null );
+	}
+
+	/// <summary>
+	/// <c>ToolSceneMesh_t</c> is laid out as native lays it out (x64).
+	/// </summary>
+	[TestMethod]
+	public void MeshMatchesNativeLayout()
+	{
+		Assert.AreEqual( 80, Marshal.SizeOf<ToolSceneHost.Mesh>() );
+		Assert.AreEqual( 16, (int)Marshal.OffsetOf<ToolSceneHost.Mesh>( nameof( ToolSceneHost.Mesh.VertexCount ) ) );
+		Assert.AreEqual( 32, (int)Marshal.OffsetOf<ToolSceneHost.Mesh>( nameof( ToolSceneHost.Mesh.VertsPerPrimitive ) ) );
+		Assert.AreEqual( 60, (int)Marshal.OffsetOf<ToolSceneHost.Mesh>( nameof( ToolSceneHost.Mesh.Color ) ) );
+		Assert.AreEqual( 64, (int)Marshal.OffsetOf<ToolSceneHost.Mesh>( nameof( ToolSceneHost.Mesh.Material ) ) );
+		Assert.AreEqual( 72, (int)Marshal.OffsetOf<ToolSceneHost.Mesh>( nameof( ToolSceneHost.Mesh.Attributes ) ) );
+	}
+
+	/// <summary>A native vertex as a tool lays it out: position, normal, a float2 texture coordinate, RGBA8 colour.</summary>
+	[StructLayout( LayoutKind.Sequential )]
+	struct NativeVertex
+	{
+		public Vector3 Position;
+		public Vector3 Normal;
+		public Vector2 TexCoord;
+		public Color32 Color;
+	}
+
+	static unsafe ToolMeshes.Entry ReadMesh( NativeVertex[] vertices, ushort[] indices, int vertsPerPrimitive, bool withNormal = true )
+	{
+		fixed ( NativeVertex* v = vertices )
+		fixed ( ushort* i = indices )
+		{
+			var mesh = new ToolSceneHost.Mesh
+			{
+				Vertices = (IntPtr)v,
+				Indices = indices is null ? IntPtr.Zero : (IntPtr)i,
+				VertexCount = vertices.Length,
+				VertexSize = sizeof( NativeVertex ),
+				IndexCount = indices?.Length ?? 0,
+				IndexSize = 2,
+				VertsPerPrimitive = vertsPerPrimitive,
+				Position = 0,
+				Normal = withNormal ? 12 : -1,
+				Tangent = -1,
+				TexCoord = 24,
+				TexCoordSize = 2,
+				Color = 32,
+			};
+			return ToolMeshes.Read( &mesh, null );
+		}
+	}
+
+	static readonly NativeVertex[] Quad =
+	[
+		new() { Position = new Vector3( 0, 0, 0 ), Normal = Vector3.Up, TexCoord = new Vector2( 0, 0 ), Color = new Color32( 255, 0, 0, 255 ) },
+		new() { Position = new Vector3( 10, 0, 0 ), Normal = Vector3.Up, TexCoord = new Vector2( 1, 0 ), Color = new Color32( 0, 255, 0, 255 ) },
+		new() { Position = new Vector3( 10, 10, 0 ), Normal = Vector3.Up, TexCoord = new Vector2( 1, 1 ), Color = new Color32( 0, 0, 255, 255 ) },
+		new() { Position = new Vector3( 0, 10, 5 ), Normal = Vector3.Up, TexCoord = new Vector2( 0, 1 ), Color = new Color32( 9, 9, 9, 255 ) },
+	];
+
+	/// <summary>
+	/// A native mesh object's data is copied out field by field through its layout's offsets, with its indices and bounds; an
+	/// index past the vertices reads as 0, and a trailing partial primitive is dropped.
+	/// </summary>
+	[TestMethod]
+	public void ToolMeshReadsVerticesThroughTheirLayout()
+	{
+		var entry = ReadMesh( Quad, [0, 1, 2, 2, 3, 0, 1, 9], 3 );
+		Assert.IsNotNull( entry );
+		Assert.AreEqual( 4, entry.Vertices.Length );
+		Assert.AreEqual( new Vector3( 10, 10, 0 ), entry.Vertices[2].Position );
+		Assert.AreEqual( new Vector4( 1, 1, 0, 0 ), entry.Vertices[2].TexCoord0 );
+		Assert.AreEqual( new Color32( 0, 0, 255, 255 ), entry.Vertices[2].Color );
+		Assert.AreEqual( new Vector4( 1, 0, 0, 1 ), entry.Vertices[2].Tangent );
+		CollectionAssert.AreEqual( new[] { 0, 1, 2, 2, 3, 0 }, entry.Indices );
+		Assert.AreEqual( new Vector3( 0, 0, 0 ), entry.Bounds.Mins );
+		Assert.AreEqual( new Vector3( 10, 10, 5 ), entry.Bounds.Maxs );
+
+		var lines = ReadMesh( Quad, [0, 1, 1, 9], 2, withNormal: false );
+		CollectionAssert.AreEqual( new[] { 0, 1, 1, 0 }, lines.Indices );
+		Assert.AreEqual( Vector3.Up, lines.Vertices[0].Normal );
+
+		// No indices: the vertices in order, whole primitives
+		var inOrder = ReadMesh( Quad, null, 3 );
+		CollectionAssert.AreEqual( new[] { 0, 1, 2 }, inOrder.Indices );
+
+		// Nothing to draw
+		Assert.IsNull( ReadMesh( Quad, [0, 1], 3 ) );
+	}
+
+	/// <summary>
+	/// Mesh objects drawn as tool geometry: a vertex per index in world space, in their override colour, each primitive's
+	/// first vertex as its texture coordinate; the tool layer is found from the layer match id.
+	/// </summary>
+	[TestMethod]
+	public void ToolMeshGeometryIsWorldSpacePrimitives()
+	{
+		var entry = ReadMesh( Quad, [0, 1, 1, 2], 2 );
+		var vertices = new ToolSceneViews.ToolVertex[entry.Indices.Length];
+		var transform = new Transform( new Vector3( 100, 0, 0 ) );
+		var color = ToolMeshes.OverrideColor( new Vector4( 1, 0, 0, 1 ), 1 );
+		ToolMeshes.Geometry( entry, transform, color, vertices );
+
+		Assert.AreEqual( new Vector3( 110, 0, 0 ), vertices[1].Position );
+		Assert.AreEqual( new Vector3( 110, 10, 0 ), vertices[3].Position );
+		Assert.AreEqual( vertices[2].Position, vertices[3].TexCoord );
+		Assert.AreEqual( vertices[0].Position, vertices[1].TexCoord );
+		Assert.AreEqual( new Color32( 255, 0, 0, 255 ), vertices[0].Color );
+		Assert.AreEqual( Vector3.Up, vertices[0].Normal );
+
+		// Factor 0 is white whatever the override colour
+		Assert.AreEqual( new Color32( 255, 255, 255, 255 ), ToolMeshes.OverrideColor( new Vector4( 0, 0, 0, 0 ), 0 ) );
+
+		Assert.AreEqual( -1, ToolMeshes.ToolLayerOf( 0 ) );
+		Assert.AreEqual( 1, ToolMeshes.ToolLayerOf( new Sandbox.StringToken( "Tools_Opaque" ).Value ) );
+		Assert.AreEqual( 14, ToolMeshes.ToolLayerOf( new Sandbox.StringToken( "Tools_ScreenSpace" ).Value ) );
+		Assert.AreEqual( -1, ToolMeshes.ToolLayerOf( new Sandbox.StringToken( "StaticOverlayLayer" ).Value ) );
 	}
 
 	/// <summary>

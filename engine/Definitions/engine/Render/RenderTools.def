@@ -7,7 +7,6 @@ native static class RenderTools as NativeEngine.RenderTools
 	void GetWorldWind( CastTo[Vector4D*] void* pStrengthFreq, CastTo[Vector4D*] void* pDir );
 	IMaterial GetSceneObjectDraw( CSceneObject sceneObject, int nIndex, CastTo[int*] void* pMeshIndex, CastTo[int*] void* pDrawCall, CastTo[int*] void* pFlags );
 	float GetTextureLodScale( bool bFallback );
-	IModel CreateBufferObjectModel( CSceneObject sceneObject );
 
 
 	// The resource a texture was loaded from, or empty for one made at run time

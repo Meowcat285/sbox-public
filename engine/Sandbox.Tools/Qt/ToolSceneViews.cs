@@ -21,7 +21,7 @@ internal static partial class ToolSceneViews
 	[StructLayout( LayoutKind.Sequential )]
 	internal unsafe struct Request
 	{
-		public const int Version = 8;
+		public const int Version = 9;
 		public const int MaxWorlds = 16;
 		public const int MaxSkyboxWorlds = 4;
 
@@ -43,12 +43,8 @@ internal static partial class ToolSceneViews
 		public int PixelFormat;
 		public int Handled;
 
-		/// <summary>
-		/// A buffer object's geometry (Hammer's wireframe meshes and selected-face overlays), batch by batch
-		/// (<see cref="Geometry"/>): scene object, batch, out geometry, vertices or null, room for vertices. Returns the
-		/// batch's vertex count, 0 past its last batch. Overlays come from <see cref="ToolSceneHost"/> instead.
-		/// </summary>
-		public delegate* unmanaged< IntPtr, int, Geometry*, ToolVertex*, int, int > GetGeometry;
+		/// <summary>Unused: overlays and mesh objects' data come from <see cref="ToolSceneHost"/>.</summary>
+		public IntPtr Reserved0;
 
 		/// <summary>Unused: text comes from <see cref="ToolSceneHost"/>'s overlays.</summary>
 		public IntPtr Reserved;
@@ -140,7 +136,7 @@ internal static partial class ToolSceneViews
 		/// <summary>Draw <see cref="Request.RaytracedImage"/> instead of the worlds (Hammer's baked lighting preview).</summary>
 		Raytraced = 16,
 
-		/// <summary>Draw the worlds' buffer objects as models of their draws (<see cref="BufferObjectModels"/>).</summary>
+		/// <summary>Draw the worlds' triangle mesh objects as models of their data (<see cref="ToolMeshes.GiveModels"/>).</summary>
 		BufferObjectModels = 32,
 	}
 
@@ -484,10 +480,11 @@ internal static partial class ToolSceneViews
 			if ( !world.IsValid() ) continue;
 
 			Poll( world );
-			if ( (request.DrawFlags & Flags.BufferObjectModels) != 0 ) BufferObjectModels.Give( world );
+			var meshModels = (request.DrawFlags & Flags.BufferObjectModels) != 0;
+			if ( meshModels ) ToolMeshes.GiveModels( world );
 			lights.Mirror( world );
 			selection.Gather( world );
-			if ( request.GetGeometry != null ) overlays.Gather( world, request.GetGeometry );
+			overlays.GatherMeshes( world, meshModels );
 			overlays.GatherOverlays( world );
 			camera.Worlds.Add( world );
 		}
@@ -509,7 +506,7 @@ internal static partial class ToolSceneViews
 		{
 			Poll( screenSpace );
 			overlays.BeginScreenSpace();
-			if ( request.GetGeometry != null ) overlays.Gather( screenSpace, request.GetGeometry, selection );
+			overlays.GatherMeshes( screenSpace, false, selection );
 			overlays.GatherOverlays( screenSpace, selection );
 		}
 
@@ -609,7 +606,7 @@ internal static partial class ToolSceneViews
 	/// own world: lit tool layers with the scene's opaque objects, unlit ones with its translucent ones, no-Z ones over
 	/// everything. Native keeps them as overlays (<see cref="ToolSceneHost"/>), not scene objects, so each frame their
 	/// world-space vertices and text are pulled (<see cref="GatherOverlays(SceneWorld, ToolSelection)"/>) and drawn with
-	/// their materials. Buffer objects' lines and triangles are pulled from the scene objects (<see cref="Gather"/>).
+	/// their materials. Mesh objects' lines and triangles come from their data (<see cref="GatherMeshes"/>).
 	/// </summary>
 	internal sealed unsafe class ToolOverlays : IDisposable
 	{
@@ -737,10 +734,11 @@ internal static partial class ToolSceneViews
 		static Pass PassOf( int toolLayer ) => toolLayer >= FirstNoDepthToolLayer ? Pass.NoDepth : toolLayer <= LastLitToolLayer ? Pass.Lit : Pass.Unlit;
 
 		/// <summary>
-		/// Copy out the geometry of <paramref name="world"/>'s buffer objects (scene objects with no model that native draws
-		/// lines or triangles from: Hammer's wireframe meshes and selected-face overlays).
+		/// Copy out <paramref name="world"/>'s mesh objects (<see cref="ToolMeshes"/>) as tool lines and triangles in their
+		/// override colour, with their tool layer, line thickness and combos: all of them, or only lines when
+		/// <paramref name="trianglesAsModels"/> (tool scene views draw triangle meshes as models).
 		/// </summary>
-		public void Gather( SceneWorld world, delegate* unmanaged< IntPtr, int, Geometry*, ToolVertex*, int, int > getGeometry, ToolSelection selection = null )
+		public void GatherMeshes( SceneWorld world, bool trianglesAsModels, ToolSelection selection = null )
 		{
 			lock ( world.InternalSceneObjects )
 			{
@@ -748,7 +746,31 @@ internal static partial class ToolSceneViews
 				{
 					if ( !Drawn( sceneObject ) ) continue;
 
-					GatherGeometry( sceneObject.native, getGeometry, selection );
+					var entry = ToolMeshes.Get( sceneObject );
+					if ( entry is null || entry.Material is null ) continue;
+					if ( trianglesAsModels && entry.VertsPerPrimitive == 3 ) continue;
+
+					var count = entry.Indices.Length;
+					if ( vertexCount + count > vertices.Length ) Array.Resize( ref vertices, Math.Max( vertices.Length * 2, vertexCount + count ) );
+					var span = vertices.AsSpan( vertexCount, count );
+					ToolMeshes.Geometry( entry, sceneObject.Transform, ToolMeshes.ColorOf( entry.Attributes ), span );
+
+					var layerMatchId = sceneObject.native.GetLayerMatchIDValue();
+					if ( selection is not null && selection.TakeOverlay( layerMatchId, span ) ) continue;
+
+					var lineThickness = entry.Attributes == IntPtr.Zero ? 1.0f : ((NativeEngine.CRenderAttributes)entry.Attributes).GetFloatValue( LineThicknessName, 1.0f );
+					batches.Add( new Batch
+					{
+						Material = entry.Material,
+						Start = vertexCount,
+						Count = count,
+						Primitive = entry.VertsPerPrimitive == 2 ? Graphics.PrimitiveType.Lines : Graphics.PrimitiveType.Triangles,
+						LineThickness = lineThickness,
+						Pass = PassOf( ToolMeshes.ToolLayerOf( layerMatchId ) ),
+						Combos = ReadCombos( entry.Attributes, out var patternType ),
+						PatternType = patternType,
+					} );
+					vertexCount += count;
 				}
 			}
 		}

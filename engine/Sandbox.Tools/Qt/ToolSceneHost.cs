@@ -9,7 +9,9 @@ namespace Editor;
 /// (<c>ManagedHook( "GetToolSceneHost" )</c>) and calls it to add and remove what it draws. Overlays now: each native
 /// <c>CToolSceneOverlay</c> (a vertex list, text, axis, grid, frustum, bounding box, hitboxes, point cloud, Hammer's grid)
 /// is kept here by world, and the world's views pull its geometry and text each frame
-/// (<see cref="ToolSceneViews.ToolOverlays.GatherOverlays(SceneWorld, ToolSceneViews.ToolSelection)"/>).
+/// (<see cref="ToolSceneViews.ToolOverlays.GatherOverlays(SceneWorld, ToolSceneViews.ToolSelection)"/>). Mesh objects: a
+/// native scene object hands over the CPU vertices and indices it draws (<see cref="Mesh"/>), which are copied into
+/// <see cref="ToolMeshes"/>; views draw them as models or tool lines.
 /// </summary>
 internal static unsafe class ToolSceneHost
 {
@@ -17,7 +19,7 @@ internal static unsafe class ToolSceneHost
 	[StructLayout( LayoutKind.Sequential )]
 	internal struct Table
 	{
-		public const int CurrentVersion = 1;
+		public const int CurrentVersion = 2;
 
 		public int Version;
 		public int Padding;
@@ -27,6 +29,38 @@ internal static unsafe class ToolSceneHost
 
 		/// <summary>An overlay's handle.</summary>
 		public delegate* unmanaged< int, void > RemoveOverlay;
+
+		/// <summary>A scene object (managed handle) and what it draws (<see cref="Mesh"/>), or null for nothing.</summary>
+		public delegate* unmanaged< int, Mesh*, void > SetMesh;
+	}
+
+	/// <summary>
+	/// <c>ToolSceneMesh_t</c>: a native mesh object's CPU data, valid during the call. Field offsets are into each vertex,
+	/// -1 for a field it doesn't have.
+	/// </summary>
+	[StructLayout( LayoutKind.Sequential )]
+	internal struct Mesh
+	{
+		public IntPtr Vertices;
+		public IntPtr Indices;
+		public int VertexCount;
+		public int VertexSize;
+		public int IndexCount;
+		public int IndexSize;
+		public int VertsPerPrimitive;
+		public int Position;
+		public int Normal;
+		public int Tangent;
+		public int TangentSize;
+		public int TexCoord;
+		public int TexCoordSize;
+		public int Color;
+
+		/// <summary>A new <c>HMaterialStrongCopyable</c>, which is ours to take (<see cref="Material.FromNative"/>).</summary>
+		public IntPtr Material;
+
+		/// <summary>The object's own <c>CRenderAttributes</c>, alive as long as it is.</summary>
+		public IntPtr Attributes;
 	}
 
 	static Table* table;
@@ -46,6 +80,7 @@ internal static unsafe class ToolSceneHost
 			made->Version = Table.CurrentVersion;
 			made->AddOverlay = &AddOverlay;
 			made->RemoveOverlay = &RemoveOverlay;
+			made->SetMesh = &SetMesh;
 			table = made;
 		}
 
@@ -66,6 +101,24 @@ internal static unsafe class ToolSceneHost
 		{
 			Log.Warning( e, $"Tool scene overlay: {e.Message}" );
 			return 0;
+		}
+	}
+
+	[UnmanagedCallersOnly]
+	static void SetMesh( int sceneObject, Mesh* mesh )
+	{
+		try
+		{
+			// Take the material whatever happens: native made a strong handle for us
+			var material = mesh is null || mesh->Material == IntPtr.Zero ? null : Material.FromNative( mesh->Material );
+			var target = Sandbox.HandleIndex.Get<SceneObject>( sceneObject );
+			if ( target is null ) return;
+
+			ToolMeshes.Set( target, mesh is null ? null : ToolMeshes.Read( mesh, material ) );
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( e, $"Tool scene mesh: {e.Message}" );
 		}
 	}
 
