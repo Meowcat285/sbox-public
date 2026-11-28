@@ -366,6 +366,10 @@ internal static unsafe class MaterialReflection
 			structAttributes.Add( Generic( attribute, SlangApi.String( SlangApi.UserAttributeGetName( attribute ) ) ) );
 		}
 
+		// A pipeline is specialised for at most MaxFeatures: one past them would stay unspecialised without a word
+		if ( fields.Where( f => f.IsFeature ).Skip( MaterialLayout.MaxFeatures ).FirstOrDefault() is { } extra )
+			throw new ShaderCompileException( path, $"{type}.{extra.Name}: [Specialize] on more than {MaterialLayout.MaxFeatures} fields; a pipeline is specialised for at most {MaterialLayout.MaxFeatures}" );
+
 		return MaterialLayout.Create( type, fields, RenderState( structType, type, path ), structAttributes );
 	}
 

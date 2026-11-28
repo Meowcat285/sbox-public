@@ -62,7 +62,13 @@ internal sealed class HeadlessRenderHost : Borealis.RenderHost
 
 	public static Borealis.DebugViewReport LastReport { get; set; }
 
-	public override bool WantsFramePlan => WantsPlans;
+	/// <summary>
+	/// Whether asking whether frames describe themselves throws, as anything between a frame's prepare and its setup may: for
+	/// the test of a frame that fails there, which is [DoNotParallelize] and turns it off after.
+	/// </summary>
+	public static bool FramePlanThrows { get; set; }
+
+	public override bool WantsFramePlan => FramePlanThrows ? throw new System.InvalidOperationException( "the frame plan setting failed" ) : WantsPlans;
 
 	public override void PublishFramePlan( Borealis.FramePlan plan ) => LastPlan = plan;
 

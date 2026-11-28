@@ -333,6 +333,8 @@ internal sealed partial class BorealisGpuWindow : IDisposable
 		vsyncWanted = vsync;
 		if ( swapChain is null ) return;
 
+		// The frame thread may be presenting again on the swap chain (PresentAgain), and acquiring for it
+		backend.StopKeepPresenting();
 		if ( swapChain.Current.IsValid )
 		{
 			presentModeWanted = true;
@@ -596,6 +598,8 @@ internal sealed partial class BorealisGpuWindow : IDisposable
 	/// <summary>Let go of the frame's target now: the window is closing, and its swap chain goes later.</summary>
 	public void ReleaseTarget()
 	{
+		// The frame thread may be presenting it again while the main thread is away (PresentAgain)
+		backend.StopKeepPresenting();
 		target?.Dispose();
 		target = null;
 	}

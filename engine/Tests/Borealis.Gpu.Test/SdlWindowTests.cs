@@ -204,6 +204,57 @@ public class SdlWindowTests
 	}
 
 	/// <summary>
+	/// A swap chain that fails after its Vulkan swap chain is made (here registering its second image) undoes what it made, in
+	/// reverse: the images, their semaphores, the chain and then the surface, so validation finds nothing left or destroyed out
+	/// of order, and a swap chain made again for the window presents.
+	/// </summary>
+	[TestMethod]
+	public void ASwapChainThatFailsPartWayLeavesNothingBehind()
+	{
+		if ( !SdlLibrary.IsAvailable ) Missing.Gpu( "No SDL3 library" );
+		if ( !Device.IsSupported ) Missing.Gpu( "No Vulkan loader is installed" );
+		if ( !Sdl.TryInit( out var error ) ) Missing.Gpu( error );
+
+		var errors = new List<string>();
+		try
+		{
+			using var window = new SdlWindow( new SdlWindowOptions { Title = "Borealis.Sdl test", Width = 320, Height = 240, Hidden = true } );
+			using ( var device = CreateDevice( Sdl.VulkanInstanceExtensions, errors ) )
+			{
+				var textures = device.Textures.Count;
+				SwapChain.ImageTakenForTests = i =>
+				{
+					if ( i == 1 ) throw new InvalidOperationException( "Failed on purpose" );
+				};
+
+				try
+				{
+					Assert.ThrowsException<InvalidOperationException>( () => device.CreateSwapChain( new SwapChainInfo { Surface = SurfaceSource.Custom( window.CreateVulkanSurface ), Width = 320, Height = 240 } ) );
+				}
+				finally
+				{
+					SwapChain.ImageTakenForTests = null;
+				}
+
+				Assert.AreEqual( textures, device.Textures.Count, "the images it registered are gone" );
+
+				using ( var swapChain = device.CreateSwapChain( new SwapChainInfo { Surface = SurfaceSource.Custom( window.CreateVulkanSurface ), Width = 320, Height = 240 } ) )
+				{
+					Present( device, swapChain, new Vector4( 0, 1, 0, 1 ) );
+				}
+
+				device.WaitIdle();
+			}
+		}
+		finally
+		{
+			Sdl.Quit();
+		}
+
+		Assert.AreEqual( 0, errors.Count, "Validation errors:\n" + string.Join( "\n", errors.Take( 10 ) ) );
+	}
+
+	/// <summary>
 	/// Several frames acquired and presented in one device frame, as the game window does when it presents its last frame
 	/// again while the game is busy: each acquire takes a semaphore no pending acquire or submission holds, so validation sees
 	/// no semaphore reused while in use, and only a few are made.

@@ -42,12 +42,30 @@ internal static class BorealisGpuFrameLatency
 	static ulong lastGpuFrame;
 	static readonly Lock gpuEnds = new();
 
-	// Frames presented and not yet seen done by the GPU, for the watcher: one producer at a time (the thread presenting)
-	static readonly (ulong Frame, SyncPoint Point)[] presented = new (ulong, SyncPoint)[Ring];
-	static long presentedWritten, presentedRead;
-	static readonly SemaphoreSlim presentedCount = new( 0 );
-	static Device watched;
-	static Thread watcher;
+	/// <summary>
+	/// The watcher of one device: the frames presented on it and not yet seen done by the GPU (one producer at a time, the
+	/// thread presenting), and its thread, which uses the device only under <see cref="DeviceUse"/> and only until
+	/// <see cref="Stopped"/>. A later device gets a watcher of its own.
+	/// </summary>
+	sealed class Watcher
+	{
+		public Watcher( Device device ) => Device = device;
+
+		public readonly Device Device;
+		public readonly (ulong Frame, SyncPoint Point)[] Presented = new (ulong, SyncPoint)[Ring];
+		public long Written, Read;
+		public readonly SemaphoreSlim Count = new( 0 );
+		public readonly Lock DeviceUse = new();
+		public volatile bool Stopped;
+		public Thread Thread;
+	}
+
+	// The game window's device's watcher, and the lock its start and end take
+	static Watcher watcher;
+	static readonly Lock watcherChange = new();
+
+	/// <summary>The watcher's thread, while a device is watched, for the tests.</summary>
+	internal static Thread WatcherThread => Volatile.Read( ref watcher )?.Thread;
 
 	static readonly Sandbox.Diagnostics.PerformanceStats.Timings LatencyTiming = Sandbox.Diagnostics.PerformanceStats.Timings.Get( "Borealis input to GPU" );
 	static readonly Sandbox.Diagnostics.PerformanceStats.Timings SleepTiming = Sandbox.Diagnostics.PerformanceStats.Timings.Get( "Borealis latency sleep" );
@@ -67,8 +85,14 @@ internal static class BorealisGpuFrameLatency
 	internal static void InputSampled( ulong frame )
 	{
 		var i = (int)(frame % Ring);
-		inputAt[i] = Stopwatch.GetTimestamp();
-		inputFrame[i] = frame;
+
+		// The watcher reads both when the GPU finishes the frame (GpuFinished)
+		lock ( gpuEnds )
+		{
+			inputAt[i] = Stopwatch.GetTimestamp();
+			inputFrame[i] = frame;
+		}
+
 		handOverMs[i] = 0;
 		joinMs[i] = 0;
 		drawMs[i] = 0;
@@ -100,55 +124,91 @@ internal static class BorealisGpuFrameLatency
 	/// </summary>
 	internal static void Presented( Device device, ulong frame, SyncPoint point )
 	{
-		if ( !Timing || stopped || device is null || point.Value == 0 ) return;
-		if ( watched != device )
+		if ( !Timing || device is null || point.Value == 0 ) return;
+		var w = Volatile.Read( ref watcher );
+		if ( w?.Device != device )
 		{
-			// The game window's device; another one (a test's) isn't watched
-			if ( watched is not null ) return;
-			watched = device;
-			watcher = new Thread( Watch ) { IsBackground = true, Name = "Borealis.Gpu latency", Priority = ThreadPriority.AboveNormal };
-			watcher.Start();
+			// The game window's device; another one (a test's) isn't watched while it is
+			if ( w is not null ) return;
+			lock ( watcherChange )
+			{
+				w = watcher;
+				if ( w is null )
+				{
+					w = new Watcher( device );
+					var started = w;
+					w.Thread = new Thread( () => Watch( started ) ) { IsBackground = true, Name = "Borealis.Gpu latency", Priority = ThreadPriority.AboveNormal };
+					Volatile.Write( ref watcher, w );
+					w.Thread.Start();
+				}
+				else if ( w.Device != device ) return;
+			}
 		}
 
-		var written = Interlocked.Read( ref presentedWritten );
-		if ( written - Interlocked.Read( ref presentedRead ) >= Ring ) return;
-		presented[written % Ring] = (frame, point);
-		Interlocked.Increment( ref presentedWritten );
-		presentedCount.Release();
+		// A frame given to a watcher that's stopping meanwhile is never read: it ended
+		if ( w.Stopped ) return;
+		var written = Interlocked.Read( ref w.Written );
+		if ( written - Interlocked.Read( ref w.Read ) >= Ring ) return;
+		w.Presented[written % Ring] = (frame, point);
+		Interlocked.Increment( ref w.Written );
+		w.Count.Release();
 	}
 
 	/// <summary>
-	/// The game window's device is going (the process is ending): the watcher lets go of it and ends, and nothing is watched
-	/// from then on. A watcher left waiting past the device crashed the process at exit now and then.
+	/// The game window's device is going (the process is ending): its watcher ends, and has stopped using the device when
+	/// this returns. A device presented on later gets a watcher of its own. A watcher left waiting past the device crashed the
+	/// process at exit now and then.
 	/// </summary>
 	internal static void Forget( Device device )
 	{
-		if ( watched != device ) return;
-		stopped = true;
-		Interlocked.Exchange( ref watched, null );
-		presentedCount.Release();
-		watcher?.Join( 1000 );
-		watcher = null;
+		Watcher w;
+		lock ( watcherChange )
+		{
+			w = watcher;
+			if ( w is null || w.Device != device ) return;
+			Volatile.Write( ref watcher, null );
+		}
+
+		w.Stopped = true;
+		w.Count.Release();
+
+		// The watcher waits on the device only under this lock, and looks at Stopped first: once it's taken here, the device
+		// is the caller's. The thread ends after at most the frame it's timing
+		lock ( w.DeviceUse ) { }
+		w.Thread.Join( 1000 );
 	}
 
-	static volatile bool stopped;
-
-
-	static void Watch()
+	static void Watch( Watcher w )
 	{
 		while ( true )
 		{
-			presentedCount.Wait();
-			if ( stopped ) return;
-			var read = Interlocked.Read( ref presentedRead );
-			var (frame, point) = presented[read % Ring];
-			Interlocked.Increment( ref presentedRead );
+			w.Count.Wait();
+			if ( w.Stopped ) return;
+			var read = Interlocked.Read( ref w.Read );
+			var (frame, point) = w.Presented[read % Ring];
+			Interlocked.Increment( ref w.Read );
 
-			var device = Volatile.Read( ref watched );
-			while ( device is { IsLost: false } && !stopped && !device.TryWait( point, TimeSpan.FromMilliseconds( 250 ) ) ) device = Volatile.Read( ref watched );
-			if ( device is null || device.IsLost || stopped ) continue;
+			var finished = false;
+			while ( !finished )
+			{
+				lock ( w.DeviceUse )
+				{
+					if ( w.Stopped ) return;
+					if ( w.Device.IsLost ) break;
+					try
+					{
+						finished = w.Device.TryWait( point, TimeSpan.FromMilliseconds( 250 ) );
+					}
+					catch ( Exception )
+					{
+						// A point the device can't wait for (one never sent): that frame isn't timed. A throw here would end the
+						// process: nothing catches on this thread
+						break;
+					}
+				}
+			}
 
-			GpuFinished( frame, Stopwatch.GetTimestamp() );
+			if ( finished ) GpuFinished( frame, Stopwatch.GetTimestamp() );
 		}
 	}
 
@@ -156,15 +216,17 @@ internal static class BorealisGpuFrameLatency
 	internal static void GpuFinished( ulong frame, long at )
 	{
 		var i = (int)(frame % Ring);
+		long input;
 		lock ( gpuEnds )
 		{
 			gpuEndAt[i] = at;
 			gpuEndFrame[i] = frame;
 			if ( frame > lastGpuFrame ) lastGpuFrame = frame;
+			if ( inputFrame[i] != frame ) return;
+			input = inputAt[i];
 		}
 
-		if ( inputFrame[i] != frame ) return;
-		var ms = Ms( at - inputAt[i] );
+		var ms = Ms( at - input );
 		LastMs = ms;
 		Timed++;
 		LatencyTiming.AddMillisecondsFromAnyThread( ms );
@@ -176,7 +238,7 @@ internal static class BorealisGpuFrameLatency
 	/// </summary>
 	internal static double SleepBeforeInput( ulong handedOver )
 	{
-		if ( !DeadlineMode || watched is null ) return 0;
+		if ( !DeadlineMode || Volatile.Read( ref watcher ) is null ) return 0;
 
 		var now = Stopwatch.GetTimestamp();
 		var sleep = PlannedSleep( handedOver, now, LoadingScreen.IsVisible, (RenderBackend.Default as BorealisGpuRenderBackend)?.GpuBusyMs );

@@ -47,9 +47,9 @@ internal sealed partial class BorealisGpuRenderBackend
 		}
 	}
 
-	// On the main thread before it joins the frame thread: nothing presents for this hand-over again, and a tick going on
-	// finishes first
-	void StopKeepPresenting()
+	// On the main thread before it joins the frame thread, or changes what a tick reads (the window's target, its swap
+	// chain's present mode): nothing presents for this hand-over again, and a tick going on finishes first
+	internal void StopKeepPresenting()
 	{
 		if ( frameThread is null ) return;
 		lock ( keepLock ) keepJoined = frameThread.HandOvers;

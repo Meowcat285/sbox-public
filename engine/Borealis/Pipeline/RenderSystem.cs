@@ -398,15 +398,11 @@ public sealed partial class RenderSystem : IDisposable
 		var collected = Stopwatch.GetTimestamp();
 		var allocCollected = GC.GetAllocatedBytesForCurrentThread();
 
-		try
-		{
-			using ( Zones.Prepare.Start() ) Prepare( world, view );
-		}
-		catch
-		{
-			shadows.Abandon();
-			throw;
-		}
+		// What Prepare chose for the shadow maps is given back if anything throws before the frame's setup takes it over (whose
+		// own failure abandons the whole frame): the planning, the targets, the context's begin
+		var setUp = false;
+		using var shadowsHeld = new ShadowsHeld( shadows, ref setUp );
+		using ( Zones.Prepare.Start() ) Prepare( world, view );
 
 		stats.Lights = lightBinner.Count;
 		if ( frame.DebugViews != DebugViews.None ) DescribeCulling( world, view, stats );
@@ -453,6 +449,7 @@ public sealed partial class RenderSystem : IDisposable
 		// stops setting mustn't keep its last value. Native makes a view's attributes again every frame.
 		context.Attributes?.Clear();
 		context.Begin();
+		setUp = true;
 		var started = false;
 		try
 		{
@@ -604,6 +601,27 @@ public sealed partial class RenderSystem : IDisposable
 		}
 
 		RunAfterSubmit();
+	}
+
+	/// <summary>
+	/// The shadow maps a frame's Prepare chose, given back (<see cref="ShadowSystem.Abandon"/>) when it ends before the
+	/// frame's setup took them over.
+	/// </summary>
+	readonly ref struct ShadowsHeld
+	{
+		readonly ShadowSystem shadows;
+		readonly ref bool setUp;
+
+		public ShadowsHeld( ShadowSystem shadows, ref bool setUp )
+		{
+			this.shadows = shadows;
+			this.setUp = ref setUp;
+		}
+
+		public void Dispose()
+		{
+			if ( !setUp ) shadows.Abandon();
+		}
 	}
 
 	/// <summary>A frame that failed: what it recorded is dropped, child views rendered meanwhile are finished.</summary>

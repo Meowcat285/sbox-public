@@ -86,14 +86,7 @@ public static class MaterialClassWriter
 		foreach ( var field in layout.Fields )
 		{
 			if ( field.ShaderNames is not null ) continue;
-			var kind = field.Kind switch
-			{
-				MaterialFieldKind.Float => "float",
-				MaterialFieldKind.Int => "int",
-				MaterialFieldKind.UInt => "uint",
-				MaterialFieldKind.Bool => "bool",
-				_ => "texture",
-			};
+			var kind = KindName( field.Kind );
 
 			s.Append( "field\t" ).Append( field.Name )
 				.Append( '\t' ).Append( field.Source ?? field.Name )
@@ -141,16 +134,16 @@ public static class MaterialClassWriter
 		if ( field.IsTexture )
 			return ("global::Borealis.GpuTexture", $"GetTexture( {o} )", $"SetTexture( {o}, value, srgb: {(field.Srgb ? "true" : "false")} )");
 
+		var type = SurfaceFieldTypes.TypeOf( KindName( field.Kind ), field.Components ) ?? throw new NotSupportedException( $"{field.Name}: {field.Kind}{field.Components} fields have no C# type yet" );
 		return (field.Kind, field.Components) switch
 		{
-			(MaterialFieldKind.Float, 1 ) => ("float", $"GetFloat( {o} )", $"SetFloat( {o}, value )"),
-			(MaterialFieldKind.Float, 2 ) => ("global::Vector2", $"GetVector2( {o} )", $"SetVector2( {o}, value )"),
-			(MaterialFieldKind.Float, 3 ) => ("global::Vector3", $"GetVector3( {o} )", $"SetVector3( {o}, value )"),
-			(MaterialFieldKind.Float, 4 ) => ("global::Vector4", $"GetVector4( {o} )", $"SetVector4( {o}, value )"),
-			(MaterialFieldKind.Int, 1 ) => ("int", $"GetInt( {o} )", $"SetInt( {o}, value )"),
-			(MaterialFieldKind.UInt, 1 ) => ("uint", $"(uint)GetInt( {o} )", $"SetInt( {o}, (int)value )"),
-			(MaterialFieldKind.Bool, 1 ) => ("bool", $"GetInt( {o} ) != 0", $"SetInt( {o}, value ? 1 : 0 )"),
-			_ => throw new NotSupportedException( $"{field.Name}: {field.Kind}{field.Components} fields have no C# type yet" ),
+			(MaterialFieldKind.Float, 1 ) => (type, $"GetFloat( {o} )", $"SetFloat( {o}, value )"),
+			(MaterialFieldKind.Float, 2 ) => (type, $"GetVector2( {o} )", $"SetVector2( {o}, value )"),
+			(MaterialFieldKind.Float, 3 ) => (type, $"GetVector3( {o} )", $"SetVector3( {o}, value )"),
+			(MaterialFieldKind.Float, _ ) => (type, $"GetVector4( {o} )", $"SetVector4( {o}, value )"),
+			(MaterialFieldKind.Int, _ ) => (type, $"GetInt( {o} )", $"SetInt( {o}, value )"),
+			(MaterialFieldKind.UInt, _ ) => (type, $"(uint)GetInt( {o} )", $"SetInt( {o}, (int)value )"),
+			_ => (type, $"GetInt( {o} ) != 0", $"SetInt( {o}, value ? 1 : 0 )"),
 		};
 	}
 
@@ -165,24 +158,17 @@ public static class MaterialClassWriter
 		return $"new( {defaults}, [{string.Join( ", ", fields )}] )";
 	}
 
-	static string Literal( MaterialField field, float[] value )
-	{
-		string At( int i ) => Number( i < value.Length ? value[i] : 0 );
-		return (field.Kind, field.Components) switch
-		{
-			(MaterialFieldKind.Float, 1 ) => At( 0 ),
-			(MaterialFieldKind.Float, 2 ) => $"new global::Vector2( {At( 0 )}, {At( 1 )} )",
-			(MaterialFieldKind.Float, 3 ) => $"new global::Vector3( {At( 0 )}, {At( 1 )}, {At( 2 )} )",
-			(MaterialFieldKind.Float, 4 ) => $"new global::Vector4( {At( 0 )}, {At( 1 )}, {At( 2 )}, {At( 3 )} )",
-			(MaterialFieldKind.Bool, _ ) => value.Length > 0 && value[0] != 0 ? "true" : "false",
-			(MaterialFieldKind.UInt, _ ) => $"{(uint)MathF.Max( 0, value.Length > 0 ? value[0] : 0 )}u",
-			_ => ((int)(value.Length > 0 ? value[0] : 0)).ToString( CultureInfo.InvariantCulture ),
-		};
-	}
+	static string Literal( MaterialField field, float[] value ) => SurfaceFieldTypes.Literal( KindName( field.Kind ), field.Components, value );
 
-	static string Number( float value )
+	static string Number( float value ) => SurfaceFieldTypes.Number( value );
+
+	/// <summary>A field's kind as a surface's description names it (<see cref="Describe"/>, <see cref="SurfaceFieldTypes"/>).</summary>
+	static string KindName( MaterialFieldKind kind ) => kind switch
 	{
-		var text = value.ToString( "R", CultureInfo.InvariantCulture );
-		return (text.Contains( '.' ) || text.Contains( 'E' ) ? text : text + ".0") + "f";
-	}
+		MaterialFieldKind.Float => "float",
+		MaterialFieldKind.Int => "int",
+		MaterialFieldKind.UInt => "uint",
+		MaterialFieldKind.Bool => "bool",
+		_ => "texture",
+	};
 }

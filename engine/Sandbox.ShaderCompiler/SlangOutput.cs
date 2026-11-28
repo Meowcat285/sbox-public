@@ -10,7 +10,8 @@ namespace Sandbox.ShaderCompiler;
 /// names the compiler, the shader API level it compiled against (<see cref="ShaderApi"/>), the source's text and every file
 /// the compile read, so an unchanged source isn't compiled again. It also holds the source itself (the module and the files
 /// beside it that it imports or includes), so a compiled file shipped alone, a package's, compiles again from it when
-/// another compiler made it (<see cref="SourceOf"/>).
+/// another compiler made it (<see cref="SourceOf"/>). The source and its level come first, in an envelope every later format
+/// keeps (<see cref="Enveloped"/>), so they read whatever a newer engine changed after them.
 /// </summary>
 public sealed class SlangOutput
 {
@@ -19,8 +20,22 @@ public sealed class SlangOutput
 
 	const int Magic = 0x43474C53; // "SLGC"
 
-	/// <summary>Raised with any change to the layout.</summary>
-	const int Format = 6;
+	/// <summary>
+	/// Raised with any change to the layout after the source envelope. Every format from <see cref="Enveloped"/> on starts
+	/// with the envelope, laid out the same in each, so an engine reads the source (and its shader API level) of a file a
+	/// newer one wrote, whatever comes after it.
+	/// </summary>
+	const int Format = 7;
+
+	/// <summary>
+	/// The first format whose source comes first, in an envelope that reads apart from the rest: the shader API level, then
+	/// the envelope's length and the sources in it (their count, then each name and text). Anything a later format adds to
+	/// the envelope goes after the sources, inside its length, where an older engine skips it.
+	/// </summary>
+	const int Enveloped = 7;
+
+	/// <summary>The oldest format read: its source is last, after the compiles, and reads while their layout (<see cref="ShaderBinary.Format"/>) does.</summary>
+	const int Oldest = 6;
 
 	readonly byte[] data;
 	readonly Dictionary<string, (int Offset, int Length)> entries = new( StringComparer.Ordinal );
@@ -51,7 +66,8 @@ public sealed class SlangOutput
 			return;
 		}
 
-		if ( r.ReadInt32() != Format || r.ReadInt32() != ShaderBinary.Format )
+		var format = r.ReadInt32();
+		if ( format < Oldest )
 		{
 			problem = "compiled by another engine in a format this one can't read";
 			return;
@@ -59,38 +75,118 @@ public sealed class SlangOutput
 
 		try
 		{
-			Read( r );
+			if ( format >= Enveloped )
+			{
+				// The envelope first; the compiles after it only in this format with this payload layout
+				apiLevel = r.ReadInt32();
+				var length = Checked( r, 1 );
+				var end = r.BaseStream.Position + length;
+				ReadSources( r );
+				if ( r.BaseStream.Position > end ) throw new FormatException( "the sources run past their envelope" );
+				r.BaseStream.Position = end;
+				if ( format == Format && r.ReadInt32() == ShaderBinary.Format ) Read( r );
+			}
+			else
+			{
+				// Format 6: the compiles first, the source last. Records are length-prefixed, so another payload layout still
+				// reads as far as the source; then only the source is kept
+				var payload = r.ReadInt32() == ShaderBinary.Format;
+				ReadOldest( r );
+				if ( !payload ) ForgetCompiles();
+			}
 		}
-		catch ( Exception e ) when ( e is EndOfStreamException or IOException or FormatException or ArgumentException )
+		catch ( Exception e ) when ( e is EndOfStreamException or IOException or FormatException or ArgumentException or OverflowException )
 		{
-			problem = "unreadable (corrupt)";
-			identity = null;
+			problem = Corrupt;
+			identity = textHash = null;
+			apiLevel = 0;
+			complete = false;
 			entries.Clear();
+			records.Clear();
+			dependencies.Clear();
 			sources.Clear();
+			declarations = [];
 		}
 	}
 
+	/// <summary>The <see cref="Problem"/> of a file whose counts, lengths or indices don't fit in it.</summary>
+	internal const string Corrupt = "unreadable (corrupt)";
+
+	/// <summary>A compiled file read from <paramref name="data"/> as <see cref="At"/> reads one, for tests.</summary>
+	internal static SlangOutput Read( byte[] data ) => new( data );
+
+	/// <summary>
+	/// A count or length read from a file anyone can make, checked before anything is made that size: each of its
+	/// <paramref name="least"/>-byte items must fit in what's left of the file.
+	/// </summary>
+	static int Checked( BinaryReader r, int least )
+	{
+		var count = r.ReadInt32();
+		var left = r.BaseStream.Length - r.BaseStream.Position;
+		if ( count < 0 || (long)count * least > left ) throw new FormatException( $"{count} items of at least {least} bytes with {left} bytes left" );
+		return count;
+	}
+
+	/// <summary>A format 7 file's compiles, after its envelope and payload layout.</summary>
 	void Read( BinaryReader r )
+	{
+		identity = r.ReadString();
+		textHash = r.ReadString();
+		complete = r.ReadBoolean();
+		ReadCompiles( r );
+	}
+
+	/// <summary>A format 6 file: the compiles with the shader API level among them, then the source.</summary>
+	void ReadOldest( BinaryReader r )
 	{
 		identity = r.ReadString();
 		apiLevel = r.ReadInt32();
 		textHash = r.ReadString();
 		complete = r.ReadBoolean();
-		var dependencyCount = r.ReadInt32();
+		ReadCompiles( r );
+		ReadSources( r );
+	}
+
+	void ReadCompiles( BinaryReader r )
+	{
+		// Every count and length is checked against what's left before it's used: an entry is a slice of the file
+		var dependencyCount = Checked( r, 2 );
 		for ( int i = 0; i < dependencyCount; i++ ) dependencies.Add( (r.ReadString(), r.ReadString()) );
-		var recordCount = r.ReadInt32();
+		var recordCount = Checked( r, 4 );
 		for ( int i = 0; i < recordCount; i++ )
 		{
-			var length = r.ReadInt32();
+			var length = Checked( r, 1 );
 			records.Add( ((int)r.BaseStream.Position, length) );
 			r.BaseStream.Position += length;
 		}
 
-		var count = r.ReadInt32();
-		for ( int i = 0; i < count; i++ ) entries[r.ReadString()] = records[r.ReadInt32()];
-		declarations = r.ReadBytes( r.ReadInt32() );
-		var sourceCount = r.ReadInt32();
+		var count = Checked( r, 5 );
+		for ( int i = 0; i < count; i++ )
+		{
+			var key = r.ReadString();
+			var record = r.ReadInt32();
+			if ( (uint)record >= (uint)records.Count ) throw new FormatException( $"entry {key} names record {record} of {records.Count}" );
+			entries[key] = records[record];
+		}
+
+		declarations = r.ReadBytes( Checked( r, 1 ) );
+	}
+
+	void ReadSources( BinaryReader r )
+	{
+		var sourceCount = Checked( r, 2 );
 		for ( int i = 0; i < sourceCount; i++ ) sources.Add( (r.ReadString(), r.ReadString()) );
+	}
+
+	/// <summary>Keep only the source and its level: the compiles are in a layout this engine doesn't read, so it compiles them again.</summary>
+	void ForgetCompiles()
+	{
+		identity = textHash = null;
+		complete = false;
+		entries.Clear();
+		records.Clear();
+		dependencies.Clear();
+		declarations = [];
 	}
 
 	/// <summary>
@@ -105,7 +201,7 @@ public sealed class SlangOutput
 	/// <summary>The shader API level it was compiled against (<see cref="ShaderApi.Level"/> then); 0 when it couldn't be read.</summary>
 	public int ApiLevel => apiLevel;
 
-	/// <summary>Why it can't be used at all (not a compiled Slang shader, another format, corrupt); null when it was read.</summary>
+	/// <summary>Why it can't be used at all (not a compiled Slang shader, another format, <see cref="Corrupt"/>); null when it was read.</summary>
 	public string Problem => problem;
 
 	/// <summary>The source it embeds: the module first, then the files beside it the compile read (relative paths); empty for none.</summary>
@@ -291,9 +387,26 @@ public sealed class SlangOutput
 			using var w = new BinaryWriter( File.Create( temporary ) );
 			w.Write( Magic );
 			w.Write( Format );
+
+			// The envelope: the level and the source, which every engine from this one reads whatever follows
+			sources ??= [];
+			w.Write( apiLevel );
+			var envelope = new MemoryStream();
+			using ( var e = new BinaryWriter( envelope, System.Text.Encoding.UTF8, leaveOpen: true ) )
+			{
+				e.Write( sources.Count );
+				foreach ( var (name, source) in sources )
+				{
+					e.Write( name );
+					e.Write( source );
+				}
+			}
+
+			w.Write( (int)envelope.Length );
+			w.Write( envelope.GetBuffer(), 0, (int)envelope.Length );
+
 			w.Write( ShaderBinary.Format );
 			w.Write( compiler );
-			w.Write( apiLevel );
 			w.Write( CompileCache.Hash( text ) );
 			w.Write( complete );
 			w.Write( read.Count );
@@ -320,14 +433,6 @@ public sealed class SlangOutput
 			declarations ??= [];
 			w.Write( declarations.Length );
 			w.Write( declarations );
-			sources ??= [];
-			w.Write( sources.Count );
-			foreach ( var (name, source) in sources )
-			{
-				w.Write( name );
-				w.Write( source );
-			}
-
 			w.Dispose();
 			Replace( temporary, path );
 		}

@@ -278,10 +278,15 @@ public static partial class PassConverter
 				continue;
 			}
 
+			// A string ends at the first quote that isn't escaped: \" and \\ are skipped as pairs
 			if ( c == '"' )
 			{
-				i = text.IndexOf( '"', i + 1 );
-				if ( i < 0 ) break;
+				for ( i++; i < text.Length && text[i] != '"'; i++ )
+				{
+					if ( text[i] == '\\' ) i++;
+				}
+
+				if ( i >= text.Length ) break;
 				continue;
 			}
 

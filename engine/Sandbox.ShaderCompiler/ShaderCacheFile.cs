@@ -55,7 +55,9 @@ internal static class ShaderCacheFile
 			using var r = new BinaryReader( stream );
 			if ( r.ReadInt32() != Magic || r.ReadInt32() != ShaderBinary.Format || r.ReadString() != key ) return false;
 
+			// From a file anyone can make: counts and lengths fit in what's left before anything is made that size
 			var count = r.ReadInt32();
+			if ( count < 0 || (long)count * 2 > stream.Length - stream.Position ) return false;
 			var dependencies = new List<string>( count );
 			for ( int i = 0; i < count; i++ )
 			{
@@ -72,6 +74,7 @@ internal static class ShaderCacheFile
 			}
 
 			var length = r.ReadInt32();
+			if ( length < 0 || length > stream.Length - stream.Position ) return false;
 			using var zip = new ZLibStream( new MemoryStream( r.ReadBytes( length ), writable: false ), CompressionMode.Decompress );
 			using var body = new BinaryReader( zip );
 			value = payload( body, dependencies );

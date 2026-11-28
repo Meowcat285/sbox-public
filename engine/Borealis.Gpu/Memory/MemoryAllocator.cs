@@ -1370,13 +1370,25 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 
 		if ( (properties.Type( type ).propertyFlags & Vk.MemoryHostVisible) != 0 )
 		{
-			void* mapped;
-			vk.vkMapMemory( vk.Device, memory, 0, Vk.WholeSize, 0, &mapped ).Check( "vkMapMemory" );
+			void* mapped = null;
+			var mapping = FailMapsForTests != VkResult.Success ? FailMapsForTests : vk.vkMapMemory( vk.Device, memory, 0, Vk.WholeSize, 0, &mapped );
+
+			// Nothing has the block yet: its memory goes back before the failure is thrown
+			if ( mapping != VkResult.Success )
+			{
+				FreeMemory( memory );
+				System.Threading.Interlocked.Increment( ref driverFrees );
+				mapping.Check( "vkMapMemory" );
+			}
+
 			block.Mapped = (nint)mapped;
 		}
 
 		return block;
 	}
+
+	/// <summary>A result mapping a new block takes in place of calling <c>vkMapMemory</c> while it isn't success, for the tests.</summary>
+	internal VkResult FailMapsForTests { get; set; }
 
 	/// <summary>Keep a block made by <see cref="NewBlock"/>; under the lock.</summary>
 	void Add( MemoryBlock block )

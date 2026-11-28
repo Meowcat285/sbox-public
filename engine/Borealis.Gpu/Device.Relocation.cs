@@ -17,9 +17,12 @@ public sealed unsafe partial class Device
 	// happens under them. Users count up; a move sets 'moving' and goes ahead only when no one is in
 	int gateUsers, gateMoving, moverThread;
 
+	// What a thread waiting at the gate blocks on once its short spin is over: a move waits for both queues to drain
+	readonly object gateOpened = new();
+
 	/// <summary>
 	/// Enter the gate: false (and nothing to exit) on the thread doing a move, which uses the device itself. Waits while a
-	/// move is going on.
+	/// move is going on: a short spin (most attempts meet a move that gives up at once), then blocked until it ends.
 	/// </summary>
 	internal bool EnterGate()
 	{
@@ -29,8 +32,16 @@ public sealed unsafe partial class Device
 			Interlocked.Increment( ref gateUsers );
 			if ( Volatile.Read( ref gateMoving ) == 0 ) return true;
 			Interlocked.Decrement( ref gateUsers );
+
 			var spin = new SpinWait();
-			while ( Volatile.Read( ref gateMoving ) != 0 ) spin.SpinOnce();
+			while ( Volatile.Read( ref gateMoving ) != 0 && !spin.NextSpinWillYield ) spin.SpinOnce();
+			if ( Volatile.Read( ref gateMoving ) == 0 ) continue;
+
+			lock ( gateOpened )
+			{
+				// Bounded, as a backstop: the mover opens the gate under this lock
+				while ( Volatile.Read( ref gateMoving ) != 0 ) Monitor.Wait( gateOpened, 50 );
+			}
 		}
 	}
 
@@ -39,12 +50,13 @@ public sealed unsafe partial class Device
 	/// <summary>Lists and writes in the gate now, for the tests.</summary>
 	internal int GateUsers => Volatile.Read( ref gateUsers );
 
-	bool TryBeginMove()
+	/// <summary>Close the gate for a move if no one is in it.</summary>
+	internal bool TryBeginMove()
 	{
 		if ( Interlocked.CompareExchange( ref gateMoving, 1, 0 ) != 0 ) return false;
 		if ( Volatile.Read( ref gateUsers ) != 0 )
 		{
-			Volatile.Write( ref gateMoving, 0 );
+			OpenGate();
 			return false;
 		}
 
@@ -52,10 +64,19 @@ public sealed unsafe partial class Device
 		return true;
 	}
 
-	void EndMove()
+	internal void EndMove()
 	{
 		Volatile.Write( ref moverThread, 0 );
-		Volatile.Write( ref gateMoving, 0 );
+		OpenGate();
+	}
+
+	void OpenGate()
+	{
+		lock ( gateOpened )
+		{
+			Volatile.Write( ref gateMoving, 0 );
+			Monitor.PulseAll( gateOpened );
+		}
 	}
 
 	/// <summary>
@@ -166,6 +187,8 @@ public sealed unsafe partial class Device
 			Relocations++;
 			var waited = System.Diagnostics.Stopwatch.GetTimestamp();
 
+			// The copy runs and is waited for here, before the gate opens: nothing submitted after it, on either queue, can see
+			// the new memory before it holds the contents
 			var list = BeginCommandList( QueueType.Graphics, "Relocation" );
 			try
 			{
@@ -173,13 +196,17 @@ public sealed unsafe partial class Device
 				foreach ( var (moving, copy) in bufferMoves ) MoveBuffer( moving, copy, list );
 				foreach ( var (moving, copy) in textureMoves ) MoveTexture( moving, copy, list );
 				list.Barrier( PipelineStage.Transfer, MemoryAccess.TransferWrite, PipelineStage.AllCommands, MemoryAccess.MemoryRead | MemoryAccess.MemoryWrite );
+				SubmitAndRecycle( list );
 			}
 			catch
 			{
+				// Sent: the copy runs, and what was swapped stands. Not sent: nothing was copied, so what was swapped already goes
+				// back to its own memory, and the copies are freed
+				if ( list.Submitted.IsValid ) throw;
 				list.Discard();
+				UndoMoves();
 				throw;
 			}
-			SubmitAndRecycle( list );
 
 			// Views made of moved textures are made again over their new images, in their slots
 			if ( movedTextures.Count > 0 ) RemakeViews();
@@ -189,17 +216,9 @@ public sealed unsafe partial class Device
 			// bindless index (a view destroyed this frame, still in some record) reads memory that's still there
 			if ( movedBuffers.Count > 0 ) RelocatedBindings += RewriteSets( new BuffersIn( movedBuffers ) );
 			if ( movedTextures.Count > 0 ) RelocatedBindings += RewriteSets( new TexturesIn( movedTextures, movedViews ) );
-			if ( FreeMovedAtOnce )
-			{
-				ReleaseCopies( 0, 0 );
-				foreach ( var view in oldViews ) Vk.vkDestroyImageView( Vk.Device, view, null );
-			}
-			else
-			{
-				foreach ( var (_, copy) in bufferMoves ) Destroy( copy );
-				foreach ( var (_, copy) in textureMoves ) Destroy( copy );
-				foreach ( var view in oldViews ) DestroyViewLater( view );
-			}
+			foreach ( var (_, copy) in bufferMoves ) Destroy( copy );
+			foreach ( var (_, copy) in textureMoves ) Destroy( copy );
+			foreach ( var view in oldViews ) DestroyViewLater( view );
 
 			var slot = (int)((Relocations - 1) & (RelocationHistory - 1));
 			RelocationFrames[slot] = FrameNumber;
@@ -346,10 +365,41 @@ public sealed unsafe partial class Device
 	{
 		// Destroyed meanwhile: its copy goes, and it goes with its frame
 		if ( !Buffers.IsAlive( buffer.Index, buffer.Generation ) ) return;
+		list.CopyBuffer( buffer, 0, copy, 0, Get( buffer ).Size );
+		SwapBuffers( buffer, copy );
+		movedBuffers.Add( buffer );
+		RelocatedBuffers++;
+		RelocatedBufferBytes += Get( buffer ).Size;
+		MovedForTests?.Invoke();
+	}
+
+	/// <summary>Called after each buffer or texture is swapped into its copy, for the tests to make a move fail part way.</summary>
+	internal Action MovedForTests { get; set; }
+
+	/// <summary>
+	/// A move failed before its copy reached the GPU: every buffer and texture already swapped into its copy swaps back, so
+	/// its handle names its own memory, which still holds its contents, and the copies are freed.
+	/// </summary>
+	void UndoMoves()
+	{
+		foreach ( var (moving, copy) in bufferMoves )
+		{
+			if ( movedBuffers.Contains( moving ) ) SwapBuffers( moving, copy );
+		}
+
+		foreach ( var (moving, copy) in textureMoves )
+		{
+			if ( movedTextures.Contains( moving ) ) SwapTextures( moving, copy );
+		}
+
+		ReleaseCopies( 0, 0 );
+	}
+
+	/// <summary>Swap a buffer's Vulkan buffer and memory with its copy's, and point its bindless bindings at what it holds now.</summary>
+	void SwapBuffers( BufferHandle buffer, BufferHandle copy )
+	{
 		ref var moved = ref Get( buffer );
 		ref var stand = ref Get( copy );
-		list.CopyBuffer( buffer, 0, copy, 0, moved.Size );
-
 		(moved.Buffer, stand.Buffer) = (stand.Buffer, moved.Buffer);
 		(moved.Memory, stand.Memory) = (stand.Memory, moved.Memory);
 		Allocator.SetOwner( moved.Memory, OwnerOf( buffer ) );
@@ -358,10 +408,6 @@ public sealed unsafe partial class Device
 		if ( moved.BindlessSlot > 0 ) Bindless.SetBufferSlot( moved.BindlessSlot - 1, moved.Buffer, (ulong)moved.Size );
 		if ( buffer == vertexCacheBuffer ) Bindless.SetBuffer( ShaderAbi.BindlessVertexCache, moved.Buffer, (ulong)moved.Size );
 		if ( buffer == pipelineTexturesBuffer ) Bindless.SetBuffer( ShaderAbi.BindlessPipelineTextures, moved.Buffer, (ulong)moved.Size );
-
-		movedBuffers.Add( buffer );
-		RelocatedBuffers++;
-		RelocatedBufferBytes += moved.Size;
 	}
 
 	/// <summary>
@@ -373,7 +419,16 @@ public sealed unsafe partial class Device
 	{
 		if ( !Textures.IsAlive( texture.Index, texture.Generation ) ) return;
 		CopyTextureInPlace( list, texture, copy );
+		SwapTextures( texture, copy );
+		movedTextures.Add( texture );
+		RelocatedTextures++;
+		RelocatedTextureBytes += (long)Get( texture ).Memory.Size;
+		MovedForTests?.Invoke();
+	}
 
+	/// <summary>Swap a texture's image, memory and views with its copy's, and point its bindless slots at what it holds now.</summary>
+	void SwapTextures( TextureHandle texture, TextureHandle copy )
+	{
 		ref var moved = ref Get( texture );
 		ref var stand = ref Get( copy );
 		(moved.Image, stand.Image) = (stand.Image, moved.Image);
@@ -387,10 +442,6 @@ public sealed unsafe partial class Device
 
 		if ( moved.BindlessIndex >= 0 ) Bindless.SetTexture( moved.BindlessIndex, moved.View, moved.SrgbView );
 		if ( moved.StorageIndex >= 0 ) Bindless.SetStorage( moved.StorageIndex, moved.StorageView );
-
-		movedTextures.Add( texture );
-		RelocatedTextures++;
-		RelocatedTextureBytes += (long)moved.Memory.Size;
 	}
 
 	/// <summary>
@@ -519,12 +570,6 @@ public sealed unsafe partial class Device
 
 	/// <inheritdoc cref="OwnerOf(BufferHandle)"/>
 	static ulong OwnerOf( TextureHandle texture ) => texture.Index | ((ulong)texture.Generation << 32);
-
-	/// <summary>
-	/// Free what moves leave behind at once (<c>BOREALIS_RELOCATE_FREE_AT_ONCE=1</c>), rather than once the frame is done like
-	/// anything destroyed (the default).
-	/// </summary>
-	internal static bool FreeMovedAtOnce { get; set; } = Environment.GetEnvironmentVariable( "BOREALIS_RELOCATE_FREE_AT_ONCE" ) == "1";
 
 	void DestroyViewLater( ulong view ) => Defer( new Garbage( new ViewRecord { View = view }, imageViewOnly: true ) );
 

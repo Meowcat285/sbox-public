@@ -37,12 +37,25 @@ internal sealed partial class BorealisGpuWindow
 			// The output is readable between blocks (GraphicsContext.FinishReadable), and left so; the image's old contents
 			// don't matter
 			var list = gpu.BeginCommandList( QueueType.Graphics, "Present the last frame again" );
-			list.Barrier( new TextureBarrier { Texture = output, OldLayout = ImageLayout.ShaderRead, NewLayout = ImageLayout.CopySource, SourceStage = PipelineStage.AllCommands, SourceAccess = MemoryAccess.MemoryWrite, DestinationStage = PipelineStage.Transfer, DestinationAccess = MemoryAccess.TransferRead, MipCount = 1, LayerCount = 1 } );
-			list.Barrier( new TextureBarrier { Texture = image, OldLayout = ImageLayout.Undefined, NewLayout = ImageLayout.CopyDestination, SourceStage = PipelineStage.AllCommands, SourceAccess = MemoryAccess.None, DestinationStage = PipelineStage.Transfer, DestinationAccess = MemoryAccess.TransferWrite, MipCount = 1, LayerCount = 1 } );
-			list.Blit( output, (0, 0, width, height), image, (0, 0, width, height), Filter.Nearest );
-			list.Barrier( new TextureBarrier { Texture = output, OldLayout = ImageLayout.CopySource, NewLayout = ImageLayout.ShaderRead, SourceStage = PipelineStage.Transfer, SourceAccess = MemoryAccess.TransferRead, DestinationStage = PipelineStage.AllCommands, DestinationAccess = MemoryAccess.MemoryRead, MipCount = 1, LayerCount = 1 } );
-			list.Barrier( new TextureBarrier { Texture = image, OldLayout = ImageLayout.CopyDestination, NewLayout = ImageLayout.Present, SourceStage = PipelineStage.Transfer, SourceAccess = MemoryAccess.TransferWrite, DestinationStage = PipelineStage.AllCommands, DestinationAccess = MemoryAccess.None, MipCount = 1, LayerCount = 1 } );
-			var submitted = gpu.Submit( list, default, swapChain );
+			SyncPoint submitted;
+			try
+			{
+				list.Barrier( new TextureBarrier { Texture = output, OldLayout = ImageLayout.ShaderRead, NewLayout = ImageLayout.CopySource, SourceStage = PipelineStage.AllCommands, SourceAccess = MemoryAccess.MemoryWrite, DestinationStage = PipelineStage.Transfer, DestinationAccess = MemoryAccess.TransferRead, MipCount = 1, LayerCount = 1 } );
+				list.Barrier( new TextureBarrier { Texture = image, OldLayout = ImageLayout.Undefined, NewLayout = ImageLayout.CopyDestination, SourceStage = PipelineStage.AllCommands, SourceAccess = MemoryAccess.None, DestinationStage = PipelineStage.Transfer, DestinationAccess = MemoryAccess.TransferWrite, MipCount = 1, LayerCount = 1 } );
+				list.Blit( output, (0, 0, width, height), image, (0, 0, width, height), Filter.Nearest );
+				list.Barrier( new TextureBarrier { Texture = output, OldLayout = ImageLayout.CopySource, NewLayout = ImageLayout.ShaderRead, SourceStage = PipelineStage.Transfer, SourceAccess = MemoryAccess.TransferRead, DestinationStage = PipelineStage.AllCommands, DestinationAccess = MemoryAccess.MemoryRead, MipCount = 1, LayerCount = 1 } );
+				list.Barrier( new TextureBarrier { Texture = image, OldLayout = ImageLayout.CopyDestination, NewLayout = ImageLayout.Present, SourceStage = PipelineStage.Transfer, SourceAccess = MemoryAccess.TransferWrite, DestinationStage = PipelineStage.AllCommands, DestinationAccess = MemoryAccess.None, MipCount = 1, LayerCount = 1 } );
+				RecordingPresentAgainForTests?.Invoke( list );
+				submitted = gpu.Submit( list, default, swapChain );
+			}
+			catch
+			{
+				// A list left recording would be carried from frame to frame and hold the device's gate: given up, and the image
+				// acquired is left for the main thread's next frame
+				list.Discard();
+				throw;
+			}
+
 			presentedAgain.Enqueue( (list, submitted) );
 			acquiredAhead = false;
 			swapChain.Present();
@@ -74,6 +87,12 @@ internal sealed partial class BorealisGpuWindow
 			gpu.TryRecycle( oldest.List, oldest.Submitted );
 		}
 	}
+
+	/// <summary>
+	/// For the tests: called with the list presenting again once it's recorded, before it's submitted. A throw stands for a
+	/// copy or a submit that fails.
+	/// </summary>
+	internal static Action<CommandList> RecordingPresentAgainForTests;
 
 	/// <summary>Frames presented again while the main thread was busy (<see cref="PresentAgain"/>), for the tests and stats.</summary>
 	internal long PresentedAgain { get; private set; }

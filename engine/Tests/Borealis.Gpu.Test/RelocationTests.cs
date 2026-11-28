@@ -295,4 +295,55 @@ public class RelocationTests : GpuTest
 		Device.Destroy( texture );
 		CollectionAssert.AreEqual( Array.Empty<string>(), TakeValidationErrors() );
 	}
+
+	/// <summary>
+	/// A move that fails part way, before its copy reaches the GPU, puts back what it had swapped: the buffer names its own
+	/// memory again, with its contents, the gate is open, and the next frame moves it.
+	/// </summary>
+	[TestMethod]
+	public void AMoveThatFailsPartWayPutsBackWhatItSwapped()
+	{
+		var (kept, block, rest) = SparseBlock();
+		var data = new byte[Size];
+		for ( int i = 0; i < data.Length; i++ ) data[i] = (byte)(i * 11 + 3);
+		Device.WriteBuffer( kept, data );
+
+		Device.Allocator.Drain( block );
+		Device.MovedForTests = () => throw new InvalidOperationException( "Failed on purpose" );
+		Assert.ThrowsException<InvalidOperationException>( Device.BeginFrame );
+		Device.MovedForTests = null;
+
+		Assert.AreSame( block, Device.Get( kept ).Memory.Block, "back in its own memory" );
+		Assert.AreEqual( 0, Device.GateUsers );
+		CollectionAssert.AreEqual( data, Contents( kept ), "with its contents" );
+
+		Device.BeginFrame();
+		Assert.AreNotSame( block, Device.Get( kept ).Memory.Block, "moved by the next frame" );
+		CollectionAssert.AreEqual( data, Contents( kept ), "with its contents" );
+
+		Device.Destroy( kept );
+		foreach ( var buffer in rest ) Device.Destroy( buffer );
+		CollectionAssert.AreEqual( Array.Empty<string>(), TakeValidationErrors() );
+	}
+
+	/// <summary>A thread entering the gate while a move is going on waits until it ends, then goes in.</summary>
+	[TestMethod]
+	[Timeout( 30_000 )]
+	public void EnteringTheGateWaitsForTheMove()
+	{
+		Assert.IsTrue( Device.TryBeginMove() );
+		using var entered = new System.Threading.ManualResetEventSlim();
+		var thread = new System.Threading.Thread( () =>
+		{
+			if ( Device.EnterGate() ) Device.ExitGate();
+			entered.Set();
+		} );
+		thread.Start();
+
+		Assert.IsFalse( entered.Wait( 300 ), "kept out while the move goes on" );
+		Device.EndMove();
+		Assert.IsTrue( entered.Wait( 5000 ), "let in once it ends" );
+		thread.Join();
+		Assert.AreEqual( 0, Device.GateUsers );
+	}
 }

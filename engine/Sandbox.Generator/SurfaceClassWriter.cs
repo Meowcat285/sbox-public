@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
+using Sandbox.ShaderCompiler;
 
 namespace Sandbox.Generator;
 
@@ -113,7 +114,8 @@ public static class SurfaceClassWriter
 			s.Append( "\t\tpublic " ).Append( csType ).Append( ' ' ).Append( field.Name ).Append( "\n\t\t{\n" );
 			s.Append( "\t\t\tget => " ).Append( backing ).Append( ";\n" );
 			s.Append( "\t\t\tset\n\t\t\t{\n\t\t\t\t" ).Append( backing ).Append( " = value;\n" );
-			s.Append( "\t\t\t\tMaterial?.Set( " ).Append( Literal( field.SetName ) ).Append( ", value );\n" );
+			// Material.Set has no uint: an unsigned field is set as the int with its bits, as the engine's classes write it
+			s.Append( "\t\t\t\tMaterial?.Set( " ).Append( Literal( field.SetName ) ).Append( field.Kind == "uint" ? ", (int)value );\n" : ", value );\n" );
 			s.Append( "\t\t\t}\n\t\t}\n" );
 		}
 
@@ -121,41 +123,13 @@ public static class SurfaceClassWriter
 		return s.ToString();
 	}
 
-	/// <summary>The C# type a field reads and writes as, as the engine's classes have it; null where there's none.</summary>
-	static string TypeOf( Field field ) => (field.Kind, field.Components) switch
-	{
-		("float", 1 ) => "float",
-		("float", 2 ) => "global::Vector2",
-		("float", 3 ) => "global::Vector3",
-		("float", 4 ) => "global::Vector4",
-		("int", 1 ) => "int",
-		("uint", 1 ) => "int",
-		("bool", 1 ) => "bool",
-		("texture", _ ) => "global::Sandbox.Texture",
-		_ => null,
-	};
+	/// <summary>
+	/// The C# type a field reads and writes as, as the engine's classes have it (<see cref="SurfaceFieldTypes"/>, shared with
+	/// them); textures as the game's texture; null where there's none.
+	/// </summary>
+	static string TypeOf( Field field ) => field.Kind == "texture" ? "global::Sandbox.Texture" : SurfaceFieldTypes.TypeOf( field.Kind, field.Components );
 
-	static string DefaultOf( Field field )
-	{
-		if ( field.Default is null || field.Kind == "texture" ) return null;
-		string At( int i ) => Number( i < field.Default.Length ? field.Default[i] : 0 );
-		return (field.Kind, field.Components) switch
-		{
-			("float", 1 ) => At( 0 ),
-			("float", 2 ) => $"new global::Vector2( {At( 0 )}, {At( 1 )} )",
-			("float", 3 ) => $"new global::Vector3( {At( 0 )}, {At( 1 )}, {At( 2 )} )",
-			("float", 4 ) => $"new global::Vector4( {At( 0 )}, {At( 1 )}, {At( 2 )}, {At( 3 )} )",
-			("bool", _ ) => field.Default.Length > 0 && field.Default[0] != 0 ? "true" : "false",
-			_ => ((int)(field.Default.Length > 0 ? field.Default[0] : 0)).ToString( CultureInfo.InvariantCulture ),
-		};
-	}
-
-	static string Number( float value )
-	{
-		if ( float.IsNaN( value ) || float.IsInfinity( value ) ) value = 0;
-		var text = value.ToString( "R", CultureInfo.InvariantCulture );
-		return (text.Contains( "." ) || text.Contains( "E" ) ? text : text + ".0") + "f";
-	}
+	static string DefaultOf( Field field ) => field.Default is null || field.Kind == "texture" ? null : SurfaceFieldTypes.Literal( field.Kind, field.Components, field.Default );
 
 	static bool IsNumber( string text ) => !string.IsNullOrEmpty( text ) && float.TryParse( text, NumberStyles.Float, CultureInfo.InvariantCulture, out var f ) && !float.IsNaN( f ) && !float.IsInfinity( f );
 

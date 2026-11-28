@@ -11,14 +11,15 @@ namespace CompilingTests;
 [DoNotParallelize]
 public class SurfaceClassTest
 {
-	// As MaterialClassWriter.Describe writes one: a float3 with a default and group, a float with a range, a bool, a texture
-	// and a field with a [Source] (set by that name)
+	// As MaterialClassWriter.Describe writes one: a float3 with a default and group, a float with a range, a bool, a texture,
+	// a field with a [Source] (set by that name) and a uint
 	const string Rock = "sbox-surface\t1\ntype\tRock\nshader\tshaders/rock.shader\nfile\trock.slang\n"
 		+ "field\tTint\tTint\tfloat\t3\t1,0.5,0.25\tColor\t\t\t\n"
 		+ "field\tRoughnessScale\tRoughnessScale\tfloat\t1\t1\tRoughness\t0\t2\t\n"
 		+ "field\tUseMask\tUseMask\tbool\t1\t1\t\t\t\t\n"
 		+ "field\tColor\tColor\ttexture\t1\t\tColor\t\t\tsrgb\n"
-		+ "field\tBlendMode\tF_BLEND_MODE\tint\t1\t0\t\t\t\t\n";
+		+ "field\tBlendMode\tF_BLEND_MODE\tint\t1\t0\t\t\t\t\n"
+		+ "field\tLayers\tLayers\tuint\t1\t3\t\t\t\t\n";
 
 	[TestMethod]
 	public void WritesTheClass()
@@ -35,6 +36,11 @@ public class SurfaceClassTest
 		StringAssert.Contains( code, "public global::Sandbox.Texture Color" );
 		StringAssert.Contains( code, "Material?.Set( \"F_BLEND_MODE\", value );" );
 		StringAssert.Contains( code, "public int BlendMode" );
+
+		// A uint is a uint, as in the engine's classes (one mapping, SurfaceFieldTypes), set as the int with its bits
+		StringAssert.Contains( code, "public uint Layers" );
+		StringAssert.Contains( code, "_layers_ = 3u;" );
+		StringAssert.Contains( code, "Material?.Set( \"Layers\", (int)value );" );
 	}
 
 	[TestMethod]

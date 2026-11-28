@@ -1325,16 +1325,24 @@ public sealed unsafe partial class Device
 
 		lock ( due )
 		{
+			// One pass: what's due goes, what isn't moves down over it (a bulk unload frees tens of thousands at once)
 			lock ( garbage )
 			{
+				var kept = 0;
 				for ( int i = 0; i < garbage.Count; i++ )
 				{
 					var item = garbage[i];
-					if ( !force && (item.Graphics > graphics || item.Compute > compute) ) continue;
+					if ( !force && (item.Graphics > graphics || item.Compute > compute) )
+					{
+						if ( kept != i ) garbage[kept] = item;
+						kept++;
+						continue;
+					}
 
 					due.Add( item );
-					garbage.RemoveAt( i-- );
 				}
+
+				garbage.RemoveRange( kept, garbage.Count - kept );
 			}
 
 			foreach ( ref readonly var item in System.Runtime.InteropServices.CollectionsMarshal.AsSpan( due ) )

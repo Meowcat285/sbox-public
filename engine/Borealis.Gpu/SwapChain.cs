@@ -261,12 +261,43 @@ public sealed unsafe class SwapChain : IDisposable
 		// For device-loss reports: a remade chain starts its images again from the first
 		device.RememberEvent( "swap chain made, width:", w );
 
+		try
+		{
+			TakeImages( w, h, chosen.format );
+		}
+		catch
+		{
+			// Undone in reverse, the chain last: there's none until the next acquire or resize makes one again
+			for ( int i = images.Length - 1; i >= 0; i-- )
+			{
+				if ( presentSemaphores[i] != 0 ) vk.vkDestroySemaphore( vk.Device, presentSemaphores[i], null );
+				if ( images[i].IsValid ) device.RemoveExternalTexture( images[i] );
+			}
+
+			images = [];
+			presentSemaphores = [];
+			vk.vkDestroySwapchainKHR( vk.Device, swapchain, null );
+			swapchain = 0;
+			throw;
+		}
+
+		outOfDate = false;
+	}
+
+	/// <summary>Called once each swap chain image is registered with the device, by index: for the tests to make one fail.</summary>
+	internal static Action<int> ImageTakenForTests { get; set; }
+
+	/// <summary>The new chain's images, each registered with the device as a texture, and a present semaphore for each.</summary>
+	void TakeImages( uint w, uint h, VkFormat format )
+	{
+		images = [];
+		presentSemaphores = [];
 		uint imageCount;
 		vk.vkGetSwapchainImagesKHR( vk.Device, swapchain, &imageCount, null ).Check( "vkGetSwapchainImagesKHR" );
 		var vkImages = stackalloc ulong[(int)imageCount];
 		vk.vkGetSwapchainImagesKHR( vk.Device, swapchain, &imageCount, vkImages ).Check( "vkGetSwapchainImagesKHR" );
 
-		Format = Formats.FromVk( chosen.format );
+		Format = Formats.FromVk( format );
 		var textureInfo = new TextureInfo
 		{
 			Width = (int)w,
@@ -284,12 +315,11 @@ public sealed unsafe class SwapChain : IDisposable
 		presentSemaphores = new ulong[imageCount];
 		for ( int i = 0; i < imageCount; i++ )
 		{
-			images[i] = device.AddExternalTexture( vkImages[i], textureInfo, chosen.format );
+			images[i] = device.AddExternalTexture( vkImages[i], textureInfo, format );
 			presentSemaphores[i] = CreateSemaphore();
 			device.SetName( VkObjectType.Image, vkImages[i], $"Swap chain image {i}" );
+			ImageTakenForTests?.Invoke( i );
 		}
-
-		outOfDate = false;
 	}
 
 	void Release()
@@ -477,17 +507,20 @@ public sealed unsafe class SwapChain : IDisposable
 				drawn = presentDrawn;
 			}
 
+			Exception failed = null;
 			try
 			{
 				PresentNow( (uint)index, drawn );
 			}
 			catch ( Exception e )
 			{
-				presentError = e;
+				failed = e;
 			}
 
 			lock ( presentGate )
 			{
+				// The first failure is the one thrown: a later one is most often what the first left behind
+				presentError ??= failed;
 				presentWaiting = -1;
 				System.Threading.Monitor.PulseAll( presentGate );
 			}
@@ -498,16 +531,15 @@ public sealed unsafe class SwapChain : IDisposable
 	void FinishPresent()
 	{
 		if ( presentThread is null ) return;
+		Exception error;
 		lock ( presentGate )
 		{
 			while ( presentWaiting >= 0 ) System.Threading.Monitor.Wait( presentGate );
+			error = presentError;
+			presentError = null;
 		}
 
-		if ( presentError is { } error )
-		{
-			presentError = null;
-			System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw( error );
-		}
+		if ( error is not null ) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw( error );
 	}
 
 	/// <summary>

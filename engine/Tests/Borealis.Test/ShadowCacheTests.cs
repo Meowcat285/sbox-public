@@ -721,6 +721,50 @@ public class ShadowCacheTests
 	} );
 
 	/// <summary>
+	/// A frame that fails after its prepare chose its shadow maps and before its setup (here asking whether it describes
+	/// itself) draws nothing, so the maps it chose aren't kept: the next frame draws them. Before, they were kept as drawn.
+	/// </summary>
+	[TestMethod]
+	public void AFrameThatFailsBeforeItsSetupLeavesItsShadowsUndrawn() => WithoutUpdates( () =>
+	{
+		using var material = new HeadlessMaterial( "box", "complex" );
+		var mesh = new RenderMesh( new HeadlessMesh( "box" ), UnitBox, [[new RenderMesh.Draw( 0, 0, 0, 36, 24, 0, material )]] );
+
+		var world = new RenderWorld();
+		world.Lighting.SunColor = Color.Black;
+		world.Add( new MeshObject( mesh, new Transform( new Vector3( 300, 0, -20 ) ) ) { IsStatic = true } );
+		world.Add( new LightObject( LightObject.LightKind.Point, new Transform( new Vector3( 300, 0, 0 ) ) ) { Radius = 50, IsStatic = true } );
+
+		using var target = ViewTarget.Create( new Vector2Int( 640, 480 ) );
+		using var system = new RenderSystem();
+
+		void Render()
+		{
+			using var frame = HeadlessRenderHost.Headless.Capture();
+			RenderHost.Current.NextFrame();
+			system.Render( world, LookingDownX(), target );
+		}
+
+		HeadlessRenderHost.FramePlanThrows = true;
+		try
+		{
+			Assert.ThrowsException<InvalidOperationException>( Render );
+		}
+		finally
+		{
+			HeadlessRenderHost.FramePlanThrows = false;
+		}
+
+		Assert.AreEqual( 12, system.ShadowMaps.Passes.Length, "the failed frame chose the map and its static cache" );
+
+		Render();
+		Assert.AreEqual( 12, system.ShadowMaps.Passes.Length, "so the next one draws both" );
+
+		Render();
+		Assert.AreEqual( 0, system.ShadowMaps.Passes.Length, "a submitted frame's are kept" );
+	} );
+
+	/// <summary>
 	/// A camera's tags filter its shadows' casters, as native's shadow views inherit their camera's. A light seen by two
 	/// cameras with different tags keeps a map for each, static cache and all, rather than whichever drew first.
 	/// </summary>

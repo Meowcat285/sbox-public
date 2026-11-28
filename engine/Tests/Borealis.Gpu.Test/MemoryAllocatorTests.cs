@@ -978,4 +978,30 @@ public class MemoryAllocatorTests : GpuTest
 
 		foreach ( var allocation in first.Skip( 6 ).Where( ( _, i ) => i is < 2 or > 3 ) ) allocator.Free( allocation );
 	}
+
+	/// <summary>
+	/// A new host-visible block whose mapping fails gives its memory back to the driver before the failure is thrown, rather
+	/// than leaking it (validation reports memory still allocated when the device is destroyed).
+	/// </summary>
+	[TestMethod]
+	public void AFailedMapGivesTheMemoryBack()
+	{
+		var allocator = Device.Allocator;
+		var held = allocator.DriverAllocations - allocator.DriverFrees;
+		allocator.FailMapsForTests = Borealis.Gpu.Vulkan.VkResult.ErrorMemoryMapFailed;
+		try
+		{
+			var thrown = Assert.ThrowsException<GpuException>( () => Device.CreateBuffer( new BufferInfo { Size = 64 << 20, Memory = MemoryLocation.Upload, Name = "Never mapped" } ) );
+			StringAssert.Contains( thrown.Message, "vkMapMemory" );
+		}
+		finally
+		{
+			allocator.FailMapsForTests = Borealis.Gpu.Vulkan.VkResult.Success;
+		}
+
+		Assert.AreEqual( held, allocator.DriverAllocations - allocator.DriverFrees, "the block's memory went back" );
+		var buffer = Device.CreateBuffer( new BufferInfo { Size = 64 << 20, Memory = MemoryLocation.Upload, Name = "Mapped" } );
+		Assert.IsFalse( Device.Map( buffer ).IsEmpty );
+		Device.Destroy( buffer );
+	}
 }
