@@ -699,6 +699,14 @@ public class BaseFileSystem
 		return system.GetFileLength( FixPath( filepath ) );
 	}
 
+	static int mountChanges;
+
+	/// <summary>
+	/// Counts mounts and unmounts, of any file system: what's cached by whether a mounted file exists is looked for again once
+	/// it changes.
+	/// </summary>
+	internal static int MountChanges => System.Threading.Volatile.Read( ref mountChanges );
+
 	/// <summary>
 	/// Mount this path on the filesystem
 	/// </summary>
@@ -709,6 +717,7 @@ public class BaseFileSystem
 		{
 			if ( system is not Zio.FileSystems.AggregateFileSystem fs || filesystem?.system is not { } child ) return;
 			if ( fs.GetFileSystems().Contains( child ) ) return;
+			System.Threading.Interlocked.Increment( ref mountChanges );
 
 			// Zio adds the child before it starts its watchers, so even a failed watch needs an unmount.
 			(filesystem.mountedIn ??= new()).AddOrUpdate( fs, this );
@@ -736,6 +745,7 @@ public class BaseFileSystem
 			if ( fs.GetFileSystems().Contains( child ) )
 			{
 				fs.RemoveFileSystem( child );
+				System.Threading.Interlocked.Increment( ref mountChanges );
 			}
 
 			filesystem.mountedIn?.Remove( fs );

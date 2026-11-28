@@ -755,6 +755,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		files = ContentFiles.FindGame();
 		files.Resolve = MountedFile;
 		files.ResolveSource = MountedSource;
+		files.SourcesVersion = MountsVersion;
 
 		// Slang that game code compiled (Shader.CompileAsync), found by its name under compiled/
 		System.IO.Directory.CreateDirectory( Sandbox.Engine.Shaders.GameShaders.SlangFolder );

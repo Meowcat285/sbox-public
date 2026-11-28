@@ -27,6 +27,14 @@ internal sealed partial class BorealisGpuRenderBackend
 	static bool IsModuleFile( string full ) =>
 		!full.EndsWith( "_c", StringComparison.OrdinalIgnoreCase ) || Sandbox.ShaderCompiler.ShaderFormat.IsSlangCompiledFile( full );
 
+	/// <summary>
+	/// What <see cref="MountedSource"/> and <see cref="MountedFile"/> look in, as a number that changes with it: mounts and
+	/// unmounts anywhere, and which file systems the game's and the menu's contexts mount.
+	/// </summary>
+	internal static long MountsVersion() => ((long)BaseFileSystem.MountChanges << 32)
+		| (uint)HashCode.Combine( System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode( Sandbox.Engine.GlobalContext.Game?.FileMount ),
+			System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode( Sandbox.Engine.GlobalContext.Menu?.FileMount ) );
+
 	internal static string MountedSource( string path )
 	{
 		foreach ( var context in (Sandbox.Engine.GlobalContext[])[Sandbox.Engine.GlobalContext.Game, Sandbox.Engine.GlobalContext.Menu] )

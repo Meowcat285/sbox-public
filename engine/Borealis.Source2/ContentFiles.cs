@@ -14,11 +14,28 @@ public sealed class ContentFiles
 	// a lock while the main thread adds a map's folder or package
 	readonly object gate = new();
 	string[] roots = [];
+	int listChanges;
 
-	static void Append<T>( ref T[] list, T item, object gate )
+	void Append<T>( ref T[] list, T item, object gate )
 	{
-		lock ( gate ) Volatile.Write( ref list, [.. list, item] );
+		lock ( gate )
+		{
+			Volatile.Write( ref list, [.. list, item] );
+			listChanges++;
+		}
 	}
+
+	/// <summary>
+	/// What the host's file system mounts are now, for <see cref="Version"/>: it changes whenever what <see cref="Resolve"/>
+	/// and <see cref="ResolveSource"/> find may have (a package mounted or unmounted). Null: they never change.
+	/// </summary>
+	public Func<long> SourcesVersion { get; set; }
+
+	/// <summary>
+	/// Changes whenever what these files find may have: a folder or package added here, or the host's mounts
+	/// (<see cref="SourcesVersion"/>). What remembers a path as not found keeps this with it, and looks again once it differs.
+	/// </summary>
+	public (int Lists, long Sources) Version => (Volatile.Read( ref listChanges ), SourcesVersion?.Invoke() ?? 0);
 
 	/// <summary>Search these folders, first first.</summary>
 	public ContentFiles( params string[] roots )

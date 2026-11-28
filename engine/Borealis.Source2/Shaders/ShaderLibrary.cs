@@ -18,6 +18,12 @@ public sealed class ShaderLibrary : IDisposable
 
 	// Loads in progress, so threads asking for the same shader at once load (and recompile) it once
 	readonly Dictionary<string, Lazy<(ShaderFile Shader, bool Found)>> loading = new( StringComparer.OrdinalIgnoreCase );
+
+	// Shaders not found, with the files' version they weren't found in (ContentFiles.Version): asked again with nothing
+	// mounted or added since, they're still not there. A surface shader (complex, blendable, static_overlay, glass) has no
+	// compiled file or module of its own, and every material of it looked for one again, through every mounted file system:
+	// ~1,800 looks in a Construct load, a third of its models' make time on the main thread
+	readonly Dictionary<string, (int, long)> missing = new( StringComparer.OrdinalIgnoreCase );
 	readonly Dictionary<byte[], ShaderHandle> modules = new( ReferenceEqualityComparer.Instance );
 
 	// Modules with outputs left out (ModuleWithoutOutputs), by SPIR-V, then the locations left out
@@ -105,9 +111,11 @@ public sealed class ShaderLibrary : IDisposable
 		var key = path.Replace( '\\', '/' );
 		if ( key.EndsWith( "_c", StringComparison.OrdinalIgnoreCase ) ) key = key[..^2];
 		Lazy<(ShaderFile Shader, bool Found)> load;
+		var version = Files.Version;
 		lock ( files )
 		{
 			if ( files.TryGetValue( key, out var cached ) ) return cached;
+			if ( missing.TryGetValue( key, out var lookedIn ) && lookedIn == version ) return null;
 			if ( !loading.TryGetValue( key, out load ) ) loading[key] = load = new( () => LoadUncached( key ) );
 		}
 
@@ -117,6 +125,7 @@ public sealed class ShaderLibrary : IDisposable
 			lock ( files )
 			{
 				if ( found && !files.TryAdd( key, shader ) ) shader = files[key];
+				else if ( !found ) missing[key] = version;
 			}
 
 			MakeRecordedModules( shader );
@@ -152,6 +161,7 @@ public sealed class ShaderLibrary : IDisposable
 		{
 			files[key] = shader;
 			added[key] = hash;
+			missing.Remove( key );
 		}
 
 		return true;
