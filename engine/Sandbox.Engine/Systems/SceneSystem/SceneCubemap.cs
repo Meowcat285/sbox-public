@@ -1,5 +1,3 @@
-using NativeEngine;
-
 namespace Sandbox;
 
 [Expose]
@@ -14,21 +12,12 @@ public sealed class SceneCubemap : SceneLight
 		Box = 1,
 	}
 
-	private CEnvMapSceneObject envMap;
-
-	// The settings, once managed code owns them: a cubemap it made, or one native code made (a tool's) that it has changed
-	// since
-	bool managed;
 	int priority;
 	ProjectionMode projection;
 	Color tint;
 	float feathering;
 	BBox projectionBounds;
 	Texture texture;
-
-	internal SceneCubemap( HandleCreationData d ) : base( d )
-	{
-	}
 
 	public SceneCubemap( SceneWorld sceneWorld ) : this( sceneWorld, default, BBox.FromPositionAndSize( 0, 1000 ) )
 	{
@@ -45,7 +34,6 @@ public sealed class SceneCubemap : SceneLight
 		MakeManagedLight( sceneWorld, NewDescription( TypeEnvironmentProbe ), Rendering.SceneObjectFlags.IsEnvMap | Rendering.SceneObjectFlags.IsLight | Rendering.SceneObjectFlags.IsIndirectLight );
 
 		// What native's CreateEnvMap gave a new one: the projection asked for, no texture
-		managed = true;
 		projection = (ProjectionMode)projectionMode;
 		this.tint = tint;
 		this.feathering = feathering;
@@ -60,13 +48,12 @@ public sealed class SceneCubemap : SceneLight
 
 	public int Priority
 	{
-		get => managed ? priority : envMap.m_nRenderPriority;
+		get => priority;
 		set
 		{
 			if ( Priority == value )
 				return;
 
-			TakeOver();
 			priority = value;
 			RenderDirty();
 		}
@@ -74,13 +61,12 @@ public sealed class SceneCubemap : SceneLight
 
 	public ProjectionMode Projection
 	{
-		get => managed ? projection : envMap.m_nProjectionMode;
+		get => projection;
 		set
 		{
 			if ( Projection == value )
 				return;
 
-			TakeOver();
 			projection = value;
 			RenderDirty();
 		}
@@ -88,13 +74,12 @@ public sealed class SceneCubemap : SceneLight
 
 	public Color TintColor
 	{
-		get => managed ? tint : envMap.m_vColor;
+		get => tint;
 		set
 		{
 			if ( TintColor == value )
 				return;
 
-			TakeOver();
 			tint = value;
 			RenderDirty();
 		}
@@ -102,26 +87,24 @@ public sealed class SceneCubemap : SceneLight
 
 	public float Feathering
 	{
-		get => managed ? feathering : envMap.m_flFeathering;
+		get => feathering;
 		set
 		{
 			if ( Feathering == value )
 				return;
 
-			TakeOver();
 			feathering = value;
 			RenderDirty();
 		}
 	}
 	public BBox ProjectionBounds
 	{
-		get => managed ? projectionBounds : new BBox( envMap.m_vBoxProjectMins, envMap.m_vBoxProjectMaxs );
+		get => projectionBounds;
 		set
 		{
 			if ( ProjectionBounds == value )
 				return;
 
-			TakeOver();
 			projectionBounds = value;
 			RenderDirty();
 		}
@@ -136,38 +119,15 @@ public sealed class SceneCubemap : SceneLight
 
 	public Texture Texture
 	{
-		get => managed ? texture : NativeTexture();
+		get => texture;
 		set
 		{
 			if ( Texture == value )
 				return;
 
-			TakeOver();
 			texture = value;
 			RenderDirty();
 		}
-	}
-
-	// A native-made cubemap's texture, by resource name (Texture.FromNativeResource), kept while native's stays the same
-	Texture nativeTexture;
-	IntPtr nativeTextureBinding;
-
-	Texture NativeTexture()
-	{
-		if ( envMap.IsNull ) return null;
-
-		var native = envMap.m_hEnvMapTexture;
-		if ( native.IsNull ) return null;
-
-		var binding = native.GetBindingPtr();
-		if ( binding == nativeTextureBinding && nativeTexture is not null )
-		{
-			native.DestroyStrongHandle();
-			return nativeTexture;
-		}
-
-		nativeTextureBinding = binding;
-		return nativeTexture = Texture.FromNativeResource( native );
 	}
 
 	/// <summary>
@@ -175,7 +135,6 @@ public sealed class SceneCubemap : SceneLight
 	/// </summary>
 	public void RenderDirty()
 	{
-		WriteNative();
 		Calculate();
 		RequiresUpdate = true;
 
@@ -184,34 +143,8 @@ public sealed class SceneCubemap : SceneLight
 	}
 
 	/// <summary>
-	/// Managed code owns the settings from here: take what the native cubemap has (what native code set) once.
-	/// </summary>
-	void TakeOver()
-	{
-		if ( managed || envMap.IsNull ) return;
-		priority = envMap.m_nRenderPriority;
-		projection = envMap.m_nProjectionMode;
-		tint = envMap.m_vColor;
-		feathering = envMap.m_flFeathering;
-		projectionBounds = new BBox( envMap.m_vBoxProjectMins, envMap.m_vBoxProjectMaxs );
-		texture = Texture.FromNative( envMap.m_hEnvMapTexture );
-		managed = true;
-	}
-
-	/// <summary>
-	/// A native cubemap's projection box, which its bounds come from (<see cref="Calculate"/>): bounds are still the native
-	/// object's.
-	/// </summary>
-	void WriteNative()
-	{
-		if ( !managed || envMap.IsNull ) return;
-		envMap.m_vBoxProjectMins = projectionBounds.Mins;
-		envMap.m_vBoxProjectMaxs = projectionBounds.Maxs;
-	}
-
-	/// <summary>
-	/// The bounds from the projection box, as <c>CEnvMapSceneObject::CalculateBounds</c> works them out: here, or by a native
-	/// cubemap.
+	/// The bounds from the projection box, as <c>CEnvMapSceneObject::CalculateBounds</c> worked them out, or everywhere
+	/// (<see cref="KeepInfiniteBounds"/>).
 	/// </summary>
 	void Calculate()
 	{
@@ -221,13 +154,7 @@ public sealed class SceneCubemap : SceneLight
 			return;
 		}
 
-		if ( envMap.IsNull )
-		{
-			if ( managed ) KeepBounds( TransformBounds( Transform, projectionBounds ) );
-			return;
-		}
-
-		envMap.CalculateBounds();
+		KeepBounds( TransformBounds( Transform, projectionBounds ) );
 	}
 
 	bool infiniteBounds;
@@ -239,19 +166,6 @@ public sealed class SceneCubemap : SceneLight
 	{
 		infiniteBounds = true;
 		Calculate();
-	}
-
-	internal override void OnNativeInit( CSceneObject ptr )
-	{
-		base.OnNativeInit( ptr );
-
-		envMap = (CEnvMapSceneObject)ptr;
-	}
-
-	internal override void OnNativeDestroy()
-	{
-		envMap = default;
-		base.OnNativeDestroy();
 	}
 
 	internal bool RequiresUpdate = true;

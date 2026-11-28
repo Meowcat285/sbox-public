@@ -48,6 +48,54 @@ public class ToolLightsTests
 		}
 	}
 
+	/// <summary>
+	/// A tool's light (<see cref="SceneLight.ForTool"/>) lights its views through a stand-in of its kind, and stops the
+	/// frame it's deleted: Hammer's light helper deletes and makes its lights again each time it renders, and a deleted
+	/// light stays in its world until the world's deletes run, which would light the view twice.
+	/// </summary>
+	[TestMethod]
+	public void DeletedToolLightHasNoStandIn()
+	{
+		var tool = new SceneWorld();
+		var lights = new ToolSceneViews.ToolLights();
+		try
+		{
+			var description = SceneLight.NewDescription( SceneLight.TypePoint );
+			description.Color = new Vector3( 1, 1, 0.5f );
+			description.Range = 500;
+			description.Position = new Vector3( 10, 20, 30 );
+			var first = SceneLight.ForTool( tool, description );
+			Assert.IsTrue( first.IsToolLight );
+
+			lights.BeginFrame();
+			lights.Mirror( tool );
+			lights.EndFrame();
+			var points = Points( lights );
+			Assert.AreEqual( 1, points.Length );
+			Assert.AreEqual( new Vector3( 10, 20, 30 ), points[0].Position );
+			Assert.AreEqual( 500, points[0].Radius );
+
+			// Made again, the old one deleted in the same frame: one light still
+			first.Delete();
+			SceneLight.ForTool( tool, description );
+			lights.BeginFrame();
+			lights.Mirror( tool );
+			lights.EndFrame();
+			Assert.AreEqual( 1, Points( lights ).Length );
+		}
+		finally
+		{
+			lights.Dispose();
+			tool.Delete();
+		}
+	}
+
+	static ScenePointLight[] Points( ToolSceneViews.ToolLights lights )
+	{
+		lock ( lights.World.InternalSceneObjects )
+			return lights.World.InternalSceneObjects.OfType<ScenePointLight>().Where( x => x.IsValid() && x.RenderingEnabled ).ToArray();
+	}
+
 	static void Frame( ToolSceneViews.ToolLights lights, params SceneLight[] directionals )
 	{
 		lights.BeginFrame();

@@ -15,10 +15,6 @@ public sealed class SceneDirectionalLight : SceneLight
 	/// </summary>
 	[Obsolete( "Use AmbientLight Component or World.AmbientLightColor Instead." )] public Color SkyColor { get; set; }
 
-	internal SceneDirectionalLight( HandleCreationData d ) : base( d )
-	{
-	}
-
 	/// <summary>A sun lights its world (as its sun, or an extra one); it isn't drawn.</summary>
 	internal override bool LightsWorld => true;
 

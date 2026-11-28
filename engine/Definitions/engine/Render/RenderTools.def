@@ -17,7 +17,6 @@ native static class RenderTools as NativeEngine.RenderTools
 			texture.GetResourceName( &name );
 		return name.String();
 	}
-	bool ReadSceneLightDescription( CSceneLightObject light, void* pOut );
 
 	inline void SetDynamicConstantBufferData( CRenderAttributes attributes, StringToken nTokenID, void* data, int dataSize )
 	{

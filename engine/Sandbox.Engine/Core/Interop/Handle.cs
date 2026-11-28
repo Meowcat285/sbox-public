@@ -125,11 +125,7 @@ namespace Sandbox
 
 			if ( type == Types.SceneWorld ) return New<SceneWorld>( ptr, ( h ) => new SceneWorld( h ) );
 			if ( type == Types.SceneObject ) return New<SceneObject>( ptr, ( h ) => new SceneObject( h ) );
-			if ( type == Types.SceneLightObject ) return New<SceneLight>( ptr, ( h ) => new SceneLight( h ) );
-			if ( type == Types.SceneSkyBoxObject ) return New<SceneSkyBox>( ptr, ( h ) => new SceneSkyBox( h ) );
 			if ( type == Types.SceneAnimatableObject ) return New<SceneModel>( ptr, ( h ) => new SceneModel( h ) );
-			if ( type == Types.EnvMapSceneObject ) return New<SceneCubemap>( ptr, ( h ) => new SceneCubemap( h ) );
-			if ( type == Types.SceneLightProbeVolumeObject ) return New<SceneLightProbe>( ptr, ( h ) => new SceneLightProbe( h ) );
 
 			if ( type == Types.PhysicsWorld ) return New<PhysicsWorld3d>( ptr, ( h ) => new PhysicsWorld3d( h ) );
 			if ( type == Types.PhysicsBody ) return New<PhysicsBody3d>( ptr, ( h ) => new PhysicsBody3d( h ) );
@@ -180,12 +176,8 @@ namespace Sandbox
 			// Scene
 			internal static uint SceneWorld { get; } = StringToken.FindOrCreate( "SceneWorld" );
 			internal static uint SceneObject { get; } = StringToken.FindOrCreate( "SceneObject" );
-			internal static uint SceneLightObject { get; } = StringToken.FindOrCreate( "SceneLightObject" );
-			internal static uint SceneSkyBoxObject { get; } = StringToken.FindOrCreate( "SceneSkyBoxObject" );
 			internal static uint SceneParticleObject { get; } = StringToken.FindOrCreate( "SceneParticleObject" );
 			internal static uint SceneAnimatableObject { get; } = StringToken.FindOrCreate( "SceneAnimatableObject" );
-			internal static uint EnvMapSceneObject { get; } = StringToken.FindOrCreate( "EnvMapSceneObject" );
-			internal static uint SceneLightProbeVolumeObject { get; } = StringToken.FindOrCreate( "SceneLightProbeVolumeObject" );
 
 			// Physics
 			internal static uint PhysicsWorld { get; } = StringToken.FindOrCreate( "PhysicsWorld" );

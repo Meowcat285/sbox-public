@@ -1,5 +1,3 @@
-using NativeEngine;
-
 namespace Sandbox;
 
 /// <summary>
@@ -8,8 +6,6 @@ namespace Sandbox;
 [Expose]
 public partial class SceneLight : SceneObject
 {
-	internal CSceneLightObject lightNative;
-
 	/// <summary>
 	/// Changes when the light moves or its range changes, invalidating cached spatial queries.
 	/// </summary>
@@ -28,7 +24,6 @@ public partial class SceneLight : SceneObject
 	}
 
 	internal SceneLight() { }
-	internal SceneLight( HandleCreationData _ ) { }
 
 	/// <summary>
 	/// Color and brightness of the light
@@ -49,7 +44,6 @@ public partial class SceneLight : SceneObject
 		{
 			if ( Radius == value ) return;
 			Change().Range = value; Recalculate();
-			if ( HasLight ) lightNative.SetRadius( value );
 			NotifyChanged( Rendering.SceneObjectChange.Settings );
 			BoundsVersion++;
 		}
@@ -126,7 +120,7 @@ public partial class SceneLight : SceneObject
 	/// </summary>
 	public Texture LightCookie
 	{
-		get => _lightCookie ??= HasLight ? Texture.FromNative( lightNative.GetLightCookie() ) : null;
+		get => _lightCookie;
 		set
 		{
 			_lightCookie = value;
@@ -197,7 +191,7 @@ public partial class SceneLight : SceneObject
 	public LightShape Shape
 	{
 		get => (LightShape)Description.Shape;
-		set { Change().Shape = (int)value; Recalculate(); if ( HasLight ) lightNative.SetLightShape( (LightSourceShape_t)value ); NotifyChanged( Rendering.SceneObjectChange.Settings ); }
+		set { Change().Shape = (int)value; Recalculate(); NotifyChanged( Rendering.SceneObjectChange.Settings ); }
 	}
 
 	public Vector2 ShapeSize
@@ -208,12 +202,6 @@ public partial class SceneLight : SceneObject
 			d.LightSourceDim0 = value.x;
 			d.LightSourceDim1 = value.y;
 			Recalculate();
-			if ( HasLight )
-			{
-				lightNative.SetLightSourceDim0( value.x );
-				lightNative.SetLightSourceDim1( value.y );
-			}
-
 			NotifyChanged( Rendering.SceneObjectChange.Settings );
 		}
 	}
@@ -260,7 +248,7 @@ public partial class SceneLight : SceneObject
 	{
 		base.OnTransformChanged( tx );
 
-		// As native's SetWorldDirection then SetWorldPosition; both reach native, since its bounds come from them
+		// As native's SetWorldDirection then SetWorldPosition
 		ref var d = ref Change();
 		var forward = tx.Rotation.Forward;
 		if ( d.Type == TypeDirectional ) forward = -forward;
@@ -268,12 +256,6 @@ public partial class SceneLight : SceneObject
 		d.Up = NormalizedSafe( tx.Rotation.Up, new Vector3( 0, 0, 1 ) );
 		d.Position = tx.Position;
 		Recalculate();
-
-		if ( HasLight )
-		{
-			lightNative.SetWorldDirection( tx.Rotation );
-			lightNative.SetWorldPosition( tx.Position );
-		}
 
 		BoundsVersion++;
 	}
@@ -297,22 +279,10 @@ public partial class SceneLight : SceneObject
 
 	}
 
-	internal override void OnNativeInit( CSceneObject ptr )
-	{
-		base.OnNativeInit( ptr );
-
-		lightNative = (CSceneLightObject)ptr;
-
-		lock ( World.InternalSceneObjects )
-		{
-			World.InternalSceneLights.Add( this );
-		}
-	}
-
 	/// <summary>
-	/// Made by managed code: in its world, its renderer and its world's lights as <see cref="OnNativeInit"/> puts one native
-	/// code made, with the description and flags native's <c>CSceneSystem::CreateLight</c> gave a new light, and its bounds
-	/// worked out here from then on (<see cref="DescriptionBounds"/>).
+	/// Made in its world, its renderer and its world's lights, with the description and flags native's
+	/// <c>CSceneSystem::CreateLight</c> gave a new light, and its bounds worked out here from then on
+	/// (<see cref="DescriptionBounds"/>).
 	/// </summary>
 	private protected void MakeManagedLight( SceneWorld world, in LightDescription description,
 		Rendering.SceneObjectFlags flags = Rendering.SceneObjectFlags.IsLight | Rendering.SceneObjectFlags.IsDirectLight )
@@ -331,9 +301,6 @@ public partial class SceneLight : SceneObject
 		}
 	}
 
-	/// <summary>Whether it has a native light: one native code made (a tool's, Hammer's).</summary>
-	private protected bool HasLight => !lightNative.IsNull;
-
 	internal override void Destroyed()
 	{
 		lock ( World.InternalSceneObjects )
@@ -342,12 +309,5 @@ public partial class SceneLight : SceneObject
 		}
 
 		base.Destroyed();
-	}
-
-	internal override void OnNativeDestroy()
-	{
-		lightNative = IntPtr.Zero;
-
-		base.OnNativeDestroy();
 	}
 }

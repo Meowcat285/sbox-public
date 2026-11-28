@@ -1,4 +1,3 @@
-using NativeEngine;
 using System;
 
 namespace Sandbox;
@@ -8,8 +7,6 @@ namespace Sandbox;
 /// </summary>
 public class SceneSkyBox : SceneObject
 {
-	CSceneSkyBoxObject skyboxNative;
-
 	public enum FogType
 	{
 		None,
@@ -32,21 +29,16 @@ public class SceneSkyBox : SceneObject
 		public Vector3 LightDirection;
 	}
 
-	// The settings, once managed code owns them: a sky it made, or one native code made (a tool's: Hammer's sky helper, a tool
-	// scene's sky) that it has changed since. Only a sky native code made has a native sky object
-	bool managed;
 	Material material;
 	Vector3 skyTint;
 	FogParamInfo fogParams;
 
 	internal SceneSkyBox() { }
-	internal SceneSkyBox( HandleCreationData _ ) { }
 	public SceneSkyBox( SceneWorld world, Material skyMaterial )
 	{
 		Assert.NotNull( skyMaterial );
 		Assert.IsValid( world );
 
-		managed = true;
 		material = skyMaterial;
 		skyTint = Vector3.One;
 
@@ -58,16 +50,6 @@ public class SceneSkyBox : SceneObject
 		AddToSkies();
 
 		ChangeFlags( Rendering.SceneObjectFlags.None, ~InternalFlags );
-	}
-
-	internal override void OnNativeInit( CSceneObject ptr )
-	{
-		base.OnNativeInit( ptr );
-
-		// Only native code makes native skies
-		skyboxNative = (CSceneSkyBoxObject)ptr;
-
-		AddToSkies();
 	}
 
 	void AddToSkies()
@@ -88,34 +70,6 @@ public class SceneSkyBox : SceneObject
 		base.Destroyed();
 	}
 
-	internal override void OnNativeDestroy()
-	{
-		skyboxNative = default;
-		base.OnNativeDestroy();
-	}
-
-	/// <summary>
-	/// Managed code owns the settings from here: take what the native sky has (native's defaults, or what native code set
-	/// after making it) once.
-	/// </summary>
-	void TakeOver()
-	{
-		if ( managed || skyboxNative.IsNull ) return;
-		managed = true;
-		material = Sandbox.Material.FromNative( skyboxNative.GetMaterial() );
-		skyTint = skyboxNative.GetSkyTint();
-		fogParams = NativeFogParams;
-	}
-
-	FogParamInfo NativeFogParams => new()
-	{
-		FogType = (FogType)skyboxNative.GetFogType(),
-		FogMinStart = skyboxNative.GetFogMinStart(),
-		FogMinEnd = skyboxNative.GetFogMinEnd(),
-		FogMaxStart = skyboxNative.GetFogMaxStart(),
-		FogMaxEnd = skyboxNative.GetFogMaxEnd()
-	};
-
 	/// <summary>
 	/// The skybox material. Typically it should use the "Sky" shader.
 	/// </summary>
@@ -123,26 +77,24 @@ public class SceneSkyBox : SceneObject
 	{
 		set
 		{
-			TakeOver();
 			material = value;
 			NotifyChanged( Rendering.SceneObjectChange.Settings );
 		}
 	}
 
 	/// <summary>
-	/// The sky material, including that of a sky native code made without a managed constructor.
+	/// The sky material.
 	/// </summary>
-	internal Material Material => !this.IsValid() ? null : managed ? material : Sandbox.Material.FromNative( skyboxNative.GetMaterial() );
+	internal Material Material => !this.IsValid() ? null : material;
 
 	/// <summary>
 	/// Skybox color tint.
 	/// </summary>
 	public Color SkyTint
 	{
-		get => managed || skyboxNative.IsNull ? skyTint : skyboxNative.GetSkyTint();
+		get => skyTint;
 		set
 		{
-			TakeOver();
 			skyTint = value;
 			NotifyChanged( Rendering.SceneObjectChange.Settings );
 		}
@@ -153,10 +105,9 @@ public class SceneSkyBox : SceneObject
 	/// </summary>
 	public FogParamInfo FogParams
 	{
-		get => managed || skyboxNative.IsNull ? fogParams : NativeFogParams;
+		get => fogParams;
 		set
 		{
-			TakeOver();
 			fogParams = value;
 			NotifyChanged( Rendering.SceneObjectChange.Settings );
 		}

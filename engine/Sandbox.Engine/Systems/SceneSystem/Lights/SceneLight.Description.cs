@@ -1,5 +1,4 @@
-﻿using NativeEngine;
-using System.Runtime.InteropServices;
+﻿using System.Runtime.InteropServices;
 
 namespace Sandbox;
 
@@ -7,8 +6,8 @@ public partial class SceneLight
 {
 	/// <summary>
 	/// A light's description, as native's <c>LightDesc_t</c> holds it, with the light's modulator range. Field for field
-	/// <c>SceneLightDescription_t</c> in <c>rendertools.cpp</c>, which reads it from the native light once
-	/// (<see cref="Description"/>); managed code owns it from then on and Borealis packs it (<c>LightPacking</c>).
+	/// <c>ToolSceneLight_t</c> in <c>itoolscenehost.h</c>, as native tools describe their lights; Borealis packs it
+	/// (<c>LightPacking</c>).
 	/// </summary>
 	[StructLayout( LayoutKind.Sequential )]
 	internal struct LightDescription
@@ -39,47 +38,24 @@ public partial class SceneLight
 	bool described;
 
 	/// <summary>
-	/// The light's description. A light managed code makes starts with native's defaults (<see cref="NewDescription"/>). For
-	/// one native code made, the first time anything asks it's read from the native light; from then on managed code owns it,
-	/// and the native light gets only what its bounds come from.
+	/// The light's description: native's defaults for its type (<see cref="NewDescription"/>) or a native tool's
+	/// (<see cref="ForTool"/>), changed from there.
 	/// </summary>
-	internal ref readonly LightDescription Description
-	{
-		get
-		{
-			Describe();
-			return ref desc;
-		}
-	}
+	internal ref readonly LightDescription Description => ref desc;
 
-	unsafe void Describe()
-	{
-		if ( described || lightNative.IsNull ) return;
-
-		LightDescription read = default;
-		if ( !RenderTools.ReadSceneLightDescription( this, (IntPtr)(&read) ) ) return;
-
-		desc = read;
-		described = true;
-	}
-
-	/// <summary>The description to change: read from native first if it hasn't been.</summary>
-	ref LightDescription Change()
-	{
-		Describe();
-		return ref desc;
-	}
+	/// <summary>The description to change.</summary>
+	ref LightDescription Change() => ref desc;
 
 	/// <summary>
 	/// What native works out from the description when one of its bounds-affecting values changes
 	/// (<c>LightDesc_t::RecalculateDerivedValues</c> with no truncation tolerance): the attenuation flags, the cone cosines, a
-	/// directional light's far-away position and the falloff truncation. The bounds stay the native light's; a light without
-	/// one works them out here as native's <c>UpdateBounds</c> would.
+	/// directional light's far-away position and the falloff truncation; then its bounds, as native's <c>UpdateBounds</c>
+	/// would work them out.
 	/// </summary>
 	void Recalculate()
 	{
 		RecalculateDerivedValues( ref desc );
-		if ( !HasLight && described ) KeepBounds( DescriptionBounds( desc ) );
+		if ( described ) KeepBounds( DescriptionBounds( desc ) );
 	}
 
 	static void RecalculateDerivedValues( ref LightDescription d )
@@ -112,12 +88,8 @@ public partial class SceneLight
 		ref var d = ref Change();
 		d.Theta = theta;
 		d.Falloff = falloff;
-		var phiChanged = d.Phi != phi;
 		d.Phi = phi;
 		Recalculate();
-
-		// The outer cone is what a native spot light's bounds come from
-		if ( HasLight && phiChanged ) lightNative.SetPhi( phi );
 	}
 
 	/// <summary>A directional light's cascades, as native's setters set them (the count clamped to 0 to 4).</summary>
@@ -138,7 +110,6 @@ public partial class SceneLight
 		d.Direction = NormalizedSafe( forward, new Vector3( 1, 0, 0 ) );
 		d.Up = NormalizedSafe( rotation.Up, new Vector3( 0, 0, 1 ) );
 		Recalculate();
-		if ( HasLight ) lightNative.SetWorldDirection( rotation );
 		NotifyChanged( Rendering.SceneObjectChange.Settings );
 	}
 

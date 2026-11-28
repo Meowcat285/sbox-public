@@ -27,7 +27,6 @@ public partial class SceneLight
 	/// </summary>
 	internal void SetToolDescription( in LightDescription description )
 	{
-		Describe();
 		var copy = ToolCopy( description, desc );
 		if ( SameDescription( copy, desc ) ) return;
 
@@ -45,7 +44,6 @@ public partial class SceneLight
 	/// </summary>
 	internal bool CopyDescription( SceneLight source )
 	{
-		Describe();
 		var copy = ToolCopy( source.Description, desc );
 		if ( SameDescription( copy, desc ) ) return false;
 

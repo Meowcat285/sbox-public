@@ -1040,6 +1040,10 @@ internal static partial class ToolSceneViews
 			{
 				foreach ( var sceneObject in world.InternalSceneObjects )
 				{
+					// A tool's light or sky deleted this frame stays in its world until the world's deletes run: it lights no more
+					// (Hammer's light helper deletes and makes its lights again each time it renders)
+					if ( !sceneObject.IsValid() ) continue;
+
 					if ( sceneObject is SceneSkyBox sky )
 					{
 						MirrorSky( sky );
