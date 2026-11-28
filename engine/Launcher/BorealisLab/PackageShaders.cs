@@ -15,7 +15,8 @@ namespace Sandbox.BorealisLab;
 /// <c>-package-shaders folder -package-roots "a;b" [-package-draw] [-package-filter name]</c>: every package <c>.shader_c</c>
 /// under the roots (workshop items, the download cache) read as Borealis.Gpu reads an outdated one, then sorted: what its
 /// embedded source is (geometry or tessellation stage, compute, a pixel stage), whether the pass module made from it compiles
-/// (today's route), and whether <see cref="ShaderConverter"/> makes a surface of it (<see cref="ShaderConverter.FromEmbedded"/>)
+/// (today's route; unchecked as the device compiles it, <c>-package-validate</c> for Slang's uniformity check) and how long
+/// that took, and whether <see cref="ShaderConverter"/> makes a surface of it (<see cref="ShaderConverter.FromEmbedded"/>)
 /// that compiles. <c>-package-draw</c> also draws each surface that compiles beside its <c>.shader_c</c> on a Borealis.Gpu
 /// device, with the rope's textures in every texture. <c>-package-list file</c> takes only the files it names (one path a
 /// line), <c>-package-skip-today</c> leaves the module compile out, <c>-package-skip-surfaces</c> the surface conversion;
@@ -28,7 +29,7 @@ internal static class PackageShaders
 
 	sealed record Row( string Path, string Root, string Name )
 	{
-		public string Abi = "", Programs = "", Kind = "", Today = "", Convert = "", Surface = "", Picture = "", Drawn = "", Notes = "";
+		public string Abi = "", Programs = "", Kind = "", Today = "", Seconds = "", Convert = "", Surface = "", Picture = "", Drawn = "", Notes = "";
 		public string SurfacePath;
 	}
 
@@ -41,6 +42,10 @@ internal static class PackageShaders
 		var shaders = Path.Combine( core, "shaders" );
 		var native = EngineFolders.NativeIn( Path.GetDirectoryName( core ) );
 		var filter = Args.String( "-package-filter" );
+
+		// The modules compile as the device compiles embedded ones (unchecked: SlangCompiler.Unvalidated), or with
+		// -package-validate as before
+		var validate = Args.Has( "-package-validate" );
 
 		// -package-list file: only the .shader_c files it names, one path a line (an earlier run's surfaces that compiled)
 		var list = Args.String( "-package-list" ) is { } listFile ? new HashSet<string>( File.ReadAllLines( listFile ).Select( l => Path.GetFullPath( l.Trim() ) ), StringComparer.OrdinalIgnoreCase ) : null;
@@ -61,7 +66,7 @@ internal static class PackageShaders
 		SlangCompiler CompilerFor( string root )
 		{
 			if ( !compilers.TryGetValue( root, out var compiler ) )
-				compilers[root] = compiler = new SlangCompiler( native, [shaders, root] ) { CacheFolder = Path.Combine( folder, "cache" ) };
+				compilers[root] = compiler = new SlangCompiler( native, [shaders, root] ) { CacheFolder = Path.Combine( folder, "cache" ), Unvalidated = validate ? null : _ => true };
 			return compiler;
 		}
 
@@ -83,14 +88,14 @@ internal static class PackageShaders
 				row.Notes += $"failed: {e.GetType().Name}: {Flat( e.Message )}";
 			}
 
-			Console.WriteLine( $"{row.Name}\t{row.Kind}\t{row.Today}\t{row.Convert}\t{row.Surface}" );
+			Console.WriteLine( $"{row.Name}\t{row.Kind}\t{row.Today}\t{row.Seconds}\t{row.Convert}\t{row.Surface}" );
 		} );
 
 		if ( Args.Has( "-package-draw" ) ) Draw( rows, folder );
 		if ( Args.Has( "-package-draw-modules" ) ) DrawModules( rows, folder );
 
-		var lines = new List<string> { "path\tname\tabi\tprograms\tkind\ttoday\tconvert\tsurface\tpicture\tdrawn\tnotes" };
-		lines.AddRange( rows.Select( r => string.Join( '\t', r.Path, r.Name, r.Abi, r.Programs, r.Kind, r.Today, r.Convert, r.Surface, r.Picture, r.Drawn, r.Notes ) ) );
+		var lines = new List<string> { "path\tname\tabi\tprograms\tkind\ttoday\tseconds\tconvert\tsurface\tpicture\tdrawn\tnotes" };
+		lines.AddRange( rows.Select( r => string.Join( '\t', r.Path, r.Name, r.Abi, r.Programs, r.Kind, r.Today, r.Seconds, r.Convert, r.Surface, r.Picture, r.Drawn, r.Notes ) ) );
 		File.WriteAllLines( Path.Combine( folder, "results.tsv" ), lines );
 		Console.WriteLine( $"Package shaders: {rows.Count} files, results in {folder}" );
 		return 0;
@@ -124,7 +129,9 @@ internal static class PackageShaders
 			var path = Path.Combine( modules, $"{stem}_{Hash( row.Path )}.shader" );
 			var text = PassConverter.FromEmbedded( source, features, stem );
 			File.WriteAllText( path, text );
+			var timer = System.Diagnostics.Stopwatch.StartNew();
 			var errors = PassConversion.Compile( compiler, PassModule.FromText( path, text, [shaders, row.Root] ), out var stages );
+			row.Seconds = timer.Elapsed.TotalSeconds.ToString( "F1", System.Globalization.CultureInfo.InvariantCulture );
 			row.Today = (standIn ? "stand-in " : "") + (errors is null ? $"compiles ({stages})" : "fails: " + FirstError( errors ));
 			if ( standIn ) row.Notes = string.Join( "; ", PassConverter.Notes( text ) );
 			if ( errors is not null ) File.WriteAllText( Path.ChangeExtension( path, ".errors.txt" ), errors );
