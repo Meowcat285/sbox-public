@@ -6,14 +6,15 @@ using static Facepunch.Constants;
 namespace Facepunch.Steps;
 
 /// <summary>
-/// Counts the lines of every tracked file carrying a Valve copyright header and compares the total with the checked-in
-/// baseline (<see cref="BaselinePath"/>). The count can only go down: more lines than the baseline fails, and fewer fails
-/// too until the baseline is lowered with <c>--update</c>, so the next PR can't add back what this one removed.
+/// Counts the tracked files carrying a Valve copyright header, and their lines, and compares them with the checked-in
+/// baseline (<see cref="BaselinePath"/>). The number of files can only go down: a new Valve file fails. Lines are reported
+/// and noted when they change, but don't fail: porting work edits Valve files on its way to removing them, and that can add
+/// lines to a file that later goes whole.
 /// The Steamworks SDK (<c>src/public/steam</c>) and <c>src/thirdparty</c> aren't Source 2 and aren't counted.
 /// </summary>
 internal static partial class ValveLines
 {
-	/// <summary>Repo-relative path of the baseline: one number, the total.</summary>
+	/// <summary>Repo-relative path of the baseline: the total lines, then the number of files, one a line.</summary>
 	internal const string BaselinePath = "engine/Tools/SboxBuild/valve-lines.txt";
 
 	static readonly string[] Excluded = ["src/thirdparty/", "src/public/steam/"];
@@ -37,22 +38,30 @@ internal static partial class ValveLines
 		var baselineFile = Path.Combine( repoRoot, BaselinePath );
 		if ( update )
 		{
-			File.WriteAllText( baselineFile, $"{count}\n" );
+			File.WriteAllText( baselineFile, $"{count}\n{fileCount}\n" );
 			Log.Info( $"Wrote {BaselinePath}" );
 			return ExitCode.Success;
 		}
 
-		if ( !File.Exists( baselineFile ) || !long.TryParse( File.ReadAllText( baselineFile ).Trim(), out var baseline ) )
+		var baselineParts = File.Exists( baselineFile ) ? File.ReadAllText( baselineFile ).Split( '\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries ) : [];
+		if ( baselineParts.Length < 2 || !long.TryParse( baselineParts[0], out var baseline ) || !int.TryParse( baselineParts[1], out var baselineFiles ) )
 		{
 			Log.Error( $"{BaselinePath} is missing or isn't a number. Run `SboxBuild valve-lines --update` and commit it." );
 			return ExitCode.Failure;
 		}
 
+		if ( fileCount > baselineFiles )
+		{
+			Log.Error( $"This adds {fileCount - baselineFiles:N0} files of Valve code ({fileCount:N0}, baseline {baselineFiles:N0}). Valve files can only go down." );
+			GitHubActions.Note( $"Adds {fileCount - baselineFiles:N0} Valve files" );
+			return ExitCode.Failure;
+		}
+
 		if ( count > baseline )
 		{
-			Log.Error( $"This adds {count - baseline:N0} lines of Valve code ({count:N0}, baseline {baseline:N0}). Valve lines can only go down." );
-			GitHubActions.Note( $"Adds {count - baseline:N0} Valve lines" );
-			return ExitCode.Failure;
+			Log.Warning( $"Valve lines went up by {count - baseline:N0} ({count:N0}, baseline {baseline:N0}) in files that were already Valve's." );
+			GitHubActions.Note( $"Adds {count - baseline:N0} lines to Valve files" );
+			return ExitCode.Success;
 		}
 
 		if ( count < baseline )
