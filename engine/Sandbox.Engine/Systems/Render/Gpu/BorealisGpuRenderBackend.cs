@@ -2499,15 +2499,31 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	}
 
 	/// <summary>The shader to draw <paramref name="material"/> with, or for a surface-only material the scene's surface material. Throws as <see cref="Require"/> when it has neither.</summary>
-	(ShaderFile Shader, SurfaceMaterial Surface) PrepareDraw( Material material )
+	internal (ShaderFile Shader, SurfaceMaterial Surface) PrepareDraw( Material material )
 	{
 		var shader = ShaderOf( material );
 		if ( shader is null || shader[global::Borealis.Source2.Shaders.ShaderProgramType.Vertex] is null )
 		{
-			if ( SurfaceOf( material ) is { } surface ) return (null, surface);
+			if ( SurfaceOf( material ) is { } surface )
+			{
+				AskWhole( surface );
+				return (null, surface);
+			}
 		}
 
-		return (shader is null ? Prepare( material ) : Prepare( material, shader ), null);
+		var prepared = shader is null ? Prepare( material ) : Prepare( material, shader );
+		AskWhole( drawer.Material );
+		return (prepared, null);
+	}
+
+	/// <summary>
+	/// A draw the game makes itself (<see cref="Graphics.DrawModel(Model, Transform, RenderAttributes)"/>, a custom object's
+	/// draws) has no texture size: its material's streamed textures keep every mip, as a draw whose size isn't known asks
+	/// (<see cref="global::Borealis.TextureSizes.All"/>). Without an ask they stayed at their tails: Mow the Lawn's grass.
+	/// </summary>
+	void AskWhole( global::Borealis.GpuMaterial material )
+	{
+		if ( material is not null ) services.AskTextures( material, global::Borealis.TextureSizes.All );
 	}
 
 	/// <summary>

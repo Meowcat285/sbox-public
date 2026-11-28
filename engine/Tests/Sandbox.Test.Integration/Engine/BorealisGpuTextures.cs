@@ -606,4 +606,48 @@ public class BorealisGpuTexturesTest
 
 		Assert.AreEqual( 0, borealis.ValidationErrors );
 	}
+
+	/// <summary>
+	/// A draw the game makes itself (<see cref="Graphics.DrawModel(Model, Transform, RenderAttributes)"/> in a custom
+	/// object: Mow the Lawn's grass) asks the streamer for every mip of its material's textures, as it has no size: they
+	/// stayed at their tails.
+	/// </summary>
+	[TestMethod]
+	public void GameDrawsAskTheStreamerForEveryMip()
+	{
+		RequireVulkan();
+		using var borealis = BorealisGpuRenderBackend.Create( validation: true );
+		borealis.Services.StreamTextures = true;
+		var previous = RenderBackend.Default;
+		var host = Borealis.RenderHost.Current;
+		RenderBackend.SetDefault( borealis );
+		Borealis.RenderHost.Current = new DeviceHost( borealis.Services );
+		try
+		{
+			Material material = null;
+			Borealis.Backend.StreamedTexture stream = null;
+			foreach ( var path in new[] { "materials/dev/dev_measuregeneric01.vmat", "materials/dev/dev_grating.vmat", "materials/dev/dev_hotspot_layout01.vmat", "materials/dev/dev_measurewall_112.vmat" } )
+			{
+				material = Material.Load( path );
+				if ( material is null ) continue;
+				borealis.PrepareDraw( material );
+				stream = (borealis.Services.LoadedMaterialTexture( material.ResourcePath, "g_tColor" ) as Borealis.Backend.BackendTexture)?.Stream;
+				if ( stream is not null ) break;
+			}
+
+			if ( stream is null ) Assert.Inconclusive( "No core material whose colour texture streams" );
+
+			borealis.Services.Streamer.Update();
+			borealis.PrepareDraw( material );
+			borealis.Services.Streamer.Update();
+			Assert.AreEqual( 0, stream.Asked, "every mip asked for" );
+		}
+		finally
+		{
+			Borealis.RenderHost.Current = host;
+			RenderBackend.SetDefault( previous );
+		}
+
+		Assert.AreEqual( 0, borealis.ValidationErrors );
+	}
 }
