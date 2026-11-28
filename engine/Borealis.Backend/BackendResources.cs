@@ -150,7 +150,31 @@ internal sealed class BackendParameters : ShaderParameters
 	readonly object gate = new();
 	readonly AttributeMap values;
 	readonly AttributeMap combos;
-	int version;
+
+	// Every parameter set's Version is a stamp from this one counter, so no two states, of one set or of two, share one
+	static int stamps;
+
+	static int NextStamp()
+	{
+		int stamp;
+		do stamp = Interlocked.Increment( ref stamps ); while ( stamp == 0 );
+		return stamp;
+	}
+
+	// Its Version in the low half, and in the high half the parent's Version it was taken at. Read without a lock
+	long state = (uint)NextStamp();
+
+	/// <summary>Something here changed: a new stamp, keeping the parent's Version it's up to date with.</summary>
+	void Changed()
+	{
+		long seen, next;
+		do
+		{
+			seen = Volatile.Read( ref state );
+			next = (seen & ~0xFFFFFFFFL) | (uint)NextStamp();
+		}
+		while ( Interlocked.CompareExchange( ref state, next, seen ) != seen );
+	}
 
 	public BackendParameters()
 	{
@@ -160,8 +184,25 @@ internal sealed class BackendParameters : ShaderParameters
 
 	public BackendParameters Parent { get; set; }
 
-	/// <summary>Changes when this or a parent changes.</summary>
-	public int Version => Volatile.Read( ref version ) + (Parent?.Version ?? 0) * 31;
+	/// <summary>
+	/// Changes when this or a parent changes, or it takes another parent: a stamp from a counter every parameter set shares,
+	/// taken again when its parent's moved on, so a value is never one it or another set had in another state (a sum of the
+	/// two counts was: one edit here and another above could add up to the same).
+	/// </summary>
+	public int Version
+	{
+		get
+		{
+			var parent = Parent?.Version ?? 0;
+			while ( true )
+			{
+				var seen = Volatile.Read( ref state );
+				if ( (int)(seen >> 32) == parent ) return (int)seen;
+				var next = ((long)parent << 32) | (uint)NextStamp();
+				if ( Interlocked.CompareExchange( ref state, next, seen ) == seen ) return (int)next;
+			}
+		}
+	}
 
 	public object Get( StringToken name )
 	{
@@ -190,7 +231,7 @@ internal sealed class BackendParameters : ShaderParameters
 			// The same texture or buffer again changes nothing
 			if ( value is not byte[] && values.TryGet( name.Value, out var old ) && ReferenceEquals( old, value ) ) return;
 			Replace( name.Value, value );
-			version++;
+			Changed();
 		}
 	}
 
@@ -217,7 +258,7 @@ internal sealed class BackendParameters : ShaderParameters
 			}
 			else Replace( name.Value, value );
 
-			version++;
+			Changed();
 		}
 	}
 
@@ -245,7 +286,7 @@ internal sealed class BackendParameters : ShaderParameters
 		{
 			if ( values.TryGet( name.Value, out var old ) && old is TextureMip same && ReferenceEquals( same.Texture, texture ) && same.Mip == mip ) return;
 			Replace( name.Value, MipOf( texture, mip ) );
-			version++;
+			Changed();
 		}
 	}
 
@@ -353,7 +394,7 @@ internal sealed class BackendParameters : ShaderParameters
 			bytes.AsSpan( length ).Clear();
 			MemoryMarshal.Write( bytes, in value );
 			Replace( name.Value, bytes );
-			version++;
+			Changed();
 		}
 	}
 
@@ -367,7 +408,7 @@ internal sealed class BackendParameters : ShaderParameters
 			var bytes = TakeBytes( name.Value, data.Length );
 			data.CopyTo( bytes );
 			Replace( name.Value, bytes );
-			version++;
+			Changed();
 		}
 	}
 
@@ -380,7 +421,7 @@ internal sealed class BackendParameters : ShaderParameters
 		{
 			if ( combos.TryGet( name.Value, out var current ) && current is int same && same == value ) return;
 			combos.Set( name.Value, value >= 0 && value < BoxedCombos.Length ? BoxedCombos[value] : value );
-			version++;
+			Changed();
 		}
 	}
 
@@ -523,7 +564,7 @@ internal sealed class BackendParameters : ShaderParameters
 			}
 
 			foreach ( var (key, value) in copiedCombos ) into.combos.Set( key, value );
-			into.version++;
+			into.Changed();
 		}
 
 		copiedValues.Clear();
@@ -603,7 +644,7 @@ internal sealed class BackendParameters : ShaderParameters
 
 		values.Clear();
 		combos.Clear();
-		version++;
+		Changed();
 	}
 }
 

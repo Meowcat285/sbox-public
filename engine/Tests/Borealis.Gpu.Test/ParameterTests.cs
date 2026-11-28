@@ -132,4 +132,43 @@ public class ParameterTests
 		Assert.AreEqual( 0, parameters.GetCombo( count ) );
 		Assert.AreEqual( 0, allocated, $"setting changed values every frame allocated {allocated} B" );
 	}
+
+	/// <summary>
+	/// A set's version is new after every edit, here or in a parent, and when it takes another parent; never one it had
+	/// before, so what's kept by version (bound sets, layers, keys) is never taken for another state. Counting edits here and
+	/// above and adding them up gave one edit here the number of another above.
+	/// </summary>
+	[TestMethod]
+	public void VersionsNeverRepeat()
+	{
+		var name = new StringToken( 2000u );
+		var a = new BackendParameters();
+		var b = new BackendParameters();
+		var child = new BackendParameters { Parent = a };
+		var sibling = new BackendParameters { Parent = a };
+		var seen = new System.Collections.Generic.HashSet<int>();
+		void Saw( string what ) => Assert.IsTrue( seen.Add( child.Version ), $"{what}: {child.Version} again" );
+
+		Saw( "made" );
+		a.Set( name, 1 );
+		Saw( "its parent set" );
+		a.Set( name, 2 );
+		Saw( "its parent set again" );
+		Assert.AreNotEqual( child.Version, sibling.Version, "two sets in different states" );
+
+		var unchanged = child.Version;
+		a.Set( name, 2 );
+		Assert.AreEqual( unchanged, child.Version, "the same value again changes nothing" );
+
+		child.Parent = b;
+		Saw( "another parent" );
+		for ( int i = 0; i < 100; i++ )
+		{
+			child.Set( name, 10 + i );
+			Saw( $"set {i}" );
+		}
+
+		child.Parent = a;
+		Saw( "back to the first parent" );
+	}
 }
