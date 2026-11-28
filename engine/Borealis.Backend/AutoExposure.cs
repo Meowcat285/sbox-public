@@ -6,7 +6,7 @@ using Num = System.Numerics;
 namespace Borealis.Backend;
 
 /// <summary>
-/// Auto exposure as native's <c>CTonemapSystem</c> (<c>src/scenesystem/utils/tonemapsystem.cpp</c>) works it out, on a
+/// Auto exposure as native's <c>CTonemapSystem</c> (<c>src/tools/toolscene/tonemapsystem.cpp</c>) works it out, on a
 /// Borealis.Gpu device: a histogram of the frame's luminance - sixteen buckets of log luminance from 2^-8 to 2^5, as s&amp;box's
 /// game info sets (<c>Tonemapping_UseLogLuminance</c>), or the classic eight - one bucket counted a frame by drawing
 /// <c>tonemap_query</c> over the middle of the frame inside an occlusion query, the count read back three frames later, and

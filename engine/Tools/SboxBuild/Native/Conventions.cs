@@ -19,7 +19,7 @@ public static class Conventions
 			"tier0/keyvalues.h", "resourcefile/resourcestream.h", "resourcesystem/resourcehandletypes.h",
 			"animationsystem/animation_constants.h", "animationsystem/activity_handle.h",
 			"soundsystem/soundflags.h", "engine2/engineevents.h", "physics/interface.h",
-			"scenesystem/isceneutils.h", "tier0/basetypes_schema.h", "tier0/interpolatedvar_wrapped.h",
+			"scenesystem/iscenesystem.h", "modellib/model.h", "animationsystem/hsequence.h", "resourcefile/resourcetype.h", "tier0/utlstringtoken.h", "tier0/basetypes_schema.h", "tier0/interpolatedvar_wrapped.h",
 			"scenesystem/sceneobject.h"] );
 	}
 
