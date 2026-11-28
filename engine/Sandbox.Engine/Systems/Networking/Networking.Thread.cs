@@ -22,7 +22,12 @@ public static partial class Networking
 	internal static void StopThread()
 	{
 		_isClosing = true;
+		_systemSet.Set();
 	}
+
+	// Set when a session starts (or the thread is told to stop): with none there's nothing to pump, so the thread sleeps on
+	// this rather than waking every millisecond. No spinning before it sleeps: it waits for a session, not for the next step.
+	static readonly ManualResetEventSlim _systemSet = new( false, 0 );
 
 	internal static Lock NetworkThreadLock = new Lock();
 
@@ -34,12 +39,17 @@ public static partial class Networking
 			{
 				var system = System;
 
-				if ( system is not null )
+				if ( system is null )
 				{
-					lock ( NetworkThreadLock )
-					{
-						system.ProcessMessagesInThread();
-					}
+					// Reset first, then look again: a session set in between has set it since, so the wait returns at once
+					_systemSet.Reset();
+					if ( System is null && !_isClosing ) _systemSet.Wait( 1000 );
+					continue;
+				}
+
+				lock ( NetworkThreadLock )
+				{
+					system.ProcessMessagesInThread();
 				}
 
 				Thread.Sleep( 1 );
