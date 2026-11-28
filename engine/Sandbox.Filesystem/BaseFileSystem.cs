@@ -548,6 +548,30 @@ public class BaseFileSystem
 		return w;
 	}
 
+	/// <summary>
+	/// Stop watching for changes: the file watches handed out end and the filesystem's own watcher goes. The
+	/// filesystem itself stays usable.
+	/// </summary>
+	internal void StopWatching()
+	{
+		Zio.IFileSystemWatcher stopped;
+
+		lock ( FileWatch.WithChanges )
+		{
+			stopped = watcher;
+			watcher = null;
+
+			foreach ( var w in watchers.ToArray() ) w.Dispose();
+			watchers.Clear();
+
+			changedFiles.Clear();
+			FileWatch.WithChanges.Remove( this );
+		}
+
+		// Outside the change lock, which its event thread takes
+		stopped?.Dispose();
+	}
+
 	internal void RemoveWatcher( FileWatch watcher )
 	{
 		watchers?.Remove( watcher );
