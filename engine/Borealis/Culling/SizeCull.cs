@@ -24,17 +24,39 @@ internal readonly struct SizeCull
 		_minRadiusSquared = minRadius * minRadius;
 	}
 
+	SizeCull( Vector3 position, float threshold )
+	{
+		_cameraPosition = position;
+		_thresholdSquared = threshold * threshold;
+	}
+
+	/// <summary>
+	/// How many of a local light's shadow texels wide a caster's bounding sphere must be, seen from the light, to draw into
+	/// its map.
+	/// </summary>
+	public static float LocalTexels { get; set; } = 1.0f;
+
 	/// <summary>
 	/// How many of a cascade's texels wide a caster's bounding sphere must be to draw into it.
 	/// </summary>
 	public static float CascadeTexels { get; set; } = 1.0f;
 
 	/// <summary>
-	/// The size cull a view's objects take: a sun cascade's by its own texel size (<see cref="ViewPass.TexelSized"/>),
-	/// every other view's by its root view's screen.
+	/// The size cull a view's objects take: a sun cascade's by its own texel size (<see cref="ViewPass.TexelSized"/>), a
+	/// local light's by its map's texels from the light (<see cref="LocalTexels"/>), every other view's by its root view's
+	/// screen. A local light's map is shared by every camera with the same tags in a frame and kept across frames, so what it
+	/// holds mustn't depend on which camera drew it: a distant camera drawing it first would leave out casters a nearer one
+	/// sees.
 	/// </summary>
 	public static SizeCull ForPass( ViewPass pass )
 	{
+		if ( pass.IsShadow && pass.LightSphere is not null )
+		{
+			var light = pass.View;
+			var texels = LocalTexels / MathF.Max( light.Viewport.Width, 1 );
+			return new SizeCull( light.Position, texels * MathF.Tan( light.FieldOfView.DegreeToRadian() * 0.5f ) );
+		}
+
 		if ( !pass.TexelSized ) return new SizeCull( pass.Root );
 
 		var view = pass.View;

@@ -776,7 +776,7 @@ public class ShadowCacheTests
 
 	/// <summary>
 	/// A static cache is kept while the camera moves, so it keeps casters too small to see from where the camera was when it
-	/// was drawn. Maps that are drawn again as they update still size cull from the camera.
+	/// was drawn. Maps that are drawn again as they update still size cull, by their texels from the light.
 	/// </summary>
 	[TestMethod]
 	public void StaticCachesKeepSmallCasters()
@@ -785,7 +785,7 @@ public class ShadowCacheTests
 		world.Lighting.SunColor = Color.Black;
 		var small = new BBox( new Vector3( -0.1f ), new Vector3( 0.1f ) );
 		var pebble = new MeshObject( null, new Transform( new Vector3( 900, 0, -20 ) ) ) { LocalBounds = small, IsStatic = true };
-		var marble = new MeshObject( null, new Transform( new Vector3( 900, 0, 20 ) ) ) { LocalBounds = small };
+		var marble = new MeshObject( null, new Transform( new Vector3( 900, 0, 20 ) ) ) { LocalBounds = new BBox( new Vector3( -0.01f ), new Vector3( 0.01f ) ) };
 		world.Add( pebble );
 		world.Add( marble );
 		world.Add( new LightObject( LightObject.LightKind.Point, new Transform( new Vector3( 900, 0, 0 ) ) ) { Radius = 50, IsStatic = true } );
@@ -797,7 +797,7 @@ public class ShadowCacheTests
 		var passes = system.ShadowMaps.Passes.ToArray();
 		Assert.AreEqual( 12, passes.Length );
 		CollectionAssert.Contains( passes.Where( IsCache ).SelectMany( p => p.Visible( mesh ) ).ToArray(), pebble.Index );
-		CollectionAssert.DoesNotContain( passes.SelectMany( p => p.Visible( mesh ) ).ToArray(), marble.Index, "too small from here" );
+		CollectionAssert.DoesNotContain( passes.SelectMany( p => p.Visible( mesh ) ).ToArray(), marble.Index, "under a texel of the map" );
 	}
 
 	/// <summary>
@@ -923,6 +923,46 @@ public class ShadowCacheTests
 	/// <summary>
 	/// A top-level view's frame in the frame under way: prepared, and submitted before the next view renders.
 	/// </summary>
+	/// <summary>
+	/// Two cameras with the same tags share a local light's map within a frame, whichever draws it first. Its casters are size
+	/// culled in the light's own space, so a caster too small to see from a distant camera that drew the map first is in it
+	/// for a nearer camera that reuses it.
+	/// </summary>
+	[TestMethod]
+	public void CamerasSharingALocalMapSeeTheSameCastersInEitherOrder()
+	{
+		foreach ( var farFirst in new[] { false, true } )
+		{
+			Borealis.Shadows.ShadowMapper.ResetCache();
+			var world = new RenderWorld();
+			world.Lighting.SunColor = Color.Black;
+			var small = new BBox( new Vector3( -0.1f ), new Vector3( 0.1f ) );
+			var marble = new MeshObject( null, new Transform( new Vector3( 900, 0, 8 ) ) ) { LocalBounds = small };
+			world.Add( marble );
+			world.Add( new LightObject( LightObject.LightKind.Point, new Transform( new Vector3( 900, 0, 0 ) ) ) { Radius = 200 } );
+
+			// Both inside the light's reach, so both ask for the same resolution; from 140 units away the marble is under the
+			// camera's size cull, from 20 it isn't
+			var far = LookingDownX();
+			far.Position = new Vector3( 760, 0, 8 );
+			far.Update();
+			var near = LookingDownX();
+			near.Position = new Vector3( 880, 0, 8 );
+			near.Update();
+
+			using var first = new RenderSystem();
+			using var second = new RenderSystem();
+			var mesh = first.GetFeature<MeshRenderFeature>();
+
+			RenderHost.Current.NextFrame();
+			Prepare( first, world, farFirst ? far : near );
+			Prepare( second, world, farFirst ? near : far );
+			Assert.AreEqual( 6, first.ShadowMaps.Passes.Length, "the first camera draws the cube" );
+			Assert.AreEqual( 0, second.ShadowMaps.Passes.Length, $"the second camera reuses it (far first: {farFirst})" );
+			CollectionAssert.Contains( first.ShadowMaps.Passes.ToArray().SelectMany( p => p.Visible( mesh ) ).ToArray(), marble.Index, $"the marble is in the map (far first: {farFirst})" );
+		}
+	}
+
 	static void Prepare( RenderSystem system, RenderWorld world, RenderView view )
 	{
 		var stats = new RenderStats();
