@@ -620,6 +620,9 @@ internal sealed partial class SceneBridge : ISceneRenderer
 		// Borealis traces screen-space reflections as the graphics settings leave them (r_ssr_downsample_ratio)
 		Borealis.ScreenSpaceReflectionsLayer.Enabled = ScreenSpaceReflectionsPass.IsEnabled;
 
+		// The 3D skybox's depth prepass as the graphics settings leave it (r.skybox3d.depthprepass)
+		state.System.SkyboxDepthPrepass = Skybox3DSettings.DepthPrepass;
+
 		var prepareStart = System.Diagnostics.Stopwatch.GetTimestamp();
 		var render = RenderFor( camera.World );
 		if ( parent is null || !render.HasPrepared ) render.Prepare();

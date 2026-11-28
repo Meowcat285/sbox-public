@@ -21,7 +21,8 @@ public sealed partial class RenderSystem
 
 	/// <summary>
 	/// Whether the 3D skybox draws its own depth prepass before its forward pass (on by default, as native's
-	/// <c>Skybox3DPipeline</c>). BorealisLab turns it off to time the skybox without one.
+	/// <c>Skybox3DPipeline</c>). The game sets it from <c>r.skybox3d.depthprepass</c>, which the low preset turns off;
+	/// BorealisLab turns it off to time the skybox without one.
 	/// </summary>
 	internal bool SkyboxDepthPrepass { get; set; } = true;
 
