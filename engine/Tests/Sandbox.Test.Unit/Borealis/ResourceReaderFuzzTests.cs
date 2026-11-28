@@ -2,6 +2,7 @@ using Borealis.Source2;
 using Borealis.Source2.Materials;
 using Borealis.Source2.Models;
 using Borealis.Source2.Resources;
+using Borealis.Source2.Sounds;
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
@@ -10,8 +11,8 @@ using System.IO;
 namespace BorealisTests;
 
 /// <summary>
-/// Compiled resources come from packages, which are untrusted: a truncated or corrupted <c>vtex_c</c>, <c>vmat_c</c> or
-/// <c>vmdl_c</c> is rejected with <see cref="InvalidDataException"/> (or <see cref="NotSupportedException"/> for what isn't
+/// Compiled resources come from packages, which are untrusted: a truncated or corrupted <c>vtex_c</c>, <c>vmat_c</c>,
+/// <c>vmdl_c</c>, <c>vmesh_c</c>, <c>vphys_c</c> or <c>vsnd_c</c> (its container and every KV3 block in it) is rejected with <see cref="InvalidDataException"/> (or <see cref="NotSupportedException"/> for what isn't
 /// read), never read past, wrapped round or thrown as anything else. Negative block counts and sizes were accepted, and a
 /// reader's position plus a count could overflow.
 /// </summary>
@@ -48,11 +49,19 @@ public class ResourceReaderFuzzTests
 		var resource = ResourceFile.Read( data );
 		foreach ( var block in resource.Blocks ) _ = resource.Block( block ).Length;
 
+		// Every KV3 block, whatever reads it
+		foreach ( var (_, offset, size) in resource.Entries )
+		{
+			var block = data.AsSpan( offset, size );
+			if ( block.Length >= 4 && (BinaryPrimitives.ReadUInt32LittleEndian( block ) & 0xFFFFFF00) == 0x4B563300 ) Kv3.Read( block );
+		}
+
 		switch ( extension )
 		{
 			case ".vtex_c": TextureFile.Read( data ); break;
 			case ".vmat_c": MaterialFile.Read( data ); break;
 			case ".vmdl_c": ModelFile.Read( data ); break;
+			case ".vsnd_c": SoundResource.Read( data ); break;
 		}
 	}
 
@@ -124,6 +133,15 @@ public class ResourceReaderFuzzTests
 
 	[TestMethod, Timeout( 300_000 )]
 	public void CorruptModelsAreRejected() => Fuzz( "models", ".vmdl_c" );
+
+	[TestMethod, Timeout( 300_000 )]
+	public void CorruptMeshesAreRejected() => Fuzz( "models", ".vmesh_c" );
+
+	[TestMethod, Timeout( 300_000 )]
+	public void CorruptPhysicsIsRejected() => Fuzz( "models", ".vphys_c" );
+
+	[TestMethod, Timeout( 300_000 )]
+	public void CorruptSoundsAreRejected() => Fuzz( "sounds", ".vsnd_c" );
 
 	/// <summary>A resource of one block, <c>DATA</c>, of four bytes.</summary>
 	static byte[] OneBlock()

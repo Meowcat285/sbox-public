@@ -20,6 +20,7 @@ public sealed class ResourceFile
 	public int ResourceVersion { get; }
 
 	readonly Dictionary<string, (int Offset, int Size)> blocks = new();
+	readonly List<(string Type, int Offset, int Size)> entries = new();
 
 	ResourceFile( byte[] data )
 	{
@@ -31,7 +32,9 @@ public sealed class ResourceFile
 		for ( int i = 0; i < header.Count; i++ )
 		{
 			var (entry, offset, size) = ReadEntry( data, header.Table, i );
-			blocks.TryAdd( Encoding.ASCII.GetString( data, entry, 4 ), (offset, size) );
+			var type = Encoding.ASCII.GetString( data, entry, 4 );
+			blocks.TryAdd( type, (offset, size) );
+			entries.Add( (type, offset, size) );
 		}
 	}
 
@@ -100,4 +103,10 @@ public sealed class ResourceFile
 
 	/// <summary>The block types it has.</summary>
 	public IEnumerable<string> Blocks => blocks.Keys;
+
+	/// <summary>
+	/// The block table in order, each block's type, where it starts in <see cref="Data"/> and how long it is; a type listed
+	/// twice is here twice (<see cref="Find"/> gives the first, as <c>Resource_FindBlockInfo</c> does).
+	/// </summary>
+	public IReadOnlyList<(string Type, int Offset, int Size)> Entries => entries;
 }
