@@ -473,7 +473,8 @@ public partial class SceneObject : IHandle
 
 			if ( !model.HasRenderMeshes() ) model = Model.Error;
 
-			if ( WritesNativeObject( "ChangeModel" ) ) MeshSystem.ChangeModel( this, model.native );
+			// No native object takes another model from here: those native code makes (mesh objects, lights) have none
+			WritesNativeObject( "ChangeModel" );
 			_keptModel = model;
 
 			// New mesh instances draw the model's materials; the override list and mesh groups stay
@@ -493,9 +494,9 @@ public partial class SceneObject : IHandle
 	}
 
 	/// <summary>
-	/// Every object drawing <paramref name="model"/>, after it was reloaded: native's resource system gave each new mesh
-	/// instances of it (<c>CModelTypeManager::FinalizeResource</c> calls <c>CMeshSystem::ChangeModel</c>), so their draws,
-	/// flags and bounds are worked out again as after <see cref="Model"/> is set.
+	/// Every object drawing <paramref name="model"/>, after it was reloaded: as native's resource system gave native objects
+	/// new mesh instances of it (<c>CMeshSystem::ChangeModel</c>, gone with the last of them), their draws, flags and bounds
+	/// are worked out again as after <see cref="Model"/> is set.
 	/// </summary>
 	internal static void ModelReloaded( Model model )
 	{

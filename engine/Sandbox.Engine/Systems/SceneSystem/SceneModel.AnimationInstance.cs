@@ -75,7 +75,7 @@ public sealed partial class SceneModel
 	{
 		var instance = ModelAnimationInstance.Create();
 		instance.SetModel( model.native, transform );
-		animNative = new SceneModelAnimation( default, instance, this );
+		animNative = new SceneModelAnimation( instance, this );
 
 		RegisterAnimationControllerCallback();
 	}

@@ -151,15 +151,14 @@ internal sealed partial class WorldRender
 	{
 		if ( model?.Mesh is not { } mesh ) return null;
 
-		// Worked out in managed code for an object managed code made; read from native for one native code made (a map's).
-		// The held materials it resolves are noted, for a variant made of them to hold
+		// Worked out in managed code. The held materials it resolves are noted, for a variant made of them to hold
 		resolved.Clear();
 		var outer = resolvingMaterials;
 		resolvingMaterials = resolved;
 		try
 		{
 			if ( sceneObject.ResolvesDraws ) SceneNative.ReadManagedDraws( sceneObject, objectDraws, drawStates, MaterialResolver );
-			else SceneNative.ReadSceneObjectDraws( sceneObject, drawStates, MaterialResolver );
+			else drawStates.Clear();
 		}
 		finally
 		{

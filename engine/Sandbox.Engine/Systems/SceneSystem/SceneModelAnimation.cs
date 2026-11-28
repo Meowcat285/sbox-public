@@ -4,18 +4,12 @@ using System.Runtime.InteropServices;
 namespace Sandbox;
 
 /// <summary>
-/// A scene model's animation: the <see cref="ModelAnimationInstance"/> every scene model managed code makes animates on. A
-/// scene model native code made (a tool's preview) has none: native code animates its <see cref="CSceneAnimatableObject"/>,
-/// and managed code only reads its pose, bounds and attachments.
+/// A scene model's animation: the <see cref="ModelAnimationInstance"/> every scene model animates on (a native tool's model
+/// object is posed through it too, <c>Editor.ToolModels</c>).
 /// Deformation volumes are kept in managed code.
 /// </summary>
 internal readonly unsafe struct SceneModelAnimation
 {
-	/// <summary>
-	/// The animated native object of a scene model native code made; null for one managed code made.
-	/// </summary>
-	internal readonly CSceneAnimatableObject Animatable;
-
 	/// <summary>
 	/// What animates a scene model managed code made.
 	/// </summary>
@@ -23,14 +17,13 @@ internal readonly unsafe struct SceneModelAnimation
 
 	readonly SceneModel owner;
 
-	internal SceneModelAnimation( CSceneAnimatableObject animatable, ModelAnimationInstance instance, SceneModel owner )
+	internal SceneModelAnimation( ModelAnimationInstance instance, SceneModel owner )
 	{
-		Animatable = animatable;
 		Instance = instance;
 		this.owner = owner;
 	}
 
-	internal bool IsNull => Animatable.IsNull && Instance.IsNull;
+	internal bool IsNull => Instance.IsNull;
 	internal bool IsValid => !IsNull;
 	internal bool HasInstance => !Instance.IsNull;
 
@@ -40,8 +33,8 @@ internal readonly unsafe struct SceneModelAnimation
 	internal AnimationPose* Pose => HasInstance ? (AnimationPose*)Instance.GetPose() : null;
 
 	internal float m_flDeltaTime => HasInstance ? Instance.GetDeltaTime() : 0;
-	internal BBox m_worldBounds => HasInstance ? owner.AnimatedWorldBounds : Animatable.m_worldBounds;
-	internal BBox m_localBounds => HasInstance ? owner.AnimatedLocalBounds : Animatable.m_localBounds;
+	internal BBox m_worldBounds => HasInstance ? owner.AnimatedWorldBounds : default;
+	internal BBox m_localBounds => HasInstance ? owner.AnimatedLocalBounds : default;
 
 	internal void InitAnimation() { if ( HasInstance ) Instance.InitAnimation(); }
 	internal void Update( float dt ) { if ( HasInstance ) Instance.Update( dt ); }
@@ -62,16 +55,16 @@ internal readonly unsafe struct SceneModelAnimation
 	}
 
 	internal void SetWorldSpaceRenderBoneTransform( int bone, Transform tx ) { if ( HasInstance ) Instance.SetWorldSpaceRenderBoneTransform( bone, tx ); }
-	internal Transform GetWorldSpaceRenderBoneTransform( int bone ) => HasInstance ? Instance.GetWorldSpaceRenderBoneTransform( bone ) : Animatable.GetWorldSpaceRenderBoneTransform( bone );
-	internal Transform GetWorldSpaceRenderBoneTransform( string bone ) => HasInstance ? Instance.GetWorldSpaceRenderBoneTransform( bone ) : Animatable.GetWorldSpaceRenderBoneTransform( bone );
-	internal Transform GetWorldSpaceRenderBonePreviousTransform( int bone ) => HasInstance ? Instance.GetWorldSpaceRenderBonePreviousTransform( bone ) : Animatable.GetWorldSpaceRenderBonePreviousTransform( bone );
-	internal Transform GetWorldSpaceRenderBonePreviousTransform( string bone ) => HasInstance ? Instance.GetWorldSpaceRenderBonePreviousTransform( bone ) : Animatable.GetWorldSpaceRenderBonePreviousTransform( bone );
-	internal Transform GetLocalSpaceRenderBoneTransform( int bone ) => HasInstance ? Instance.GetLocalSpaceRenderBoneTransform( bone ) : Animatable.GetLocalSpaceRenderBoneTransform( bone );
-	internal Transform GetLocalSpaceRenderBoneTransform( string bone ) => HasInstance ? Instance.GetLocalSpaceRenderBoneTransform( bone ) : Animatable.GetLocalSpaceRenderBoneTransform( bone );
-	internal Transform GetWorldSpaceAnimationTransform( int bone ) => HasInstance ? Instance.GetWorldSpaceAnimationTransform( bone ) : Animatable.GetWorldSpaceAnimationTransform( bone );
-	internal void GetWorldSpaceRenderBoneTransforms( int count, IntPtr dest ) { if ( HasInstance ) Instance.GetWorldSpaceRenderBoneTransforms( count, dest ); else Animatable.GetWorldSpaceRenderBoneTransforms( count, dest ); }
-	internal void GetWorldSpaceRenderBonePreviousTransforms( int count, IntPtr dest ) { if ( HasInstance ) Instance.GetWorldSpaceRenderBonePreviousTransforms( count, dest ); else Animatable.GetWorldSpaceRenderBonePreviousTransforms( count, dest ); }
-	internal int GetClosestBoneIndex( Vector3 point ) => HasInstance ? Instance.GetClosestBoneIndex( point ) : Animatable.GetClosestBoneIndex( point );
+	internal Transform GetWorldSpaceRenderBoneTransform( int bone ) => HasInstance ? Instance.GetWorldSpaceRenderBoneTransform( bone ) : default;
+	internal Transform GetWorldSpaceRenderBoneTransform( string bone ) => HasInstance ? Instance.GetWorldSpaceRenderBoneTransform( bone ) : default;
+	internal Transform GetWorldSpaceRenderBonePreviousTransform( int bone ) => HasInstance ? Instance.GetWorldSpaceRenderBonePreviousTransform( bone ) : default;
+	internal Transform GetWorldSpaceRenderBonePreviousTransform( string bone ) => HasInstance ? Instance.GetWorldSpaceRenderBonePreviousTransform( bone ) : default;
+	internal Transform GetLocalSpaceRenderBoneTransform( int bone ) => HasInstance ? Instance.GetLocalSpaceRenderBoneTransform( bone ) : default;
+	internal Transform GetLocalSpaceRenderBoneTransform( string bone ) => HasInstance ? Instance.GetLocalSpaceRenderBoneTransform( bone ) : default;
+	internal Transform GetWorldSpaceAnimationTransform( int bone ) => HasInstance ? Instance.GetWorldSpaceAnimationTransform( bone ) : default;
+	internal void GetWorldSpaceRenderBoneTransforms( int count, IntPtr dest ) { if ( HasInstance ) Instance.GetWorldSpaceRenderBoneTransforms( count, dest ); }
+	internal void GetWorldSpaceRenderBonePreviousTransforms( int count, IntPtr dest ) { if ( HasInstance ) Instance.GetWorldSpaceRenderBonePreviousTransforms( count, dest ); }
+	internal int GetClosestBoneIndex( Vector3 point ) => HasInstance ? Instance.GetClosestBoneIndex( point ) : default;
 
 	/// <summary>
 	/// The world-space render bones as matrices, into <paramref name="count"/> at <paramref name="dest"/>; identity past the last.
@@ -80,7 +73,7 @@ internal readonly unsafe struct SceneModelAnimation
 	{
 		if ( !HasInstance )
 		{
-			Animatable.GetWorldSpaceRenderBoneMatrices( count, dest );
+			new Span<Matrix3x4>( (void*)dest, count ).Fill( Matrix3x4.Identity );
 			return;
 		}
 
@@ -96,7 +89,7 @@ internal readonly unsafe struct SceneModelAnimation
 	/// </summary>
 	internal int GetFlexControllerWeights( IntPtr dest, int max )
 	{
-		if ( !HasInstance ) return Animatable.GetFlexControllerWeights( dest, max );
+		if ( !HasInstance ) return 0;
 
 		var pose = Pose;
 		var copy = Math.Min( max, pose->FlexWeightCount );
@@ -106,8 +99,8 @@ internal readonly unsafe struct SceneModelAnimation
 		return pose->FlexWeightCount;
 	}
 
-	internal Transform GetParentSpaceBone( int index ) => HasInstance ? Instance.GetParentSpaceBone( index ) : Animatable.GetParentSpaceBone( index );
-	internal void GetParentSpaceBones( int count, IntPtr dest ) { if ( HasInstance ) Instance.GetParentSpaceBones( count, dest ); else Animatable.GetParentSpaceBones( count, dest ); }
+	internal Transform GetParentSpaceBone( int index ) => HasInstance ? Instance.GetParentSpaceBone( index ) : default;
+	internal void GetParentSpaceBones( int count, IntPtr dest ) { if ( HasInstance ) Instance.GetParentSpaceBones( count, dest ); }
 	internal void SetParentSpaceBone( int index, Transform tx ) { if ( HasInstance ) Instance.SetParentSpaceBone( index, tx ); }
 
 	internal void ResetGraphParameters() { if ( HasInstance ) Instance.ResetGraphParameters(); }
@@ -138,7 +131,11 @@ internal readonly unsafe struct SceneModelAnimation
 	internal void DirectPlayback_SetSequenceStartTime( float time ) { if ( HasInstance ) Instance.DirectPlayback_SetSequenceStartTime( time ); }
 	internal float DirectPlayback_GetSequenceDuration() => HasInstance ? Instance.DirectPlayback_GetSequenceDuration() : 0;
 
-	internal bool SBox_GetAttachment( StringToken name, bool worldspace, out Transform tx ) => HasInstance ? Instance.SBox_GetAttachment( name, worldspace, out tx ) : Animatable.SBox_GetAttachment( name, worldspace, out tx );
+	internal bool SBox_GetAttachment( StringToken name, bool worldspace, out Transform tx )
+	{
+		tx = default;
+		return HasInstance && Instance.SBox_GetAttachment( name, worldspace, out tx );
+	}
 
 	internal void SetShouldUseAnimGraph( bool enabled ) { if ( HasInstance ) Instance.SetShouldUseAnimGraph( enabled ); }
 	internal bool GetShouldUseAnimGraph() => HasInstance ? Instance.GetShouldUseAnimGraph() : false;

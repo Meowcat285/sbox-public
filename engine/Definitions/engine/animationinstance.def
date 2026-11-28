@@ -1,4 +1,22 @@
 ﻿#include "sbox/animationinstance.h"
+#include "animationsystem/sboxanimcallbacks.h"
+#include "animationsystem/ianimparameterlistinstance.h"
+
+delegate SboxAnimationEventCallback;
+delegate SboxAnimTagEventCallback;
+delegate SboxAnimGraphChangedCallback;
+delegate SboxAnimGraph2ControllerCreatedCallback;
+
+native class IAnimParameterInstance as NativeEngine.IAnimParameterInstance
+{
+	CUtlString GetName();
+	NativeEngine.AnimVariant GetValue();
+	NativeEngine.AnimParamType GetParameterType();
+
+	bool IsAutoReset();
+
+	void SetValue( NativeEngine.AnimVariant val );
+}
 
 native class CModelAnimationInstance as NativeEngine.ModelAnimationInstance
 {

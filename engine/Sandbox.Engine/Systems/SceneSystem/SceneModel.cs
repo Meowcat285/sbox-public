@@ -42,14 +42,6 @@ public sealed partial class SceneModel : SceneObject
 		PoseChanged();
 	}
 
-	internal override void OnNativeInit( CSceneObject ptr )
-	{
-		base.OnNativeInit( ptr );
-
-		// Native code made it (a tool's preview): the CSceneAnimatableObject native animates
-		animNative = new SceneModelAnimation( (NativeEngine.CSceneAnimatableObject)ptr, default, this );
-	}
-
 	internal override void Destroyed()
 	{
 		DestroyAnimationInstance();

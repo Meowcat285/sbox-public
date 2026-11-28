@@ -60,7 +60,7 @@ public class SceneModelAnimationInstanceTests
 		{
 			var model = new SceneModel( world, Model.Load( "models/dev/box.vmdl" ), Placement );
 			Assert.IsTrue( model.native.IsNull, "no native object" );
-			Assert.IsTrue( model.animNative.Animatable.IsNull, "no animated twin" );
+			Assert.IsTrue( model.animNative.HasInstance, "animates on its own instance" );
 
 			model.Model = Human;
 			PlaySequence( model );
@@ -70,7 +70,7 @@ public class SceneModelAnimationInstanceTests
 			for ( int frame = 0; frame < 10; frame++ ) model.Update( 1.0f / 30.0f );
 
 			Assert.IsTrue( model.GetBoneWorldTransform( hand ).Position.Distance( start.Position ) > 0.1f, "the instance animates" );
-			Assert.IsTrue( model.animNative.Animatable.IsNull, "still no animated twin after a model change" );
+			Assert.IsTrue( model.animNative.HasInstance, "still on its own instance after a model change" );
 
 			var pose = model.AnimatedWorldBounds;
 			var quantised = new BBox( new Vector3( MathF.Floor( pose.Mins.x ), MathF.Floor( pose.Mins.y ), MathF.Floor( pose.Mins.z ) ),

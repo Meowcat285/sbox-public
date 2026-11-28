@@ -192,7 +192,7 @@ public sealed class RenderMesh
 	}
 
 	/// <summary>
-	/// Native per-object draw state after body groups and material overrides (<c>RenderTools.GetSceneObjectDraw</c>).
+	/// Per-object draw state after body groups and material overrides (<c>SceneObject.GetDraws</c>).
 	/// Flags reflect the effective material (<c>CMeshSystem::UpdateDrawCallFlags</c>).
 	/// </summary>
 	internal readonly record struct DrawState( int Mesh, int DrawCall, GpuMaterial Material, bool Visible, bool Translucent, bool ShadowFastPath, bool Lightmapped = false );

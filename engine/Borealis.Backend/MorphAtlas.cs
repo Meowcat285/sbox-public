@@ -290,7 +290,7 @@ internal sealed class MorphAtlas( BackendDevice device )
 	readonly List<Vertex> vertices = new();
 	ShaderAttributes compositeAttributes;
 
-	/// <summary>The composite shader (<c>SCENESYSTEMMAT_MORPH_MATERIAL</c>).</summary>
+	/// <summary>The composite shader (<c>materials/dev/morphcomposite.vmat</c>'s).</summary>
 	internal const string Shader = "shaders/morph_composite.shader";
 
 	/// <summary>

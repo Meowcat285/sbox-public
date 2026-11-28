@@ -1,7 +1,0 @@
-
-include "meshsystem/imeshsystem.h"
-
-native accessor g_pMeshSystem as NativeEngine.MeshSystem
-{
-	void ChangeModel( CSceneObject obj, IModel model );
-}

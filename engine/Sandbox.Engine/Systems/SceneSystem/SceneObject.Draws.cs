@@ -49,8 +49,7 @@ public partial class SceneObject
 	/// <summary>Start working out draws in managed code, for an object managed code just made from <paramref name="model"/>.</summary>
 	internal void StartResolvingDraws( Model model )
 	{
-		// A map's model on an object native code made keeps native's draws
-		ResolvesDraws = model is not null && (!HasNativeObject || !(model.ResourcePath?.StartsWith( "maps/", StringComparison.OrdinalIgnoreCase ) ?? false));
+		ResolvesDraws = model is not null;
 		_drawMaterials = null;
 		_ownDrawData = null;
 		_flagsWithOverrides = false;
