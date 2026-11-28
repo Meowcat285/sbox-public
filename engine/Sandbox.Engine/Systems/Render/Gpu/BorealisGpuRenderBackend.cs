@@ -315,8 +315,9 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 
 	/// <summary>
 	/// Hide the loading screen once the game's first frames after its scene's load have drawn behind it: at least
-	/// <see cref="RevealFrames"/> of them, the last two with no model being made and no shader or pipeline being compiled
-	/// (<see cref="BackendDevice.LoadingModels"/>, <see cref="BackendDevice.CompilingShaders"/>), up to
+	/// <see cref="RevealFrames"/> of them, the last two with no model being made, no shader or pipeline being compiled and no
+	/// texture streaming (<see cref="BackendDevice.LoadingModels"/>, <see cref="BackendDevice.CompilingShaders"/>,
+	/// <see cref="BackendDevice.StreamingTextures"/>), up to
 	/// <see cref="RevealWaitSeconds"/>. The load ends with the player not spawned yet: the frames before then draw the scene
 	/// from where its camera starts, without the player's view, its viewmodel and its HUD's objects, so the first frame shown
 	/// made their pipelines, models and targets itself (seconds with an empty pipeline cache). Behind the screen the game
@@ -344,8 +345,12 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		return false;
 	}
 
-	/// <summary>Whether the game window's device is still making models, shaders or pipelines its frames asked for.</summary>
-	static bool StillMaking() => (RenderBackend.Default as BorealisGpuRenderBackend)?.services is { } services && (services.LoadingModels || services.CompilingShaders);
+	/// <summary>
+	/// Whether the game window's device is still making models, shaders or pipelines its frames asked for, or streaming the
+	/// texture mips they asked for. Textures as well, as <see cref="WaitForContent"/> waits for them: the player's view first
+	/// asks for its textures in these frames, and they streamed in for half a second after the screen went (Mow the Lawn).
+	/// </summary>
+	static bool StillMaking() => (RenderBackend.Default as BorealisGpuRenderBackend)?.services is { } services && (services.LoadingModels || services.CompilingShaders || services.StreamingTextures);
 
 	/// <summary>
 	/// <see cref="RevealWhenDrawn(Scene)"/>, with what says the frames still make something given, and what says envmap probes
