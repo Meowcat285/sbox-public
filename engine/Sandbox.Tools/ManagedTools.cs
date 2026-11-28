@@ -161,6 +161,13 @@ internal static class ManagedTools
 			case "ReadTexturePixels":
 				ToolTexturePixels.Read( arg0 );
 				return;
+
+			case "GetToolSceneHost":
+				unsafe
+				{
+					if ( arg0 != IntPtr.Zero ) *(IntPtr*)arg0 = (IntPtr)ToolSceneHost.Get();
+				}
+				return;
 		}
 
 		var method = typeof( ManagedTools ).GetMethod( name, System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic );

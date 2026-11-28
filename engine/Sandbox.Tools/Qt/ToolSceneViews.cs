@@ -21,7 +21,7 @@ internal static partial class ToolSceneViews
 	[StructLayout( LayoutKind.Sequential )]
 	internal unsafe struct Request
 	{
-		public const int Version = 7;
+		public const int Version = 8;
 		public const int MaxWorlds = 16;
 		public const int MaxSkyboxWorlds = 4;
 
@@ -44,13 +44,14 @@ internal static partial class ToolSceneViews
 		public int Handled;
 
 		/// <summary>
-		/// A tool overlay object's geometry, batch by batch (<see cref="Geometry"/>): object, batch, out geometry, vertices or
-		/// null, room for vertices. Returns the batch's vertex count, 0 past its last batch.
+		/// A buffer object's geometry (Hammer's wireframe meshes and selected-face overlays), batch by batch
+		/// (<see cref="Geometry"/>): scene object, batch, out geometry, vertices or null, room for vertices. Returns the
+		/// batch's vertex count, 0 past its last batch. Overlays come from <see cref="ToolSceneHost"/> instead.
 		/// </summary>
 		public delegate* unmanaged< IntPtr, int, Geometry*, ToolVertex*, int, int > GetGeometry;
 
-		/// <summary>An object's text (<see cref="Text"/>): object, out text. Returns 1 for a text object, 0 otherwise.</summary>
-		public delegate* unmanaged< IntPtr, Text*, int > GetText;
+		/// <summary>Unused: text comes from <see cref="ToolSceneHost"/>'s overlays.</summary>
+		public IntPtr Reserved;
 
 		/// <summary>The managed handle of the view's world in window pixels (its screen-space renderables), or 0.</summary>
 		public int ScreenSpaceWorld;
@@ -171,6 +172,10 @@ internal static partial class ToolSceneViews
 		public float LineThickness;
 		public IntPtr MaterialName;
 		public IntPtr Attributes;
+
+		/// <summary>Its layer match id (a string token), 0 for none: Hammer's selection overlays are told apart by theirs.</summary>
+		public uint LayerMatchId;
+		public int Padding;
 	}
 
 	/// <summary>
@@ -483,7 +488,7 @@ internal static partial class ToolSceneViews
 			lights.Mirror( world );
 			selection.Gather( world );
 			if ( request.GetGeometry != null ) overlays.Gather( world, request.GetGeometry );
-			if ( request.GetText != null ) overlays.GatherText( world, request.GetText );
+			overlays.GatherOverlays( world );
 			camera.Worlds.Add( world );
 		}
 
@@ -505,7 +510,7 @@ internal static partial class ToolSceneViews
 			Poll( screenSpace );
 			overlays.BeginScreenSpace();
 			if ( request.GetGeometry != null ) overlays.Gather( screenSpace, request.GetGeometry, selection );
-			if ( request.GetText != null ) overlays.GatherText( screenSpace, request.GetText );
+			overlays.GatherOverlays( screenSpace, selection );
 		}
 
 		frame++;
@@ -599,11 +604,12 @@ internal static partial class ToolSceneViews
 	}
 
 	/// <summary>
-	/// The tool overlays in a view's worlds (the lines, triangles and points <c>CToolRenderContext</c> drew: ground planes,
-	/// grids, handles, gizmos), drawn by two custom objects in the view's own world: lit tool layers with the scene's opaque
-	/// objects, unlit ones with its translucent ones. Native draws them with their own <c>DrawArray</c>, which Borealis
-	/// doesn't run, so each frame their world-space vertices are copied out (<c>GetToolSceneObjectGeometry</c>) and drawn
-	/// with their materials.
+	/// The tool overlays in a view's worlds (the lines, triangles, points and text <c>CToolRenderContext</c> drew: ground
+	/// planes, grids, handles, gizmos, labels; toolscene's and Hammer's line objects), drawn by custom objects in the view's
+	/// own world: lit tool layers with the scene's opaque objects, unlit ones with its translucent ones, no-Z ones over
+	/// everything. Native keeps them as overlays (<see cref="ToolSceneHost"/>), not scene objects, so each frame their
+	/// world-space vertices and text are pulled (<see cref="GatherOverlays(SceneWorld, ToolSelection)"/>) and drawn with
+	/// their materials. Buffer objects' lines and triangles are pulled from the scene objects (<see cref="Gather"/>).
 	/// </summary>
 	internal sealed unsafe class ToolOverlays : IDisposable
 	{
@@ -731,8 +737,8 @@ internal static partial class ToolSceneViews
 		static Pass PassOf( int toolLayer ) => toolLayer >= FirstNoDepthToolLayer ? Pass.NoDepth : toolLayer <= LastLitToolLayer ? Pass.Lit : Pass.Unlit;
 
 		/// <summary>
-		/// Copy out the overlay geometry of <paramref name="world"/>'s objects. Hammer's selection overlay rectangles go to
-		/// <paramref name="selection"/> instead (<see cref="ToolSelection.TakeOverlay"/>).
+		/// Copy out the geometry of <paramref name="world"/>'s buffer objects (scene objects with no model that native draws
+		/// lines or triangles from: Hammer's wireframe meshes and selected-face overlays).
 		/// </summary>
 		public void Gather( SceneWorld world, delegate* unmanaged< IntPtr, int, Geometry*, ToolVertex*, int, int > getGeometry, ToolSelection selection = null )
 		{
@@ -742,41 +748,76 @@ internal static partial class ToolSceneViews
 				{
 					if ( !Drawn( sceneObject ) ) continue;
 
-					for ( int batch = 0; ; batch++ )
-					{
-						Geometry geometry;
-						var count = getGeometry( sceneObject.native, batch, &geometry, null, 0 );
-						if ( count <= 0 ) break;
-						if ( geometry.MaterialName == IntPtr.Zero ) continue;
-
-						var material = MaterialFor( geometry.MaterialName );
-						if ( material is null ) continue;
-
-						if ( vertexCount + count > vertices.Length ) Array.Resize( ref vertices, Math.Max( vertices.Length * 2, vertexCount + count ) );
-						fixed ( ToolVertex* destination = &vertices[vertexCount] )
-						{
-							// What it wrote, which can be fewer than it asked room for
-							count = getGeometry( sceneObject.native, batch, &geometry, destination, count );
-						}
-						if ( count <= 0 ) continue;
-						if ( selection is not null && selection.TakeOverlay( sceneObject, vertices.AsSpan( vertexCount, count ) ) ) continue;
-
-						batches.Add( new Batch
-						{
-							Material = material,
-							Start = vertexCount,
-							Count = count,
-							Primitive = geometry.VertsPerPrimitive switch { 1 => Graphics.PrimitiveType.Points, 2 => Graphics.PrimitiveType.Lines, _ => Graphics.PrimitiveType.Triangles },
-							LineThickness = geometry.LineThickness,
-							Pass = PassOf( geometry.ToolLayer ),
-							Combos = ReadCombos( geometry.Attributes, out var patternType ),
-							PatternType = patternType,
-						} );
-						vertexCount += count;
-					}
+					GatherGeometry( sceneObject.native, getGeometry, selection );
 				}
 			}
 		}
+
+		/// <summary>
+		/// Copy out the geometry and text of the overlays native added to <paramref name="world"/> (<see cref="ToolSceneHost"/>:
+		/// <c>CToolRenderContext</c>'s lines, triangles, points and text, toolscene's axes, grids, frustums, bounding boxes,
+		/// hitboxes, point clouds and text, Hammer's grid). Hammer's selection overlay rectangles go to
+		/// <paramref name="selection"/> instead (<see cref="ToolSelection.TakeOverlay"/>).
+		/// </summary>
+		public void GatherOverlays( SceneWorld world, ToolSelection selection = null ) => GatherOverlays( ToolSceneHost.Overlays, world, selection );
+
+		/// <summary>As <see cref="GatherOverlays(SceneWorld, ToolSelection)"/>, from <paramref name="registry"/>.</summary>
+		internal void GatherOverlays( OverlayRegistry registry, object world, ToolSelection selection = null )
+		{
+			lock ( registry.Lock )
+			{
+				foreach ( var overlay in registry.In( world ) )
+				{
+					if ( overlay.Native == IntPtr.Zero ) continue;
+					if ( overlay.Geometry != null ) GatherGeometry( overlay.Native, overlay.Geometry, selection );
+					if ( overlay.Text != null ) GatherText( overlay.Native, overlay.Text );
+				}
+			}
+		}
+
+		/// <summary>The batches <paramref name="native"/> draws, from <paramref name="getGeometry"/>.</summary>
+		void GatherGeometry( IntPtr native, delegate* unmanaged< IntPtr, int, Geometry*, ToolVertex*, int, int > getGeometry, ToolSelection selection )
+		{
+			for ( int batch = 0; ; batch++ )
+			{
+				// Zeroed: a writer that leaves a field (the layer match id) leaves it 0
+				Geometry geometry = default;
+				var count = getGeometry( native, batch, &geometry, null, 0 );
+				if ( count <= 0 ) break;
+				if ( geometry.MaterialName == IntPtr.Zero ) continue;
+
+				var material = MaterialFor( geometry.MaterialName );
+				if ( material is null ) continue;
+
+				if ( vertexCount + count > vertices.Length ) Array.Resize( ref vertices, Math.Max( vertices.Length * 2, vertexCount + count ) );
+				fixed ( ToolVertex* destination = &vertices[vertexCount] )
+				{
+					// What it wrote, which can be fewer than it asked room for
+					count = getGeometry( native, batch, &geometry, destination, count );
+				}
+				if ( count <= 0 ) continue;
+				if ( selection is not null && selection.TakeOverlay( geometry.LayerMatchId, vertices.AsSpan( vertexCount, count ) ) ) continue;
+
+				batches.Add( new Batch
+				{
+					Material = material,
+					Start = vertexCount,
+					Count = count,
+					Primitive = geometry.VertsPerPrimitive switch { 1 => Graphics.PrimitiveType.Points, 2 => Graphics.PrimitiveType.Lines, _ => Graphics.PrimitiveType.Triangles },
+					LineThickness = geometry.LineThickness,
+					Pass = PassOf( geometry.ToolLayer ),
+					Combos = ReadCombos( geometry.Attributes, out var patternType ),
+					PatternType = patternType,
+				} );
+				vertexCount += count;
+			}
+		}
+
+		/// <summary>How many batches and texts have been gathered this frame, for checks.</summary>
+		internal (int Batches, int Vertices, int Texts) Gathered => (batches.Count, vertexCount, texts.Count);
+
+		/// <summary>The text gathered this frame, for checks.</summary>
+		internal IEnumerable<string> GatheredTexts => texts.Select( x => x.Text );
 
 		struct TextItem
 		{
@@ -796,35 +837,27 @@ internal static partial class ToolSceneViews
 		readonly Dictionary<IntPtr, (ulong Hash, string Text)> strings = new();
 
 		/// <summary>
-		/// Copy out the text of <paramref name="world"/>'s text objects (joint, hitbox and attachment names; tool labels).
+		/// An overlay's text (joint, hitbox and attachment names; tool labels), when it has any this frame.
 		/// </summary>
-		public void GatherText( SceneWorld world, delegate* unmanaged< IntPtr, Text*, int > getText )
+		void GatherText( IntPtr native, delegate* unmanaged< IntPtr, Text*, int > getText )
 		{
-			lock ( world.InternalSceneObjects )
+			Text text = default;
+			if ( getText( native, &text ) == 0 || text.Utf8 == IntPtr.Zero ) return;
+
+			var value = StringFor( native, (byte*)text.Utf8 );
+			if ( value is null ) return;
+
+			texts.Add( new TextItem
 			{
-				foreach ( var sceneObject in world.InternalSceneObjects )
-				{
-					if ( !Drawn( sceneObject ) ) continue;
-
-					Text text;
-					if ( getText( sceneObject.native, &text ) == 0 || text.Utf8 == IntPtr.Zero ) continue;
-
-					var value = StringFor( sceneObject.native, (byte*)text.Utf8 );
-					if ( value is null ) continue;
-
-					texts.Add( new TextItem
-					{
-						Text = value,
-						World = text.World,
-						Position = text.Position,
-						LineHeight = text.LineHeight,
-						Justification = text.Justification,
-						MaxDistance = text.MaxDistance,
-						Color = text.Color.ToColor(),
-						InWorld = text.InWorld != 0,
-					} );
-				}
-			}
+				Text = value,
+				World = text.World,
+				Position = text.Position,
+				LineHeight = text.LineHeight,
+				Justification = text.Justification,
+				MaxDistance = text.MaxDistance,
+				Color = text.Color.ToColor(),
+				InWorld = text.InWorld != 0,
+			} );
 		}
 
 		string StringFor( IntPtr owner, byte* utf8 )

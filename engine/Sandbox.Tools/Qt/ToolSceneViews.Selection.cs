@@ -108,13 +108,12 @@ internal static partial class ToolSceneViews
 		}
 
 		/// <summary>
-		/// Whether a screen-space object is one of Hammer's overlay rectangles (<c>COverlayRenderable</c>: the whole view in
-		/// one colour, which native's overlay layers draw only where the stencil holds the selection), which the tints stand
-		/// for: its colour is kept and it isn't drawn as it is.
+		/// Whether a screen-space overlay batch (its <paramref name="layer"/> match id) is one of Hammer's overlay rectangles
+		/// (<c>COverlayRenderable</c>: the whole view in one colour, which native's overlay layers draw only where the stencil
+		/// holds the selection), which the tints stand for: its colour is kept and it isn't drawn as it is.
 		/// </summary>
-		public bool TakeOverlay( SceneObject sceneObject, ReadOnlySpan<ToolVertex> vertices )
+		public bool TakeOverlay( uint layer, ReadOnlySpan<ToolVertex> vertices )
 		{
-			var layer = sceneObject.LayerMatchToken;
 			if ( layer != SelectionOverlayLayer && layer != PrefabOverlayLayer && layer != EnabledOverlayLayer ) return false;
 
 			if ( vertices.IsEmpty ) return true;

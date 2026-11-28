@@ -25,7 +25,7 @@ public class ToolSceneViewsTests
 		Assert.AreEqual( 152, (int)Marshal.OffsetOf<ToolSceneViews.Request>( nameof( ToolSceneViews.Request.Pixels ) ) );
 		Assert.AreEqual( 164, (int)Marshal.OffsetOf<ToolSceneViews.Request>( nameof( ToolSceneViews.Request.Handled ) ) );
 		Assert.AreEqual( 168, (int)Marshal.OffsetOf<ToolSceneViews.Request>( nameof( ToolSceneViews.Request.GetGeometry ) ) );
-		Assert.AreEqual( 176, (int)Marshal.OffsetOf<ToolSceneViews.Request>( nameof( ToolSceneViews.Request.GetText ) ) );
+		Assert.AreEqual( 176, (int)Marshal.OffsetOf<ToolSceneViews.Request>( nameof( ToolSceneViews.Request.Reserved ) ) );
 		Assert.AreEqual( 184, (int)Marshal.OffsetOf<ToolSceneViews.Request>( nameof( ToolSceneViews.Request.ScreenSpaceWorld ) ) );
 		Assert.AreEqual( 188, (int)Marshal.OffsetOf<ToolSceneViews.Request>( nameof( ToolSceneViews.Request.ToolsVisMode ) ) );
 		Assert.AreEqual( 192, (int)Marshal.OffsetOf<ToolSceneViews.Request>( nameof( ToolSceneViews.Request.DrawFlags ) ) );
@@ -59,7 +59,9 @@ public class ToolSceneViewsTests
 		Assert.AreEqual( 44, (int)Marshal.OffsetOf<ToolSceneViews.Text>( nameof( ToolSceneViews.Text.InWorld ) ) );
 
 		// ToolSceneGeometry_t and ColoredVertex_t
-		Assert.AreEqual( 32, Marshal.SizeOf<ToolSceneViews.Geometry>() );
+		Assert.AreEqual( 40, Marshal.SizeOf<ToolSceneViews.Geometry>() );
+		Assert.AreEqual( 24, (int)Marshal.OffsetOf<ToolSceneViews.Geometry>( nameof( ToolSceneViews.Geometry.Attributes ) ) );
+		Assert.AreEqual( 32, (int)Marshal.OffsetOf<ToolSceneViews.Geometry>( nameof( ToolSceneViews.Geometry.LayerMatchId ) ) );
 		Assert.AreEqual( 56, Marshal.SizeOf<ToolSceneViews.ToolVertex>() );
 		Assert.AreEqual( 52, (int)Marshal.OffsetOf<ToolSceneViews.ToolVertex>( nameof( ToolSceneViews.ToolVertex.Color ) ) );
 
@@ -69,6 +71,94 @@ public class ToolSceneViewsTests
 		Assert.AreEqual( 40, (int)Marshal.OffsetOf<ToolSceneViews.HudItem>( nameof( ToolSceneViews.HudItem.Caption ) ) );
 		Assert.AreEqual( 48, (int)Marshal.OffsetOf<ToolSceneViews.HudItem>( nameof( ToolSceneViews.HudItem.CaptionAnchor ) ) );
 		Assert.AreEqual( 60, (int)Marshal.OffsetOf<ToolSceneViews.HudItem>( nameof( ToolSceneViews.HudItem.TextHeight ) ) );
+	}
+
+	/// <summary>
+	/// <c>IToolSceneHost</c> (src/public/toolscene/itoolscenehost.h) is laid out as native lays it out (x64), and is made once:
+	/// native modules keep its address.
+	/// </summary>
+	[TestMethod]
+	public unsafe void HostTableMatchesNativeLayout()
+	{
+		Assert.AreEqual( 24, Marshal.SizeOf<ToolSceneHost.Table>() );
+		Assert.AreEqual( 8, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.AddOverlay ) ) );
+		Assert.AreEqual( 16, (int)Marshal.OffsetOf<ToolSceneHost.Table>( nameof( ToolSceneHost.Table.RemoveOverlay ) ) );
+
+		var table = ToolSceneHost.Get();
+		Assert.IsTrue( table == ToolSceneHost.Get() );
+		Assert.AreEqual( ToolSceneHost.Table.CurrentVersion, table->Version );
+		Assert.IsTrue( table->AddOverlay != null );
+		Assert.IsTrue( table->RemoveOverlay != null );
+	}
+
+	/// <summary>
+	/// An overlay added to a world with no managed twin gets no handle (native then draws it nowhere), and removing a handle
+	/// that isn't one does nothing.
+	/// </summary>
+	[TestMethod]
+	public unsafe void HostAddsNoOverlayToAMissingWorld()
+	{
+		var table = ToolSceneHost.Get();
+		var before = ToolSceneHost.Overlays.Count;
+		Assert.AreEqual( 0, table->AddOverlay( int.MaxValue, (IntPtr)0x1234, IntPtr.Zero, IntPtr.Zero ) );
+		table->RemoveOverlay( 0 );
+		table->RemoveOverlay( int.MaxValue );
+		Assert.AreEqual( before, ToolSceneHost.Overlays.Count );
+	}
+
+	/// <summary>
+	/// Overlays are kept by world in the order they were added, each with a handle of its own; a removed one is gone from
+	/// its world's list and its handle doesn't remove another.
+	/// </summary>
+	[TestMethod]
+	public void OverlaysAreKeptByWorldInOrder()
+	{
+		var registry = new OverlayRegistry();
+		var worldA = new object();
+		var worldB = new object();
+
+		var a1 = registry.Add( worldA, 1, 0, 0 );
+		var b1 = registry.Add( worldB, 2, 0, 0 );
+		var a2 = registry.Add( worldA, 3, 0, 0 );
+		var a3 = registry.Add( worldA, 4, 0, 0 );
+		Assert.AreEqual( 4, new[] { a1, b1, a2, a3 }.Distinct().Count() );
+		Assert.IsFalse( new[] { a1, b1, a2, a3 }.Contains( 0 ) );
+		Assert.AreEqual( 4, registry.Count );
+
+		CollectionAssert.AreEqual( new IntPtr[] { 1, 3, 4 }, registry.In( worldA ).Select( x => x.Native ).ToArray() );
+		CollectionAssert.AreEqual( new IntPtr[] { 2 }, registry.In( worldB ).Select( x => x.Native ).ToArray() );
+
+		Assert.IsTrue( registry.Remove( a2 ) );
+		Assert.IsFalse( registry.Remove( a2 ) );
+		Assert.IsFalse( registry.Remove( 0 ) );
+		CollectionAssert.AreEqual( new IntPtr[] { 1, 4 }, registry.In( worldA ).Select( x => x.Native ).ToArray() );
+		Assert.AreEqual( 3, registry.Count );
+
+		// A world's last overlay gone: it has none, and a new one starts its list again
+		Assert.IsTrue( registry.Remove( b1 ) );
+		Assert.AreEqual( 0, registry.In( worldB ).Count );
+		registry.Add( worldB, 5, 0, 0 );
+		CollectionAssert.AreEqual( new IntPtr[] { 5 }, registry.In( worldB ).Select( x => x.Native ).ToArray() );
+
+		Assert.AreEqual( 0, registry.In( new object() ).Count );
+		Assert.AreEqual( 0, registry.In( null ).Count );
+	}
+
+	/// <summary>
+	/// Removing many overlays at once (a tool rebuilding its vertex lists) leaves the rest in order.
+	/// </summary>
+	[TestMethod]
+	public void ManyOverlaysRemovedKeepTheRestInOrder()
+	{
+		var registry = new OverlayRegistry();
+		var world = new object();
+		var handles = Enumerable.Range( 1, 1000 ).Select( i => registry.Add( world, i, 0, 0 ) ).ToArray();
+		for ( int i = 0; i < handles.Length; i += 2 )
+			Assert.IsTrue( registry.Remove( handles[i] ) );
+
+		CollectionAssert.AreEqual( Enumerable.Range( 1, 1000 ).Where( i => i % 2 == 0 ).Select( i => (IntPtr)i ).ToArray(),
+			registry.In( world ).Select( x => x.Native ).ToArray() );
+		Assert.AreEqual( 500, registry.Count );
 	}
 
 	/// <summary>
