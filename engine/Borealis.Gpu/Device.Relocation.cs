@@ -472,12 +472,40 @@ public sealed unsafe partial class Device
 			{
 				if ( !Textures.IsAlive( change.Texture.Index, change.Texture.Generation ) ) continue;
 				ref var record = ref Get( change.Texture );
+				if ( checkBarrierLayouts ) CheckOldLayout( list, change, record );
 				record.Layouts.Apply( change.BaseMip, change.MipCount, change.BaseLayer, change.LayerCount, change.NewLayout, record.Info.Mips, record.ArrayLayers );
 			}
 		}
 	}
 
 	readonly object layoutLock = new();
+
+	// DeviceOptions.Validation, with or without the validation layer: CheckOldLayout is the device's own
+	readonly bool checkBarrierLayouts;
+
+	/// <summary>
+	/// With validation: a submitted barrier moves its subresources from where the lists submitted before left them. Its old
+	/// layout was taken when it was recorded; a list recorded beside another that moved the texture, and submitted after it,
+	/// would move it from the wrong one.
+	/// </summary>
+	void CheckOldLayout( CommandList list, in TextureBarrier change, in TextureRecord record )
+	{
+		if ( change.OldLayout == ImageLayout.Undefined || record.Layouts.Unknown ) return;
+		var mips = Math.Max( record.Info.Mips, 1 );
+		var layers = Math.Max( record.ArrayLayers, 1 );
+		var mipEnd = change.MipCount > 0 ? Math.Min( change.BaseMip + change.MipCount, mips ) : mips;
+		var layerEnd = change.LayerCount > 0 ? Math.Min( change.BaseLayer + change.LayerCount, layers ) : layers;
+		for ( int mip = change.BaseMip; mip < mipEnd; mip++ )
+		{
+			for ( int layer = change.BaseLayer; layer < layerEnd; layer++ )
+			{
+				var tracked = record.Layouts.Of( mip, layer, layers );
+				if ( tracked == change.OldLayout ) continue;
+				message?.Invoke( new DeviceMessage( MessageSeverity.Error, "Borealis.Gpu.BarrierOldLayout", $"'{list.Name}' moves '{record.Info.Name}' mip {mip} layer {layer} from {change.OldLayout}, but the lists submitted before left it in {tracked}" ) );
+				return;
+			}
+		}
+	}
 
 	/// <summary>The layout the device last saw a texture's mip and layer left in by submitted work, for the tests.</summary>
 	internal ImageLayout LayoutOf( TextureHandle texture, int mip = 0, int layer = 0 )

@@ -129,6 +129,7 @@ public sealed unsafe partial class Device : IDisposable
 		}
 
 		var layers = new List<string>();
+		checkBarrierLayouts = options.Validation;
 		if ( options.Validation && InstanceLayers().Contains( "VK_LAYER_KHRONOS_validation" ) )
 		{
 			layers.Add( "VK_LAYER_KHRONOS_validation" );

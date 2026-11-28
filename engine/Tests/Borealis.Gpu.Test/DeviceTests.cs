@@ -1059,4 +1059,26 @@ public class DeviceTests : GpuTest
 			Device.Destroy( stencil );
 		}
 	}
+
+	/// <summary>
+	/// With validation (the option; the layer needn't be there), a submitted barrier whose old layout isn't where the lists submitted before left the texture is
+	/// reported: its old layout was taken when it was recorded, which a list recorded beside another can get wrong.
+	/// </summary>
+	[TestMethod]
+	public void ABarrierFromTheWrongLayoutIsReported()
+	{
+		var texture = Device.CreateTexture( TextureInfo.Texture2D( 4, 4, Format.RGBA8Unorm, name: "Moved twice" ) );
+		var first = Device.BeginCommandList( name: "Makes it readable" );
+		first.Barrier( TextureBarrier.Transition( texture, ImageLayout.Undefined, ImageLayout.ShaderRead, PipelineStage.AllCommands, MemoryAccess.None, PipelineStage.FragmentShader, MemoryAccess.ShaderRead ) );
+		Device.Wait( Device.Submit( first ) );
+		Assert.AreEqual( 0, TakeValidationErrors().Length );
+
+		var second = Device.BeginCommandList( name: "Thinks it's a copy destination" );
+		second.Barrier( TextureBarrier.Transition( texture, ImageLayout.CopyDestination, ImageLayout.ShaderRead, PipelineStage.Transfer, MemoryAccess.TransferWrite, PipelineStage.FragmentShader, MemoryAccess.ShaderRead ) );
+		Device.Wait( Device.Submit( second ) );
+
+		// The validation layer may report the layout too, from its own tracking
+		CollectionAssert.Contains( TakeValidationErrors(), "Borealis.Gpu.BarrierOldLayout" );
+		Assert.AreEqual( ImageLayout.ShaderRead, Device.LayoutOf( texture ) );
+	}
 }

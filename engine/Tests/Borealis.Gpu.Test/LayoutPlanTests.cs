@@ -205,4 +205,90 @@ public class LayoutPlanTests : RenderGpuTest
 			RenderHost.Current = previousHost;
 		}
 	}
+
+	/// <summary>
+	/// A list that never reaches the queue leaves its textures where they were: a frame's list thrown away after moving a
+	/// texture as it recorded, and a segment's list the device refuses, put nothing in the textures' layouts. The next frame
+	/// moves them from where they really are, which validation checks.
+	/// </summary>
+	[TestMethod]
+	public void ListsThatNeverReachTheQueueLeaveLayoutsAlone()
+	{
+		using var backend = new BackendDevice( Device );
+		var previousHost = RenderHost.Current;
+		RenderHost.Current = new BackendRenderHost( backend );
+		try
+		{
+			using var color = backend.CreateTexture( TextureDesc.Target( Width, Height, TextureFormat.RGBA16161616F ), "Target" );
+			using var frame = new BackendContext( backend, null );
+			using var segment = new BackendContext( backend, frame );
+
+			void Clear( BackendContext context, float red )
+			{
+				context.Bind( new StageTarget
+				{
+					Context = context,
+					Attributes = context.Attributes,
+					Color = color,
+					Size = new Vector2( Width, Height ),
+					Viewport = new Rect( 0, 0, Width, Height ),
+					MaxZ = 1,
+					ColorFormat = TextureFormat.RGBA16161616F,
+					Samples = 1,
+				} );
+				context.Clear( new Color( red, 0.5f, 0.25f, 1 ) );
+			}
+
+			// Each list goes on its own, so the refusal lands on the list it's meant for
+			backend.BatchSubmits = false;
+
+			// A target to begin with
+			Device.BeginFrame();
+			frame.Begin();
+			Clear( frame, 0.1f );
+			frame.Submit();
+			Assert.AreEqual( ImageLayout.ColorTarget, BackendDevice.Unwrap( color ).Layout );
+
+			// A frame's list moves it as it records, then is thrown away
+			Device.BeginFrame();
+			frame.Begin();
+			frame.BarrierToPixelShaderRead( color );
+			Assert.AreEqual( ImageLayout.ShaderRead, BackendDevice.Unwrap( color ).Layout );
+			frame.End();
+			Assert.AreEqual( ImageLayout.ColorTarget, BackendDevice.Unwrap( color ).Layout, "the thrown-away list's move is undone" );
+
+			// A segment's list that needs no fix-ups (it starts with the target where it is), refused by the device
+			Device.BeginFrame();
+			frame.Begin();
+			segment.BeginSegment( frame, null );
+			Clear( segment, 0.3f );
+			segment.BarrierToPixelShaderRead( color );
+			frame.Submit();
+			Device.FailSubmitsForTests = Borealis.Gpu.Vulkan.VkResult.ErrorOutOfDeviceMemory;
+			Assert.ThrowsException<GpuException>( () => segment.Submit() );
+			Device.FailSubmitsForTests = Borealis.Gpu.Vulkan.VkResult.Success;
+			Assert.AreEqual( ImageLayout.ColorTarget, BackendDevice.Unwrap( color ).Layout, "the refused segment's layouts aren't published" );
+
+			// The next frame starts from where the target really is
+			Device.BeginFrame();
+			frame.Begin();
+			segment.BeginSegment( frame, null );
+			Clear( segment, 1 );
+			segment.BarrierToPixelShaderRead( color );
+			frame.Submit();
+			segment.Submit();
+			Device.WaitIdle();
+
+			var (handle, current) = BackendDevice.Unwrap( color );
+			Assert.AreEqual( ImageLayout.ShaderRead, current );
+			Assert.AreEqual( 1f, (float)BitConverter.ToHalf( ReadBack( handle, current ), 0 ), "the last frame's clear" );
+			BackendDevice.SetLayout( color, ImageLayout.CopySource );
+		}
+		finally
+		{
+			Device.FailSubmitsForTests = Borealis.Gpu.Vulkan.VkResult.Success;
+			Device.WaitIdle();
+			RenderHost.Current = previousHost;
+		}
+	}
 }

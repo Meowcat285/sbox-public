@@ -30,6 +30,15 @@ internal sealed partial class BackendContext : GpuContext
 
 		/// <summary>Its list has gone to the device: <see cref="End"/> leaves it alone rather than discarding it.</summary>
 		public bool Submitted;
+
+		/// <summary>The device took its list: the layouts it moved hold. Until then <see cref="End"/> puts them back.</summary>
+		public bool Accepted;
+
+		/// <summary>
+		/// For a frame's list, which moves the textures' own layouts as it records: each texture's layout before the list first
+		/// moved it, put back if the list is thrown away or the device refuses it.
+		/// </summary>
+		public readonly Dictionary<BackendTexture, ImageLayout> Before = new();
 		public bool Rendering;
 		public BackendTexture Color, Depth;
 
@@ -75,9 +84,10 @@ internal sealed partial class BackendContext : GpuContext
 			Binder = Active = null;
 			BindVersion = -1;
 			layouts.Clear();
+			Before.Clear();
 			Layouts = ownLayouts ? layouts : null;
 			TimerScope = Counting = -1;
-			Submitted = false;
+			Submitted = Accepted = false;
 		}
 	}
 
@@ -254,6 +264,14 @@ internal sealed partial class BackendContext : GpuContext
 
 			recording.Submitted = true;
 			var point = waitCount == 0 && device.BatchSubmits ? Gpu.SubmitLater( recording.List ) : Gpu.Submit( recording.List, waits[..waitCount] );
+			recording.Accepted = true;
+			recording.Before.Clear();
+
+			// A list of its own leaves its textures where it moved them, now that it's the queue's
+			if ( recording.Layouts is { } own )
+			{
+				foreach ( var (texture, (_, current)) in own ) texture.Layout = current;
+			}
 			var readbacks = recording.Readbacks;
 			var transferred = 0;
 			try
@@ -329,7 +347,8 @@ internal sealed partial class BackendContext : GpuContext
 	/// (<see cref="PlanLayouts"/>) moved its textures itself from where the plan said they'd be, so it needs no fix-ups
 	/// while the plan holds; where they were is the plan for the next frame of this shape. A list that waits for another
 	/// queue (async compute's handoff, or graphics taking compute's results back) has its fix-ups wait too: they move
-	/// textures that work may still be using.
+	/// textures that work may still be using. Where the textures are is published once each list is the queue's: the fix-ups'
+	/// here, the segment's own once it's submitted.
 	/// </summary>
 	void SubmitLayoutFixUps( Session session, ReadOnlySpan<SyncPoint> waits )
 	{
@@ -353,8 +372,6 @@ internal sealed partial class BackendContext : GpuContext
 
 					fixUps.Barrier( LayoutBarrier( texture.Handle, texture.Layout, first ) );
 				}
-
-				texture.Layout = current;
 			}
 
 			if ( fixUps is not null ) device.PassTimer?.End( fixUps, timed );
@@ -369,6 +386,9 @@ internal sealed partial class BackendContext : GpuContext
 		if ( device.BatchSubmits && waits.IsEmpty ) Gpu.SubmitLater( fixUps );
 		else Gpu.Submit( fixUps, waits );
 		LayoutFixUps++;
+
+		// The fix-ups are the queue's: each texture is where the segment needs it at its start
+		foreach ( var (texture, (first, _)) in session.Layouts ) texture.Layout = first;
 	}
 
 	/// <summary>Fix-up lists submitted before segments recorded beside others, for tests.</summary>
@@ -426,7 +446,15 @@ internal sealed partial class BackendContext : GpuContext
 	internal void SetLayout( BackendTexture texture, ImageLayout layout )
 	{
 		if ( recording?.Layouts is { } local ) local[texture] = (local.TryGetValue( texture, out var known ) ? known.First : PlannedLayout( texture, out var planned ) ? planned : texture.Layout, layout);
+		else if ( recording is { } r ) MoveFrameLayout( r, texture, layout );
 		else texture.Layout = layout;
+	}
+
+	/// <summary>A frame's list moved <paramref name="texture"/>: noted so it can be put back if the list never reaches the queue.</summary>
+	static void MoveFrameLayout( Session session, BackendTexture texture, ImageLayout layout )
+	{
+		session.Before.TryAdd( texture, texture.Layout );
+		texture.Layout = layout;
 	}
 
 	/// <summary>Carry on recording after a lend: the list's pipeline and sets are another's now, so they're bound again.</summary>
@@ -473,6 +501,13 @@ internal sealed partial class BackendContext : GpuContext
 			}
 			finally
 			{
+				// Thrown away or refused: the textures are where they were before it moved them
+				if ( !owned.Accepted )
+				{
+					foreach ( var (texture, layout) in owned.Before ) texture.Layout = layout;
+					owned.Before.Clear();
+				}
+
 				// Undelivered readbacks have no data: cancel their callbacks and release their buffers.
 				foreach ( var (buffer, _, _) in owned.Readbacks ) Gpu.Destroy( buffer );
 				owned.Readbacks.Clear();
@@ -872,7 +907,7 @@ internal sealed partial class BackendContext : GpuContext
 		// A barrier can't sit between a suspended scope and its resumption: this list's scopes begin anew
 		resumeFirst = false;
 		recording.List.Barrier( LayoutBarrier( texture.Handle, from, layout ) with { BaseMip = firstMip } );
-		if ( local is null ) texture.Layout = layout;
+		if ( local is null ) MoveFrameLayout( recording, texture, layout );
 		else local[texture] = (known.First, layout);
 		return true;
 	}
