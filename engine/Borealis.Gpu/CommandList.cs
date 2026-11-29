@@ -1502,34 +1502,63 @@ public sealed unsafe class CommandList
 		var mask = dirty[bindPoint];
 		if ( mask == 0 ) return;
 
+		// Each stretch of consecutive sets to bind goes in one call, their dynamic offsets in set order: a pipeline change
+		// dirties sets 0 to 5 together, and every call costs the driver as much as a set more in it
 		var expected = layoutSets[bindPoint];
-		for ( int set = 0; set < 4; set++ )
+		Span<ulong> run = stackalloc ulong[ShaderAbi.ViewSet + 1];
+		Span<uint> runOffsets = stackalloc uint[4 * MaxDynamicOffsets];
+		int first = 0, count = 0, offsetCount = 0;
+		for ( int set = 0; set <= ShaderAbi.ViewSet; set++ )
 		{
-			if ( (mask & (1 << set)) == 0 || sets[set] == 0 ) continue;
+			ulong descriptorSet = 0;
+			var offsets = 0;
+			if ( (mask & (1 << set)) != 0 )
+			{
+				if ( set < 4 )
+				{
+					var wanted = set switch { 0 => expected.First.Handle, 1 => expected.Second.Handle, 2 => expected.Third.Handle, _ => expected.Fourth.Handle };
+					if ( sets[set] != 0 && wanted == setLayouts[set] )
+					{
+						descriptorSet = sets[set];
+						offsets = setOffsetCounts[set];
+						setBinds++;
+					}
+				}
+				else if ( set == ShaderAbi.BindlessSet )
+				{
+					descriptorSet = device.Bindless.Set;
+				}
+				else
+				{
+					// Outside a view (UI, tools), the device's placeholders: nothing to light with
+					descriptorSet = viewSet != 0 ? viewSet : device.DefaultViewSet.IsValid ? device.Get( device.DefaultViewSet ).Set : 0;
+				}
+			}
 
-			var wanted = set switch { 0 => expected.First.Handle, 1 => expected.Second.Handle, 2 => expected.Third.Handle, _ => expected.Fourth.Handle };
-			if ( wanted != setLayouts[set] ) continue;
+			if ( descriptorSet == 0 )
+			{
+				BindRun( bindPoint, layout, first, run[..count], runOffsets[..offsetCount] );
+				count = offsetCount = 0;
+				continue;
+			}
 
-			var descriptorSet = sets[set];
-			fixed ( uint* offsets = &setOffsets[set * MaxDynamicOffsets] )
-				vk.vkCmdBindDescriptorSets( Handle, bindPoint, layout, (uint)set, 1, &descriptorSet, (uint)setOffsetCounts[set], offsets );
-			setBinds++;
+			if ( count == 0 ) first = set;
+			run[count++] = descriptorSet;
+			if ( offsets > 0 ) setOffsets.AsSpan( set * MaxDynamicOffsets, offsets ).CopyTo( runOffsets[offsetCount..] );
+			offsetCount += offsets;
 		}
 
-		if ( (mask & (1 << ShaderAbi.BindlessSet)) != 0 )
-		{
-			var bindless = device.Bindless.Set;
-			vk.vkCmdBindDescriptorSets( Handle, bindPoint, layout, ShaderAbi.BindlessSet, 1, &bindless, 0, null );
-		}
-
-		if ( (mask & (1 << ShaderAbi.ViewSet)) != 0 )
-		{
-			// Outside a view (UI, tools), the device's placeholders: nothing to light with
-			var view = viewSet != 0 ? viewSet : device.DefaultViewSet.IsValid ? device.Get( device.DefaultViewSet ).Set : 0;
-			if ( view != 0 ) vk.vkCmdBindDescriptorSets( Handle, bindPoint, layout, ShaderAbi.ViewSet, 1, &view, 0, null );
-		}
-
+		BindRun( bindPoint, layout, first, run[..count], runOffsets[..offsetCount] );
 		dirty[bindPoint] = 0;
+	}
+
+	/// <summary>Bind consecutive sets from <paramref name="first"/> in one call, with their dynamic offsets in set order.</summary>
+	void BindRun( int bindPoint, ulong layout, int first, ReadOnlySpan<ulong> run, ReadOnlySpan<uint> offsets )
+	{
+		if ( run.IsEmpty ) return;
+		fixed ( ulong* descriptorSets = run )
+		fixed ( uint* dynamicOffsets = offsets )
+			vk.vkCmdBindDescriptorSets( Handle, bindPoint, layout, (uint)first, (uint)run.Length, descriptorSets, (uint)offsets.Length, dynamicOffsets );
 	}
 
 	/// <summary>
