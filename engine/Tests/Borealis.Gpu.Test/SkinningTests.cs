@@ -81,6 +81,84 @@ public class SkinningTests : RenderGpuTest
 	}
 
 	/// <summary>
+	/// Every mesh follows its bones, the one-weight ones skinned in the vertex shader too: the human's face close up, with
+	/// every bone moved, is drawn as the human moved as an object is, eyes and jaw included, and not where it stood.
+	/// </summary>
+	[TestMethod]
+	[DataRow( false, false )]
+	[DataRow( true, false )]
+	[DataRow( false, true )]
+	[DataRow( true, true )]
+	public void EveryMeshFollowsItsBones( bool parallel, bool another )
+	{
+		using var backend = new BackendDevice( Device );
+		var previousHost = RenderHost.Current;
+		RenderHost.Current = new BackendRenderHost( backend );
+
+		try
+		{
+			var mesh = backend.LoadModel( Human );
+			if ( mesh is null ) Missing.Content( $"{Human} isn't built" );
+			Assert.IsTrue( Enumerable.Range( 0, mesh.ModelMeshCount ).Any( m => mesh.SkinFor( m ) is { UsesVertexCache: false } ), "the human has one-weight meshes" );
+
+			var moved = new Transform( new Vector3( 0, 9, 4 ), Rotation.FromYaw( 25 ) );
+			var posed = mesh.BindPose.Select( x => moved.ToWorld( ToTransform( x ) ) ).ToArray();
+			var head = moved.PointToWorld( new Vector3( 0, 0, mesh.Bounds.Mins.z + mesh.Bounds.Size.z * 0.93f ) );
+
+			// Another of the same model behind it instances its skinned draws with this one
+			MeshObject Behind() => another ? new MeshObject( mesh, new Transform( new Vector3( 60, 40, 0 ) ) ) : null;
+			var objectMoved = Render( mesh, moved, null, null, head, 0.25f, extra: Behind(), parallel: parallel );
+			var bonesMoved = Render( mesh, Transform.Zero, posed, null, head, 0.25f, extra: Behind(), parallel: parallel );
+			Save( bonesMoved, Width, Height, $"skinning-bones-moved-face-{parallel}-{another}" );
+
+			var differing = DifferingPixels( bonesMoved, objectMoved, 48 );
+			Assert.IsTrue( differing < 20, $"the face posed by its bones is drawn as the moved object: {differing} pixels differ" );
+
+			// The eyes alone pushed out of their sockets, the rest in its bind pose: the one-weight eye meshes go with them
+			var skeleton = ((BackendModel)mesh.Geometry).File.Skeleton;
+			var bind = mesh.BindPose.Select( ToTransform ).ToArray();
+			var eyesOut = bind.ToArray();
+			foreach ( var eye in new[] { "eye_L", "eye_R" } )
+			{
+				var bone = skeleton.IndexOf( eye );
+				Assert.IsTrue( bone >= 0, $"the human has {eye}" );
+				eyesOut[bone] = eyesOut[bone].WithPosition( eyesOut[bone].Position + new Vector3( 6, 0, 3 ) );
+			}
+
+			var face = new Vector3( 0, 0, mesh.Bounds.Mins.z + mesh.Bounds.Size.z * 0.93f );
+			var still = Render( mesh, Transform.Zero, bind, null, face, 0.25f, extra: Behind(), parallel: parallel );
+			var eyesMoved = Render( mesh, Transform.Zero, eyesOut, null, face, 0.25f, extra: Behind(), parallel: parallel );
+			Save( eyesMoved, Width, Height, $"skinning-eyes-moved-{parallel}-{another}" );
+			var eyesDiffer = DifferingPixels( eyesMoved, still, 48 );
+			Assert.IsTrue( eyesDiffer > 30, $"the eyes follow their bones: {eyesDiffer} pixels differ" );
+
+			// Frame by frame in one world: posed in the bind pose for two frames, then with the eyes out, the third frame draws
+			// them out as a first frame with them out does, not where the frames before had them
+			var later = RenderFrames( mesh, [bind, bind, eyesOut], face, 0.25f, Behind(), parallel );
+			Save( later, Width, Height, $"skinning-eyes-moved-later-{parallel}-{another}" );
+			var stale = DifferingPixels( later, eyesMoved, 48 );
+			Assert.IsTrue( stale < 20, $"a later frame draws the pose it has: {stale} pixels differ from the eyes out drawn at once" );
+		}
+		finally
+		{
+			Device.WaitIdle();
+			RenderHost.Current = previousHost;
+		}
+	}
+
+	/// <summary>Pixels of two RGBA8 pictures whose channels differ by more than <paramref name="threshold"/>.</summary>
+	static int DifferingPixels( byte[] a, byte[] b, int threshold )
+	{
+		var count = 0;
+		for ( int i = 0; i + 3 < a.Length; i += 4 )
+		{
+			if ( Math.Abs( a[i] - b[i] ) > threshold || Math.Abs( a[i + 1] - b[i + 1] ) > threshold || Math.Abs( a[i + 2] - b[i + 2] ) > threshold ) count++;
+		}
+
+		return count;
+	}
+
+	/// <summary>
 	/// Morphs move the face: the human's head with every flex controller at its maximum, composited into the morph atlas
 	/// and skinned with <c>D_MORPH</c>, differs from it with none set, and with every controller at 0 it doesn't. The atlas
 	/// is as tall as the face needs rather than native's 1024 (16 MB), is freed once nothing has morphed for a while, and
@@ -252,10 +330,54 @@ public class SkinningTests : RenderGpuTest
 		return new Transform( new Vector3( position.X, position.Y, position.Z ), new Rotation( rotation.X, rotation.Y, rotation.Z, rotation.W ) );
 	}
 
-	/// <summary>The model drawn once from a fixed camera, as 8-bit sRGB.</summary>
-	byte[] Render( RenderMesh mesh, Transform transform, Transform[] bones, IMorphSource morphs = null, Vector3? focus = null, float distance = 1.4f, GpuMaterial material = null, ShaderParameters objectAttributes = null, ShaderParameters viewAttributes = null, RenderObject extra = null )
+	/// <summary>
+	/// The model drawn from a fixed camera in one render system and world over several frames, posed by each frame's bones in
+	/// turn, the last frame as 8-bit sRGB: what a frame draws has to follow the pose that frame has, not one before.
+	/// </summary>
+	byte[] RenderFrames( RenderMesh mesh, Transform[][] frames, Vector3 focus, float distance, RenderObject extra = null, bool parallel = false )
 	{
-		var system = new RenderSystem { ParallelRecording = false };
+		var system = new RenderSystem { ParallelRecording = parallel };
+		var target = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Skinning" );
+		try
+		{
+			var world = new RenderWorld();
+			world.Lighting.SunDirection = new Vector3( -0.4f, 0.6f, -0.7f ).Normal;
+			world.Lighting.AmbientColor = new Color( 0.2f, 0.2f, 0.2f, 1 );
+			var obj = new MeshObject( mesh, Transform.Zero ) { LocalBounds = new BBox( mesh.Bounds.Mins - 40, mesh.Bounds.Maxs + 40 ) };
+			world.Add( obj );
+			if ( extra is not null ) world.Add( extra );
+
+			var view = new RenderView { Name = "Skinning", FieldOfView = 60, ClearColor = new Color( 0.1f, 0.2f, 0.9f ), Viewport = new Rect( 0, 0, Width, Height ) };
+			var size = mesh.Bounds.Size.Length;
+			view.Rotation = Rotation.From( 20, 160, 0 );
+			view.Position = focus - view.Rotation.Forward * size * distance;
+			view.ZNear = size * 0.05f;
+			view.ZFar = size * 10;
+
+			foreach ( var bones in frames )
+			{
+				obj.SetBones( bones );
+				Device.BeginFrame();
+				RenderHost.Current.NextFrame();
+				system.Render( world, view, target );
+				Device.WaitIdle();
+			}
+
+			var (texture, layout) = BackendDevice.Unwrap( target.Color );
+			return ToRgba8( ReadBack( texture, layout ) );
+		}
+		finally
+		{
+			Device.WaitIdle();
+			target.Dispose();
+			system.Dispose();
+		}
+	}
+
+	/// <summary>The model drawn once from a fixed camera, as 8-bit sRGB.</summary>
+	byte[] Render( RenderMesh mesh, Transform transform, Transform[] bones, IMorphSource morphs = null, Vector3? focus = null, float distance = 1.4f, GpuMaterial material = null, ShaderParameters objectAttributes = null, ShaderParameters viewAttributes = null, RenderObject extra = null, bool parallel = false )
+	{
+		var system = new RenderSystem { ParallelRecording = parallel };
 		var target = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Skinning" );
 		try
 		{
