@@ -108,7 +108,7 @@ public class IdsViewTests : RenderGpuTest
 			Assert.IsTrue( clear > 2000, $"pixels on no box show the frame through ({clear})" );
 			Assert.IsTrue( colours >= 3, $"a colour per triangle's first corner, which the boxes' visible faces share ({colours} colours)" );
 
-			Assert.AreEqual( Format.RG32Uint, backend.IdsFormat, "two-word ids while a view shows them" );
+			Assert.AreEqual( Format.RG32Uint, backend.IdsFormatOf( system.MainPass ), "two-word ids while a view shows them" );
 			var instances = Frame( IdsView.Instances );
 			Assert.AreEqual( IdsViewResult.Drawn, IdsViewLayer.LastResult );
 			var (boxes, _, boxColours) = Count( instances );
@@ -130,7 +130,7 @@ public class IdsViewTests : RenderGpuTest
 				Device.WaitIdle();
 			}
 
-			Assert.AreEqual( twoWords ? Format.RG32Uint : Format.R32Uint, backend.IdsFormat );
+			Assert.AreEqual( twoWords ? Format.RG32Uint : Format.R32Uint, backend.IdsFormatOf( system.MainPass ) );
 
 			Assert.AreEqual( 0, Device.ValidationErrors, "no validation errors" );
 		}

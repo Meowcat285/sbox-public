@@ -51,7 +51,7 @@ internal enum IdsViewResult
 
 	/// <summary>
 	/// The ids carry no instance record yet, which the instances and draws views colour by: the view's ids target is made
-	/// again with two words a frame or two after an ids view starts (<c>BackendDevice.IdsFormat</c>).
+	/// again with two words a frame or two after an ids view starts (<c>VisibilityView.IdsFormat</c>).
 	/// </summary>
 	NoInstances,
 }

@@ -325,8 +325,8 @@ public class IdsNormalsTests : RenderGpuTest
 					Assert.IsNull( layer.LastMotion, $"{when}: no object motion target" );
 					Assert.IsNull( system.ObjectMotion, $"{when}: no object motion for the engine's stages" );
 					Assert.IsFalse( backend.ObjectMotionIds, $"{when}: the views' ids aren't kept for object motion" );
-					Assert.AreEqual( idsNormals, backend.IdsWhole, $"{when}: the ids are each call's own without -ids-normals" );
-					Assert.AreEqual( idsNormals ? Format.RG32Uint : Format.R32Uint, backend.IdsFormat, $"{when}: the ids have an instance record only with -ids-normals" );
+					Assert.AreEqual( idsNormals, backend.ExistingVisibility( system.MainPass )?.Whole ?? false, $"{when}: the ids are each call's own without -ids-normals" );
+					Assert.AreEqual( idsNormals ? Format.RG32Uint : Format.R32Uint, backend.IdsFormatOf( system.MainPass ), $"{when}: the ids have an instance record only with -ids-normals" );
 					Assert.AreEqual( idsNormals, layer.LastResolved is not null, $"{when}: normals only with -ids-normals" );
 				}
 
@@ -337,7 +337,7 @@ public class IdsNormalsTests : RenderGpuTest
 
 				view.ObjectMotion = true;
 				Frames( 4 );
-				var state = $"(motion ids {backend.ObjectMotionIds}, whole {backend.IdsWhole}, format {backend.IdsFormat}, resolved {backend.ObjectMotionResolved}, skipped {backend.IdsNormalsSkipped}, frame {backend.GpuDrivenFrame})";
+				var state = $"(motion ids {backend.ObjectMotionIds}, whole {backend.ExistingVisibility( system.MainPass )?.Whole}, format {backend.IdsFormatOf( system.MainPass )}, resolved {backend.ObjectMotionResolved}, skipped {backend.IdsNormalsSkipped}, frame {backend.GpuDrivenFrame})";
 				Assert.IsTrue( backend.ObjectMotionIds, "the views keep ids for object motion while a frame reads it" );
 				Assert.IsNotNull( layer.LastMotion, $"a frame that reads motion resolves it {state}" );
 				Assert.IsNotNull( system.ObjectMotion, "and hands it to the engine's stages" );
@@ -357,6 +357,69 @@ public class IdsNormalsTests : RenderGpuTest
 				Device.WaitIdle();
 				RenderHost.Current = previousHost;
 			}
+		}
+	}
+
+	/// <summary>
+	/// A view's ids are as wide and as long-lived as what that view reads: while one view's frame reads object motion, its ids
+	/// are two words, kept whole and resolved, and another view's, which reads nothing of them, stay one word and each call's
+	/// own, drawing what it drew before the first view started reading motion.
+	/// </summary>
+	[TestMethod]
+	public void ViewsKeepTheIdsTheyRead()
+	{
+		var core = ContentFiles.FindGame().Roots.FirstOrDefault();
+		if ( core is not null ) Borealis.Backend.Meshlets.MeshOptimizer.Directory = EngineFolders.NativeIn( Path.GetDirectoryName( core ) );
+
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, Meshlets = true };
+		GpuDrivenTests.RequireGpuDrivenDepth( backend );
+		if ( backend.IdsNormalsShader is null ) Assert.Inconclusive( "borealis_ids_normals_cs isn't built, or pass modules are off" );
+
+		var previousHost = RenderHost.Current;
+		RenderHost.Current = new BackendRenderHost( backend );
+		try
+		{
+			using var moving = new RenderSystem { ParallelRecording = false };
+			using var still = new RenderSystem { ParallelRecording = false };
+			using var movingTarget = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Motion view" );
+			using var stillTarget = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Still view" );
+			var (world, view, _, _) = BoxScene( backend );
+			var other = new RenderView { Name = "Still view", FieldOfView = view.FieldOfView, ZNear = view.ZNear, ZFar = view.ZFar, ClearColor = view.ClearColor, Viewport = view.Viewport, Position = view.Position, Rotation = view.Rotation };
+
+			byte[] Frame( bool motion )
+			{
+				view.ObjectMotion = motion;
+				backend.BeginFrame();
+				RenderHost.Current.NextFrame();
+				moving.Render( world, view, movingTarget );
+				still.Render( world, other, stillTarget );
+				Device.WaitIdle();
+				var (texture, layout) = BackendDevice.Unwrap( stillTarget.Color );
+				var pixels = ReadBack( texture, layout );
+				BackendDevice.SetLayout( stillTarget.Color, ImageLayout.CopySource );
+				return pixels;
+			}
+
+			Format IdsFormat( RenderSystem system ) => backend.ExistingVisibility( system.MainPass ) is { Ids.IsValid: true } visibility ? backend.Gpu.InfoOf( visibility.Ids ).Format : Format.Unknown;
+
+			byte[] before = null;
+			for ( int i = 0; i < 6; i++ ) before = Frame( false );
+			Assert.AreEqual( Format.R32Uint, IdsFormat( moving ), "one-word ids while nothing reads motion" );
+			Assert.AreEqual( Format.R32Uint, IdsFormat( still ) );
+
+			byte[] after = null;
+			var resolved = backend.ObjectMotionResolved;
+			for ( int i = 0; i < 6; i++ ) after = Frame( true );
+			Assert.IsTrue( backend.ObjectMotionResolved > resolved, "the view that reads motion resolves it" );
+			Assert.AreEqual( Format.RG32Uint, IdsFormat( moving ), "two-word ids in the view that reads motion" );
+			Assert.AreEqual( Format.R32Uint, IdsFormat( still ), "one-word ids in the view that doesn't" );
+			Assert.IsFalse( backend.ExistingVisibility( still.MainPass ).Whole, "each of its calls' own" );
+			CollectionAssert.AreEqual( before, after, "and it draws as it did" );
+		}
+		finally
+		{
+			Device.WaitIdle();
+			RenderHost.Current = previousHost;
 		}
 	}
 

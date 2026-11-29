@@ -1268,7 +1268,7 @@ internal sealed partial class BackendContext
 		var (idsBuckets, listBuckets, computeMeshlets, taskMeshlets) = CullPaths( ids, lists, meshlets );
 		var surfaceVisibility = lists;
 		// The opt-in Hi-Z/figure/whole-ids paths also expose this work to diagnostics.
-		ids &= idsBuckets || region.HiZ || device.IdsWhole || device.Figure is not null;
+		ids &= idsBuckets || region.HiZ || visibility is { Whole: true } || device.Figure is not null;
 		lists &= listBuckets || HiZWritesBits( visibility ) || device.Figure is not null;
 		var meshletPass = computeMeshlets || taskMeshlets;
 
@@ -2322,7 +2322,9 @@ internal sealed partial class BackendContext
 		var frame = device.GpuDrivenFrame;
 		if ( visibility.ClearedFrame == frame ) return;
 
-		// Ids targets a prepass asked for, in place before this frame's calls and cleared below with the rest
+		// What the view's ids hold this frame, then the ids targets a prepass asked for, in place before this frame's calls and
+		// cleared below with the rest
+		device.DecideIds( visibility );
 		device.PrepareIdsTargets( visibility );
 		device.PrepareOwnerDepth( visibility );
 		visibility.ClearedFrame = frame;
@@ -2411,9 +2413,9 @@ internal sealed partial class BackendContext
 
 		visibility.HiZWrote = false;
 
-		// Normals from the ids, or a tools view of them (IdsWhole): cleared once a frame instead of by each call, so they end
+		// Normals from the ids, or a tools view of them (VisibilityView.Whole): cleared once a frame instead of by each call, so they end
 		// holding every call's, readable as a call's mark leaves them; and the table of the calls that draw them
-		if ( device.IdsWhole && visibility.IdsReady )
+		if ( visibility.Whole && visibility.IdsReady )
 		{
 			r.List.Barrier( Borealis.Gpu.TextureBarrier.Transition( visibility.Ids, ImageLayout.Undefined, ImageLayout.CopyDestination, PipelineStage.AllCommands, MemoryAccess.None, PipelineStage.Transfer, MemoryAccess.TransferWrite ) );
 			r.List.ClearTexture( visibility.Ids );
@@ -2482,7 +2484,7 @@ internal sealed partial class BackendContext
 	/// </summary>
 	void AddIdsCall( BackendDevice.VisibilityView visibility, int frameSlot, uint firstInstance, int instances, uint vertexBases )
 	{
-		if ( !device.ResolvingIds || !visibility.IdsCalls.IsValid ) return;
+		if ( !visibility.Resolves || !visibility.IdsCalls.IsValid ) return;
 		idsCall = ((uint)frameSlot, firstInstance, (uint)instances);
 		var k = System.Threading.Interlocked.Increment( ref visibility.IdsCallCount ) - 1;
 		if ( k >= BackendDevice.VisibilityView.MaxIdsCalls ) return;
@@ -2698,8 +2700,8 @@ internal sealed partial class BackendContext
 		// After any earlier ids pass of the view this frame (another call's): its writes and the mark's reads come first
 		// (A second phase draws on over the first's ids, which its rendering scope kept in place.) With normals from the ids
 		// every call draws on over the ids the view's clear and earlier calls left, readable after their marks
-		var loadIds = !clearIds || device.IdsWhole;
-		var idsBefore = !clearIds ? ImageLayout.ColorTarget : device.IdsWhole ? ImageLayout.ShaderRead : ImageLayout.Undefined;
+		var loadIds = !clearIds || visibility.Whole;
+		var idsBefore = !clearIds ? ImageLayout.ColorTarget : visibility.Whole ? ImageLayout.ShaderRead : ImageLayout.Undefined;
 		r.List.Barrier( Borealis.Gpu.TextureBarrier.Transition( visibility.Ids, idsBefore, ImageLayout.ColorTarget, PipelineStage.ColorTargetOutput | PipelineStage.ComputeShader, MemoryAccess.ColorTargetWrite, PipelineStage.ColorTargetOutput, MemoryAccess.ColorTargetWrite | MemoryAccess.ColorTargetRead ) );
 		r.List.Barrier( Borealis.Gpu.TextureBarrier.Transition( visibility.Scratch, ImageLayout.Undefined, ImageLayout.ColorTarget, PipelineStage.ColorTargetOutput, MemoryAccess.ColorTargetWrite, PipelineStage.ColorTargetOutput, MemoryAccess.ColorTargetWrite ) );
 		// A pending depth/stencil clear belongs to the first raster scope. The ids targets have the depth target's size.
@@ -2738,7 +2740,7 @@ internal sealed partial class BackendContext
 					var meshIds = device.MeshletIds;
 					var meshVariant = meshIdsVariant ??= Variant( meshIds, "Default" );
 					var stateFrom = bucket.Variant ?? idsShaderVariant;
-					var key = new MaterialObjectCache.Key( meshIds, meshVariant, IdsLayoutOf( stateFrom ), device.IdsFormat, depth, samples, false, true, Stencil: bucket.Stencil );
+					var key = new MaterialObjectCache.Key( meshIds, meshVariant, IdsLayoutOf( stateFrom ), visibility.IdsFormat, depth, samples, false, true, Stencil: bucket.Stencil );
 					var meshObject = cache.Get( key, immediate: false, (device, key, stateFrom), static ( s, l ) => s.device.Pipeline( s.key.Variant, s.device.PulledLayout, s.key.Color, s.key.Depth, s.key.Samples, false, l.Sets, ids: true, stateFrom: s.stateFrom, stencil: s.key.Stencil ) );
 					resolver.LayerEpoch = layerEpoch;
 					meshObject.Bind( r.List, ref r.Pipeline, passEpoch, resolver );
@@ -2781,21 +2783,21 @@ internal sealed partial class BackendContext
 				if ( bucket.Surface is not null && !bucket.IdsShader )
 				{
 					// A surface's own GPU-driven pass, writing ids beside its coverage
-					BindSurfaceGpuDriven( bucket, Format.Unknown, depth, samples, ids: true );
+					BindSurfaceGpuDriven( bucket, visibility.IdsFormat, depth, samples, ids: true );
 				}
 				else if ( bucket.IdsShader )
 				{
 					// borealis_gpu_driven_ids with the bucket's culling, depth and stencil: keyed by a layout object per bucket variant
 					var stateFrom = bucket.Variant ?? idsShaderVariant;
 					var idsLayout = IdsLayoutOf( stateFrom );
-					var key = new MaterialObjectCache.Key( shaders.Ids, idsShaderVariant, idsLayout, device.IdsFormat, depth, samples, false, true, Stencil: bucket.Stencil );
+					var key = new MaterialObjectCache.Key( shaders.Ids, idsShaderVariant, idsLayout, visibility.IdsFormat, depth, samples, false, true, Stencil: bucket.Stencil );
 					materialObject = cache.Get( key, immediate: false, (device, key, stateFrom), static ( s, l ) => s.device.Pipeline( s.key.Variant, s.device.PulledLayout, s.key.Color, s.key.Depth, s.key.Samples, false, l.Sets, ids: true, stateFrom: s.stateFrom, stencil: s.key.Stencil ) );
 				}
 				else
 				{
 					var perDraw = bucket.PixelMaterial != 0;
 					var layout = perDraw ? device.PulledLayoutMaterialPerDraw : device.PulledLayout;
-					var key = new MaterialObjectCache.Key( bucket.Material, bucket.Variant, layout, device.IdsFormat, depth, samples, false, true, Stencil: bucket.Stencil );
+					var key = new MaterialObjectCache.Key( bucket.Material, bucket.Variant, layout, visibility.IdsFormat, depth, samples, false, true, Stencil: bucket.Stencil );
 					materialObject = cache.Get( key, immediate: false, (device, layout, key, perDraw), static ( s, l ) => s.device.Pipeline( s.key.Variant, s.layout, s.key.Color, s.key.Depth, s.key.Samples, false, l.Sets, s.perDraw, ids: true, stencil: s.key.Stencil ) );
 				}
 

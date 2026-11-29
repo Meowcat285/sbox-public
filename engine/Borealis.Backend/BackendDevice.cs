@@ -880,28 +880,31 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// <summary>Whether <paramref name="visibility"/>'s frame asked for object motion this frame or the last two.</summary>
 	internal bool WantsObjectMotion( VisibilityView visibility ) => ObjectMotionIds && visibility.MotionFrame != 0 && GpuDrivenFrame - visibility.MotionFrame <= 2;
 
-	/// <summary>Whether views' ids are resolved this frame: into normals (<see cref="IdsNormals"/>) or object motion (<see cref="ObjectMotionIds"/>).</summary>
+	/// <summary>Whether any view's ids may be resolved this frame: into normals (<see cref="IdsNormals"/>) or object motion (<see cref="ObjectMotionIds"/>).</summary>
 	internal bool ResolvingIds => IdsNormals || ObjectMotionIds;
 
 	/// <summary>
-	/// The ids target's format this frame: the vertex bit + 1, and with <see cref="IdsNormals"/>, object motion or while a tools
-	/// view shows the ids (<see cref="IdsWhole"/>) the instance record. A view's ids targets are made again when it changes
-	/// (<see cref="PrepareIdsTargets"/>), and ids pipelines are keyed by it.
+	/// What a view's ids hold this frame, decided for each view as its frame begins (<c>BackendContext.BeginGpuDrivenView</c>,
+	/// before any of its calls record), from what that view reads: resolved (<see cref="VisibilityView.Resolves"/>) with
+	/// <see cref="IdsNormals"/> or while its own frame reads object motion (<see cref="WantsObjectMotion"/>), and kept whole
+	/// (<see cref="VisibilityView.Whole"/>: two words, cleared once a frame and loaded by every call that draws them) when
+	/// resolved or while a tools view shows its ids (<see cref="ShowIds"/>, docs/reference/borealis.md, "Visibility ids
+	/// views"). Other views keep one word, each call's own, whatever another view reads.
 	/// </summary>
-	internal Format IdsFormat => IdsNormals || IdsWhole ? Format.RG32Uint : Format.R32Uint;
+	internal void DecideIds( VisibilityView state )
+	{
+		state.Resolves = IdsNormals || WantsObjectMotion( state );
+		state.Whole = state.Resolves || state.ShownFrame != 0 && GpuDrivenFrame - state.ShownFrame <= 2;
+	}
 
-	/// <summary>
-	/// Whether this frame's views keep their whole prepass's ids, cleared once a frame and loaded by every call that draws
-	/// them, rather than each call clearing them for its own: with <see cref="IdsNormals"/>, <see cref="ObjectMotionIds"/>, and while a tools view shows
-	/// them (<see cref="ShowIds"/>, docs/reference/borealis.md, "Visibility ids views"). Set at the frame's start, so every
-	/// call of a frame decides the same.
-	/// </summary>
-	internal bool IdsWhole { get; private set; }
+	/// <summary>A tools view showed the view's ids this frame: its next frames keep its whole prepass in them (<see cref="VisibilityView.Whole"/>).</summary>
+	internal void ShowIds( object view )
+	{
+		if ( ExistingVisibility( view ) is { } visibility ) visibility.ShownFrame = GpuDrivenFrame;
+	}
 
-	uint idsShownFrame;
-
-	/// <summary>A tools view showed a view's ids this frame: the next frames keep each view's whole prepass in them (<see cref="IdsWhole"/>).</summary>
-	internal void ShowIds() => Volatile.Write( ref idsShownFrame, GpuDrivenFrame );
+	/// <summary>The format of the ids <paramref name="view"/>'s calls draw this frame (<see cref="VisibilityView.IdsFormat"/>), for tests and reports.</summary>
+	internal Format IdsFormatOf( object view ) => ExistingVisibility( view ) is { } visibility ? visibility.IdsFormat : Format.R32Uint;
 
 	/// <summary>The visibility ids views' shader (<c>borealis_ids_view_cs</c>), or null when it isn't built.</summary>
 	internal ShaderFile IdsViewShader
@@ -2486,7 +2489,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		}
 	}
 
-	/// <summary>Whether <paramref name="format"/> is one an ids target is made in (<see cref="IdsFormat"/>).</summary>
+	/// <summary>Whether <paramref name="format"/> is one an ids target is made in (<see cref="VisibilityView.IdsFormat"/>).</summary>
 	internal static bool IsIdsFormat( Format format ) => format is Format.R32Uint or Format.RG32Uint;
 
 	/// <summary>
@@ -2535,7 +2538,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 
 		// An ids pipeline's colour is the ids target's format it was asked for (the frame's IdsFormat), so pipelines for either
 		// format live side by side and one made on a worker after the format changed is still the one asked for
-		if ( ids && !IsIdsFormat( color ) ) color = IdsFormat;
+		if ( ids && !IsIdsFormat( color ) ) color = Format.R32Uint;
 		var key = new PipelineKey( variant, layout, color, depth, samples, depthOnly, sets, materialPerDraw, stateFrom, normals, tools, stencil );
 		lock ( pipelines )
 		{
@@ -3366,6 +3369,21 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 
 		/// <summary>The last frame its frame read object motion (<see cref="WantObjectMotion"/>), or 0.</summary>
 		public uint MotionFrame;
+
+		/// <summary>The last frame a tools view showed its ids (<see cref="ShowIds"/>), or 0.</summary>
+		public uint ShownFrame;
+
+		/// <summary>
+		/// This frame's decision (<see cref="DecideIds"/>): whether its ids are resolved (normals, object motion), with the table of
+		/// the calls that drew them, and whether they're kept whole: the whole prepass's, two words (<see cref="IdsFormat"/>).
+		/// </summary>
+		public bool Resolves, Whole;
+
+		/// <summary>
+		/// The ids target's format this frame: the vertex bit + 1, and while <see cref="Whole"/> the instance record. Its ids
+		/// targets are made again when it changes (<see cref="PrepareIdsTargets"/>), and ids pipelines are keyed by it.
+		/// </summary>
+		public Format IdsFormat => Whole ? Format.RG32Uint : Format.R32Uint;
 
 		/// <summary>
 		/// While the view resolves object motion (<see cref="WantsObjectMotion"/>): each pixel's sample 0 depth as the ids call
@@ -4342,7 +4360,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	internal void PrepareIdsTargets( VisibilityView state )
 	{
 		// Made for the other ids format (a tools view of the ids started or stopped): made again in this frame's format
-		if ( state.IdsReady && state.Ids.IsValid && Gpu.InfoOf( state.Ids ).Format != IdsFormat )
+		if ( state.IdsReady && state.Ids.IsValid && Gpu.InfoOf( state.Ids ).Format != state.IdsFormat )
 		{
 			lock ( visibilityViews )
 			{
@@ -4358,7 +4376,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			{
 				var (ids, scratch) = (state.PendingIds, state.PendingScratch);
 				state.PendingIds = state.PendingScratch = default;
-				if ( Gpu.InfoOf( ids ) is var info && (info.Width, info.Height, info.Samples) == (state.Width, state.Height, state.Samples) && info.Format == IdsFormat )
+				if ( Gpu.InfoOf( ids ) is var info && (info.Width, info.Height, info.Samples) == (state.Width, state.Height, state.Samples) && info.Format == state.IdsFormat )
 				{
 					(state.Ids, state.Scratch) = (ids, scratch);
 					(state.IdsWanted, state.IdsReady) = (false, true);
@@ -4397,13 +4415,14 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			if ( ahead && !(admitted = StartWorkItem( "ids" )) ) return;
 			using var zone = Zones.VisibilityMake.Start();
 			int width, height, samples;
+			Format format;
 			lock ( visibilityViews )
 			{
 				if ( state.IdsReady || state.PendingIds.IsValid || !state.Ready ) return;
-				(width, height, samples) = (state.Width, state.Height, state.Samples);
+				(width, height, samples, format) = (state.Width, state.Height, state.Samples, state.IdsFormat);
 			}
 
-			var (scratch, ids) = VisibilityTargets( width, height, samples );
+			var (scratch, ids) = VisibilityTargets( width, height, samples, format );
 			lock ( visibilityViews )
 			{
 				if ( state.IdsReady || state.PendingIds.IsValid || !state.Ready || (state.Width, state.Height, state.Samples) != (width, height, samples) )
@@ -4458,7 +4477,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// </summary>
 	internal void PrepareOwnerDepth( VisibilityView state )
 	{
-		var wanted = IdsWhole && WantsObjectMotion( state ) && state.Ready && state.IdsReady && state.Width > 0 && state.Height > 0;
+		var wanted = state.Whole && WantsObjectMotion( state ) && state.Ready && state.IdsReady && state.Width > 0 && state.Height > 0;
 		if ( wanted != state.OwnerDepth.IsValid || wanted && (state.OwnerWidth, state.OwnerHeight) != (state.Width, state.Height) )
 		{
 			lock ( visibilityViews )
@@ -4483,13 +4502,18 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// </summary>
 	internal string VisibilityViewsReport()
 	{
-		var text = new System.Text.StringBuilder( "width\theight\tsamples\tready\tids\tcleared_ago\tids_ago\tlists_ago\tcompacted_bytes\n" );
+		var text = new System.Text.StringBuilder( "width\theight\tsamples\tready\tids\tcleared_ago\tids_ago\tlists_ago\tcompacted_bytes\tids_format\twhole\tids_bytes\n" );
 		lock ( visibilityViews )
 		{
 			foreach ( var (_, s) in visibilityViews )
 			{
 				uint Ago( uint frame ) => frame == 0 ? uint.MaxValue : GpuDrivenFrame - frame;
-				text.Append( System.Globalization.CultureInfo.InvariantCulture, $"{s.Width}\t{s.Height}\t{s.Samples}\t{s.Ready}\t{s.IdsReady}\t{Ago( s.ClearedFrame )}\t{Ago( s.IdsFrame )}\t{Ago( s.ListsFrame )}\t{(s.Compacted.IsValid ? Gpu.SizeOf( s.Compacted ) : 0)}\n" );
+				// The ids, scratch and owner depth targets' texels
+				var format = s.Ids.IsValid ? Gpu.InfoOf( s.Ids ).Format : Format.Unknown;
+				var texels = (long)s.Width * s.Height;
+				var idsBytes = s.Ids.IsValid ? texels * s.Samples * ((format == Format.RG32Uint ? 8 : 4) + 1) : 0;
+				if ( s.OwnerDepth.IsValid ) idsBytes += texels * 4;
+				text.Append( System.Globalization.CultureInfo.InvariantCulture, $"{s.Width}\t{s.Height}\t{s.Samples}\t{s.Ready}\t{s.IdsReady}\t{Ago( s.ClearedFrame )}\t{Ago( s.IdsFrame )}\t{Ago( s.ListsFrame )}\t{(s.Compacted.IsValid ? Gpu.SizeOf( s.Compacted ) : 0)}\t{format}\t{s.Whole}\t{idsBytes}\n" );
 			}
 		}
 
@@ -4500,7 +4524,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	public int VisibilityIdsIdled { get; private set; }
 
 	// Target 0 of the id prepass (the authored output, which only its alpha to coverage is wanted from) and the ids
-	(TextureHandle Scratch, TextureHandle Ids) VisibilityTargets( int width, int height, int samples )
+	(TextureHandle Scratch, TextureHandle Ids) VisibilityTargets( int width, int height, int samples, Format format )
 	{
 		var scratch = Gpu.CreateTexture( new TextureInfo { Width = width, Height = height, Depth = 1, Layers = 1, Mips = 1, Samples = samples, Dimension = TextureDimension.Texture2D, Format = Format.R8Unorm, Usage = TextureUsage.ColorTarget, Name = "Borealis visibility scratch" } );
 		var ids = Gpu.CreateTexture( new TextureInfo
@@ -4512,7 +4536,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			Mips = 1,
 			Samples = samples,
 			Dimension = TextureDimension.Texture2D,
-			Format = IdsFormat,
+			Format = format,
 			Usage = TextureUsage.ColorTarget | TextureUsage.Sampled | TextureUsage.CopyDestination | (Figure is not null ? TextureUsage.CopySource : 0),
 			Name = "Borealis visibility ids",
 		} );
@@ -4932,10 +4956,8 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			MakeLodFades();
 			loadFrame++;
 			if ( (loadFrame & 63) == 0 ) FreeIdleReadAhead();
-			var shown = Volatile.Read( ref idsShownFrame );
 			var motion = Volatile.Read( ref objectMotionFrame );
 			ObjectMotionIds = motion != 0 && GpuDrivenFrame - motion <= 2 && ResolvesIds;
-			IdsWhole = IdsNormals || ObjectMotionIds || shown != 0 && GpuDrivenFrame - shown <= 2;
 
 			// Resident culls forget last frame's assignments and stale calls here too, not only when a view culls: with nothing
 			// rendering (the menu) they kept a closed game's views, and those views' visibility resources

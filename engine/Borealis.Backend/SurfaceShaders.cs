@@ -1318,8 +1318,8 @@ internal sealed class SurfaceProgram : IDisposable
 		normals &= color != Format.Unknown && !ids;
 		if ( !depth.HasStencil() ) stencil = OverlayStencil.None;
 
-		// An ids pipeline is keyed by the ids target's format it draws into (BackendDevice.IdsFormat)
-		if ( ids && !BackendDevice.IsIdsFormat( color ) ) color = device.IdsFormat;
+		// An ids pipeline is keyed by the ids target's format it draws into (VisibilityView.IdsFormat)
+		if ( ids && !BackendDevice.IsIdsFormat( color ) ) color = Format.R32Uint;
 		tools = ids || color == Format.Unknown ? ToolsPass.None : ToolsViewStage.ReadyPass( device.Shaders, tools );
 		if ( tools != ToolsPass.None ) return ToolsPipeline( pass, layout, color, depth, samples, vertexConstants, constantsKey, state, opaqueFade, depthEqual, normals, tools, stencil );
 		var wave32 = WantsForwardWave32( pass, color, ids, state );
@@ -1691,7 +1691,7 @@ internal sealed class SurfaceProgram : IDisposable
 			// Alpha-tested passes write today's alpha-to-coverage alpha (S_ALPHA_TEST), with multisampling only, as the
 			// .shaders' AlphaToCoverageEnable render state does; so does a fading object's (D_OPAQUE_FADE), unless it blends
 			AlphaToCoverage = samples > 1 && !state.DrawsTranslucent && (opaqueFade || pass.Pass.Name.Contains( "AlphaTest", StringComparison.Ordinal )),
-			ColorFormats = ids ? [Format.R8Unorm, BackendDevice.IsIdsFormat( color ) ? color : device.IdsFormat] : depthOnly ? [] : [color],
+			ColorFormats = ids ? [Format.R8Unorm, BackendDevice.IsIdsFormat( color ) ? color : Format.R32Uint] : depthOnly ? [] : [color],
 			DepthFormat = depth,
 			Samples = samples,
 			Name = $"{Compiled.Name} {pass.Pass.Name}",
