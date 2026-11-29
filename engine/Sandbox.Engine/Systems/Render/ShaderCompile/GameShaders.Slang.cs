@@ -75,6 +75,9 @@ internal static partial class GameShaders
 
 			if ( result == OfflineResult.Skipped ) throw new ShaderCompileException( relativePath, ["Slang source that declares no [Material] surface or raw module, and doesn't include sbox/pass.slangh"] );
 			if ( result == OfflineResult.Failed ) throw new ShaderCompileException( relativePath, errors.Count > 0 ? errors : ["Didn't compile"] );
+
+			// Nothing watches this folder: what was looked for in it and not found (Borealis.Gpu's shaders) looks again
+			BaseFileSystem.Wrote( slangPath + "_c" );
 			return true;
 		} );
 

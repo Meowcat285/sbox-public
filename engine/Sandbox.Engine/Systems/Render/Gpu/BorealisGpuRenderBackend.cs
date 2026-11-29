@@ -56,7 +56,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	internal int CollectedBackingsFreed { get; private set; }
 	readonly HashSet<BufferHandle> ownedBuffers = new();
 	readonly Dictionary<SamplerState, (SamplerHandle Sampler, int Index)> samplers = new();
-	readonly Dictionary<string, ShaderFile> shaders = new( StringComparer.OrdinalIgnoreCase );
+	readonly ShadersByPath shaders = new();
 	readonly Dictionary<uint, string> names = new();
 	readonly ShaderAttributes lowered = new();
 
@@ -778,9 +778,10 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		services = new BackendDevice( gpu, files );
 		services.Shaders.Unloaded = message => Log.Warning( $"Borealis.Gpu: {message}" );
 
-		// A .shader or Slang file dropped into a watched folder (the editor, hotload): shaders not found are looked for again
-		shaderFileAppeared = services.Shaders.FileAppeared;
-		BaseFileSystem.FileAppeared += shaderFileAppeared;
+		// A .shader or Slang file written into a watched folder (the editor, hotload) or the compiled Slang folder: shaders not
+		// found are looked for again
+		shaderFileWritten = services.Shaders.FileWritten;
+		BaseFileSystem.FileWritten += shaderFileWritten;
 		services.Passes.Error = message => Log.Warning( $"Borealis.Gpu: {message}" );
 		services.Passes.Info = message => Log.Info( message );
 		services.Surfaces.Info = message => Log.Info( message );
@@ -2275,13 +2276,10 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		public string Path;
 		public int ShaderVersion = -1;
 
-		// The shader the path loaded, as of shadersVersion: found again without hashing the path
+		// The shader the path loaded, as of shaders.Version: found again without hashing the path
 		public ShaderFile Shader;
 		public int Loaded = -1;
 	}
-
-	// Moves on whenever the shaders found by path are forgotten (ShaderCompiled)
-	int shadersVersion;
 
 	readonly ConditionalWeakTable<Material, ShaderName> shaderNames = new();
 
@@ -2314,12 +2312,14 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 			name.Loaded = -1;
 		}
 
-		if ( name.Loaded == shadersVersion ) return name.Shader;
+		// A shader file written since a path wasn't found: it's looked for again
+		shaders.Observe( services.Shaders.FilesGeneration );
+		if ( name.Loaded == shaders.Version ) return name.Shader;
 		var path = name.Path;
 		if ( string.IsNullOrEmpty( path ) ) return null;
-		if ( shaders.TryGetValue( path, out var shader ) )
+		if ( shaders.TryGet( path, out var shader ) )
 		{
-			(name.Shader, name.Loaded) = (shader, shadersVersion);
+			(name.Shader, name.Loaded) = (shader, shaders.Version);
 			return shader;
 		}
 
@@ -2327,13 +2327,21 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 
 		// Compute shaders name their path under shaders/ (postprocess/postprocess_bloom_cs)
 		shader = drawer.Shaders.Load( file ) ?? (file.StartsWith( "shaders/", StringComparison.OrdinalIgnoreCase ) ? null : drawer.Shaders.Load( "shaders/" + file ));
-		shaders[path] = shader;
+		shaders.Set( path, shader );
 		if ( shader is not null ) AddNames( shader );
-		(name.Shader, name.Loaded) = (shader, shadersVersion);
+		(name.Shader, name.Loaded) = (shader, shaders.Version);
 		return shader;
 	}
 
-	ShaderFile Shader( string path ) => shaders.TryGetValue( path, out var shader ) ? shader : shaders[path] = AddNames( drawer.Shaders.Load( path ) );
+	ShaderFile Shader( string path )
+	{
+		shaders.Observe( services.Shaders.FilesGeneration );
+		if ( shaders.TryGet( path, out var shader ) ) return shader;
+		shader = drawer.Shaders.Load( path );
+		if ( shader is not null ) AddNames( shader );
+		shaders.Set( path, shader );
+		return shader;
+	}
 
 	/// <summary>
 	/// A shader compiled while running isn't under this device's content (the engine links it into GAME, or keeps an
@@ -2353,7 +2361,6 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 			if ( services.Shaders.Add( path, compiled ) )
 			{
 				shaders.Clear();
-				shadersVersion++;
 				services.ReloadMaterialsOfShader( path );
 			}
 		}
@@ -3450,11 +3457,11 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	/// <summary>The renderer services' frame, which every device frame moves on: GPU-driven drawing recycles its per-frame memory by it.</summary>
 	internal uint ServicesFrame => services.GpuDrivenFrame;
 
-	readonly Action<string> shaderFileAppeared;
+	readonly Action<string> shaderFileWritten;
 
 	public void Dispose()
 	{
-		BaseFileSystem.FileAppeared -= shaderFileAppeared;
+		BaseFileSystem.FileWritten -= shaderFileWritten;
 		StopFrameThread();
 		BorealisGpuFrameLatency.Forget( gpu );
 		Unregister( this );

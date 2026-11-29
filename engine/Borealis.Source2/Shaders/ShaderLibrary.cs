@@ -16,29 +16,36 @@ public sealed class ShaderLibrary : IDisposable
 	readonly Device gpu;
 	readonly Dictionary<string, ShaderFile> files = new( StringComparer.OrdinalIgnoreCase );
 
-	// What a look saw: the files' version (ContentFiles.Version) and how many shader files had appeared (FileAppeared)
-	readonly record struct LookedIn( (int, long) Files, long Appeared );
+	// What a look saw: the files' version (ContentFiles.Version) and how many shader files had been written (FilesGeneration)
+	readonly record struct LookedIn( (int, long) Files, long Written );
 
 	// Loads in progress, with what each started in, so threads asking for the same shader at once (in the same version) load
 	// (and recompile) it once
 	readonly Dictionary<string, (LookedIn Version, Lazy<(ShaderFile Shader, bool Found)> Load)> loading = new( StringComparer.OrdinalIgnoreCase );
 
-	// Shaders not found, with what they weren't found in: asked again with nothing mounted, added or appeared since, they're
+	// Shaders not found, with what they weren't found in: asked again with nothing mounted, added or written since, they're
 	// still not there. A surface shader (complex, blendable, static_overlay, glass) has no compiled file or module of its
 	// own, and every material of it looked for one again, through every mounted file system: ~1,800 looks in a Construct
 	// load, a third of its models' make time on the main thread
 	readonly Dictionary<string, LookedIn> missing = new( StringComparer.OrdinalIgnoreCase );
-	long appeared;
+	long written;
 
 	/// <summary>
-	/// A file appeared in a folder shaders are found in (created, or renamed to its name: the editor and hotload drop a
-	/// <c>.shader</c> or a Slang file into a mounted folder): if it's a shader's (<c>.shader</c>, <c>.shader_c</c>,
-	/// <c>.slang</c>, <c>.slangh</c>, <c>.slang_c</c>), shaders not found before are looked for again. Any thread.
+	/// A file was written in a folder shaders are found in (created, changed, or renamed to its name: the editor and hotload
+	/// drop a <c>.shader</c> or a Slang file into a mounted folder, sometimes empty first): if it's a shader's (<c>.shader</c>,
+	/// <c>.shader_c</c>, <c>.slang</c>, <c>.slangh</c>, <c>.slang_c</c>), <see cref="FilesGeneration"/> moves and what wasn't
+	/// found before is looked for again. Any thread.
 	/// </summary>
-	public void FileAppeared( string path )
+	public void FileWritten( string path )
 	{
-		if ( IsShaderFile( path ) ) System.Threading.Interlocked.Increment( ref appeared );
+		if ( IsShaderFile( path ) ) System.Threading.Interlocked.Increment( ref written );
 	}
+
+	/// <summary>
+	/// Moves whenever a shader's file is written (<see cref="FileWritten"/>): what remembers a shader, module or source as
+	/// not found (here, the device's modules, a renderer's materials) keeps this with it and looks again once it differs.
+	/// </summary>
+	public long FilesGeneration => System.Threading.Interlocked.Read( ref written );
 
 	static bool IsShaderFile( string path )
 	{
@@ -139,7 +146,7 @@ public sealed class ShaderLibrary : IDisposable
 		if ( key.EndsWith( "_c", StringComparison.OrdinalIgnoreCase ) ) key = key[..^2];
 		Lazy<(ShaderFile Shader, bool Found)> load;
 		// Read before looking: a file that appears after this is counted after it, so a miss kept with it is looked at again
-		var version = new LookedIn( Files.Version, System.Threading.Interlocked.Read( ref appeared ) );
+		var version = new LookedIn( Files.Version, FilesGeneration );
 		lock ( files )
 		{
 			if ( files.TryGetValue( key, out var cached ) ) return cached;
@@ -355,7 +362,8 @@ public sealed class ShaderLibrary : IDisposable
 	/// </summary>
 	public const int GpuDrivenTextureRegister = 1024;
 
-	readonly Dictionary<ShaderFile, ShaderFile> gpuDriven = new( ReferenceEqualityComparer.Instance );
+	// Each shader's GPU-driven file; none, with the generation it wasn't found in (FilesGeneration)
+	readonly Dictionary<ShaderFile, (ShaderFile Variant, long Generation)> gpuDriven = new( ReferenceEqualityComparer.Instance );
 
 	/// <summary>
 	/// A shader's GPU-driven variant: its module's GPU-driven form (<see cref="IShaderModules.HasGpuDriven"/>) for a shader with
@@ -370,9 +378,10 @@ public sealed class ShaderLibrary : IDisposable
 		// compile's, unread like its .shader_c)
 		if ( shader.ModuleOnly ) return Modules?.HasGpuDriven( shader ) == true ? shader : null;
 
+		var generation = FilesGeneration;
 		lock ( gpuDriven )
 		{
-			if ( gpuDriven.TryGetValue( shader, out var cached ) ) return cached;
+			if ( gpuDriven.TryGetValue( shader, out var cached ) && (cached.Variant is not null || cached.Generation == generation) ) return cached.Variant;
 		}
 
 		ShaderFile variant = null;
@@ -390,7 +399,7 @@ public sealed class ShaderLibrary : IDisposable
 			}
 		}
 
-		lock ( gpuDriven ) gpuDriven[shader] = variant;
+		lock ( gpuDriven ) gpuDriven[shader] = (variant, generation);
 		MakeRecordedModules( variant );
 		return variant;
 	}

@@ -522,7 +522,8 @@ public class BaseFileSystem
 				watcher.Changed += OnDirectoryContentsChanged;
 				watcher.Deleted += OnDirectoryContentsChanged;
 				watcher.Created += OnDirectoryContentsChanged;
-				watcher.Created += OnFileCreated;
+				watcher.Created += OnFileWritten;
+				watcher.Changed += OnFileWritten;
 				watcher.Renamed += OnDirectoryContentsRenamed;
 				watcher.Error += OnDirectoryContentsError;
 
@@ -625,17 +626,24 @@ public class BaseFileSystem
 
 
 	/// <summary>
-	/// A file appeared in a watched file system: created, or renamed to its name (an editor saving through a temporary file),
-	/// with its path in that file system. Raised on the watcher's thread. What remembers a path as not found looks again for
-	/// the ones it cares about (the renderer's shader library, for a <c>.shader</c> or Slang file dropped into a mounted folder).
+	/// A file was written in a watched file system: created, changed (a writer finishing what it created empty), or renamed
+	/// to its name (an editor saving through a temporary file), with its path. Raised on the watcher's thread, and by
+	/// <see cref="Wrote"/>. What remembers a path as not found looks again for the ones it cares about (the renderer's shader
+	/// library, for a <c>.shader</c> or Slang file written into a folder it searches).
 	/// </summary>
-	internal static event Action<string> FileAppeared;
+	internal static event Action<string> FileWritten;
 
-	void OnFileCreated( object sender, Zio.FileChangedEventArgs e ) => Appeared( e.FullPath.FullName );
+	/// <summary>
+	/// A writer wrote <paramref name="path"/> into a folder no file system watches (the engine's compiled Slang folder):
+	/// told as <see cref="FileWritten"/>, as a watcher would have.
+	/// </summary>
+	internal static void Wrote( string path ) => FileWritten?.Invoke( path );
 
-	void Appeared( string path )
+	void OnFileWritten( object sender, Zio.FileChangedEventArgs e ) => Written( e.FullPath.FullName );
+
+	void Written( string path )
 	{
-		if ( WatchEnabled ) FileAppeared?.Invoke( path );
+		if ( WatchEnabled ) FileWritten?.Invoke( path );
 	}
 
 	private static Stopwatch timeSinceActivity = Stopwatch.StartNew();
@@ -652,7 +660,7 @@ public class BaseFileSystem
 
 		AddChangedFile( path );
 		AddChangedFile( oldpath );
-		Appeared( path );
+		Written( path );
 	}
 
 	private void OnDirectoryContentsError( object sender, Zio.FileSystemErrorEventArgs e )

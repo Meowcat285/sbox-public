@@ -16,14 +16,21 @@ namespace Borealis.Backend;
 public sealed partial class PassModules : IShaderModules
 {
 	readonly BackendDevice device;
-	readonly Dictionary<string, (DateTime Time, long Checked, PassModule Module)> modules = new( StringComparer.OrdinalIgnoreCase );
+	// Each source path's module (null for none) as of its file's time, when that was last looked at, and the shader files'
+	// generation then (ShaderLibrary.FilesGeneration): a shader file written since is looked at again at once
+	readonly Dictionary<string, (DateTime Time, long Checked, long Generation, PassModule Module)> modules = new( StringComparer.OrdinalIgnoreCase );
 
-	// Each compiled path's module source path, worked out once: draws look their module up every frame
-	readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> slangPaths = new( StringComparer.OrdinalIgnoreCase );
+	// Each compiled path's module source path, worked out once (draws look their module up every frame); one worked out while
+	// no source was there is a guess, kept with the shader files' generation it was made in and worked out again once that moves
+	readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Path, long Guessed)> slangPaths = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>The shader files' generation (<see cref="ShaderLibrary.FilesGeneration"/>): moves when one is written.</summary>
+	long FilesGeneration => device.Shaders?.FilesGeneration ?? 0;
 
 	string SlangPathOf( string compiledPath )
 	{
-		if ( slangPaths.TryGetValue( compiledPath, out var known ) ) return known;
+		var generation = FilesGeneration;
+		if ( slangPaths.TryGetValue( compiledPath, out var known ) && (known.Guessed < 0 || known.Guessed == generation) ) return known.Path;
 
 		// x.shader, Slang or VFX (a VFX one is the module it converts to: ShaderFormat.ModuleText)
 		var name = compiledPath;
@@ -39,7 +46,8 @@ public sealed partial class PassModules : IShaderModules
 			if ( alone is not null ) path = CompiledAlone.SourceFor( alone, Path.GetDirectoryName( Core ), Error ) ?? path;
 		}
 
-		return slangPaths[compiledPath] = path;
+		slangPaths[compiledPath] = (path, File.Exists( path ) ? -1 : generation);
+		return path;
 	}
 	readonly Dictionary<string, (ModuleStage Stage, IReadOnlyList<SpecializationSlot> Slots, (int Resource, Annotations Annotations)[] FeatureSamplers)> stages = new( StringComparer.Ordinal );
 
@@ -202,11 +210,13 @@ public sealed partial class PassModules : IShaderModules
 	/// <summary>The pass module of a compiled file's path (the Slang <c>x.shader</c> for <c>x.shader_c</c>), or null.</summary>
 	PassModule ModuleBeside( string compiledPath )
 	{
+		// Read before looking: a file written after this moves it, and what's kept with it is looked at again
+		var generation = FilesGeneration;
 		var path = SlangPathOf( compiledPath );
 		var now = Environment.TickCount64;
 		lock ( modules )
 		{
-			if ( modules.TryGetValue( path, out var known ) && now - known.Checked < 1000 ) return known.Module;
+			if ( modules.TryGetValue( path, out var known ) && now - known.Checked < 1000 && known.Generation == generation ) return known.Module;
 		}
 
 		var info = new FileInfo( path );
@@ -214,13 +224,13 @@ public sealed partial class PassModules : IShaderModules
 		{
 			if ( !info.Exists )
 			{
-				modules[path] = (default, now, null);
+				modules[path] = (default, now, generation, null);
 				return null;
 			}
 
 			if ( modules.TryGetValue( path, out var known ) && known.Time == info.LastWriteTimeUtc )
 			{
-				modules[path] = known with { Checked = now };
+				modules[path] = known with { Checked = now, Generation = generation };
 				return known.Module;
 			}
 		}
@@ -243,7 +253,7 @@ public sealed partial class PassModules : IShaderModules
 		var module = text.Contains( "sbox/pass.slangh", StringComparison.Ordinal ) ? Kept( PassModule.FromText( info.FullName, text, [Path.Combine( Core, "shaders" ), .. SlangCompiler.ContentFolders( SlangCompiler.ContentRoots )] ) ) : null;
 		ReportNotes( Path.GetFileName( path ), text );
 		module?.ReadDerived();
-		lock ( modules ) modules[path] = (info.LastWriteTimeUtc, now, module);
+		lock ( modules ) modules[path] = (info.LastWriteTimeUtc, now, generation, module);
 		return module;
 	}
 

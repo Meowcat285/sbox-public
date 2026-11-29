@@ -581,12 +581,12 @@ public class ShaderDrawTests : GpuTest
 			Assert.AreEqual( looked, lookups, "a miss is kept" );
 
 			System.IO.File.WriteAllBytes( compiled, CoreUnlit() );
-			backend.Shaders.FileAppeared( "/materials/rock.vmat_c" );
-			backend.Shaders.FileAppeared( "/textures/rock_color.vtex_c" );
+			backend.Shaders.FileWritten( "/materials/rock.vmat_c" );
+			backend.Shaders.FileWritten( "/textures/rock_color.vtex_c" );
 			Assert.IsNull( backend.Shaders.Load( "shaders/appear_miss_test.shader" ), "an unrelated file doesn't drop the miss" );
 			Assert.AreEqual( looked, lookups, "nor look again" );
 
-			backend.Shaders.FileAppeared( "/shaders/appear_miss_test.shader_c" );
+			backend.Shaders.FileWritten( "/shaders/appear_miss_test.shader_c" );
 			Assert.IsNotNull( backend.Shaders.Load( "shaders/appear_miss_test.shader" ), "found once its file appeared" );
 		}
 		finally
@@ -609,7 +609,7 @@ public class ShaderDrawTests : GpuTest
 			backend.Content.Resolve = path => { if ( path.Contains( "kinds_miss_test", StringComparison.OrdinalIgnoreCase ) ) lookups++; return null; };
 			Assert.IsNull( backend.Shaders.Load( "shaders/kinds_miss_test.shader" ) );
 			var looked = lookups;
-			backend.Shaders.FileAppeared( name );
+			backend.Shaders.FileWritten( name );
 			Assert.IsNull( backend.Shaders.Load( "shaders/kinds_miss_test.shader" ) );
 			Assert.IsTrue( lookups > looked, $"{name} appearing looks again" );
 		}
@@ -620,7 +620,7 @@ public class ShaderDrawTests : GpuTest
 	/// doesn't join it, and finds the file.
 	/// </summary>
 	[TestMethod]
-	public void ALookFromBeforeAFileAppearedIsntJoinedOrKept()
+	public void ALookFromBeforeAFileWasWrittenIsntJoinedOrKept()
 	{
 		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-appear-inflight-{Guid.NewGuid():N}" );
 		System.IO.Directory.CreateDirectory( folder );
@@ -649,7 +649,7 @@ public class ShaderDrawTests : GpuTest
 			Assert.IsTrue( looking.Wait( TimeSpan.FromSeconds( 20 ) ), "the first look started" );
 
 			System.IO.File.WriteAllBytes( compiled, CoreUnlit() );
-			backend.Shaders.FileAppeared( "/shaders/appear_inflight_test.shader_c" );
+			backend.Shaders.FileWritten( "/shaders/appear_inflight_test.shader_c" );
 			var after = System.Threading.Tasks.Task.Run( () => backend.Shaders.Load( "shaders/appear_inflight_test.shader" ) );
 			var finished = after.Wait( TimeSpan.FromSeconds( 10 ) );
 			appearedDone.Set();
@@ -663,6 +663,96 @@ public class ShaderDrawTests : GpuTest
 		finally
 		{
 			appearedDone.Set();
+			System.IO.Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>A small pass module (the engine's ui_basic.shader), as a .shader dropped into a folder would be.</summary>
+	static string PassModuleText() => System.IO.File.ReadAllText( System.IO.Path.Combine( ContentFiles.FindGame().Roots.First( r => System.IO.File.Exists( System.IO.Path.Combine( r, "shaders", "sbox", "pass.slangh" ) ) ), "shaders", "ui_basic.shader" ) );
+
+	/// <summary>
+	/// A .shader written into the very root that was looked in and missed loads as soon as it's told written: the device's
+	/// module lookup (looked at again at most once a second) and its source path guess don't keep the miss.
+	/// </summary>
+	[TestMethod]
+	public void LooseShaderWrittenIntoALookedInRootLoadsAtOnce()
+	{
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-loose-written-{Guid.NewGuid():N}" );
+		var shaders = System.IO.Path.Combine( folder, "shaders" );
+		System.IO.Directory.CreateDirectory( shaders );
+		try
+		{
+			using var backend = new Borealis.Backend.BackendDevice( Device );
+			backend.Content.Add( folder );
+			Assert.IsNull( backend.Shaders.Load( "shaders/loose_written_test.shader" ) );
+
+			var path = System.IO.Path.Combine( shaders, "loose_written_test.shader" );
+			System.IO.File.WriteAllText( path, PassModuleText() );
+			backend.Shaders.FileWritten( path );
+			var loaded = backend.Shaders.Load( "shaders/loose_written_test.shader" );
+			Assert.IsNotNull( loaded, "loads at once, not a second later" );
+			Assert.IsTrue( loaded.ModuleOnly );
+		}
+		finally
+		{
+			System.IO.Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// A .shader created empty, looked for (and not a module yet), then finished: the write that finishes it is told too,
+	/// and the finished shader loads.
+	/// </summary>
+	[TestMethod]
+	public void ShaderWrittenInTwoStepsLoadsOnceFinished()
+	{
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-two-step-{Guid.NewGuid():N}" );
+		var shaders = System.IO.Path.Combine( folder, "shaders" );
+		System.IO.Directory.CreateDirectory( shaders );
+		try
+		{
+			using var backend = new Borealis.Backend.BackendDevice( Device );
+			backend.Content.Add( folder );
+			var path = System.IO.Path.Combine( shaders, "two_step_test.shader" );
+			System.IO.File.WriteAllText( path, "" );
+			backend.Shaders.FileWritten( path );
+			Assert.IsNull( backend.Shaders.Load( "shaders/two_step_test.shader" ), "empty: no module yet" );
+
+			System.IO.File.WriteAllText( path, PassModuleText() );
+			System.IO.File.SetLastWriteTimeUtc( path, DateTime.UtcNow.AddSeconds( 2 ) );
+			backend.Shaders.FileWritten( path );
+			Assert.IsNotNull( backend.Shaders.Load( "shaders/two_step_test.shader" ), "finished: loads" );
+		}
+		finally
+		{
+			System.IO.Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>A shader's GPU-driven file written after it was looked for and not found is found once it's told written.</summary>
+	[TestMethod]
+	public void GpuDrivenFileWrittenAfterAMissIsFound()
+	{
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-gpudriven-written-{Guid.NewGuid():N}" );
+		System.IO.Directory.CreateDirectory( folder );
+		var compiled = System.IO.Path.Combine( folder, "gpudriven_written_test.shader_c" );
+		System.IO.File.WriteAllBytes( compiled, CoreUnlit() );
+		try
+		{
+			using var backend = new Borealis.Backend.BackendDevice( Device );
+			backend.Content.Resolve = path => path.EndsWith( "gpudriven_written_test.shader_c", StringComparison.OrdinalIgnoreCase ) ? compiled : null;
+			var shader = backend.Shaders.Load( "shaders/gpudriven_written_test.shader" );
+			Assert.IsNotNull( shader );
+			Assert.IsNull( backend.Shaders.GpuDriven( shader ) );
+
+			var sibling = System.IO.Path.Combine( folder, "gpudriven_written_test.gpudriven.shader_c" );
+			System.IO.File.WriteAllBytes( sibling, CoreUnlit() );
+			Assert.IsNull( backend.Shaders.GpuDriven( shader ), "not looked for again before it's told" );
+			backend.Shaders.FileWritten( sibling );
+			Assert.IsNotNull( backend.Shaders.GpuDriven( shader ), "found once told" );
+		}
+		finally
+		{
 			System.IO.Directory.Delete( folder, true );
 		}
 	}
