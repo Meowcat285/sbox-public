@@ -38,12 +38,13 @@ public class ViewEnvironmentTests : GpuTest
 	}
 
 	/// <summary>A read of every member of <c>sbox/view_environment.slangh</c>'s cbuffer, summed as floats: its first element and component.</summary>
-	static string EveryMember()
+	static string EveryMember( Borealis.Source2.ContentFiles content )
 	{
-		var folder = new DirectoryInfo( AppContext.BaseDirectory );
-		while ( folder is not null && !File.Exists( Path.Combine( folder.FullName, "game", "core", "shaders", "sbox", "view_environment.slangh" ) ) ) folder = folder.Parent;
-		if ( folder is null ) Missing.Content( "game/core/shaders/sbox/view_environment.slangh isn't above the test" );
-		var text = File.ReadAllText( Path.Combine( folder.FullName, "game", "core", "shaders", "sbox", "view_environment.slangh" ) );
+		// The header the backend compiles against: the first content root that has it (a game/core checkout's, or an
+		// installation's core folder)
+		var header = content.Roots.Select( root => Path.Combine( root, "shaders", "sbox", "view_environment.slangh" ) ).FirstOrDefault( File.Exists );
+		if ( header is null ) Missing.Content( "no content root has shaders/sbox/view_environment.slangh" );
+		var text = File.ReadAllText( header );
 		var start = text.IndexOf( "cbuffer ViewEnvironment", StringComparison.Ordinal );
 		var body = text[start..text.IndexOf( "};", start, StringComparison.Ordinal )];
 		var reads = new List<string>();
@@ -59,21 +60,100 @@ public class ViewEnvironmentTests : GpuTest
 		return string.Join( " + ", reads );
 	}
 
-	/// <summary>Where a producer's fields aren't at the shader's members of their names, within its block.</summary>
-	static List<string> Drift( Type type, (string Attribute, int Offset, int Size) block, Borealis.Source2.Shaders.SpirvMember[] members, ref int matched )
+	/// <summary>
+	/// Shader members whose names aren't the producer field's with the usual prefix (<see cref="BindingChecks.SameMember"/>,
+	/// or the block's own prefix), and where in them the field is: by struct and field name. Lanes of a vector and elements
+	/// of an array name their byte within the member.
+	/// </summary>
+	static readonly Dictionary<string, (string Member, int Byte)> Aliases = new()
 	{
+		["ViewConstantsVRData.VolumetricFogEnabled"] = ("g_bFogTypeEnabled", 0),
+		["ViewConstantsVRData.GradientFogEnabled"] = ("g_bFogTypeEnabled", 4),
+		["ViewConstantsVRData.CubemapFogEnabled"] = ("g_bFogTypeEnabled", 8),
+		["ViewConstantsVRData.SphericalVignetteEnabled"] = ("g_bFogTypeEnabled", 12),
+		["ViewConstantsVRData.AmbientOcclusionProxiesEnabled"] = ("g_bOtherFxEnabled", 0),
+		["ViewConstantsVRData.ReflectionEnabled"] = ("g_bOtherFxEnabled", 4),
+		["ViewConstantsVRData.Unused0"] = ("g_bOtherFxEnabled", 8),
+		["ViewConstantsVRData.Unused1"] = ("g_bOtherFxEnabled", 12),
+		["ViewConstantsVRData.Unused2"] = ("g_vAoProxyDownres", 0),
+		["ViewConstantsVRData.Unused3"] = ("g_vXenAnimation", 0),
+		["ViewConstantsVRData.GradientFogExponent"] = ("m_vGradientFogExponents", 0),
+		["ViewConstantsVRData.GradientFogColorOpacity"] = ("g_vGradientFogColor_Opacity", 0),
+		["ViewConstantsVRData.CubeFogOffsetScaleBiasExponent"] = ("g_vCubeFog_Offset_Scale_Bias_Exponent", 0),
+		["ViewConstantsVRData.CubeFogHeightOffsetScaleExponentLog2Mip"] = ("g_vCubeFog_Height_Offset_Scale_Exponent_Log2Mip", 0),
+		["ViewConstantsVRData.CubeFogSkyWsToOs"] = ("g_matvCubeFogSkyWsToOs", 0),
+		["ViewConstantsVRData.SphericalVignetteOriginExponent"] = ("g_vSphericalVignetteOrigin_Exponent", 0),
+		["ViewConstantsVRData.SphericalVignetteColorOpacity"] = ("g_vSphericalVignetteColor_Opacity", 0),
+		["ViewConstantsVRData.VolFogVolumeScaleShiftNearRange"] = ("g_vVolFog_VolumeScale_Shift_Near_Range", 0),
+		["ViewConstantsVRData.VolFogFromWorld0"] = ("g_mVolFogFromWorld", 0),
+		["ViewConstantsVRData.VolFogFromWorld1"] = ("g_mVolFogFromWorld", 64),
+		["GPUDirectionalLight.WorldToShadowMatrices0"] = ("g_DirectionalLightWorldToShadowViewMatrices", 0),
+		["GPUDirectionalLight.WorldToShadowMatrices1"] = ("g_DirectionalLightWorldToShadowViewMatrices", 64),
+		["GPUDirectionalLight.WorldToShadowMatrices2"] = ("g_DirectionalLightWorldToShadowViewMatrices", 128),
+		["GPUDirectionalLight.WorldToShadowMatrices3"] = ("g_DirectionalLightWorldToShadowViewMatrices", 192),
+		["GPUDirectionalLight.ShadowMapIndex"] = ("g_DirectionalLightShadowMapTextureIndex", 0),
+		["GPUDirectionalLight.ShadowMaskTextureIndex"] = ("g_DirectionalLightScreenSpaceShadowIndex", 0),
+		["GPUDirectionalLight.CascadeSphere0"] = ("g_DirectionalLightCascadeSpheres", 0),
+		["GPUDirectionalLight.CascadeSphere1"] = ("g_DirectionalLightCascadeSpheres", 16),
+		["GPUDirectionalLight.CascadeSphere2"] = ("g_DirectionalLightCascadeSpheres", 32),
+		["GPUDirectionalLight.CascadeSphere3"] = ("g_DirectionalLightCascadeSpheres", 48),
+		["ClusterConstants.Capacities"] = ("ClusterCapacitiesVec", 0),
+	};
+
+	// The prefix a block's members put before its producer's field names, beyond SameMember's
+	static readonly Dictionary<string, string> BlockPrefixes = new()
+	{
+		["DirectionalLightCB"] = "g_DirectionalLight",
+		["ClusteredLightingConstants"] = "Cluster",
+		["FogConstants"] = "Fog",
+	};
+
+	/// <summary>
+	/// Where a producer's fields aren't where the shader reads them, within its block: each field is found by alias, by the
+	/// block's prefix or by name (<see cref="BindingChecks.SameMember"/>), and one that isn't found is a problem too, so
+	/// every field is accounted for.
+	/// </summary>
+	static List<string> Drift( Type type, (string Attribute, int Offset, int Size) block, Borealis.Source2.Shaders.SpirvMember[] members, string producer = null )
+	{
+		producer ??= type.Name;
 		var problems = new List<string>();
 		var fields = BindingChecks.FieldOffsets( type );
 		Assert.IsNotNull( fields, $"{type.Name} has a fixed layout" );
+		var inBlock = members.Where( m => m.Offset >= block.Offset && m.Offset < block.Offset + block.Size ).ToArray();
+		var prefix = BlockPrefixes.GetValueOrDefault( block.Attribute );
 		foreach ( var (name, offset) in fields )
 		{
-			var member = members.FirstOrDefault( m => m.Offset >= block.Offset && m.Offset < block.Offset + block.Size && BindingChecks.SameMember( m.Name, name ) );
-			if ( member.Name is null ) continue;
-			matched++;
-			if ( member.Offset != block.Offset + offset ) problems.Add( $"{block.Attribute}: {type.Name}.{name} is at {block.Offset + offset}, the shader's {member.Name} at {member.Offset}" );
+			var (memberName, extra) = Aliases.TryGetValue( $"{producer}.{name}", out var alias ) ? alias : (null, 0);
+			var member = memberName is not null ? inBlock.FirstOrDefault( m => m.Name == memberName )
+				: inBlock.FirstOrDefault( m => prefix is not null && m.Name == prefix + name || BindingChecks.SameMember( m.Name, name ) );
+			if ( member.Name is null )
+			{
+				problems.Add( $"{block.Attribute}: {producer}.{name} has no member of the shader's to be checked against" );
+				continue;
+			}
+
+			if ( member.Offset + extra != block.Offset + offset ) problems.Add( $"{block.Attribute}: {producer}.{name} is at {block.Offset + offset}, the shader reads it at {member.Name}{(extra != 0 ? $"+{extra}" : "")} ({member.Offset + extra})" );
 		}
 
 		return problems;
+	}
+
+	// FogConstants with its two sky texture indices swapped: two ints, so every size and block start is the same
+	[StructLayout( LayoutKind.Sequential )]
+	struct SwappedFogIndices
+	{
+		public System.Numerics.Vector4 Control, Distance, Height;
+		public System.Numerics.Vector3 Color;
+		public float OpacityScale;
+		public System.Numerics.Vector4 HeightColor;
+		public System.Numerics.Vector2 LayerParams, Sky;
+		public System.Numerics.Vector4 SkyBlurRamp;
+		public System.Numerics.Vector2 Sun, HeightSky;
+		public System.Numerics.Vector4 SunSettings;
+		public System.Numerics.Vector2 SkyFormat, HeightSkyFormat;
+		public int HeightSkyTextureIndex, SkyTextureIndex;
+		public float HeightSkyShared, DistanceMetric;
+		public System.Numerics.Matrix4x4 SkyTransform, HeightSkyTransform;
 	}
 
 	// ViewConstantsVRData with its wind fields swapped: the same sizes and block starts, other bytes where the shader reads wind
@@ -111,8 +191,8 @@ public class ViewEnvironmentTests : GpuTest
 		Directory.CreateDirectory( Path.Combine( folder, "shaders" ) );
 		try
 		{
-			File.WriteAllText( Path.Combine( folder, "shaders", "reads_environment_test.shader" ), ReadsEnvironment.Replace( "READ_EVERY_MEMBER", EveryMember() ) );
 			using var backend = new BackendDevice( Device );
+			File.WriteAllText( Path.Combine( folder, "shaders", "reads_environment_test.shader" ), ReadsEnvironment.Replace( "READ_EVERY_MEMBER", EveryMember( backend.Content ) ) );
 			backend.Passes.CacheFolder = Path.Combine( folder, "cache" );
 			backend.Passes.UseOffline = false;
 			backend.Content.Add( folder );
@@ -135,19 +215,19 @@ public class ViewEnvironmentTests : GpuTest
 
 			Assert.AreEqual( ShaderAbi.ViewEnvironmentLookupsOffset, members.Single( m => m.Name == "g_vViewLookupIndices" ).Offset );
 
-			// Every producer field whose shader member has its name (g_vWindDirection for WindDirection) is where the member is
+			// Every producer field is where the shader reads it
 			var problems = new List<string>();
-			var matched = 0;
 			foreach ( var (block, type) in Producers )
-				problems.AddRange( Drift( type, ShaderAbi.ViewEnvironmentBlocks.Single( b => b.Attribute == block ), members, ref matched ) );
+				problems.AddRange( Drift( type, ShaderAbi.ViewEnvironmentBlocks.Single( b => b.Attribute == block ), members ) );
 			Assert.AreEqual( 0, problems.Count, string.Join( "\n", problems ) );
-			Assert.IsTrue( matched >= 17, $"only {matched} fields matched a member by name; members {string.Join( ",", members.Select( m => m.Name + "@" + m.Offset ) )}" );
 
 			// Two fields of one size swapped keep every size and block start: the field check is what sees it
-			var swapped = 0;
-			var found = Drift( typeof( SwappedWind ), ShaderAbi.ViewEnvironmentBlocks[0], members, ref swapped );
-			Assert.AreEqual( 2, found.Count, string.Join( "\n", found ) );
-			Assert.IsTrue( found.All( p => p.Contains( "Wind", StringComparison.Ordinal ) ) );
+			var wind = Drift( typeof( SwappedWind ), ShaderAbi.ViewEnvironmentBlocks[0], members, "ViewConstantsVRData" ).Where( p => !p.Contains( "no member", StringComparison.Ordinal ) ).ToList();
+			Assert.AreEqual( 2, wind.Count, string.Join( "\n", wind ) );
+			Assert.IsTrue( wind.All( p => p.Contains( "Wind", StringComparison.Ordinal ) ) );
+			var fog = Drift( typeof( SwappedFogIndices ), ShaderAbi.ViewEnvironmentBlocks.Single( b => b.Attribute == "FogConstants" ), members, "FogConstants" );
+			Assert.AreEqual( 2, fog.Count, string.Join( "\n", fog ) );
+			Assert.IsTrue( fog.All( p => p.Contains( "SkyTextureIndex", StringComparison.Ordinal ) ) );
 		}
 		finally
 		{
