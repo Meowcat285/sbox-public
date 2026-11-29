@@ -93,7 +93,21 @@ public partial class Material
 	/// <summary>
 	/// Get texture parameter, by name
 	/// </summary>
+	// By the name asked, else by the names a surface's field is filled from as Borealis draws it (ParameterNames: Color is
+	// g_tColor's), code's set first, then the file's
 	public Texture GetTexture( string name )
+	{
+		if ( TextureNamed( name ) is { } exact ) return exact;
+		if ( native.HasParam( name ) ) return null;
+		foreach ( var other in ParameterNames( name, true ) )
+		{
+			if ( TextureNamed( other ) is { } found ) return found;
+		}
+
+		return null;
+	}
+
+	Texture TextureNamed( string name )
 	{
 		// One code set (Set): the material system holds only its file's
 		if ( SetInCode is not null && SetInCode.TryGetValue( name, out var set ) && set is Texture fromCode ) return fromCode;
@@ -116,12 +130,60 @@ public partial class Material
 	/// <summary>
 	/// Get Vector4 parameter, by name
 	/// </summary>
-	public Vector4 GetVector4( string name ) => native.GetVector4( name );
+	// By the name asked, else by the names a surface's field is filled from as Borealis draws it (ParameterNames:
+	// RoughnessScaleFactor is g_flRoughnessScaleFactor's), code's set first, then the file's; zero where it has none
+	public Vector4 GetVector4( string name )
+	{
+		if ( VectorNamed( name, out var exact ) ) return exact;
+		foreach ( var other in ParameterNames( name, false ) )
+		{
+			if ( VectorNamed( other, out var found ) ) return found;
+		}
+
+		return default;
+	}
+
+	bool VectorNamed( string name, out Vector4 value )
+	{
+		if ( SetInCode is not null && SetInCode.TryGetValue( name, out var set ) && set is Vector4 fromCode )
+		{
+			value = fromCode;
+			return true;
+		}
+
+		value = native.GetVector4( name );
+		return value != default || native.HasParam( name );
+	}
+
+	/// <summary>
+	/// The other names a parameter is a surface field's by (<c>Borealis.Backend.ConvertedMaterial</c>'s prefixes): the bare
+	/// name with each prefix, or a prefixed name's bare one and its other prefixed forms; textures' <c>g_t</c> alone, values'
+	/// the rest. Made only when the name asked has nothing.
+	/// </summary>
+	static IEnumerable<string> ParameterNames( string name, bool texture )
+	{
+		string[] prefixes = texture ? ["g_t"] : ["g_fl", "g_f", "g_v", "g_n", "g_b"];
+		var bare = name;
+		foreach ( var prefix in (string[])["g_t", "g_fl", "g_f", "g_v", "g_n", "g_b"] )
+		{
+			if ( name.Length > prefix.Length && name.StartsWith( prefix, StringComparison.Ordinal ) && char.IsUpper( name[prefix.Length] ) )
+			{
+				bare = name[prefix.Length..];
+				break;
+			}
+		}
+
+		if ( bare != name ) yield return bare;
+		foreach ( var prefix in prefixes )
+		{
+			if ( prefix + bare != name ) yield return prefix + bare;
+		}
+	}
 
 	/// <summary>
 	/// Get Color parameter, by name
 	/// </summary>
-	public Color GetColor( string name ) => native.GetVector4( name );
+	public Color GetColor( string name ) => GetVector4( name );
 
 	/// <summary>
 	/// Overrides/Sets an Vector4 within the material
@@ -137,9 +199,10 @@ public partial class Material
 	/// <summary>
 	/// Override/Sets texture parameter (Color, Normal, etc)
 	/// </summary>
+	// Null clears what code set for it: the file's texture, or the shader's default, draws again
 	public unsafe bool Set( string param, Texture texture )
 	{
-		if ( texture == null || !texture.IsValid ) return false;
+		if ( texture is not null && !texture.IsValid ) return false;
 
 		//
 		// Legacy support for old style param names - 16/10/2025
@@ -149,6 +212,8 @@ public partial class Material
 		{
 			param = $"g_t{param}";
 		}
+
+		if ( texture is null ) return ClearSet( param );
 
 		// The material system holds no texture of it: what reads the material's textures (GetTexture, the drawing device) reads
 		// what code set first
@@ -209,6 +274,21 @@ public partial class Material
 		NoteSetInCode();
 	}
 
+	/// <summary>
+	/// Forget what code set for <paramref name="param"/>: devices make their copy of the material again
+	/// (<see cref="ShaderVersion"/> moves on), from its file and what code still sets, so what was set is gone from it too.
+	/// </summary>
+	bool ClearSet( string param )
+	{
+		if ( SetInCode is null || !SetInCode.ContainsKey( param ) ) return true;
+		var values = new Dictionary<string, object>( SetInCode, StringComparer.OrdinalIgnoreCase );
+		values.Remove( param );
+		SetInCode = values.Count > 0 ? values : null;
+		ShaderVersion++;
+		NoteSetInCode();
+		return true;
+	}
+
 	/// <summary>Moves <see cref="SetInCodeVersion"/> on and tells <see cref="SetInCodeChanged"/>.</summary>
 	void NoteSetInCode()
 	{
@@ -251,13 +331,7 @@ public partial class Material
 	/// <summary>
 	/// Overrides/Sets an int within the material
 	/// </summary>
-	// As the float nearest it, what shaders read, and the rest in y (0 up to 2^24, where every int is a float), so whatever
-	// reads an int field (Borealis, a surface's generated class) has it exactly from the x + y it's given
-	public bool Set( string param, int value )
-	{
-		var nearest = (float)value;
-		return Set( param, new Vector4( nearest, value - (long)nearest, 0.0f, 0.0f ) );
-	}
+	public bool Set( string param, int value ) => Set( param, new Vector4( value, 0.0f, 0.0f, 0.0f ) );
 
 	/// <summary>
 	/// Overrides/Sets an bool within the material

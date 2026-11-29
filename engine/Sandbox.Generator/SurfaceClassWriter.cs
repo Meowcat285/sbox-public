@@ -49,7 +49,7 @@ public static class SurfaceClassWriter
 		s.Append( "\t/// <summary>\n" );
 		s.Append( "\t/// The surface <c>" ).Append( type ).Append( "</c> (<c>" ).Append( Xml( shader ) ).Append( "</c>): a material of it, with a property per\n" );
 		s.Append( "\t/// field. A property reads and sets the material's value by name, so every object of the class on a material, and\n" );
-		s.Append( "\t/// <c>Material.Set</c>, agree on it. A texture set to null leaves the material's texture as it is.\n" );
+		s.Append( "\t/// <c>Material.Set</c>, agree on it. A texture set to null goes back to the material's own.\n" );
 		s.Append( "\t/// </summary>\n" );
 		s.Append( "\tpublic sealed partial class " ).Append( type ).Append( "\n\t{\n" );
 		s.Append( "\t\t/// <summary>The shader its materials name.</summary>\n" );
@@ -99,9 +99,9 @@ public static class SurfaceClassWriter
 	static string TypeOf( SurfaceDescriptionField field ) => field.Kind == "texture" ? "global::Sandbox.Texture" : SurfaceFieldTypes.TypeOf( field.Kind, field.Components );
 
 	/// <summary>
-	/// What a property reads: the material's value (<c>Material.GetVector4</c>, <c>GetTexture</c>), as the type's components;
-	/// an integer as <c>Material.Set</c> sets one, the float nearest it plus the rest in the second component, so every int
-	/// reads back exactly. With no material, the field's default.
+	/// What a property reads: the material's value (<c>Material.GetVector4</c>, <c>GetTexture</c>, which find a field's value
+	/// by the names Borealis fills it from, code's set first), as the type's components; an integer rounded as Borealis
+	/// rounds it into the material's record. With no material, the field's default.
 	/// </summary>
 	static string Getter( SurfaceDescriptionField field, string name )
 	{
@@ -114,8 +114,8 @@ public static class SurfaceClassWriter
 			("float", 3 ) => $"{v} is var v ? new global::Vector3( v.x, v.y, v.z ) : default",
 			("float", 4 ) => v,
 			("bool", _ ) => $"{v}.x != 0",
-			("uint", _ ) => $"{v} is var v ? unchecked( (uint)(int)((long)v.x + (long)v.y) ) : default",
-			_ => $"{v} is var v ? unchecked( (int)((long)v.x + (long)v.y) ) : default",
+			("uint", _ ) => $"unchecked( (uint)(int)global::System.MathF.Round( {v}.x ) )",
+			_ => $"(int)global::System.MathF.Round( {v}.x )",
 		};
 
 		return $"Material is null ? {DefaultOf( field ) ?? "default"} : {read}";
