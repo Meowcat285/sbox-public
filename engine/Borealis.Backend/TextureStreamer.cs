@@ -784,6 +784,15 @@ internal sealed class TextureStreamer
 				}
 
 				build.NextMip = file.Mips - 1;
+
+				// Growing: the mips it holds are copied from its image on the GPU, not decoded and written from the file again
+				if ( CopyResidentMips && build.Top < texture.ResidentTop && HoldsResidentMips( gpu, texture, file ) )
+				{
+					var held = file.Mips - texture.ResidentTop;
+					CopiedBytes += gpu.CopyMips( texture.Texture.Handle, texture.Texture.Layout, 0, build.Image, texture.ResidentTop - build.Top, held );
+					MipsCopied += held;
+					build.NextMip = texture.ResidentTop - 1;
+				}
 			}
 
 			// Coarsest first, so a build spread over frames leaves its largest mip for last
@@ -809,6 +818,32 @@ internal sealed class TextureStreamer
 		}
 
 		uploads.Charge( UploadUse.Textures, uploaded );
+		WrittenBytes += uploaded;
+	}
+
+	/// <summary>
+	/// Whether a build growing a texture copies the mips it already holds from its image on the GPU (on), rather than reading
+	/// them from the file again with the finer ones and writing them all (off: <c>-borealisgpu-nomipcopy</c>).
+	/// </summary>
+	public bool CopyResidentMips { get; set; } = true;
+
+	/// <summary>Mips builds copied from the images they replace (<see cref="CopyResidentMips"/>) so far, and their bytes.</summary>
+	public long MipsCopied { get; private set; }
+
+	/// <inheritdoc cref="MipsCopied"/>
+	public long CopiedBytes { get; private set; }
+
+	/// <summary>Bytes builds wrote from their files so far.</summary>
+	public long WrittenBytes { get; private set; }
+
+	// Whether the texture's image is the one its resident mips say: not when a swap is still waiting (its image is the one
+	// before), nor when it's been made again some other way
+	static bool HoldsResidentMips( Device gpu, StreamedTexture texture, TextureFile file )
+	{
+		var handle = texture.Texture.Handle;
+		if ( !texture.Texture.IsValid || texture.Texture.Layout == ImageLayout.Undefined || gpu.IsReplacing( handle ) ) return false;
+		var info = gpu.InfoOf( handle );
+		return info.Mips == file.Mips - texture.ResidentTop && info.Width == Math.Max( file.Width >> texture.ResidentTop, 1 ) && info.Height == Math.Max( file.Height >> texture.ResidentTop, 1 ) && info.Format == file.Format;
 	}
 
 	const int OutOfDeviceMemory = -2;

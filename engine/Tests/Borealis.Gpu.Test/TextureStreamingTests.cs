@@ -421,6 +421,65 @@ public class TextureStreamingTests : GpuTest
 	}
 
 	/// <summary>
+	/// A texture growing in steps (its tail, then a coarser mip, then all of them) takes the mips it holds from its image
+	/// on the GPU (<see cref="TextureStreamer.CopyResidentMips"/>) and writes only the finer ones from its file, and the
+	/// image it ends with is every mip of the file, byte for byte. Off, every mip is written from the file.
+	/// </summary>
+	[TestMethod]
+	public void GrowthCopiesTheMipsItHolds()
+	{
+		var content = ContentFiles.FindGame();
+		var path = StreamingTextures( 1 )[0];
+		var full = TextureFile.Read( content.TryRead( path ) );
+		foreach ( var copy in new[] { true, false } )
+		{
+			using var backend = new BackendDevice( Device ) { StreamTextures = true };
+			var texture = (BackendTexture)backend.MaterialTextureFile( path );
+			var stream = texture.Stream;
+			var streamer = backend.Streamer;
+			streamer.CopyResidentMips = copy;
+			using var material = new BackendMaterial( "streamed", null, null, new( StringComparer.OrdinalIgnoreCase ) { ["g_tColor"] = texture } );
+
+			// A step at a time: the mip above the tail first, swapped in, then every mip
+			foreach ( var top in new[] { stream.TailTop - 1, 0 } )
+			{
+				for ( int frame = 0; frame < 200 && stream.ResidentTop > top; frame++ )
+				{
+					backend.AskTextures( material, Math.Max( stream.MaxSide >> top, 1 ) );
+					backend.BeginFrame();
+					Thread.Sleep( 5 );
+				}
+
+				Assert.AreEqual( top, stream.ResidentTop, $"copy {copy}" );
+				SettleImage( backend, texture, Math.Max( texture.Width >> top, 1 ) );
+			}
+
+			Assert.AreEqual( copy, streamer.MipsCopied > 0, $"copy {copy}: {streamer.MipsCopied} mips copied" );
+			var info = Device.InfoOf( texture.Handle );
+			Assert.AreEqual( full.Mips, info.Mips );
+			for ( int mip = 0; mip < full.Mips; mip++ ) Assert.IsTrue( ReadMip( texture.Handle, mip ).AsSpan().SequenceEqual( full.Mip( mip ) ), $"copy {copy}: mip {mip}" );
+			Device.WaitIdle();
+		}
+	}
+
+	// One mip of a sampled texture, read back
+	byte[] ReadMip( TextureHandle texture, int mip )
+	{
+		var info = Device.InfoOf( texture );
+		var size = (long)info.Format.RowPitch( Math.Max( info.Width >> mip, 1 ) ) * info.Format.Rows( Math.Max( info.Height >> mip, 1 ) );
+		var buffer = Device.CreateBuffer( new BufferInfo { Size = size, Memory = MemoryLocation.Readback, Name = "Mip readback" } );
+		var list = Device.BeginCommandList( QueueType.Graphics, "Read a mip" );
+		list.Barrier( new TextureBarrier { Texture = texture, OldLayout = ImageLayout.ShaderRead, NewLayout = ImageLayout.CopySource, SourceStage = PipelineStage.AllCommands, SourceAccess = MemoryAccess.MemoryWrite, DestinationStage = PipelineStage.Transfer, DestinationAccess = MemoryAccess.TransferRead, BaseMip = mip, MipCount = 1, LayerCount = 1 } );
+		list.CopyTextureToBuffer( texture, mip, 0, buffer );
+		list.Barrier( new TextureBarrier { Texture = texture, OldLayout = ImageLayout.CopySource, NewLayout = ImageLayout.ShaderRead, SourceStage = PipelineStage.Transfer, SourceAccess = MemoryAccess.TransferRead, DestinationStage = PipelineStage.AllCommands, DestinationAccess = MemoryAccess.MemoryRead, BaseMip = mip, MipCount = 1, LayerCount = 1 } );
+		list.Barrier( new BufferBarrier { Buffer = buffer, SourceStage = PipelineStage.Transfer, SourceAccess = MemoryAccess.TransferWrite, DestinationStage = PipelineStage.Host, DestinationAccess = MemoryAccess.HostRead } );
+		Device.Wait( Device.Submit( list ) );
+		var data = Device.Map( buffer ).ToArray();
+		Device.Destroy( buffer );
+		return data;
+	}
+
+	/// <summary>
 	/// A streamed texture nothing asks for gives its mips back down to its tail after <see cref="TextureStreamer.IdleSeconds"/>,
 	/// with room to spare: what a map streamed in doesn't stay resident once the map has gone.
 	/// </summary>

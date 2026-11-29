@@ -194,7 +194,7 @@ public sealed partial class BackendDevice
 
 	TextureStreamer MakeStreamer()
 	{
-		Interlocked.CompareExchange( ref streamer, new TextureStreamer( this ) { Loading = loading }, null );
+		Interlocked.CompareExchange( ref streamer, new TextureStreamer( this ) { Loading = loading, CopyResidentMips = !HasSwitch( "-borealisgpu-nomipcopy" ) }, null );
 		return streamer;
 	}
 

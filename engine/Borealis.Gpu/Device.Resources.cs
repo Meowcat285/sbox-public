@@ -729,6 +729,53 @@ public sealed unsafe partial class Device
 	}
 
 	/// <summary>
+	/// Copy <paramref name="mips"/> mips of a 2D texture, every layer, from <paramref name="sourceMip"/> on into another's
+	/// from <paramref name="destinationMip"/> on, on the GPU: a streamed texture's new image takes the mips its old one holds
+	/// rather than having them read and written again. The source is in <paramref name="layout"/> and is left in it; the
+	/// destination's mips go from undefined to <see cref="ImageLayout.ShaderRead"/>. Recorded with this thread's
+	/// <see cref="DeferUploads"/> scope when it has one, or submitted and waited for. Same format and layers, and the mips'
+	/// sizes must match. The bytes copied.
+	/// </summary>
+	public long CopyMips( TextureHandle source, ImageLayout layout, int sourceMip, TextureHandle destination, int destinationMip, int mips )
+	{
+		var from = InfoOf( source );
+		var to = InfoOf( destination );
+		if ( from.Dimension != TextureDimension.Texture2D || to.Dimension != TextureDimension.Texture2D || from.Format != to.Format || from.Layers != to.Layers || from.Samples > 1 ) throw new ArgumentException( $"{from.Name}'s mips can't be copied into {to.Name}: copies are between 2D textures of one format and layer count" );
+		ArgumentOutOfRangeException.ThrowIfNegative( sourceMip );
+		ArgumentOutOfRangeException.ThrowIfNegative( destinationMip );
+		ArgumentOutOfRangeException.ThrowIfGreaterThan( sourceMip + mips, from.Mips, nameof( mips ) );
+		ArgumentOutOfRangeException.ThrowIfGreaterThan( destinationMip + mips, to.Mips, nameof( mips ) );
+		if ( Math.Max( from.Width >> sourceMip, 1 ) != Math.Max( to.Width >> destinationMip, 1 ) || Math.Max( from.Height >> sourceMip, 1 ) != Math.Max( to.Height >> destinationMip, 1 ) ) throw new ArgumentException( $"{from.Name} mip {sourceMip} isn't the size of {to.Name} mip {destinationMip}" );
+		if ( mips <= 0 ) return 0;
+
+		var layers = Get( source ).ArrayLayers;
+		long bytes = 0;
+		var deferred = DeferredUploads();
+		var list = deferred ?? BeginCommandList( QueueType.Graphics, "CopyMips" );
+		try
+		{
+			list.Barrier( new TextureBarrier { Texture = source, OldLayout = layout, NewLayout = ImageLayout.CopySource, SourceStage = PipelineStage.AllCommands, SourceAccess = MemoryAccess.MemoryWrite, DestinationStage = PipelineStage.Transfer, DestinationAccess = MemoryAccess.TransferRead, BaseMip = sourceMip, MipCount = mips, LayerCount = layers } );
+			list.Barrier( new TextureBarrier { Texture = destination, OldLayout = ImageLayout.Undefined, NewLayout = ImageLayout.CopyDestination, SourceStage = PipelineStage.AllCommands, SourceAccess = MemoryAccess.None, DestinationStage = PipelineStage.Transfer, DestinationAccess = MemoryAccess.TransferWrite, BaseMip = destinationMip, MipCount = mips, LayerCount = layers } );
+			for ( int mip = 0; mip < mips; mip++ )
+			{
+				for ( int layer = 0; layer < layers; layer++ ) list.CopyTextureSubresource( source, sourceMip + mip, layer, destination, destinationMip + mip, layer );
+				bytes += (long)from.Format.RowPitch( Math.Max( from.Width >> (sourceMip + mip), 1 ) ) * from.Format.Rows( Math.Max( from.Height >> (sourceMip + mip), 1 ) ) * layers;
+			}
+
+			list.Barrier( new TextureBarrier { Texture = source, OldLayout = ImageLayout.CopySource, NewLayout = layout, SourceStage = PipelineStage.Transfer, SourceAccess = MemoryAccess.TransferRead, DestinationStage = PipelineStage.AllCommands, DestinationAccess = MemoryAccess.MemoryRead, BaseMip = sourceMip, MipCount = mips, LayerCount = layers } );
+			list.Barrier( new TextureBarrier { Texture = destination, OldLayout = ImageLayout.CopyDestination, NewLayout = ImageLayout.ShaderRead, SourceStage = PipelineStage.Transfer, SourceAccess = MemoryAccess.TransferWrite, DestinationStage = PipelineStage.AllCommands, DestinationAccess = MemoryAccess.MemoryRead, BaseMip = destinationMip, MipCount = mips, LayerCount = layers } );
+		}
+		catch
+		{
+			if ( deferred is null ) list.Discard();
+			throw;
+		}
+
+		if ( deferred is null ) SubmitAndRecycle( list );
+		return bytes;
+	}
+
+	/// <summary>
 	/// A sampled texture's index in the bindless table (<c>Bindless::GetTexture2D</c> and friends); its sRGB view is at
 	/// the next index (<c>GetTexture2DSrgb</c>). -1 if it isn't sampled.
 	/// </summary>
