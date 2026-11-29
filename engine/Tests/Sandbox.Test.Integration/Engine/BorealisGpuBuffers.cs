@@ -1,5 +1,6 @@
 using System;
 using System.Threading;
+using Sandbox.Diagnostics;
 
 namespace EngineTests;
 
@@ -137,17 +138,145 @@ public class BorealisGpuBuffersTest
 			CollectionAssert.AreEqual( new uint[] { 1 }, now, "the synchronous read counts uints" );
 			CollectionAssert.AreEqual( new uint[] { 1 }, typed, "and so does the asynchronous one" );
 			CollectionAssert.AreEqual( new uint[] { 4, 5, 6, 7 }, elements, "reading the buffer's own elements as uints" );
-
-			// Code written when the async range counted the buffer's elements is told how to keep that; a read of the
-			// buffer's own element type isn't
-			Assert.IsTrue( buffer.WarnedRangeUnits, "a ranged read of another size than the elements says GetElementsAsync" );
-			using var typedBuffer = new GpuBuffer<uint>( 4 );
-			using ( Graphics.Scope.CreateOn( borealis ) ) typedBuffer.GetDataAsync( _ => { }, 1, 1 );
-			Assert.IsFalse( typedBuffer.WarnedRangeUnits );
 			Assert.AreEqual( 0, borealis.ValidationErrors );
 		}
 		finally
 		{
+			RenderBackend.SetDefault( previous );
+		}
+	}
+
+	/// <summary>
+	/// Code written when a ranged async read counted the buffer's elements is told once, by the log, which call keeps that
+	/// meaning. A call whose range the buffer's elements couldn't have given (so wasn't working code) isn't, and leaves the
+	/// one warning for a call that was; a read of the buffer's own element size isn't either.
+	/// </summary>
+	[TestMethod]
+	public void ARangedAsyncReadWhoseUnitsChangedIsToldOnce()
+	{
+		TestGraphics.Require();
+		using var borealis = BorealisGpuRenderBackend.Create( validation: true );
+		var warnings = new System.Collections.Concurrent.ConcurrentQueue<string>();
+		void Emitted( LogEvent e )
+		{
+			if ( e.Level == LogLevel.Warn && e.Message.Contains( "GetDataAsync" ) ) warnings.Enqueue( e.Message );
+		}
+
+		Logging.OnEmitted += Emitted;
+		var previous = RenderBackend.Default;
+		RenderBackend.SetDefault( borealis );
+		try
+		{
+			using var buffer = new GpuBuffer( 4, 16, GpuBuffer.UsageFlags.Structured, "Legacy reads" );
+			using var typed = new GpuBuffer<uint>( 4 );
+			using ( Graphics.Scope.CreateOn( borealis ) )
+			{
+				// Bytes 16 to 19 now; the buffer's element 4 (bytes 64 on) before, past its end
+				buffer.GetDataAsync<uint>( _ => { }, 4, 1 );
+				Assert.AreEqual( 0, warnings.Count, "a range the elements couldn't have given says nothing" );
+
+				buffer.GetDataAsync<uint>( _ => { }, 1, 1 );
+				buffer.GetDataAsync<uint>( _ => { }, 1, 1 );
+				typed.GetDataAsync( _ => { }, 1, 1 );
+			}
+
+			Assert.AreEqual( 1, warnings.Count, string.Join( "\n", warnings ) );
+			warnings.TryPeek( out var warning );
+			StringAssert.Contains( warning, "GetElementsAsync<UInt32>( callback, 1, 1 )" );
+			StringAssert.Contains( warning, "Legacy reads" );
+			Assert.AreEqual( 0, borealis.ValidationErrors );
+		}
+		finally
+		{
+			Logging.OnEmitted -= Emitted;
+			RenderBackend.SetDefault( previous );
+		}
+	}
+
+	/// <summary>
+	/// A read that crosses 2GB in a 3GB buffer, by the public calls: written at a uint offset just under 2GB and read back
+	/// synchronously and asynchronously. The headless renderer, which keeps buffers in one array, refuses a buffer that size
+	/// by name rather than failing to allocate it.
+	/// </summary>
+	[TestMethod]
+	public void AReadCrossing2GBOfALargeBufferReadsBack()
+	{
+		TestGraphics.Require();
+		const int start = 0x1fffffff;
+		var count = 3 << 28;
+		using ( var headless = new GpuBuffer<uint>( count ) )
+		{
+			var previousDefault = RenderBackend.Default;
+			RenderBackend.SetDefault( HeadlessRenderBackend.Instance );
+			try
+			{
+				var thrown = Assert.ThrowsException<NotSupportedException>( () => headless.GetData( new uint[2], start, 2 ) );
+				StringAssert.Contains( thrown.Message, "headless" );
+			}
+			finally
+			{
+				RenderBackend.SetDefault( previousDefault );
+			}
+		}
+
+		using var borealis = BorealisGpuRenderBackend.Create( validation: true );
+		var previous = RenderBackend.Default;
+		RenderBackend.SetDefault( borealis );
+		try
+		{
+			using var buffer = new GpuBuffer<uint>( count, GpuBuffer.UsageFlags.Structured, "Three gigabytes" );
+			buffer.SetData( new uint[] { 7, 9 }, start );
+
+			var now = new uint[2];
+			buffer.GetData( now, start, 2 );
+			uint[] later = null;
+			using ( Graphics.Scope.CreateOn( borealis ) ) buffer.GetDataAsync( d => later = d.ToArray(), start, 2 );
+			for ( int i = 0; i < 200 && later is null; i++ )
+			{
+				borealis.WaitIdle();
+				borealis.PollReadbacks();
+				Thread.Sleep( 10 );
+			}
+
+			CollectionAssert.AreEqual( new uint[] { 7, 9 }, now, "read synchronously across 2GB" );
+			CollectionAssert.AreEqual( new uint[] { 7, 9 }, later, "and asynchronously" );
+			Assert.AreEqual( 0, borealis.ValidationErrors );
+		}
+		finally
+		{
+			RenderBackend.SetDefault( previous );
+		}
+	}
+
+	/// <summary>
+	/// A buffer made on one device and first used on another is copied over a piece at a time (a buffer can be larger than
+	/// an array): every piece, the last one short, lands where it belongs.
+	/// </summary>
+	[TestMethod]
+	public void ABufferFromAnotherDeviceIsCopiedInPieces()
+	{
+		TestGraphics.Require();
+		using var first = BorealisGpuRenderBackend.Create( validation: true );
+		using var second = BorealisGpuRenderBackend.Create( validation: true );
+		var previous = RenderBackend.Default;
+		var piece = BorealisGpuRenderBackend.BackingCopyPiece;
+		RenderBackend.SetDefault( first );
+		try
+		{
+			BorealisGpuRenderBackend.BackingCopyPiece = 4096;
+			var values = Enumerable.Range( 0, 10_000 ).Select( i => (uint)(i * 2654435761u) ).ToArray();
+			using var buffer = new GpuBuffer<uint>( values.Length );
+			buffer.SetData( values );
+
+			second.BufferOf( buffer );
+			var read = new uint[values.Length];
+			second.ReadBuffer( buffer, System.Runtime.InteropServices.MemoryMarshal.AsBytes( read.AsSpan() ), 0 );
+			CollectionAssert.AreEqual( values, read, "the second device's copy has every piece" );
+			Assert.AreEqual( 0, first.ValidationErrors + second.ValidationErrors );
+		}
+		finally
+		{
+			BorealisGpuRenderBackend.BackingCopyPiece = piece;
 			RenderBackend.SetDefault( previous );
 		}
 	}

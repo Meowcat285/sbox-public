@@ -283,7 +283,7 @@ public partial class GpuBuffer : IValid, IDisposable
 
 		if ( count <= 0 ) throw new ArgumentOutOfRangeException( nameof( count ) );
 
-		if ( Unsafe.SizeOf<T>() != ElementSize ) WarnRangeUnits( typeof( T ).Name, Unsafe.SizeOf<T>(), start, count );
+		if ( Unsafe.SizeOf<T>() != ElementSize && !warnedRangeUnits && CountedElementsBefore( start, count ) ) WarnRangeUnits( typeof( T ).Name, Unsafe.SizeOf<T>(), start, count );
 		ReadAsync( callback, ByteRange( start, count, Unsafe.SizeOf<T>(), "GetDataAsync" ) );
 	}
 
@@ -291,13 +291,23 @@ public partial class GpuBuffer : IValid, IDisposable
 	/// Whether a ranged <see cref="GetDataAsync{T}(Action{ReadOnlySpan{T}}, int, int)"/> of another size than its elements
 	/// has been said for this buffer: that call counted the buffer's elements before, and counts the type read now.
 	/// </summary>
-	internal bool WarnedRangeUnits { get; private set; }
+	bool warnedRangeUnits;
+
+	/// <summary>
+	/// Whether this call's range was one the buffer's elements could give, as it read before (within the buffer and its first
+	/// 2GB): only then is <see cref="GetElementsAsync{T}"/> what keeps its meaning. One that was out of range then wasn't
+	/// code that worked.
+	/// </summary>
+	bool CountedElementsBefore( int start, int count )
+	{
+		long offset = (long)start * ElementSize, size = (long)count * ElementSize;
+		return offset >= 0 && offset + size <= (long)ElementCount * ElementSize && offset + size <= int.MaxValue;
+	}
 
 	// Said once a buffer: code written when the range counted the buffer's elements reads other bytes now, so say how to keep that
 	void WarnRangeUnits( string type, int size, int start, int count )
 	{
-		if ( WarnedRangeUnits ) return;
-		WarnedRangeUnits = true;
+		warnedRangeUnits = true;
 		Log.Warning( $"GpuBuffer{(DebugName is null ? "" : $" \"{DebugName}\"")}.GetDataAsync<{type}>( callback, {start}, {count} ) counts its range in {type}s ({size} bytes), not the buffer's {ElementSize}-byte elements, as GetData and SetData do. Code that meant {count} of the buffer's elements from element {start} (what this call read before) should call GetElementsAsync<{type}>( callback, {start}, {count} )." );
 	}
 
@@ -355,7 +365,10 @@ public partial class GpuBuffer : IValid, IDisposable
 		var bytes = MemoryMarshal.Cast<T, byte>( data );
 		ThrowIfOutOfRange( (long)elementOffset * Unsafe.SizeOf<T>(), bytes.Length );
 
-		SetDataInternal( bytes, elementOffset * Unsafe.SizeOf<T>() );
+		// The backends take a write's offset as an int: one past 2GB is refused rather than wrapped
+		var offset = (long)elementOffset * Unsafe.SizeOf<T>();
+		if ( offset > int.MaxValue ) throw new ArgumentOutOfRangeException( nameof( elementOffset ), "SetData can't write from an offset past 2GB" );
+		SetDataInternal( bytes, (int)offset );
 	}
 
 	/// <summary>
@@ -374,9 +387,9 @@ public partial class GpuBuffer : IValid, IDisposable
 
 	private unsafe void SetDataInternal( ReadOnlySpan<byte> data, int elementOffset )
 	{
-		if ( data.Length > ElementCount * ElementSize )
+		if ( data.Length > (long)ElementCount * ElementSize )
 		{
-			throw new ArgumentOutOfRangeException( $"SetData length: {data.Length} exceeds size of GpuBuffer: {ElementCount * ElementSize}" );
+			throw new ArgumentOutOfRangeException( $"SetData length: {data.Length} exceeds size of GpuBuffer: {(long)ElementCount * ElementSize}" );
 		}
 
 		fixed ( byte* dataPtr = data )

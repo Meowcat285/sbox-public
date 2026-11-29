@@ -129,7 +129,7 @@ internal abstract class RenderBackend
 	/// <summary>
 	/// Read bytes of a buffer from a byte offset, once the GPU has written them. Waits for the GPU.
 	/// </summary>
-	public virtual void ReadBuffer( GpuBuffer buffer, Span<byte> data, int offset ) => throw new NotSupportedException( $"{GetType().Name} can't read buffers back." );
+	public virtual void ReadBuffer( GpuBuffer buffer, Span<byte> data, long offset ) => throw new NotSupportedException( $"{GetType().Name} can't read buffers back." );
 
 	/// <summary>
 	/// The first <paramref name="most"/> bytes of a compiled resource (<c>_c</c> appended unless it's there) as this

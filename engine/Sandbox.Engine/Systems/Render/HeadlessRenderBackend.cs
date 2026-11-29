@@ -187,7 +187,13 @@ internal sealed class HeadlessRenderBackend : RenderBackend
 	{
 		lock ( bufferLock )
 		{
-			return buffers.GetValue( buffer, b => new byte[Math.Max( (long)b.ElementCount * b.ElementSize, 0 )] );
+			return buffers.GetValue( buffer, b =>
+			{
+				// Kept in one array here: a buffer larger than an array can be is refused by name, not a failed allocation
+				var size = Math.Max( (long)b.ElementCount * b.ElementSize, 0 );
+				if ( size > Array.MaxLength ) throw new NotSupportedException( $"A GpuBuffer of {size} bytes is larger than the headless renderer keeps ({Array.MaxLength} bytes)" );
+				return new byte[size];
+			} );
 		}
 	}
 
@@ -198,12 +204,12 @@ internal sealed class HeadlessRenderBackend : RenderBackend
 		new ReadOnlySpan<byte>( (void*)data, Math.Min( size, bytes.Length - offset ) ).CopyTo( bytes.AsSpan( offset ) );
 	}
 
-	public override void ReadBuffer( GpuBuffer buffer, Span<byte> data, int offset )
+	public override void ReadBuffer( GpuBuffer buffer, Span<byte> data, long offset )
 	{
 		var bytes = Bytes( buffer );
 		data.Clear();
 		if ( offset < 0 || offset >= bytes.Length ) return;
-		bytes.AsSpan( offset, Math.Min( data.Length, bytes.Length - offset ) ).CopyTo( data );
+		bytes.AsSpan( (int)offset, (int)Math.Min( data.Length, bytes.Length - offset ) ).CopyTo( data );
 	}
 
 	public override void ReadBufferAsync( GpuBuffer buffer, AsyncGPUReadback.BufferReadDelegate callback, int offset, int size )

@@ -44,7 +44,7 @@ internal sealed class RecordingRenderBackend : RenderBackend
 	public override bool ReadPixels( Texture texture, NativeRect source, int slice, int mip, NativeRect destination, IntPtr data, ImageFormat format, int stride )
 		=> Device.ReadPixels( texture, source, slice, mip, destination, data, format, stride );
 
-	public override void ReadBuffer( GpuBuffer buffer, Span<byte> data, int offset ) => Device.ReadBuffer( buffer, data, offset );
+	public override void ReadBuffer( GpuBuffer buffer, Span<byte> data, long offset ) => Device.ReadBuffer( buffer, data, offset );
 
 	public override bool Update( Texture texture, ReadOnlySpan<byte> data, int x, int y, int z, int width, int height, int depth ) => Device.Update( texture, data, x, y, z, width, height, depth );
 	public override bool Cleared( Texture texture, Color color ) => Device.Cleared( texture, color );

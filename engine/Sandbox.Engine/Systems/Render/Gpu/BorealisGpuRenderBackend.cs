@@ -2243,6 +2243,9 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	/// a recording of a game's drawing (<see cref="Rendering.RecordingRenderBackend"/>, which holds nothing) starts empty, as
 	/// one of this device's does, so its first use can be in a block (the recording's replay on the render thread).
 	/// </summary>
+	/// <summary>Bytes a buffer made on another device is copied over in at a time (<see cref="BufferOf"/>); the tests make it small.</summary>
+	internal static int BackingCopyPiece = 64 << 20;
+
 	internal BufferHandle BufferOf( GpuBuffer buffer )
 	{
 		ArgumentNullException.ThrowIfNull( buffer );
@@ -2264,9 +2267,15 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		{
 			try
 			{
-				var bytes = new byte[buffer.ElementCount * buffer.ElementSize];
-				origin.ReadBuffer( buffer, bytes, 0 );
-				gpu.WriteBuffer( handle, bytes );
+				// A piece at a time: a buffer can be larger than one array (or an int of bytes)
+				var total = (long)buffer.ElementCount * buffer.ElementSize;
+				var piece = new byte[(int)Math.Min( total, BackingCopyPiece )];
+				for ( long at = 0; at < total; at += piece.Length )
+				{
+					var part = piece.AsSpan( 0, (int)Math.Min( piece.Length, total - at ) );
+					origin.ReadBuffer( buffer, part, at );
+					gpu.WriteBuffer( handle, part, at );
+				}
 			}
 			catch
 			{
@@ -3399,7 +3408,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	}
 
 	/// <summary>Read a buffer's backing, after everything submitted so far. Not inside a block, which hasn't been submitted.</summary>
-	public override void ReadBuffer( GpuBuffer buffer, Span<byte> data, int offset )
+	public override void ReadBuffer( GpuBuffer buffer, Span<byte> data, long offset )
 	{
 		FromMain();
 		if ( list is not null ) throw new NotSupportedException( "Buffer reads inside a render block on Borealis.Gpu" );
