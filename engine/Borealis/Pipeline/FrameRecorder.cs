@@ -22,9 +22,22 @@ internal sealed partial class FrameRecorder : IDisposable
 	readonly RenderHost host;
 
 	/// <summary>
-	/// The most pool threads a frame records on at once.
+	/// The most pool threads a frame records on at once (<see cref="RecordThreads"/>).
 	/// </summary>
-	static readonly int MaxRecordThreads = Math.Clamp( Environment.ProcessorCount - 1, 1, 8 );
+	static readonly int MaxRecordThreads = RecordThreads( Environment.ProcessorCount, CpuCores.Physical );
+
+	/// <summary>
+	/// Pool threads to record on beside this one: one fewer than the logical processors, at most 8, and with SMT (fewer
+	/// <paramref name="physical"/> cores than <paramref name="logical"/> processors) two fewer than the cores, at least 3,
+	/// leaving cores to this thread and the game's. Workers sharing a core's threads record at little over half speed: on six
+	/// cores, eight workers took half as much CPU time again as four, for a slower render thread.
+	/// </summary>
+	internal static int RecordThreads( int logical, int physical )
+	{
+		var threads = Math.Clamp( logical - 1, 1, 8 );
+		if ( physical <= 0 || physical >= logical ) return threads;
+		return Math.Min( threads, Math.Max( 3, physical - 2 ) );
+	}
 
 	/// <summary>
 	/// Minimum total draws (runs as <see cref="RenderFeature.RunWeights"/> weighs them) needed to justify worker recording:
