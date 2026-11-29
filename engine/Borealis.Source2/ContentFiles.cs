@@ -255,13 +255,21 @@ public sealed class ContentFiles
 	/// this path was found before), else from where it's found now, which it's set to (null for a package's). Something read
 	/// again and again (a streamed texture's mips) finds its file once: finding it makes a path for each folder looked in.
 	/// </summary>
-	public ContentBuffer TryReadPrefixPooled( string path, long most, ref string found )
+	public ContentBuffer TryReadPrefixPooled( string path, long most, ref string found ) => TryReadPrefixPooled( path, most, ref found, out _ );
+
+	/// <summary>
+	/// As <see cref="TryReadPrefixPooled(string, long, ref string)"/>, with the length of the file read as it was opened
+	/// (-1 for a package's, or none): what was there when it was read, whatever the file holds by the time this returns.
+	/// </summary>
+	public ContentBuffer TryReadPrefixPooled( string path, long most, ref string found, out long fileLength )
 	{
+		fileLength = -1;
 		if ( found is null || !File.Exists( found ) ) found = Find( path );
 		if ( found is { } file )
 		{
 			using var handle = File.OpenHandle( file, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.SequentialScan );
-			var length = (int)Math.Min( RandomAccess.GetLength( handle ), Math.Max( most, 0 ) );
+			fileLength = RandomAccess.GetLength( handle );
+			var length = (int)Math.Min( fileLength, Math.Max( most, 0 ) );
 			var data = ContentBuffers.Rent( length );
 			try
 			{

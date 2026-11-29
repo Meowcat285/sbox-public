@@ -471,10 +471,81 @@ public class TextureStreamingTests : GpuTest
 			Assert.IsTrue( backend.Streamer.UnreadableRetried >= 1 );
 			Assert.AreSame( texture, backend.MaterialTextureFile( path ), "the same texture" );
 			Assert.AreEqual( slot, Device.BindlessIndex( BackendDevice.Unwrap( texture ).Texture ), "in the same slot" );
+			LiveImageIsTheWholeFile( backend, texture, whole );
+
+			// The recheck's snapshot keeps nothing once it's done
+			for ( int i = 0; i < 400 && backend.Streamer.Rechecking; i++ ) Thread.Sleep( 5 );
+			Assert.AreEqual( 0, backend.Streamer.RecheckingHeld, "the recheck keeps no texture" );
 			Device.WaitIdle();
 		}
 		finally
 		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	// Once the image with every mip has swapped in, the live image holds the file's mip 0, byte for byte
+	void LiveImageIsTheWholeFile( BackendDevice backend, BackendTexture texture, byte[] whole )
+	{
+		var full = TextureFile.Read( whole );
+		SettleImage( backend, texture, texture.Width );
+		var info = Device.InfoOf( texture.Handle );
+		Assert.AreEqual( full.Mips, info.Mips, "the live image has every mip" );
+		Assert.IsTrue( ReadMip( texture.Handle, 0 ).AsSpan().SequenceEqual( full.Mip( 0 ) ), "its mip 0 is the file's" );
+	}
+
+	/// <summary>
+	/// A download that completes while a failed build's read is being recorded: the texture's <c>.resident</c> holds only
+	/// its coarser mips when the build reads it, and the whole file by the time the failure is noted. The failure keeps the
+	/// length the file had when it was read, so the recheck sees it grew and the texture reaches its finest mip, in its
+	/// live image; noting the file as it is afterwards would take the whole file as what couldn't be read, for good.
+	/// </summary>
+	[TestMethod]
+	public void ADownloadCompletingAsAReadFailsIsTriedAgain()
+	{
+		var path = StreamingTextures( 1 )[0];
+		var game = ContentFiles.FindGame();
+		var whole = File.ReadAllBytes( game.Find( path ) );
+		var folder = Path.Combine( Path.GetTempPath(), $"borealis-download-{Guid.NewGuid():N}" );
+		var empty = Path.Combine( folder, "empty" );
+		var copy = Path.Combine( folder, "download", path + "_c" );
+		var resident = copy + ".resident";
+		Directory.CreateDirectory( empty );
+		Directory.CreateDirectory( Path.GetDirectoryName( copy ) );
+		File.WriteAllBytes( copy, whole.AsSpan( 0, (int)TextureFile.PrefixNeeded( whole, TextureFile.Tail ) ).ToArray() );
+		File.WriteAllBytes( resident, whole.AsSpan( 0, (int)TextureFile.PrefixNeeded( whole, 1 ) ).ToArray() );
+		var completed = 0;
+		TextureStreamer.ReadForTests = file =>
+		{
+			if ( file == resident && Interlocked.Exchange( ref completed, 1 ) == 0 ) File.WriteAllBytes( resident, whole );
+		};
+
+		try
+		{
+			var content = new ContentFiles( empty ) { Resolve = name => name.EndsWith( ".vtex_c", StringComparison.OrdinalIgnoreCase ) ? Path.Combine( folder, "download", name ) : null };
+			using var backend = new BackendDevice( Device, content ) { StreamTextures = true };
+			backend.Streamer.WindowFrames = 4;
+			var texture = (BackendTexture)backend.MaterialTextureFile( path );
+			var stream = texture.Stream;
+			Assert.IsNotNull( stream );
+			using var material = new BackendMaterial( "streamed", null, null, new( StringComparer.OrdinalIgnoreCase ) { ["g_tColor"] = texture } );
+
+			for ( int frame = 0; frame < 400 && stream.ResidentTop != 0; frame++ )
+			{
+				backend.AskTextures( material, TextureSizes.All );
+				backend.BeginFrame();
+				Thread.Sleep( 2 );
+			}
+
+			Assert.AreEqual( 1, completed, "the download completed as the build's read was noted" );
+			Assert.IsTrue( backend.Streamer.ReadFailures >= 1, "the build that read the partial file failed" );
+			Assert.AreEqual( 0, stream.ResidentTop, "it reaches its finest mip" );
+			LiveImageIsTheWholeFile( backend, texture, whole );
+			Device.WaitIdle();
+		}
+		finally
+		{
+			TextureStreamer.ReadForTests = null;
 			Directory.Delete( folder, true );
 		}
 	}
