@@ -102,6 +102,70 @@ public class BorealisGpuBuffersTest
 	}
 
 	/// <summary>
+	/// A buffer of 16 byte elements read as <see cref="uint"/>: the synchronous and asynchronous reads count their range in
+	/// the type they read alike, and <see cref="GpuBuffer.GetElementsAsync{T}"/> counts the buffer's own elements.
+	/// </summary>
+	[TestMethod]
+	public void ReadsCountTheirRangeAlike()
+	{
+		TestGraphics.Require();
+		using var borealis = BorealisGpuRenderBackend.Create( validation: true );
+
+		var previous = RenderBackend.Default;
+		RenderBackend.SetDefault( borealis );
+		try
+		{
+			using var buffer = new GpuBuffer( 4, 16, GpuBuffer.UsageFlags.Structured, "My particles" );
+			buffer.SetData( Enumerable.Range( 0, 16 ).Select( i => (uint)i ).ToArray() );
+
+			var now = new uint[1];
+			buffer.GetData( now, 1, 1 );
+			uint[] typed = null, elements = null;
+			using ( Graphics.Scope.CreateOn( borealis ) )
+			{
+				buffer.GetDataAsync<uint>( d => typed = d.ToArray(), 1, 1 );
+				buffer.GetElementsAsync<uint>( d => elements = d.ToArray(), 1, 1 );
+			}
+
+			for ( int i = 0; i < 200 && (typed is null || elements is null); i++ )
+			{
+				borealis.WaitIdle();
+				borealis.PollReadbacks();
+				Thread.Sleep( 10 );
+			}
+
+			CollectionAssert.AreEqual( new uint[] { 1 }, now, "the synchronous read counts uints" );
+			CollectionAssert.AreEqual( new uint[] { 1 }, typed, "and so does the asynchronous one" );
+			CollectionAssert.AreEqual( new uint[] { 4, 5, 6, 7 }, elements, "reading the buffer's own elements as uints" );
+			Assert.AreEqual( 0, borealis.ValidationErrors );
+		}
+		finally
+		{
+			RenderBackend.SetDefault( previous );
+		}
+	}
+
+	/// <summary>
+	/// The name a buffer is made with names its copy on the device, so GPU debuggers, the device's resource list and crash
+	/// reports call it that, and its hidden counter after it.
+	/// </summary>
+	[TestMethod]
+	public void TheNameABufferIsMadeWithReachesTheDevice()
+	{
+		TestGraphics.Require();
+		using var borealis = BorealisGpuRenderBackend.Create( validation: true );
+		using var buffer = new GpuBuffer<uint>( 4, GpuBuffer.UsageFlags.Structured | GpuBuffer.UsageFlags.Append, "My particles" );
+		using ( Graphics.Scope.CreateOn( borealis ) ) buffer.SetCounterValue( 1 );
+
+		var gpu = borealis.Device;
+		Assert.AreEqual( "My particles", gpu.NameOf( borealis.BufferOf( buffer ) ) );
+		var names = gpu.ListResources().Buffers.Select( b => b.Name ).ToList();
+		CollectionAssert.Contains( names, "My particles", "the device's resource list names it" );
+		CollectionAssert.Contains( names, "My particles counter", "and its counter" );
+		Assert.AreEqual( 0, borealis.ValidationErrors );
+	}
+
+	/// <summary>
 	/// A buffer the game writes every update and reads every frame, the frame's read with nothing after it in its list (a
 	/// block's draws end with no barrier over the buffers they read): each write outside a block, in the list of uploads,
 	/// lands after the last frame's read with nothing reported by synchronization validation, and the last read sees the last

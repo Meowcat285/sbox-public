@@ -2252,7 +2252,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		{
 			Size = size,
 			Usage = BufferUsage.Storage | BufferUsage.Index | BufferUsage.Vertex | BufferUsage.Indirect | BufferUsage.CopySource | BufferUsage.CopyDestination,
-			Name = "Engine buffer",
+			Name = buffer.DebugName ?? "Engine buffer",
 			Stride = buffer.ElementSize,
 		} );
 

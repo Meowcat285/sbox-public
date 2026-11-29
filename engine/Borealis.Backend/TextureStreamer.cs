@@ -108,6 +108,15 @@ internal sealed class StreamedTexture
 	/// </summary>
 	public int Unreadable { get; set; } = -1;
 
+	/// <summary>
+	/// The file the build that set <see cref="Unreadable"/> read (null for a package's), and its length then (-1 for none):
+	/// once its path is found elsewhere or that file's length changes (a download went on), its finer mips are tried again.
+	/// </summary>
+	internal string UnreadableFile;
+
+	/// <inheritdoc cref="UnreadableFile"/>
+	internal long UnreadableLength = -1;
+
 	/// <summary>The finest mip a build may start from: what it wants, coarser than any it couldn't read.</summary>
 	public int Reachable => Math.Max( Wanted, Unreadable + 1 );
 
@@ -454,6 +463,7 @@ internal sealed class TextureStreamer
 
 		Forget();
 		Upload();
+		RecheckUnreadable( now );
 		Measure();
 		GiveBack();
 		GiveBackIdle( now, updateTime );
@@ -706,6 +716,12 @@ internal sealed class TextureStreamer
 		/// <summary>Its image couldn't be made: video memory is full.</summary>
 		public bool OutOfMemory;
 
+		/// <summary>When its read didn't give its mips: the file it read and its length then (<see cref="StreamedTexture.UnreadableFile"/>).</summary>
+		public string ReadFrom;
+
+		/// <inheritdoc cref="ReadFrom"/>
+		public long ReadLength = -1;
+
 		/// <summary>
 		/// On a worker: the texture's mips from <see cref="Top"/>, pooled until they're uploaded, and the image they go in. A
 		/// big image is an allocation of its own from the driver, which takes milliseconds: not on the frame's thread.
@@ -713,7 +729,16 @@ internal sealed class TextureStreamer
 		public static readonly Func<object, TextureFile> ReadFile = static state =>
 		{
 			var build = (Build)state;
-			var file = ReadMips( build.Content, build.Texture.Path, build.Top, ref build.Texture.Source );
+			TextureFile file = null;
+			try
+			{
+				file = ReadMips( build.Content, build.Texture.Path, build.Top, ref build.Texture.Source );
+			}
+			finally
+			{
+				if ( file is null || file.TopMip != build.Top ) (build.ReadFrom, build.ReadLength) = LengthOf( build.Texture.Source );
+			}
+
 			if ( file is null || file.TopMip != build.Top || build.Gpu is null ) return file;
 
 			try
@@ -757,7 +782,7 @@ internal sealed class TextureStreamer
 			var texture = build.Texture;
 			if ( !texture.Texture.IsValid || !build.Read.IsCompletedSuccessfully || build.Read.Result is not { } file || file.TopMip != build.Top )
 			{
-				if ( texture.Texture.IsValid ) Failed( texture, build.Top );
+				if ( texture.Texture.IsValid ) Failed( texture, build );
 				Drop( build, i-- );
 				continue;
 			}
@@ -863,16 +888,77 @@ internal sealed class TextureStreamer
 		if ( OutOfMemoryBuilds == 1 ) Console.Error.WriteLine( $"Borealis.Gpu: streaming: video memory is full, so textures keep fewer mips (a build from mip {top} was dropped)" );
 	}
 
-	// A texture whose file couldn't give mips from top: not tried from there or finer again, said once
-	void Failed( StreamedTexture texture, int top )
+	// A texture whose file couldn't give mips from top: not tried from there or finer again until its file changes, said once
+	void Failed( StreamedTexture texture, Build build )
 	{
+		var top = build.Top;
 		texture.Unreadable = Math.Max( texture.Unreadable, top );
+		(texture.UnreadableFile, texture.UnreadableLength) = (build.ReadFrom, build.ReadLength);
+		if ( !unreadable.Contains( texture ) ) unreadable.Add( texture );
 		ReadFailures++;
 		if ( !reportedUnreadable.Add( texture.Path ) ) return;
 		Console.Error.WriteLine( $"Borealis.Gpu: streaming {texture.Path}: its file can't give mips from {top}; it keeps the mips it has" );
 	}
 
 	readonly HashSet<string> reportedUnreadable = new( StringComparer.OrdinalIgnoreCase );
+
+	// Textures with mips their file couldn't give, looked at again each window on a worker (finding a file makes paths, and
+	// asks the file system): those whose file has changed since come back through readable, to be tried again
+	readonly List<StreamedTexture> unreadable = new();
+	readonly ConcurrentQueue<StreamedTexture> readable = new();
+	StreamedTexture[] rechecking = [];
+	int recheckCount;
+	Task<bool> recheck;
+
+	/// <summary>Textures whose finer mips were tried again because their file changed after a read of it failed, so far.</summary>
+	public int UnreadableRetried { get; private set; }
+
+	/// <summary>A file and its length, or no file and -1 when it's not there (or not named).</summary>
+	static (string File, long Length) LengthOf( string file )
+	{
+		if ( file is null ) return (null, -1);
+		var info = new FileInfo( file );
+		return info.Exists ? (file, info.Length) : (file, -1);
+	}
+
+	// On a worker: which textures' files have changed since a read of them failed
+	static readonly Func<object, bool> RecheckFiles = static state =>
+	{
+		var streamer = (TextureStreamer)state;
+		var content = streamer.device.Content;
+		for ( int i = 0; i < streamer.recheckCount; i++ )
+		{
+			var texture = streamer.rechecking[i];
+			var (file, length) = LengthOf( content.Find( texture.Path ) );
+			if ( file != texture.UnreadableFile || length != texture.UnreadableLength ) streamer.readable.Enqueue( texture );
+		}
+
+		return true;
+	};
+
+	// Textures whose file changed may reach their finer mips again, through the file as it's found now; once a window, the
+	// files of those that can't are looked at again
+	void RecheckUnreadable( uint now )
+	{
+		while ( readable.TryDequeue( out var texture ) )
+		{
+			if ( texture.Forgotten || texture.Unreadable < 0 ) continue;
+			texture.Unreadable = -1;
+			texture.Source = null;
+			(texture.UnreadableFile, texture.UnreadableLength) = (null, -1);
+			unreadable.Remove( texture );
+			UnreadableRetried++;
+			touched.Add( texture );
+		}
+
+		if ( unreadable.Count == 0 || now % (uint)Math.Max( WindowFrames, 1 ) != 0 || recheck is { IsCompleted: false } ) return;
+		unreadable.RemoveAll( static texture => texture.Forgotten || texture.Unreadable < 0 );
+		if ( unreadable.Count == 0 ) return;
+		if ( rechecking.Length < unreadable.Count ) rechecking = new StreamedTexture[unreadable.Count * 2];
+		unreadable.CopyTo( rechecking );
+		recheckCount = unreadable.Count;
+		recheck = BackendDevice.Read( RecheckFiles, this );
+	}
 
 	/// <summary>Builds whose file couldn't be read so far.</summary>
 	public int ReadFailures { get; private set; }

@@ -80,6 +80,12 @@ public partial class GpuBuffer : IValid, IDisposable
 	/// </summary>
 	public UsageFlags Usage { get; private set; }
 
+	/// <summary>
+	/// The name it was made with, or null: the devices give it to their copies, so it's what GPU debuggers, resource lists
+	/// and crash reports call it.
+	/// </summary>
+	internal string DebugName { get; private set; }
+
 	public bool IsValid => deviceOnly || DrawnAfterDispose;
 
 	/// <summary>
@@ -108,7 +114,7 @@ public partial class GpuBuffer : IValid, IDisposable
 	/// <param name="elementCount">The total number of elements that the GpuBuffer can hold. This represents the buffer's size in terms of elements, not bytes.</param>
 	/// <param name="elementSize">The total number of elements that the GpuBuffer can hold. This represents the buffer's size in terms of elements, not bytes.</param>
 	/// <param name="flags">Defines the usage pattern of the GPU buffer. This can affect performance depending on how the buffer is utilized.</param>
-	/// <param name="debugName">Test</param>
+	/// <param name="debugName">What GPU debuggers, resource lists and crash reports call the buffer.</param>
 	public GpuBuffer( int elementCount, int elementSize, UsageFlags flags = UsageFlags.Structured, string debugName = null )
 	{
 		Initialize( elementCount, elementSize, flags, debugName );
@@ -152,6 +158,7 @@ public partial class GpuBuffer : IValid, IDisposable
 		ElementCount = elementCount;
 		ElementSize = elementSize;
 		Usage = usageFlags;
+		DebugName = string.IsNullOrEmpty( debugName ) ? null : debugName;
 		Origin = Graphics.Backend;
 	}
 
@@ -205,21 +212,34 @@ public partial class GpuBuffer : IValid, IDisposable
 		if ( !SandboxedUnsafe.IsAcceptablePod( typeof( T ) ) )
 			throw new InvalidOperationException( $"{typeof( T )} is not allowed in GPU buffers" );
 
-		var arrayElementSize = Unsafe.SizeOf<T>();
-
-		ThrowIfOutOfRange( (long)start * arrayElementSize, (long)count * arrayElementSize );
-
-		GetDataInternal( MemoryMarshal.Cast<T, byte>( data ), (uint)(start * arrayElementSize), (uint)(count * arrayElementSize) );
+		var (offset, size) = ByteRange( start, count, Unsafe.SizeOf<T>(), "GetData" );
+		GetDataInternal( MemoryMarshal.Cast<T, byte>( data ), offset, size );
 	}
 
-	private unsafe void GetDataInternal( Span<byte> data, uint startInBytes, uint countInBytes )
+	/// <summary>
+	/// The bytes of <paramref name="count"/> units of <paramref name="unitSize"/> bytes from unit <paramref name="start"/>:
+	/// within the buffer, and within its first 2GB, which is what reads reach.
+	/// </summary>
+	(int Offset, int Size) ByteRange( int start, int count, int unitSize, string call )
+	{
+		long offset = (long)start * unitSize;
+		long size = (long)count * unitSize;
+		ThrowIfOutOfRange( offset, size );
+
+		if ( offset + size > int.MaxValue )
+			throw new ArgumentOutOfRangeException( nameof( count ), $"{call} can't read past the first 2GB of a GpuBuffer" );
+
+		return ((int)offset, (int)size);
+	}
+
+	private unsafe void GetDataInternal( Span<byte> data, int startInBytes, int countInBytes )
 	{
 		// The same rule whether the drawing runs in a block or is recorded for the render thread to replay (a custom object's
 		// drawing in the extract): what it wrote and dispatched hasn't run yet, so a synchronous read can't see it
 		if ( Graphics.IsActive )
 			throw new NotSupportedException( "GpuBuffer.GetData can't read back inside a render block or a custom object's drawing: what was written there hasn't run yet. Use GetDataAsync, whose callback sees it." );
 
-		RenderBackend.Default.ReadBuffer( this, data[..(int)countInBytes], (int)startInBytes );
+		RenderBackend.Default.ReadBuffer( this, data[..countInBytes], startInBytes );
 	}
 
 	/// <summary>
@@ -235,7 +255,7 @@ public partial class GpuBuffer : IValid, IDisposable
 	{
 		ObjectDisposedException.ThrowIf( !IsValid, this );
 
-		GetDataAsync( callback, 0, ElementCount );
+		GetElementsAsync( callback, 0, ElementCount );
 	}
 
 	/// <summary>
@@ -243,34 +263,57 @@ public partial class GpuBuffer : IValid, IDisposable
 	/// </summary>
 	/// <remarks>
 	/// This operation is asynchronous and won't block the calling thread while data is downloaded from the GPU.
-	/// The data span is only valid during the callback execution.
+	/// The data span is only valid during the callback execution. The range counts elements of <typeparamref name="T"/>, as
+	/// <see cref="GetData{T}(Span{T}, int, int)"/> and <see cref="SetData{T}(ReadOnlySpan{T}, int)"/> do; to count the
+	/// buffer's own elements (<see cref="ElementSize"/>) and read them as <typeparamref name="T"/>, use
+	/// <see cref="GetElementsAsync{T}(Action{ReadOnlySpan{T}}, int, int)"/>.
 	/// </remarks>
 	/// <typeparam name="T">The type of data to retrieve.</typeparam>
 	/// <param name="callback">Callback that receives the data when the read operation completes.</param>
-	/// <param name="start">The starting index from which to begin retrieving data. This index is in terms of elements, not bytes.</param>
-	/// <param name="count">The number of elements to retrieve from the GPU buffer. This count is also in terms of elements, not bytes.</param>
+	/// <param name="start">The starting index from which to begin retrieving data, in elements of <typeparamref name="T"/>, not bytes.</param>
+	/// <param name="count">The number of elements of <typeparamref name="T"/> to retrieve, not bytes.</param>
 	public void GetDataAsync<T>( Action<ReadOnlySpan<T>> callback, int start, int count ) where T : unmanaged
 	{
 		ObjectDisposedException.ThrowIf( !IsValid, this );
 
 		if ( count <= 0 ) throw new ArgumentOutOfRangeException( nameof( count ) );
 
+		ReadAsync( callback, ByteRange( start, count, Unsafe.SizeOf<T>(), "GetDataAsync" ) );
+	}
+
+	/// <summary>
+	/// Asynchronously retrieves a number of the buffer's own elements (<see cref="ElementSize"/> bytes each) and provides
+	/// their bytes to the callback as <typeparamref name="T"/>: a buffer of 16 byte structs read as <see cref="uint"/>, four
+	/// to an element.
+	/// </summary>
+	/// <remarks>
+	/// This operation is asynchronous and won't block the calling thread while data is downloaded from the GPU.
+	/// The data span is only valid during the callback execution.
+	/// </remarks>
+	/// <typeparam name="T">The type the bytes are read as.</typeparam>
+	/// <param name="callback">Callback that receives the data when the read operation completes.</param>
+	/// <param name="start">The buffer element to begin at.</param>
+	/// <param name="count">The number of buffer elements to retrieve.</param>
+	public void GetElementsAsync<T>( Action<ReadOnlySpan<T>> callback, int start, int count ) where T : unmanaged
+	{
+		ObjectDisposedException.ThrowIf( !IsValid, this );
+
+		if ( count <= 0 ) throw new ArgumentOutOfRangeException( nameof( count ) );
+
+		ReadAsync( callback, ByteRange( start, count, ElementSize, "GetElementsAsync" ) );
+	}
+
+	void ReadAsync<T>( Action<ReadOnlySpan<T>> callback, (int Offset, int Size) range ) where T : unmanaged
+	{
 		if ( !SandboxedUnsafe.IsAcceptablePod( typeof( T ) ) )
 			throw new InvalidOperationException( $"{typeof( T )} is not allowed in GPU buffers" );
-
-		long offsetInBytes = (long)start * ElementSize;
-		long sizeInBytes = (long)count * ElementSize;
-		ThrowIfOutOfRange( offsetInBytes, sizeInBytes );
-
-		if ( offsetInBytes + sizeInBytes > int.MaxValue )
-			throw new ArgumentOutOfRangeException( nameof( count ), "GetDataAsync can't read past the first 2GB of a GpuBuffer" );
 
 		Graphics.Backend.ReadBufferAsync( this, bytes =>
 		{
 			// Reinterpret the byte span as a span of T
 			var typedSpan = MemoryMarshal.Cast<byte, T>( bytes );
 			callback( typedSpan );
-		}, (int)offsetInBytes, (int)sizeInBytes );
+		}, range.Offset, range.Size );
 	}
 
 	/// <summary>

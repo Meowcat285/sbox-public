@@ -84,7 +84,7 @@ internal sealed partial class BorealisGpuRenderBackend
 	{
 		if ( counters.TryGetValue( buffer, out var backing ) ) return backing.Handle;
 
-		var handle = gpu.CreateBuffer( new BufferInfo { Size = 16, Usage = BufferUsage.Storage | BufferUsage.CopySource | BufferUsage.CopyDestination, Name = "Engine buffer counter" } );
+		var handle = gpu.CreateBuffer( new BufferInfo { Size = 16, Usage = BufferUsage.Storage | BufferUsage.CopySource | BufferUsage.CopyDestination, Name = buffer.DebugName is null ? "Engine buffer counter" : $"{buffer.DebugName} counter" } );
 		gpu.WriteBuffer<uint>( handle, [0, 0, 0, 0] );
 		counters.Add( buffer, new Backing<BufferHandle>( handle ) { Collected = collectedBuffers } );
 		backingsVersion++;

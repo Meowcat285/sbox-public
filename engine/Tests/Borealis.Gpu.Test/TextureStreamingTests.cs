@@ -421,6 +421,65 @@ public class TextureStreamingTests : GpuTest
 	}
 
 	/// <summary>
+	/// A package's web texture whose file on disk holds only its tail, found through the engine's file system: a build of its
+	/// finer mips fails, and it keeps its tail. Once the download completes (the whole file beside it, <c>.resident</c>), its
+	/// file is found again and the same texture, in the same bindless slot, reaches its finest mip: the failed mip isn't a
+	/// limit for good, nor is the file it was first found in.
+	/// </summary>
+	[TestMethod]
+	public void UnreadableMipsAreReadOnceTheirDownloadCompletes()
+	{
+		var path = StreamingTextures( 1 )[0];
+		var game = ContentFiles.FindGame();
+		var whole = File.ReadAllBytes( game.Find( path ) );
+		var folder = Path.Combine( Path.GetTempPath(), $"borealis-download-{Guid.NewGuid():N}" );
+		var empty = Path.Combine( folder, "empty" );
+		var copy = Path.Combine( folder, "download", path + "_c" );
+		Directory.CreateDirectory( empty );
+		Directory.CreateDirectory( Path.GetDirectoryName( copy ) );
+		File.WriteAllBytes( copy, whole.AsSpan( 0, (int)TextureFile.PrefixNeeded( whole, TextureFile.Tail ) ).ToArray() );
+		try
+		{
+			var content = new ContentFiles( empty ) { Resolve = name => name.EndsWith( ".vtex_c", StringComparison.OrdinalIgnoreCase ) ? Path.Combine( folder, "download", name ) : null };
+			using var backend = new BackendDevice( Device, content ) { StreamTextures = true };
+			backend.Streamer.WindowFrames = 4;
+			var texture = (BackendTexture)backend.MaterialTextureFile( path );
+			var stream = texture.Stream;
+			Assert.IsNotNull( stream );
+			var slot = Device.BindlessIndex( BackendDevice.Unwrap( texture ).Texture );
+			using var material = new BackendMaterial( "streamed", null, null, new( StringComparer.OrdinalIgnoreCase ) { ["g_tColor"] = texture } );
+
+			void Frames( Func<bool> until )
+			{
+				for ( int frame = 0; frame < 400 && !until(); frame++ )
+				{
+					backend.AskTextures( material, TextureSizes.All );
+					backend.BeginFrame();
+					Thread.Sleep( 2 );
+				}
+			}
+
+			// Only the tail is downloaded: the finer mips can't be read
+			Frames( () => backend.Streamer.ReadFailures > 0 && stream.Building is null );
+			Assert.IsTrue( backend.Streamer.ReadFailures >= 1 );
+			Assert.AreEqual( stream.TailTop, stream.ResidentTop );
+
+			// The download completes
+			File.WriteAllBytes( copy + ".resident", whole );
+			Frames( () => stream.ResidentTop == 0 );
+			Assert.AreEqual( 0, stream.ResidentTop, "it reaches its finest mip" );
+			Assert.IsTrue( backend.Streamer.UnreadableRetried >= 1 );
+			Assert.AreSame( texture, backend.MaterialTextureFile( path ), "the same texture" );
+			Assert.AreEqual( slot, Device.BindlessIndex( BackendDevice.Unwrap( texture ).Texture ), "in the same slot" );
+			Device.WaitIdle();
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
 	/// A texture growing in steps (its tail, then a coarser mip, then all of them) takes the mips it holds from its image
 	/// on the GPU (<see cref="TextureStreamer.CopyResidentMips"/>) and writes only the finer ones from its file, and the
 	/// image it ends with is every mip of the file, byte for byte. Off, every mip is written from the file.

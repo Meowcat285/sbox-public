@@ -620,7 +620,7 @@ internal static class MirrorContent
 		var handle = engine.BufferOf( buffer );
 		if ( borrowedBuffers.TryGetValue( buffer, out var known ) && BackendDevice.Binds( known, handle ) ) return known;
 
-		var wrapped = gpu.BorrowBuffer( handle, buffer.ElementCount, buffer.ElementSize, "Engine buffer" );
+		var wrapped = gpu.BorrowBuffer( handle, buffer.ElementCount, buffer.ElementSize, buffer.DebugName ?? "Engine buffer" );
 		borrowedBuffers.AddOrUpdate( buffer, wrapped );
 		return wrapped;
 	}
