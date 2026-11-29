@@ -11,6 +11,7 @@ partial class DisplacementTool
 	{
 		readonly Label _selectionCountLabel;
 		readonly Widget _flattenSubModeRow;
+		readonly Widget _noiseScaleRow;
 		readonly DisplacementTool _tool;
 
 		public DisplacementToolWidget( DisplacementTool tool ) : base()
@@ -39,12 +40,16 @@ partial class DisplacementTool
 
 				_flattenSubModeRow = ControlSheetRow.Create( so.GetProperty( nameof( tool.FlattenSubMode ) ) );
 				group.Add( _flattenSubModeRow );
+
+				_noiseScaleRow = ControlSheetRow.Create( so.GetProperty( nameof( tool.NoiseScale ) ) );
+				group.Add( _noiseScaleRow );
 			}
 			{
 				var group = AddGroup( "Brush" );
 				group.Add( ControlSheetRow.Create( so.GetProperty( nameof( tool.Radius ) ) ) );
 				group.Add( ControlSheetRow.Create( so.GetProperty( nameof( tool.Strength ) ) ) );
 				group.Add( ControlSheetRow.Create( so.GetProperty( nameof( tool.Hardness ) ) ) );
+				group.Add( ControlSheetRow.Create( so.GetProperty( nameof( tool.Falloff ) ) ) );
 				group.Add( ControlSheetRow.Create( so.GetProperty( nameof( tool.NormalDir ) ) ) );
 				group.Add( ControlSheetRow.Create( so.GetProperty( nameof( tool.PaintBackfacing ) ) ) );
 				group.Add( ControlSheetRow.Create( so.GetProperty( nameof( tool.ScaleWithDistance ) ) ) );
@@ -60,7 +65,7 @@ partial class DisplacementTool
 			AddShortcuts(
 				("Displace", "LMB"),
 				("Smooth", "Shift+LMB"),
-				("Invert Direction", "Ctrl+LMB"),
+				("Invert", "Ctrl+LMB"),
 				("Adjust Radius", "Shift+MMB Drag"),
 				("Adjust Strength", "Ctrl+MMB ↕"),
 				("Adjust Hardness", "Ctrl+MMB ↔")
@@ -106,7 +111,10 @@ partial class DisplacementTool
 		void UpdateFlattenSubModeVisibility()
 		{
 			if ( _flattenSubModeRow is not null )
-				_flattenSubModeRow.Visible = _tool.Mode == DisplaceMode.Flatten;
+				_flattenSubModeRow.Visible = _tool.Mode == SculptMode.Flatten;
+
+			if ( _noiseScaleRow is not null )
+				_noiseScaleRow.Visible = _tool.Mode == SculptMode.Noise;
 		}
 	}
 }
