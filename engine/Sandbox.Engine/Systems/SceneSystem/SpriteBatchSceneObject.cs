@@ -684,6 +684,12 @@ internal sealed class SpriteBatchSceneObject : SceneCustomObject
 	private const int MaxDimThreads = GroupSize * MaxDimGroups;
 
 	/// <summary>
+	/// Sorts of at most this many entries run in one group (<c>sort_cs</c>'s <c>D_LOCAL</c>, its <c>LOCAL_MAX</c>): the same
+	/// compare-exchange network as the dispatch a step below, between group syncs, so the same order.
+	/// </summary>
+	private const int LocalSortMax = 2048;
+
+	/// <summary>
 	/// Build the command list that will be replayed on the render thread.
 	/// </summary>
 	private void BuildCommandList( int spriteCount, int splotCount, int componentCount )
@@ -780,6 +786,16 @@ internal sealed class SpriteBatchSceneObject : SceneCustomObject
 		{
 			_commandList.ResourceBarrierTransition( (GpuBuffer)GPUDistanceBuffer, ResourceState.Common );
 			_commandList.Attributes.SetCombo( "D_CLEAR", 0 );
+
+			// One group sorts the whole buffer where it fits, instead of a dispatch and barrier per step of the network
+			if ( bufferSize <= LocalSortMax )
+			{
+				_commandList.Attributes.SetCombo( "D_LOCAL", 1 );
+				_commandList.DispatchCompute( SortComputeShader, GroupSize, 1, 1 );
+				_commandList.Attributes.SetCombo( "D_LOCAL", 0 );
+				_commandList.ResourceBarrierTransition( (GpuBuffer)GPUSortingBuffer, ResourceState.UnorderedAccess, ResourceState.UnorderedAccess );
+				return;
+			}
 
 			var x = Math.Min( bufferSize, MaxDimThreads );
 			var y = (bufferSize + MaxDimThreads - 1) / MaxDimThreads;

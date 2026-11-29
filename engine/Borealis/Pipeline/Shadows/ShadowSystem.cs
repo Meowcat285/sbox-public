@@ -110,6 +110,37 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 	readonly Dictionary<ShadowMap, CopiedCache> copiedCaches = new();
 
 	/// <summary>
+	/// Whether a local light's map that still holds its cache's copy, with only the last frame's casters drawn on top, has just
+	/// the texels those casters could cover copied back from the cache (<see cref="LocalCopy"/>), not the whole cache (on unless
+	/// <c>-whole-cache-copies</c>).
+	/// </summary>
+	internal static bool PartialCacheCopies { get; set; } = !Array.Exists( Environment.GetCommandLineArgs(), a => a.Equals( "-whole-cache-copies", StringComparison.OrdinalIgnoreCase ) );
+
+	/// <summary>
+	/// A local light's map drawn over a copy of its cache: the cache and its version it last started from, the map's version
+	/// once that frame's views had drawn, and for each face up to <see cref="DirtyRects"/> rectangles of texels the casters
+	/// drawn on top could cover. While the cache and the map stay at those versions, the next frame copies back only those
+	/// rectangles (<see cref="Restore"/>, planned at prepare for <see cref="BeginPass"/>); otherwise the whole cache
+	/// (<see cref="RestoreWhole"/>).
+	/// </summary>
+	sealed class LocalCopy
+	{
+		public ShadowMap Source;
+		public ulong SourceVersion, MapVersion;
+		public readonly (int X0, int Y0, int X1, int Y1)[] Dirty = new (int, int, int, int)[6 * DirtyRects];
+		public readonly List<GpuContext.TextureRegion> Restore = new();
+		public bool RestoreWhole = true;
+	}
+
+	readonly Dictionary<ShadowMap, LocalCopy> localCopies = new();
+
+	/// <summary>The local lights' maps this frame copies back only in part (<see cref="PartialCacheCopies"/>).</summary>
+	internal int PartialRestores { get; private set; }
+
+	/// <summary>Rectangles a face's casters are kept in: a caster's joins the one it grows least, past these.</summary>
+	const int DirtyRects = 4;
+
+	/// <summary>
 	/// The sun's constants, cascades and all, for <c>DirectionalLightCB</c>.
 	/// </summary>
 	public ref readonly GPUDirectionalLight Directional => ref mapper.DirectionalLightData;
@@ -126,6 +157,7 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 		passes.Clear();
 		drawn.Clear();
 		keptCascades = 0;
+		PartialRestores = 0;
 		mapper.InFlight = true;
 
 		var view = main.View;
@@ -152,6 +184,11 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 		foreach ( var map in copiedCaches.Keys )
 		{
 			if ( map.IsDisposed ) copiedCaches.Remove( map );
+		}
+
+		foreach ( var map in localCopies.Keys )
+		{
+			if ( map.IsDisposed ) localCopies.Remove( map );
 		}
 	}
 
@@ -195,6 +232,7 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 		// Nor did its cascade views or tiles, or its local maps' copies
 		Array.Clear( cascadeContents );
 		copiedCaches.Clear();
+		foreach ( var copy in localCopies.Values ) copy.Source = null;
 	}
 
 	/// <summary>
@@ -296,15 +334,151 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 
 		if ( plain && copiedCaches.TryGetValue( map, out var held ) && held == new CopiedCache( source, source.Version, map.Version ) ) return;
 
+		// The map holds the cache's copy with the last frame's casters on top, if nothing else drew it since: only where those
+		// could be is copied back
+		if ( !localCopies.TryGetValue( map, out var copy ) ) localCopies[map] = copy = new LocalCopy();
+		copy.Restore.Clear();
+		copy.RestoreWhole = !PartialCacheCopies || copy.Source != source || copy.SourceVersion != source.Version || copy.MapVersion != map.Version;
+		if ( !copy.RestoreWhole ) PartialRestores++;
+		for ( int d = 0; d < copy.Dirty.Length; d++ )
+		{
+			var (x0, y0, x1, y1) = copy.Dirty[d];
+			if ( !copy.RestoreWhole && x1 > x0 && y1 > y0 ) copy.Restore.Add( new GpuContext.TextureRegion( d / DirtyRects, x0, y0, x1 - x0, y1 - y0 ) );
+			copy.Dirty[d] = default;
+		}
+
+		var known = true;
 		for ( int i = 0; i < faces.Length; i++ )
 		{
 			if ( i > 0 && !DrawsOnTop( faces[i] ) ) continue;
 			map.Version++;
 			drawn.Add( faces[i] );
+			if ( (uint)faces[i].TargetSlice < 6 ) CasterTexels( faces[i], copy.Dirty.AsSpan( faces[i].TargetSlice * DirtyRects, DirtyRects ) );
+			else known = false;
 		}
+
+		// What the map holds now, for the next frame's copy; or not known, and copied whole
+		copy.Source = known ? source : null;
+		copy.SourceVersion = source.Version;
+		copy.MapVersion = map.Version;
 
 		if ( plain ) copiedCaches[map] = new CopiedCache( source, source.Version, map.Version );
 		else copiedCaches.Remove( map );
+	}
+
+	/// <summary>
+	/// Into <paramref name="rects"/>, the texels of <paramref name="pass"/>'s viewport its casters could cover: each caster's
+	/// bounds, clipped to the side of the light the view faces and projected, widened by two texels; past as many rectangles
+	/// as there are, each joins the one it grows least. Its whole viewport where it draws a resident list's casters (not known
+	/// here) or a caster whose material moves its vertices (past its bounds).
+	/// </summary>
+	void CasterTexels( ViewPass pass, Span<(int X0, int Y0, int X1, int Y1)> rects )
+	{
+		rects.Clear();
+		var viewport = pass.View.Viewport;
+		(int, int, int, int) whole = ((int)viewport.Left, (int)viewport.Top, (int)viewport.Right, (int)viewport.Bottom);
+		if ( pass.ResidentInView || system.DrawsResident( pass ) )
+		{
+			rects[0] = whole;
+			return;
+		}
+
+		var objects = world.Objects;
+		var centers = world.BoundsCenter;
+		var extents = world.BoundsExtents;
+		var worldToProjection = pass.View.WorldToProjection;
+		var count = 0;
+		Span<Vector4> clip = stackalloc Vector4[8];
+		foreach ( var list in pass.VisibleByFeature )
+		{
+			foreach ( var index in list )
+			{
+				if ( (uint)index >= (uint)objects.Length || objects[index].AnimatesVertices || !float.IsFinite( centers[index].x + centers[index].y + centers[index].z + extents[index].x + extents[index].y + extents[index].z ) )
+				{
+					rects.Clear();
+					rects[0] = whole;
+					return;
+				}
+
+				var c = centers[index];
+				var e = extents[index];
+				for ( int k = 0; k < 8; k++ )
+					clip[k] = worldToProjection.Transform( new Vector4( (k & 1) != 0 ? c.x + e.x : c.x - e.x, (k & 2) != 0 ? c.y + e.y : c.y - e.y, (k & 4) != 0 ? c.z + e.z : c.z - e.z, 1 ) );
+
+				// The corners in front, and where the box's edges cross the plane just in front of the light
+				const float Front = 1e-3f;
+				float minX = float.MaxValue, minY = float.MaxValue, maxX = float.MinValue, maxY = float.MinValue;
+				for ( int k = 0; k < 8; k++ )
+				{
+					if ( clip[k].w > Front ) Include( clip[k] );
+					for ( int axis = 1; axis < 8; axis <<= 1 )
+					{
+						var other = k | axis;
+						if ( other == k || (clip[k].w > Front) == (clip[other].w > Front) ) continue;
+						var t = (Front - clip[k].w) / (clip[other].w - clip[k].w);
+						Include( clip[k] + (clip[other] - clip[k]) * t );
+					}
+				}
+
+				// Wholly behind the light: not drawn in this face
+				if ( minX > maxX ) continue;
+
+				void Include( Vector4 p )
+				{
+					var x = p.x / MathF.Max( p.w, Front );
+					var y = p.y / MathF.Max( p.w, Front );
+					minX = MathF.Min( minX, x );
+					maxX = MathF.Max( maxX, x );
+					minY = MathF.Min( minY, y );
+					maxY = MathF.Max( maxY, y );
+				}
+
+				// Projection to texels as the view's constants map it (RenderView.FillViewportConstants): y down
+				var x0 = Math.Max( (int)MathF.Floor( viewport.Left + Math.Clamp( minX * 0.5f + 0.5f, 0, 1 ) * viewport.Width ) - 2, whole.Item1 );
+				var x1 = Math.Min( (int)MathF.Ceiling( viewport.Left + Math.Clamp( maxX * 0.5f + 0.5f, 0, 1 ) * viewport.Width ) + 2, whole.Item3 );
+				var y0 = Math.Max( (int)MathF.Floor( viewport.Top + Math.Clamp( 0.5f - maxY * 0.5f, 0, 1 ) * viewport.Height ) - 2, whole.Item2 );
+				var y1 = Math.Min( (int)MathF.Ceiling( viewport.Top + Math.Clamp( 0.5f - minY * 0.5f, 0, 1 ) * viewport.Height ) + 2, whole.Item4 );
+				if ( x1 <= x0 || y1 <= y0 ) continue;
+
+				if ( count < rects.Length )
+				{
+					rects[count++] = (x0, y0, x1, y1);
+					continue;
+				}
+
+				// Into the rectangle it grows least
+				var best = 0;
+				var bestGrowth = long.MaxValue;
+				for ( int r = 0; r < rects.Length; r++ )
+				{
+					var (a0, b0, a1, b1) = rects[r];
+					var growth = (long)(Math.Max( a1, x1 ) - Math.Min( a0, x0 )) * (Math.Max( b1, y1 ) - Math.Min( b0, y0 )) - (long)(a1 - a0) * (b1 - b0);
+					if ( growth < bestGrowth ) (best, bestGrowth) = (r, growth);
+				}
+
+				var (r0, s0, r1, s1) = rects[best];
+				rects[best] = (Math.Min( r0, x0 ), Math.Min( s0, y0 ), Math.Max( r1, x1 ), Math.Max( s1, y1 ));
+			}
+		}
+
+		// One copy takes them all: none may overlap another
+		for ( bool merged = true; merged; )
+		{
+			merged = false;
+			for ( int a = 0; a < count && !merged; a++ )
+			{
+				for ( int b = a + 1; b < count && !merged; b++ )
+				{
+					var (a0, b0, a1, b1) = rects[a];
+					var (c0, d0, c1, d1) = rects[b];
+					if ( a0 >= c1 || c0 >= a1 || b0 >= d1 || d0 >= b1 ) continue;
+					rects[a] = (Math.Min( a0, c0 ), Math.Min( b0, d0 ), Math.Max( a1, c1 ), Math.Max( b1, d1 ));
+					rects[b] = rects[--count];
+					rects[count] = default;
+					merged = true;
+				}
+			}
+		}
 	}
 
 	/// <summary>
@@ -1077,12 +1251,22 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 		if ( clear && cached is not null && pass.TargetSlice == 0 )
 		{
 			var scope = context.BeginGpuScope( "Shadow cache copy" );
-			var whole = !cached.IsCube && cached.Texture.Width == pass.Target.Width && cached.Texture.Height == pass.Target.Height;
-			var tiles = whole && cacheTilesForCopy == cached ? cacheTiles : null;
-			if ( tiles is not null && buildCacheTiles ) BuildCacheTiles( context, cached.Texture, tiles );
-			var drawn = whole && DrawCache( context, cached.Texture, pass.Target, pass.CacheOffset, tiles );
-			if ( !drawn && pass.CacheOffset == default ) context.CopyTexture( cached.Texture, pass.Target, cached.IsCube ? 6 : 1 );
-			else if ( !drawn ) CopyWrapped( context, cached.Texture, pass.Target, pass.CacheOffset );
+
+			// A local light's map that holds the cache's copy, but where last frame's casters were (KeepOrDraw)
+			if ( pass.LightSphere is not null && localCopies.TryGetValue( pass.TargetMap, out var copy ) && !copy.RestoreWhole && copy.Source == cached )
+			{
+				context.CopyTextureRegions( cached.Texture, pass.Target, CollectionsMarshal.AsSpan( copy.Restore ) );
+			}
+			else
+			{
+				var whole = !cached.IsCube && cached.Texture.Width == pass.Target.Width && cached.Texture.Height == pass.Target.Height;
+				var tiles = whole && cacheTilesForCopy == cached ? cacheTiles : null;
+				if ( tiles is not null && buildCacheTiles ) BuildCacheTiles( context, cached.Texture, tiles );
+				var drawn = whole && DrawCache( context, cached.Texture, pass.Target, pass.CacheOffset, tiles );
+				if ( !drawn && pass.CacheOffset == default ) context.CopyTexture( cached.Texture, pass.Target, cached.IsCube ? 6 : 1 );
+				else if ( !drawn ) CopyWrapped( context, cached.Texture, pass.Target, pass.CacheOffset );
+			}
+
 			context.EndGpuScope( scope );
 		}
 

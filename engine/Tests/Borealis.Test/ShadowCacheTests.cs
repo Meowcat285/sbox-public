@@ -1080,6 +1080,73 @@ public class ShadowCacheTests
 		}
 	}
 
+	/// <summary>
+	/// A light's map drawn over a copy of its cache, with a caster moving on top, copies the whole cache the first time, then
+	/// only the rectangles where last frame's casters were: the rest of the map still holds the cache. With
+	/// <c>-whole-cache-copies</c>, the whole cache every frame.
+	/// </summary>
+	[TestMethod]
+	public void AMapOverItsCacheCopiesBackOnlyWhereItsCastersWere()
+	{
+		var was = Borealis.Shadows.ShadowSystem.PartialCacheCopies;
+		try
+		{
+			Borealis.Shadows.ShadowSystem.PartialCacheCopies = true;
+			CopiesBack( partial: true );
+			Borealis.Shadows.ShadowSystem.PartialCacheCopies = false;
+			CopiesBack( partial: false );
+		}
+		finally
+		{
+			Borealis.Shadows.ShadowSystem.PartialCacheCopies = was;
+		}
+	}
+
+	static void CopiesBack( bool partial )
+	{
+		Borealis.Shadows.ShadowMapper.ResetCache();
+		var world = new RenderWorld();
+		world.Lighting.SunColor = Color.Black;
+		var mesh = new RenderMesh( new HeadlessMesh( "box" ), UnitBox, [[new RenderMesh.Draw( 0, 0, 0, 36, 24, 0, null )]] );
+		var crate = new MeshObject( mesh, new Transform( new Vector3( 100, 0, -20 ) ) );
+		world.Add( crate );
+		world.Add( new LightObject( LightObject.LightKind.Point, new Transform( new Vector3( 100, 0, 0 ) ) ) { Radius = 50, IsStatic = true } );
+		var view = LookingDownX();
+		using var target = ViewTarget.Create( new Vector2Int( 64, 64 ) );
+		using var system = new RenderSystem();
+
+		GpuTexture Map() => system.ShadowMaps.Passes.ToArray().First( OverCache ).TargetMap.Texture;
+		int Whole( List<GpuCommand> commands ) => commands.Count( c => c.Op == GpuOp.CopyTexture && c.Texture == Map() && c.Count == 6 );
+		GpuCommand[] Regions( List<GpuCommand> commands ) => commands.Where( c => c.Op == GpuOp.CopyTextureRegions && c.Texture == Map() ).ToArray();
+
+		for ( int step = 0; step < 4; step++ )
+		{
+			// Moving every frame, so never settled: always drawn on top of the cache
+			crate.Transform = new Transform( new Vector3( 100, step % 2, -20 ) );
+			List<GpuCommand> commands;
+			using ( var frame = HeadlessRenderHost.Headless.Capture() )
+			{
+				RenderHost.Current.NextFrame();
+				system.Render( world, view, target );
+				commands = frame.Commands.ToList();
+			}
+
+			var regions = Regions( commands );
+			if ( step == 0 || !partial )
+			{
+				Assert.AreEqual( 1, Whole( commands ), $"frame {step}: the whole cache (partial {partial})" );
+				Assert.AreEqual( 0, regions.Length );
+				continue;
+			}
+
+			Assert.AreEqual( 0, Whole( commands ), $"frame {step}: not the whole cache" );
+			Assert.AreEqual( 1, regions.Length, $"frame {step}: one copy of rectangles" );
+			var size = Map().Width;
+			var region = regions[0].Region;
+			Assert.IsTrue( region.Width > 0 && region.Height > 0 && region.Width * region.Height < size * size / 2, $"frame {step}: where the crate was, {region.Width}x{region.Height} of {size}x{size}" );
+		}
+	}
+
 	static void Prepare( RenderSystem system, RenderWorld world, RenderView view )
 	{
 		var stats = new RenderStats();

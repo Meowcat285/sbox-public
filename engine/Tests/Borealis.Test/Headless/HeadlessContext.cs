@@ -322,6 +322,21 @@ internal sealed class HeadlessContext : GpuContext
 	public override void CopyTextureRegion( GpuTexture source, GpuTexture destination, int sourceX, int sourceY, int destinationX, int destinationY, int width, int height )
 		=> Record( Command( GpuOp.CopyTexture ) with { Texture = destination, Source = source, Count = 1 } );
 
+	public override void CopyTextureRegions( GpuTexture source, GpuTexture destination, ReadOnlySpan<TextureRegion> regions )
+	{
+		// The rectangle round them all, and how many
+		if ( regions.IsEmpty ) return;
+		int x0 = int.MaxValue, y0 = int.MaxValue, x1 = int.MinValue, y1 = int.MinValue;
+		foreach ( var r in regions )
+		{
+			x0 = Math.Min( x0, r.X );
+			y0 = Math.Min( y0, r.Y );
+			x1 = Math.Max( x1, r.X + r.Width );
+			y1 = Math.Max( y1, r.Y + r.Height );
+		}
+		Record( Command( GpuOp.CopyTextureRegions ) with { Texture = destination, Source = source, Count = regions.Length, Region = new RectInt( x0, y0, x1 - x0, y1 - y0 ) } );
+	}
+
 	void Barrier( GpuTexture texture, GpuStage srcStage, GpuAccess srcAccess, GpuStage dstStage, GpuAccess dstAccess, TextureLayout layout ) => Record( Command( GpuOp.TextureBarrier ) with
 	{
 		Texture = texture,
