@@ -48,15 +48,6 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 	/// </summary>
 	const int MinParallelCullObjects = 2000;
 
-	/// <summary>
-	/// The fewest milliseconds of culling, as the last cull took in all, worth splitting among workers: each worker woken
-	/// culls its first views with cold caches, which on many cores cost more than a short cull saves.
-	/// </summary>
-	const double MinParallelCullMs = 0.2;
-
-	// What the last cull took in all, its chunks' times summed, in stopwatch ticks
-	long lastCullTicks;
-
 	readonly UploadRing<ShadowMapper.GPUProjectedShadow> projectedRing = new( "Borealis projected shadows" );
 	readonly UploadRing<ShadowMapper.GPUProjectedCubeShadow> cubeRing = new( "Borealis cube shadows" );
 
@@ -689,8 +680,7 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 		groupStarts.Add( count );
 
 		// Balance view counts without splitting query groups.
-		var parallel = system.ParallelRecording && (count >= MinParallelCullViews || world.Count >= MinParallelCullObjects)
-			&& lastCullTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency >= MinParallelCullMs;
+		var parallel = system.ParallelRecording && (count >= MinParallelCullViews || world.Count >= MinParallelCullObjects);
 		var chunks = parallel ? Math.Min( groupStarts.Count - 1, MaxCullJobs ) : 1;
 		var share = (count + chunks - 1) / chunks;
 		chunkStarts.Clear();
@@ -709,12 +699,9 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 			for ( int i = old; i < chunkCount; i++ ) chunkCandidates[i] = new List<int>();
 		}
 
-		lastCullTicks = 0;
 		if ( chunkCount == 1 )
 		{
-			var start = System.Diagnostics.Stopwatch.GetTimestamp();
 			CullChunk( 0, typeFeatures );
-			lastCullTicks = System.Diagnostics.Stopwatch.GetTimestamp() - start;
 			return;
 		}
 
@@ -722,9 +709,7 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 		JobDispatcher.For( chunkCount, (Shadows: this, TypeFeatures: typeFeatures), static ( state, chunk ) =>
 		{
 			using var rendering = RenderHost.Rendering( state.Shadows.system.Host );
-			var start = System.Diagnostics.Stopwatch.GetTimestamp();
 			state.Shadows.CullChunk( chunk, state.TypeFeatures );
-			System.Threading.Interlocked.Add( ref state.Shadows.lastCullTicks, System.Diagnostics.Stopwatch.GetTimestamp() - start );
 		}, itemsPerBatch: 1 );
 	}
 

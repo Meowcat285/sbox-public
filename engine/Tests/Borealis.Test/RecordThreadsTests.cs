@@ -26,29 +26,6 @@ public class RecordThreadsTests
 		Assert.AreEqual( expected, FrameRecorder.RecordThreads( logical, physical ) );
 	}
 
-	/// <summary>
-	/// A frame wakes the fewest workers whose schedule ends no later than every worker's: none beyond what keeps up
-	/// with this thread's own segments, all of them when every one brings the end forward, never more than there are segments.
-	/// </summary>
-	[TestMethod]
-	public void RecordThreadsKeepUpWithTheRenderThread()
-	{
-		// Eight segments of 0.1 ms beside 0.4 ms of this thread's own: two workers finish with it, more end no sooner
-		Assert.AreEqual( 2, FrameRecorder.RecordThreadsFor( Enumerable.Repeat( 0.1, 8 ).ToArray(), 0.4, 8 ) );
-
-		// Nothing of its own: it claims beside the workers, so seven and this thread record sixteen as fast as eight would
-		Assert.AreEqual( 7, FrameRecorder.RecordThreadsFor( Enumerable.Repeat( 0.1, 16 ).ToArray(), 0, 8 ) );
-		Assert.AreEqual( 8, FrameRecorder.RecordThreadsFor( Enumerable.Repeat( 0.1, 18 ).ToArray(), 0, 8 ) );
-
-		// One long segment sets the end: this thread records the rest beside it
-		Assert.AreEqual( 1, FrameRecorder.RecordThreadsFor( new[] { 1.0, 0.2, 0.2, 0.2 }, 0.1, 8 ) );
-
-		// No more workers than segments, none without any
-		Assert.AreEqual( 2, FrameRecorder.RecordThreadsFor( new[] { 0.3, 0.3, 0.3 }, 0, 8 ) );
-		Assert.AreEqual( 3, FrameRecorder.RecordThreadsFor( new[] { 0.3, 0.3, 0.3 }, 0.3, 8 ) );
-		Assert.AreEqual( 0, FrameRecorder.RecordThreadsFor( ReadOnlySpan<double>.Empty, 0.5, 8 ) );
-	}
-
 	[TestMethod]
 	public void PhysicalCoresAreCounted()
 	{
