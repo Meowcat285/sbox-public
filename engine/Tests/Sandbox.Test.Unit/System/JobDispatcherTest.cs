@@ -606,6 +606,60 @@ public class JobDispatcherTest
 	}
 
 	/// <summary>
+	/// On Linux the workers park on futexes: a release with nobody asleep is kept for the next wait, the most recent
+	/// sleeper wakes first, and no wake is lost when releases and waits race.
+	/// </summary>
+	[TestMethod]
+	public void FutexParkingWakesTheLatestSleeperAndLosesNoWakes()
+	{
+		var parking = JobDispatcher.FutexParking.Create( 16 );
+		if ( parking is null ) Assert.Inconclusive( "futex parking is Linux only" );
+
+		// Kept for later waits, which don't sleep
+		parking.Release( 2 );
+		parking.Wait();
+		parking.Wait();
+		Assert.AreEqual( 0, parking.Sleeping );
+
+		// Four sleepers, each asleep before the next starts
+		var woke = new System.Collections.Concurrent.ConcurrentQueue<int>();
+		var sleepers = new Thread[4];
+		for ( int i = 0; i < sleepers.Length; i++ )
+		{
+			var id = i;
+			sleepers[i] = new Thread( () => { parking.Wait(); woke.Enqueue( id ); } ) { IsBackground = true };
+			sleepers[i].Start();
+			var deadline = Environment.TickCount64 + 10_000;
+			while ( parking.Sleeping < i + 1 && Environment.TickCount64 < deadline ) Thread.Sleep( 1 );
+			Assert.AreEqual( i + 1, parking.Sleeping );
+		}
+
+		parking.Release( 1 );
+		Assert.IsTrue( sleepers[3].Join( 10_000 ) );
+		CollectionAssert.AreEqual( new[] { 3 }, woke.ToArray(), "the latest sleeper wakes first" );
+
+		parking.Release( 3 );
+		foreach ( var t in sleepers ) Assert.IsTrue( t.Join( 10_000 ) );
+		Assert.AreEqual( 4, woke.Count );
+
+		// Racing: every release is one wait done, whichever way round they meet
+		const int Threads = 6, Rounds = 20_000;
+		var racers = Enumerable.Range( 0, Threads ).Select( _ => new Thread( () => { for ( int r = 0; r < Rounds; r++ ) parking.Wait(); } ) { IsBackground = true } ).ToArray();
+		foreach ( var t in racers ) t.Start();
+		var random = new Random( 7 );
+		for ( int left = Threads * Rounds; left > 0; )
+		{
+			var n = Math.Min( left, random.Next( 1, 5 ) );
+			parking.Release( n );
+			left -= n;
+			if ( random.Next( 4 ) == 0 ) Thread.Yield();
+		}
+
+		foreach ( var t in racers ) Assert.IsTrue( t.Join( 30_000 ), "a wait never woke" );
+		Assert.AreEqual( 0, parking.Sleeping );
+	}
+
+	/// <summary>
 	/// The runtime's LIFO semaphore changed shape in .NET 11; both shapes bind, checked with stand-ins of each since only
 	/// one runtime runs the tests.
 	/// </summary>

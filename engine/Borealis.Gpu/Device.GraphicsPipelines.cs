@@ -1102,6 +1102,9 @@ public sealed unsafe partial class Device
 
 	void Optimise()
 	{
+		// Lowest does nothing on Linux
+		ThreadNice.LowerCurrent( ThreadNice.Lowest );
+
 		while ( true )
 		{
 			(PipelineHandle Handle, LinkedParts Parts, ulong Layout) job;

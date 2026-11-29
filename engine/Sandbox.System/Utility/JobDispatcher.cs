@@ -553,8 +553,9 @@ internal static class JobDispatcher
 	}
 
 	/// <summary>
-	/// What the workers sleep on: the runtime thread pool's internal LIFO semaphore when it can be bound, which wakes the
-	/// most recent sleeper (without spinning first where the runtime's shape takes a spin count), else a
+	/// What the workers sleep on. On Linux, <see cref="FutexParking"/>: each worker on its own futex. Elsewhere, or where
+	/// that can't start, the runtime thread pool's internal LIFO semaphore when it can be bound, which wakes the most
+	/// recent sleeper (without spinning first where the runtime's shape takes a spin count), else a
 	/// <see cref="SemaphoreSlim"/>. The runtime's semaphore changed shape in .NET 11, so both shapes are tried.
 	/// </summary>
 	[SkipHotload]
@@ -567,7 +568,7 @@ internal static class JobDispatcher
 		public bool IsLifo => fallback is null;
 
 		/// <summary>
-		/// Which runtime shape was bound: "net10", "net11", or null for the fallback.
+		/// Which runtime shape was bound: "net10", "net11", "futex" for <see cref="FutexParking"/>, or null for the fallback.
 		/// </summary>
 		public string Binding { get; }
 
@@ -585,6 +586,8 @@ internal static class JobDispatcher
 
 		public static Semaphore Create()
 		{
+			if ( FutexParking.Create() is { } futex ) return new Semaphore( futex.Wait, futex.Release, "futex" );
+
 			var type = typeof( object ).Assembly.GetType( "System.Threading.LowLevelLifoSemaphore" );
 			if ( type is not null && Bind( type ) is { } lifo ) return lifo;
 
@@ -666,6 +669,142 @@ internal static class JobDispatcher
 		{
 			if ( fallback is null ) lifoRelease( count );
 			else fallback.Release( count );
+		}
+	}
+
+	/// <summary>
+	/// Linux: each worker sleeps on its own futex word, and a release pops the most recent sleeper off a stack and wakes
+	/// just it: one <c>futex</c> call to sleep, one to wake. The runtime's LIFO semaphore is a PAL semaphore on Linux, whose
+	/// every wait and release goes through the PAL's process-wide synchronization lock and a per-thread mutex and condition:
+	/// on Mow the Lawn's 33 workers that was ~530 <c>futex</c> calls a frame for ~140 sleeps, the workers contending on the
+	/// lock in the kernel. (On Windows it's a completion port, a single call each way.) Releases with nobody asleep are
+	/// counted, and the next waits take them without sleeping, as a semaphore's do. <c>SBOX_JOB_FUTEX=0</c> turns it off.
+	/// </summary>
+	[SkipHotload]
+	internal sealed unsafe class FutexParking
+	{
+		const int FutexWaitPrivate = 128;
+		const int FutexWakePrivate = 129;
+
+		// Ints between two workers' words: 64 bytes, so each word has its own cache line
+		const int Stride = 16;
+
+		readonly delegate* unmanaged<nint, nint, nint, nint, nint, nint, nint, nint> syscall;
+		readonly nint futexCall;
+		readonly int[] words;
+		readonly int[] idle;
+		readonly Lock gate = new();
+		int idleCount;
+		int signals;
+		int slots;
+
+		[ThreadStatic] static FutexParking slotOwner;
+		[ThreadStatic] static int slot;
+
+		FutexParking( nint syscall, nint futexCall, int capacity )
+		{
+			this.syscall = (delegate* unmanaged<nint, nint, nint, nint, nint, nint, nint, nint>)syscall;
+			this.futexCall = futexCall;
+			words = GC.AllocateArray<int>( capacity * Stride, pinned: true );
+			idle = new int[capacity];
+		}
+
+		/// <summary>
+		/// Parking for up to <paramref name="capacity"/> threads, or null off Linux, when the C library's <c>syscall</c>
+		/// can't be found, or with <c>SBOX_JOB_FUTEX=0</c>.
+		/// </summary>
+		public static FutexParking Create( int capacity = 0 )
+		{
+			if ( !OperatingSystem.IsLinux() || Environment.GetEnvironmentVariable( "SBOX_JOB_FUTEX" ) == "0" ) return null;
+
+			nint futexCall = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture switch
+			{
+				System.Runtime.InteropServices.Architecture.X64 => 202,
+				System.Runtime.InteropServices.Architecture.Arm64 => 98,
+				_ => 0,
+			};
+			if ( futexCall == 0 ) return null;
+
+			if ( !System.Runtime.InteropServices.NativeLibrary.TryLoad( "libc.so.6", out var libc ) ) return null;
+			if ( !System.Runtime.InteropServices.NativeLibrary.TryGetExport( libc, "syscall", out var syscall ) ) return null;
+
+			return new FutexParking( syscall, futexCall, capacity > 0 ? capacity : Math.Max( 256, Environment.ProcessorCount + 1 ) );
+		}
+
+		int* Word( int index )
+		{
+			// The array is pinned: its address never moves
+			return (int*)System.Runtime.CompilerServices.Unsafe.AsPointer( ref words[index * Stride] );
+		}
+
+		int Slot()
+		{
+			if ( slotOwner == this ) return slot;
+
+			var taken = Interlocked.Increment( ref slots ) - 1;
+			if ( taken >= idle.Length ) throw new InvalidOperationException( $"More than {idle.Length} threads wait on the job workers' parking" );
+
+			slotOwner = this;
+			slot = taken;
+			return taken;
+		}
+
+		/// <summary>How many threads are asleep.</summary>
+		public int Sleeping
+		{
+			get
+			{
+				lock ( gate ) return idleCount;
+			}
+		}
+
+		public void Wait()
+		{
+			var index = Slot();
+			var word = Word( index );
+
+			lock ( gate )
+			{
+				if ( signals > 0 )
+				{
+					signals--;
+					return;
+				}
+
+				Volatile.Write( ref *word, 0 );
+				idle[idleCount++] = index;
+			}
+
+			// A release sets the word before it wakes, so a wake that comes first is never lost: the call returns at once
+			while ( Volatile.Read( ref *word ) == 0 ) syscall( futexCall, (nint)word, FutexWaitPrivate, 0, 0, 0, 0 );
+		}
+
+		public void Release( int count )
+		{
+			Span<int> woken = stackalloc int[16];
+			while ( count > 0 )
+			{
+				var n = 0;
+				lock ( gate )
+				{
+					while ( count > 0 && idleCount > 0 && n < woken.Length )
+					{
+						var index = idle[--idleCount];
+						Volatile.Write( ref *Word( index ), 1 );
+						woken[n++] = index;
+						count--;
+					}
+
+					if ( idleCount == 0 && count > 0 )
+					{
+						signals += count;
+						count = 0;
+					}
+				}
+
+				// Outside the lock: a wake is a system call, and sleepers take the lock to park
+				for ( int i = 0; i < n; i++ ) syscall( futexCall, (nint)Word( woken[i] ), FutexWakePrivate, 1, 0, 0, 0 );
+			}
 		}
 	}
 }

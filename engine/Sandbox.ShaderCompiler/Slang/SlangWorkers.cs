@@ -51,6 +51,8 @@ internal static class SlangWorkers
 
 	static void Work()
 	{
+		LowerPriorityOnLinux();
+
 		while ( true )
 		{
 			Action job;
@@ -72,4 +74,26 @@ internal static class SlangWorkers
 			job();
 		}
 	}
+
+	/// <summary>
+	/// BelowNormal does nothing on Linux, where .NET leaves every thread at the process's nice value: raise this thread's
+	/// own instead (no privilege needed; it never has to go back). 10 gives about a tenth of a normal thread's share of a busy
+	/// processor.
+	/// </summary>
+	static void LowerPriorityOnLinux()
+	{
+		if ( !OperatingSystem.IsLinux() ) return;
+
+		try
+		{
+			// PRIO_PROCESS with who = 0: the calling thread
+			setpriority( 0, 0, 10 );
+		}
+		catch ( Exception e ) when ( e is DllNotFoundException or EntryPointNotFoundException )
+		{
+		}
+	}
+
+	[System.Runtime.InteropServices.DllImport( "libc", EntryPoint = "setpriority" )]
+	static extern int setpriority( int which, int who, int prio );
 }
