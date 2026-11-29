@@ -824,16 +824,10 @@ internal sealed partial class BackendContext
 	/// <summary>
 	/// Whether a batch's draws may move vertices past its fragments' and meshlets' bounds: its material's vertex stage animates
 	/// them (<see cref="GpuMaterial.AnimatesVertices"/>, wind) or places them itself (<see cref="GpuMaterial.PlacesVertices"/>), or its
-	/// surface's program displaces them (<see cref="SurfaceProgram.Displaces"/>, in whichever bucket it draws). Not yet known (a
-	/// surface still compiling) counts as moving.
+	/// surface's program displaces them (<see cref="SurfaceProgram.Displaces"/>, in whichever bucket it draws): its last compiled
+	/// program, which draws while it recompiles. A surface with no program yet doesn't draw with one, so it doesn't count.
 	/// </summary>
-	internal static bool MovesVertices( GpuMaterial material, bool surfaceDisplaces ) => surfaceDisplaces || material switch
-	{
-		null => true,
-		SurfaceMaterial { Program: { Stale: false } program } => program.Displaces || material.AnimatesVertices != false,
-		SurfaceMaterial => true,
-		_ => material.AnimatesVertices != false || material.PlacesVertices != false,
-	};
+	internal static bool MovesVertices( GpuMaterial material, bool surfaceDisplaces ) => surfaceDisplaces || material is not null && MovesVerticesKnown( material );
 
 	/// <summary>
 	/// Draw the buckets with every fragment of each batch's aggregate culled on the GPU (<c>borealis_gpu_driven_cull_cs</c>):
@@ -1955,40 +1949,61 @@ internal sealed partial class BackendContext
 		var frame = device.GpuDrivenFrame;
 		visibility.HiZEligibleFrame = frame;
 		return visibility.HiZDecidedFrame == frame && visibility.HiZTwoPhase && visibility.HiZVisible[0].IsValid && visibility.HiZVisible[1].IsValid && visibility.HiZ.IsValid
-			&& HiZBitsSlot( visibility ) != uint.MaxValue && HiZVariantsReady( device.HiZShader );
+			&& HiZBitsSlot( visibility ) != uint.MaxValue && HiZVariantsReady( device.HiZShader, (recording?.Color ?? recording?.Depth)?.Samples ?? 1 );
 	}
 
 	ShaderFile hizVariantsReady;
+	int hizSampleModesReady;
+	ShaderDrawer readyDrawer;
+	ShaderAttributes readyAttributes;
 
 	/// <summary>
-	/// Whether this context can record the second phase now (<see cref="HiZVariantsReady(ShaderDrawer, ShaderFile, ShaderAttributes)"/>),
-	/// kept once it can: a call defers its candidates only where the dispatches that cull and draw them will be recorded.
+	/// Whether this context can record the second phase now for a depth of <paramref name="samples"/> samples
+	/// (<see cref="HiZVariantsReady(ShaderDrawer, ShaderFile, ShaderAttributes, bool)"/>, and the meshlet pass's cull variant
+	/// where there's a meshlet pass, <see cref="MeshletVariantReady"/>), kept once it can: a call defers its candidates only where
+	/// the dispatches that cull and draw them will be recorded. Only the build for its own sample count is asked for.
 	/// </summary>
-	bool HiZVariantsReady( ShaderFile shader )
+	bool HiZVariantsReady( ShaderFile shader, int samples )
 	{
-		if ( ReferenceEquals( hizVariantsReady, shader ) ) return true;
-		cullDrawer ??= new ShaderDrawer( device );
-		if ( !HiZVariantsReady( cullDrawer, shader, hizAttributes ??= new ShaderAttributes() ) ) return false;
-		hizVariantsReady = shader;
+		var mode = samples > 1 ? 2 : 1;
+		if ( !ReferenceEquals( hizVariantsReady, shader ) ) (hizVariantsReady, hizSampleModesReady) = (shader, 0);
+		if ( (hizSampleModesReady & mode) != 0 ) return true;
+		// A drawer and attributes of its own: asking for a variant changes what the culls' drawer last found
+		readyDrawer ??= new ShaderDrawer( device );
+		readyAttributes ??= new ShaderAttributes();
+		if ( !HiZVariantsReady( readyDrawer, shader, readyAttributes, msaa: samples > 1 ) ) return false;
+		if ( device.MeshletCullShader is { } meshlets && !MeshletVariantReady( readyDrawer, meshlets, readyAttributes ) ) return false;
+		hizSampleModesReady |= mode;
 		return true;
 	}
 
 	/// <summary>
-	/// Whether <c>borealis_hiz_cs</c>'s variants the second phase dispatches all have their compute stage (none missing, none
-	/// still compiling): the build from single-sampled and multisampled depth, and the cull.
+	/// Whether <c>borealis_hiz_cs</c>'s variants the second phase dispatches have their compute stage (none missing, none still
+	/// compiling): the cull, and the build from single-sampled or (<paramref name="msaa"/>) multisampled depth.
 	/// </summary>
-	internal static bool HiZVariantsReady( ShaderDrawer drawer, ShaderFile shader, ShaderAttributes attributes )
+	internal static bool HiZVariantsReady( ShaderDrawer drawer, ShaderFile shader, ShaderAttributes attributes, bool msaa )
 	{
 		if ( shader is null ) return false;
-		foreach ( var (fromDepth, msaa) in (ReadOnlySpan<(int, int)>)[(0, 0), (1, 0), (1, 1)] )
+		foreach ( var (fromDepth, multisampled) in (ReadOnlySpan<(int, int)>)[(0, 0), (1, msaa ? 1 : 0)] )
 		{
 			attributes.Clear();
 			attributes.SetCombo( "D_HIZ_DEPTH", fromDepth );
-			attributes.SetCombo( "D_MSAA", msaa );
+			attributes.SetCombo( "D_MSAA", multisampled );
 			if ( drawer.Variant( shader, attributes )?.Compute?.Bytecode is null ) return false;
 		}
 
 		return true;
+	}
+
+	/// <summary>
+	/// Whether the meshlet pass's cull variant (<c>borealis_meshlet_cull_cs</c>, unsorted) has its compute stage: a second
+	/// phase's candidate listed for it draws only through that dispatch.
+	/// </summary>
+	internal static bool MeshletVariantReady( ShaderDrawer drawer, ShaderFile shader, ShaderAttributes attributes )
+	{
+		attributes.Clear();
+		attributes.SetComboById( Ids.MeshletSort, 0 );
+		return shader is not null && drawer.Variant( shader, attributes )?.Compute?.Bytecode is not null;
 	}
 
 	/// <summary>
@@ -2003,12 +2018,12 @@ internal sealed partial class BackendContext
 	/// or its draw's own moves vertices (<see cref="MovesVertices"/>).
 	/// </summary>
 	/// <summary>
-	/// Whether a material is known to move vertices (<see cref="MovesVertices"/>, but not yet known counts as not): for a draw's
+	/// Whether a material is known to move vertices (<see cref="MovesVertices"/>, but not yet known counts as not; a recompiling surface's last program, which still draws, counts): for a draw's
 	/// own material where a stand-in draws the pass, whose surface may never compile for it.
 	/// </summary>
 	static bool MovesVerticesKnown( GpuMaterial material ) => material switch
 	{
-		SurfaceMaterial { Program: { Stale: false } program } => program.Displaces || material.AnimatesVertices == true,
+		SurfaceMaterial { Program: { } program } => program.Displaces || material.AnimatesVertices == true,
 		SurfaceMaterial => false,
 		_ => material.AnimatesVertices == true || material.PlacesVertices == true,
 	};

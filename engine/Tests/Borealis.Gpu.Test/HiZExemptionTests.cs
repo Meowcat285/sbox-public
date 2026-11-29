@@ -146,7 +146,7 @@ public class HiZExemptionTests : RenderGpuTest
 	}
 
 	/// <summary>
-	/// The opt-out turned off on the same object, culled for frames from a resident plan the calls reused: an aggregate, a
+	/// The opt-out turned on and back off on the same object, culled for frames from a resident plan the calls reused: an aggregate, a
 	/// resident mesh, or an instanced object's placements (the bridge's <c>SceneModelInstances</c>). Its next frames draw it as
 	/// without Hi-Z, and turned on again it's culled again once it's out of sight and back.
 	/// </summary>
@@ -198,13 +198,20 @@ public class HiZExemptionTests : RenderGpuTest
 			Assert.IsTrue( backend.GpuDrivenPlanHits > hits, "a call drew from a reused plan" );
 			Assert.IsTrue( GpuDrivenTests.Same( empty, culled, roundingError: 1f / 2048 ), $"the liar is culled ({GpuDrivenTests.Differences( empty, culled )}; else this test shows nothing)" );
 
-			// Opted out: drawn from the next frames, as without Hi-Z
+			// Opted out: drawn from the first frame after, as without Hi-Z
 			occlusionCulling( false );
-			sceneFrame( true );
 			var shown = sceneFrame( true );
 			var without = sceneFrame( false );
 			Assert.IsFalse( GpuDrivenTests.Same( empty, without, roundingError: 1f / 2048 ), "the liar is in view" );
-			Assert.IsTrue( GpuDrivenTests.Same( without, shown, roundingError: 1f / 2048 ), $"opted out, it draws ({GpuDrivenTests.Differences( without, shown )})" );
+			Assert.IsTrue( GpuDrivenTests.Same( without, shown, roundingError: 1f / 2048 ), $"opted out, it draws from the first frame ({GpuDrivenTests.Differences( without, shown )})" );
+
+			// Opted in again on the same object, with its visibility history gone (out of the world while Hi-Z frames ran): culled again
+			world.Remove( liar );
+			for ( int i = 0; i < 4; i++ ) sceneFrame( true );
+			occlusionCulling( true );
+			world.Add( liar );
+			var again = sceneFrame( true );
+			Assert.IsTrue( GpuDrivenTests.Same( empty, again, roundingError: 1f / 2048 ), $"opted in again, it's culled ({GpuDrivenTests.Differences( empty, again )})" );
 			world.Remove( liar );
 		} );
 	}

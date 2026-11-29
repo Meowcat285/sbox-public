@@ -180,7 +180,8 @@ public class HiZBuildTests : RenderGpuTest
 
 	/// <summary>
 	/// A call defers candidates to the second phase only where its dispatches will be recorded
-	/// (<see cref="BackendContext.HiZVariantsReady(ShaderDrawer, ShaderFile, ShaderAttributes)"/>): the Hi-Z shader's build and
+	/// (<see cref="BackendContext.HiZVariantsReady(ShaderDrawer, ShaderFile, ShaderAttributes, bool)"/>, for each sample count, and
+	/// <see cref="BackendContext.MeshletVariantReady"/>): the Hi-Z shader's build and
 	/// cull variants have compute stages; a shader without them (depth_only, which has none) doesn't, nor none at all.
 	/// </summary>
 	[TestMethod]
@@ -190,9 +191,13 @@ public class HiZBuildTests : RenderGpuTest
 		var shader = backend.HiZShader ?? throw Missing.ContentError( "borealis_hiz_cs isn't built" );
 		using var drawer = new ShaderDrawer( backend );
 		var attributes = new ShaderAttributes();
-		Assert.IsTrue( BackendContext.HiZVariantsReady( drawer, shader, attributes ), "borealis_hiz_cs has them" );
-		Assert.IsFalse( BackendContext.HiZVariantsReady( drawer, backend.Shaders.Load( "shaders/depth_only.shader" ), attributes ), "a shader without compute stages doesn't" );
-		Assert.IsFalse( BackendContext.HiZVariantsReady( drawer, null, attributes ), "nor no shader" );
+		Assert.IsTrue( BackendContext.HiZVariantsReady( drawer, shader, attributes, msaa: false ), "borealis_hiz_cs has them for 1x" );
+		Assert.IsTrue( BackendContext.HiZVariantsReady( drawer, shader, attributes, msaa: true ), "and for MSAA" );
+		var depthOnly = backend.Shaders.Load( "shaders/depth_only.shader" );
+		Assert.IsFalse( BackendContext.HiZVariantsReady( drawer, depthOnly, attributes, msaa: false ), "a shader without compute stages doesn't" );
+		Assert.IsFalse( BackendContext.HiZVariantsReady( drawer, null, attributes, msaa: false ), "nor no shader" );
+		if ( backend.MeshletCullShader is { } meshlets ) Assert.IsTrue( BackendContext.MeshletVariantReady( drawer, meshlets, attributes ), "the meshlet pass's cull variant is there" );
+		Assert.IsFalse( BackendContext.MeshletVariantReady( drawer, depthOnly, attributes ), "not where its shader has no compute stage" );
 	}
 
 	static GpuTexture Source( BackendDevice backend, float[] depth, int width, int height )

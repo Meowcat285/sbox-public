@@ -560,6 +560,7 @@ internal sealed partial class BackendContext : GpuContext
 
 		// Its drawers' pipelines (culls, skinning, parameterised dispatches): a closed game's views' contexts kept theirs for good, about 18 a session
 		cullDrawer?.Dispose();
+		readyDrawer?.Dispose();
 		cullDrawer = null;
 		skinningDrawer?.Dispose();
 		skinningDrawer = null;
