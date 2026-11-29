@@ -17,6 +17,12 @@ internal sealed class BackendTexture : GpuTexture
 	readonly TextureDesc desc;
 	bool disposed;
 
+	/// <summary>
+	/// Times a recorded scope or region cleared it as a depth target: a Hi-Z built from it before a clear no longer bounds
+	/// what it holds (<see cref="BackendDevice.VisibilityView.HiZBuiltClears"/>).
+	/// </summary>
+	internal int DepthClears;
+
 	public BackendTexture( BackendDevice device, TextureHandle handle, in TextureDesc desc, string name )
 	{
 		this.device = device;

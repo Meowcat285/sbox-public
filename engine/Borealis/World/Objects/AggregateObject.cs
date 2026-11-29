@@ -132,9 +132,19 @@ internal sealed class AggregateObject : RenderObject
 	} = true;
 
 	/// <summary>
-	/// GPU occlusion culled, fragment by fragment (<c>SCENEOBJECTFLAG_NO_OCCLUSION_CULLING</c> off).
+	/// GPU occlusion culled, fragment by fragment (<c>SCENEOBJECTFLAG_NO_OCCLUSION_CULLING</c> off): the occlusion culler and
+	/// the GPU-driven Hi-Z test. A change is an entry change, so the resident lists and their plans are made again.
 	/// </summary>
-	public bool OcclusionCulling { get; set; } = true;
+	public bool OcclusionCulling
+	{
+		get;
+		set
+		{
+			if ( field == value ) return;
+			field = value;
+			Changed( WorldNote.Entry );
+		}
+	} = true;
 
 	/// <summary>
 	/// Lit from lightmaps in forward passes; the bridge supplies <see cref="LightmapAttributes"/>.

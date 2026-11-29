@@ -3354,9 +3354,15 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		public BufferHandle HiZ;
 		public int HiZWidth, HiZHeight, HiZLevels, HiZCounter;
 
-		/// <summary>The frame and command list that built <see cref="HiZ"/> last: later calls of the view in the list use it.</summary>
+		/// <summary>
+		/// The frame, command list and depth target (and its <see cref="BackendTexture.DepthClears"/> then) that last built
+		/// <see cref="HiZ"/>, recorded once its dispatch was: later calls of the view in the list into the same depth, not cleared
+		/// since, use it (<c>BackendContext.HiZBuiltFor</c>).
+		/// </summary>
 		public uint HiZBuiltFrame;
 		public object HiZBuiltBy;
+		public BackendTexture HiZBuiltDepth;
+		public int HiZBuiltClears;
 
 		/// <summary>
 		/// With <see cref="ResolvingIds"/>: the calls that drew ids into <see cref="Ids"/> this frame, <see cref="IdsCallBytes"/>
@@ -3836,7 +3842,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		state.HiZWidth = state.HiZHeight = state.HiZLevels = state.HiZCounter = 0;
 		state.HiZWrote = state.HiZReadValid = false;
 		(state.HiZPays, state.HiZNextTest, state.HiZEligibleFrame) = (false, 0, 0);
-		(state.HiZBuiltFrame, state.HiZBuiltBy) = (0, null);
+		(state.HiZBuiltFrame, state.HiZBuiltBy, state.HiZBuiltDepth) = (0, null, null);
 		state.Compacted = state.CompactLarge = default;
 		(state.CompactParts, state.CompactLargeFragments) = (0, 0);
 		state.Ids = state.Scratch = state.PendingIds = state.PendingScratch = state.OwnerDepth = default;

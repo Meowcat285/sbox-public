@@ -756,6 +756,7 @@ internal sealed partial class BackendContext : GpuContext
 			};
 		}
 
+		if ( depth is not null && clearDepth ) System.Threading.Interlocked.Increment( ref depth.DepthClears );
 		var depthTarget = depth is null ? default : new DepthTarget
 		{
 			Texture = depth.Handle,
@@ -873,6 +874,7 @@ internal sealed partial class BackendContext : GpuContext
 		// Cache regions can overlap, including in separately recorded lists. First-use layout fix-ups
 		// don't emit barriers when the preceding list has already left the image in DepthTarget.
 		CloseScope();
+		System.Threading.Interlocked.Increment( ref depth.DepthClears );
 		Transition( depth, ImageLayout.DepthTarget );
 		List.Barrier( LayoutBarrier( depth.Handle, ImageLayout.DepthTarget, ImageLayout.DepthTarget ) );
 		resumeFirst = false;

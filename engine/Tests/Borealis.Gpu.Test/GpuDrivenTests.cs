@@ -4050,7 +4050,7 @@ public class GpuDrivenTests : RenderGpuTest
 	/// With two Hi-Z phases, triangles that tie at a sample can be drawn in a different order; the slight change
 	/// in the resolved edge color doesn't depend on whether occlusion rejected actual geometry.
 	/// </summary>
-	static bool Same( byte[] a, byte[] b, float maxError = 0.002f, int maxDifferentPixels = 16, float roundingError = 0 )
+	internal static bool Same( byte[] a, byte[] b, float maxError = 0.002f, int maxDifferentPixels = 16, float roundingError = 0 )
 	{
 		Assert.AreEqual( a.Length, b.Length );
 		var (pixels, largest) = (0, 0f);
@@ -4066,7 +4066,7 @@ public class GpuDrivenTests : RenderGpuTest
 	}
 
 	/// <summary>Where two RGBA16F frames differ: pixels and the largest difference of a channel, and the first few.</summary>
-	static string Differences( byte[] a, byte[] b )
+	internal static string Differences( byte[] a, byte[] b )
 	{
 		var (pixels, largest, first) = (0, 0f, new List<string>());
 		for ( int p = 0; p + 8 <= a.Length; p += 8 )

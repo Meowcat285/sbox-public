@@ -10,7 +10,7 @@ namespace Borealis.Backend;
 /// <summary>The record definitions these structs were generated from: the hash of sbox/records.slangh.</summary>
 internal static class RecordDefinitionsHash
 {
-	public const string Value = "6E80DF5EC143A594";
+	public const string Value = "26B9F0B1E004CD08";
 }
 
 /// <summary>A GPU-driven draw: what a fragment draws with, made once (GpuDrivenTables.Draw).</summary>
@@ -444,7 +444,7 @@ internal partial struct BatchRecord
 
 	/// <summary>Byte offset of <see cref="Flags"/> in the record.</summary>
 	public const int FlagsOffset = 24;
-	/// <summary>1: the prepass draws its ids; 2: forward draws its triangles that own a sample; 4: a mesh draw's instances; 8: resident meshes, bits 4-7 their LOD; bits 8 and up: the vertex stride between its instances' vertex bits.</summary>
+	/// <summary>1: the prepass draws its ids; 2: forward draws its triangles that own a sample; 4: a mesh draw's instances; 8: resident meshes, bits 4-7 their LOD; bits 8 to 29: the vertex stride between its instances' vertex bits; bit 30: drawn whole, never through a meshlet pass (its material moves vertices); bit 31: never tested against a Hi-Z (its object opts out of occlusion culling, or its material moves vertices).</summary>
 	public uint Flags;
 
 	/// <summary>Byte offset of <see cref="FirstVertexBit"/> in the record.</summary>

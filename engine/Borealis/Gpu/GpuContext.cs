@@ -401,6 +401,12 @@ internal abstract class GpuContext : IDisposable
 		/// </summary>
 		public bool FadesLods;
 
+		/// <summary>
+		/// Its meshes opt out of occlusion culling (<see cref="MeshObject.OcclusionCulling"/>): a main view's group holds only
+		/// meshes that all do or all don't, and the GPU never tests this one's against a Hi-Z.
+		/// </summary>
+		public bool NoOcclusion;
+
 		public int Count => Slots.Length;
 
 		public ResidentMeshes( RenderMesh mesh, Vector3[] centers, Vector3[] extents, int[] slots, float[] lodScales, ShaderParameters[] lightmaps = null, ShaderParameters[] probes = null, uint[] moved = null )

@@ -161,7 +161,7 @@ struct BatchRecord
 	uint FirstVisibility;
 	/// A resident filter's moved words' byte offset; or its multi-draw of compacted triangles; or with bit 31, its meshlet task run.
 	uint Moved;
-	/// 1: the prepass draws its ids; 2: forward draws its triangles that own a sample; 4: a mesh draw's instances; 8: resident meshes, bits 4-7 their LOD; bits 8 and up: the vertex stride between its instances' vertex bits.
+	/// 1: the prepass draws its ids; 2: forward draws its triangles that own a sample; 4: a mesh draw's instances; 8: resident meshes, bits 4-7 their LOD; bits 8 to 29: the vertex stride between its instances' vertex bits; bit 30: drawn whole, never through a meshlet pass (its material moves vertices); bit 31: never tested against a Hi-Z (its object opts out of occlusion culling, or its material moves vertices).
 	uint Flags;
 	/// Its first vertex bit, or none.
 	uint FirstVertexBit;

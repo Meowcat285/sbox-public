@@ -29,6 +29,13 @@ static const uint None = 0xffffffffu;
 // the rest names (its first slot and count, then a run of 1 and 1, which make the count a task draw's arguments)
 static const uint TaskRun = 0x80000000u;
 
+// A batch record's flags' top bits (BackendContext.BatchNoHiZ, BatchWhole): its fragments are never left for the Hi-Z's
+// second phase (its object opts out of occlusion culling, or its material moves vertices); its fragments are drawn whole,
+// never through a meshlet pass (its material moves vertices past its meshlets' boxes). Its vertex stride is the 22 bits from bit 8
+static const uint BatchNoHiZ = 0x80000000u;
+static const uint BatchWhole = 0x40000000u;
+static const uint BatchStrideMask = 0x3fffffu;
+
 // What the culls let through, counted for the draw counters (Borealis.Backend/CullStats.cs): cumulative words in g_Stats, a
 // slot a render system (view flags bits 8-15) and a kind of pass each (shadow; else depth, view flag 32; else forward): batches
 // with a survivor, survivors, then triangles' low and high words
@@ -264,7 +271,7 @@ uint LevelDraw( uint nLodTable, uint nDrawRecord, uint nLevel, out uint2 vRange 
 // prepass would list it for the meshlet pass (a view that culls meshlets, with meshlet runs at bindless slot nMeshletRuns)
 bool HiZDeferred( uint4 vViewFlags, uint4 vVisibility, float3 vCenter, float3 vExtents, uint nTransform, uint nDrawRecord, uint3 vDraw, uint nVertexBase, uint nFragment, uint nRun, bool bMeshletView, uint nMeshletRuns )
 {
-	if ( ( vViewFlags.x & 8 ) == 0 || ( vVisibility.z & 7 ) != 1 || nFragment == None || nVertexBase == None )
+	if ( ( vViewFlags.x & 8 ) == 0 || ( vVisibility.z & 7 ) != 1 || ( vVisibility.z & BatchNoHiZ ) != 0 || nFragment == None || nVertexBase == None )
 		return false;
 	if ( ( ( g_bindless_VertexBuffers[ vViewFlags.z ].Load( ( nFragment >> 5 ) * 4 ) >> ( nFragment & 31 ) ) & 1 ) != 0 )
 		return false;

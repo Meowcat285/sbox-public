@@ -398,7 +398,7 @@ void Squeeze( uint nGroup, uint nThread )
 	// Resident meshes: bit 7 means the draw dithers its LOD cross-fades (then below LOD 8)
 	bool bBatchDithers = ( vVisibility.z & 0x88u ) == 0x88u;
 	uint nBatchLod = ( vVisibility.z >> 4 ) & ( bBatchDithers ? 7u : 15u );
-	uint nStride = vVisibility.z >> 8;
+	uint nStride = ( vVisibility.z >> 8 ) & BatchStrideMask;
 
 	// The entry's bounds, transform slot and draw, read once for every view from its entry record (written by the expand
 	// dispatch), and a resident mesh batch's header
@@ -536,7 +536,7 @@ void Squeeze( uint nGroup, uint nThread )
 		// A prepass that culls meshlets (view flag 4): a fragment of an ids bucket whose draw has meshlets is listed for the
 		// meshlet pass, which draws those that can reach a sample (borealis_meshlet_cull_cs); its stamp is written here
 		// (A depth prepass lists only aggregates' fragments: static meshes' draws have meshlets for shadow views.)
-		bool bMeshlets = bKept && !bListed && ( vViewOut.w & 4 ) != 0 && ( vVisibility.z & 1 ) != 0 && ( ( vViewFlags.x & 1 ) != 0 || ( vVisibility.z & 12 ) == 0 ) && g_nResidentMeshletRuns != None
+		bool bMeshlets = bKept && !bListed && ( vViewOut.w & 4 ) != 0 && ( vVisibility.z & 1 ) != 0 && ( vVisibility.z & BatchWhole ) == 0 && ( ( vViewFlags.x & 1 ) != 0 || ( vVisibility.z & 12 ) == 0 ) && g_nResidentMeshletRuns != None
 			&& g_bindless_VertexBuffers[ g_nResidentMeshletRuns ].Load( nViewDraw * MeshletRun_Size + MeshletRun_Count ) - 1 < 4096u;
 
 		// In a bucket drawn with task and mesh shaders (the sixth word's top bit), it takes a slot of the bucket's task run

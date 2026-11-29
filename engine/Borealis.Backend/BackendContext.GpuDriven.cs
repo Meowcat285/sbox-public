@@ -799,6 +799,37 @@ internal sealed partial class BackendContext
 	const int CullBatchBytes = BatchRecord.Size;
 
 	/// <summary>
+	/// A batch record's flags bit (<see cref="BatchRecord.Flags"/>): its fragments are never left for the Hi-Z's second phase,
+	/// so neither the fragment nor its meshlets are tested against a Hi-Z. Its object opts out of occlusion culling
+	/// (<see cref="AggregateObject.OcclusionCulling"/>, a resident group's <see cref="Borealis.Gpu.GpuContext.ResidentMeshes.NoOcclusion"/>), or its
+	/// material moves vertices past the bounds the tests read (<see cref="BatchWhole"/>).
+	/// </summary>
+	internal const uint BatchNoHiZ = 0x80000000u;
+
+	/// <summary>
+	/// A batch record's flags bit: its material's vertex stage moves vertices (<see cref="MovesVertices"/>), so its meshlets'
+	/// boxes don't bound what it draws and its fragments are drawn whole, never through a meshlet pass. Set with <see cref="BatchNoHiZ"/>.
+	/// </summary>
+	internal const uint BatchWhole = 0x40000000u;
+
+	/// <summary>A batch record's vertex stride (its flags from bit 8) is below this, leaving its top bits to <see cref="BatchNoHiZ"/> and <see cref="BatchWhole"/>.</summary>
+	internal const uint MaxBatchStride = 1u << 22;
+
+	/// <summary>
+	/// Whether a batch's draws may move vertices past its fragments' and meshlets' bounds: its material's vertex stage animates
+	/// them (<see cref="GpuMaterial.AnimatesVertices"/>, wind) or places them itself (<see cref="GpuMaterial.PlacesVertices"/>), or its
+	/// surface's program displaces them (<see cref="SurfaceProgram.Displaces"/>, in whichever bucket it draws). Not yet known (a
+	/// surface still compiling) counts as moving.
+	/// </summary>
+	internal static bool MovesVertices( GpuMaterial material, bool surfaceDisplaces ) => surfaceDisplaces || material switch
+	{
+		null => true,
+		SurfaceMaterial { Program: { Stale: false } program } => program.Displaces || material.AnimatesVertices != false,
+		SurfaceMaterial => true,
+		_ => material.AnimatesVertices != false || material.PlacesVertices != false,
+	};
+
+	/// <summary>
 	/// Draw the buckets with every fragment of each batch's aggregate culled on the GPU (<c>borealis_gpu_driven_cull_cs</c>):
 	/// the CPU writes the view and a 32-byte record per batch, and a dispatch writes every fragment's instance record and
 	/// command, with no instance where the frustum or size test fails. The fragments' bounds and draw records are written
@@ -1046,7 +1077,7 @@ internal sealed partial class BackendContext
 						for ( int k = 0; k < fragmentCount; k++ ) transformSlots[slotsWritten++] = (uint)transforms.InstanceSlot( batch.FirstInstance + k );
 
 						var stride = (uint)pooled.VertexCount;
-						(visibilityFirst, vertexBase) = visibility is not null && stride < 1u << 24
+						(visibilityFirst, vertexBase) = visibility is not null && stride < MaxBatchStride
 							? tables.FrameVisibility( (batch.FirstInstance, batch.Mesh, batch.Draw.Mesh, batch.Draw.DrawCall), fragmentCount, pooled.VertexCount )
 							: (GpuDrivenTables.NoVisibility, GpuDrivenTables.NoVisibility);
 						kind = 4u | stride << 8;
@@ -1079,7 +1110,7 @@ internal sealed partial class BackendContext
 						}
 
 						var stride = (uint)pooled.VertexCount;
-						(visibilityFirst, vertexBase) = visibility is not null && stride < 1u << 24 && (long)stride * fragmentCount < int.MaxValue && (uint)batch.FirstArg < (uint)keys.Length
+						(visibilityFirst, vertexBase) = visibility is not null && stride < MaxBatchStride && (long)stride * fragmentCount < int.MaxValue && (uint)batch.FirstArg < (uint)keys.Length
 							? tables.Visibility( keys[batch.FirstArg], fragmentCount, (int)stride * fragmentCount )
 							: (GpuDrivenTables.NoVisibility, GpuDrivenTables.NoVisibility);
 						// Bit 7: this draw cross-fades its LODs (its material dithers them), only below LOD 8 so the bit is free
@@ -1154,7 +1185,7 @@ internal sealed partial class BackendContext
 					cullBatch.Run = compact ? (uint)cullRuns.Count : (uint)written;
 					cullBatch.FirstVisibility = vertexBase != GpuDrivenTables.NoVisibility ? visibilityFirst : GpuDrivenTables.NoVisibility;
 					cullBatch.Moved = filter ? WriteMoved( batch, fragmentCount, movedWords, movedBase, ref movedWritten ) : 0;
-					cullBatch.Flags = (bucket.Ids || bucket.ShadowMeshlets ? 1u : 0u) | (bucketLists ? 2u : 0u) | kind;
+					cullBatch.Flags = (bucket.Ids || bucket.ShadowMeshlets ? 1u : 0u) | (bucketLists ? 2u : 0u) | kind | HiZFlags( batch, bucket.Surface is not null && !bucket.SurfacePositionsOnly );
 					cullBatch.FirstVertexBit = vertexBase;
 					record++;
 					written += fragmentCount;
@@ -1521,29 +1552,28 @@ internal sealed partial class BackendContext
 			hizAttributes.SetData( "BorealisHiZ_t", hizConstants );
 		}
 
-		// Once a frame in each list: a later call of the view in the same list (its other GPU-driven calls) tests against the
-		// first's Hi-Z, which the depth since has only brought nearer, so it stays conservative
+		// Once a frame in each list and depth: a later call of the view in the same list into the same depth, not cleared since
+		// (its other GPU-driven calls), tests against the first's Hi-Z, which the depth since has only brought nearer, so it stays
+		// conservative. Not a build that wasn't recorded (the Hi-Z keeps what it held): then every candidate draws
 		var timer = device.PassTimer;
-		var built = visibility.HiZBuiltFrame == device.GpuDrivenFrame && ReferenceEquals( visibility.HiZBuiltBy, r.List );
-		if ( test && !built )
+		if ( test && !HiZBuiltFor( visibility, device.GpuDrivenFrame, r.List, depthTexture ) )
 		{
-			(visibility.HiZBuiltFrame, visibility.HiZBuiltBy) = (device.GpuDrivenFrame, r.List);
-			// The depth the first phase drew, read by compute in one dispatch: a thread per 2x2 pixels, a group per 8x8 level 0
-			// texels making levels 0 to 3, and the last group to finish the rest
 			var buildScope = timer?.Begin( r.List, "Hi-Z build", PassTimer.ScopeKind.Own, count: false ) ?? -1;
 			r.List.Marker( "Hi-Z build" );
 			Transition( depthTexture, ImageLayout.ShaderRead );
 			r.List.Barrier( PipelineStage.ComputeShader, MemoryAccess.ShaderRead | MemoryAccess.ShaderWrite, PipelineStage.ComputeShader, MemoryAccess.ShaderRead | MemoryAccess.ShaderWrite );
-			constants.Pass = 0;
-			var (groupsX, groupsY) = ((visibility.HiZWidth + 7) / 8, (visibility.HiZHeight + 7) / 8);
-			constants.Groups = (uint)(groupsX * groupsY);
-			constants.Counter = (uint)visibility.HiZCounter;
-			Bind( constants, fromDepth: true );
-			cullDrawer.Dispatch( r.List, shader, hizAttributes, groupsX * 16, groupsY * 16, 1 );
-
+			var recorded = RecordHiZBuild( r.List, cullDrawer, shader, hizAttributes, hizConstants, constants, visibility.HiZ, visibility.HiZCounter, depthTexture.Handle, samples, frameBuffer );
 			Transition( depthTexture, ImageLayout.DepthTarget );
 			r.List.Marker( "end Hi-Z build" );
 			timer?.End( r.List, buildScope );
+
+			if ( recorded ) (visibility.HiZBuiltFrame, visibility.HiZBuiltBy, visibility.HiZBuiltDepth, visibility.HiZBuiltClears) = (device.GpuDrivenFrame, r.List, depthTexture, System.Threading.Volatile.Read( ref depthTexture.DepthClears ));
+			else
+			{
+				(visibility.HiZBuiltFrame, visibility.HiZBuiltBy, visibility.HiZBuiltDepth) = (0, null, null);
+				test = false;
+				constants.Flags &= ~1u;
+			}
 		}
 
 		// After the first phase's cull and the Hi-Z's writes
@@ -1575,6 +1605,42 @@ internal sealed partial class BackendContext
 		}
 
 		r.List.Barrier( PipelineStage.ComputeShader, MemoryAccess.ShaderWrite, PipelineStage.DrawIndirect | PipelineStage.VertexInput | PipelineStage.VertexShader | PipelineStage.FragmentShader, MemoryAccess.IndirectRead | MemoryAccess.IndexRead | MemoryAccess.ShaderRead );
+	}
+
+	/// <summary>
+	/// Whether the view's Hi-Z holds a build of <paramref name="depth"/> this frame in <paramref name="list"/>, recorded since
+	/// the depth was last cleared (<see cref="RecordHiZBuild"/> recorded its dispatch).
+	/// </summary>
+	internal static bool HiZBuiltFor( BackendDevice.VisibilityView visibility, uint frame, object list, BackendTexture depth )
+		=> visibility.HiZBuiltFrame == frame && ReferenceEquals( visibility.HiZBuiltBy, list ) && ReferenceEquals( visibility.HiZBuiltDepth, depth )
+			&& visibility.HiZBuiltClears == System.Threading.Volatile.Read( ref depth.DepthClears );
+
+	/// <summary>
+	/// Record <c>borealis_hiz_cs</c>'s build of a Hi-Z from <paramref name="depth"/> (in <see cref="ImageLayout.ShaderRead"/>,
+	/// its writes visible to compute) into <paramref name="hiz"/>, for <paramref name="constants"/>' level 0 size, levels and
+	/// depth size: one dispatch, a thread per 2x2 pixels, a group per 8x8 level 0 texels making levels 0 to 3, and the last
+	/// group to finish (counted at byte <paramref name="counter"/>, zero before, which that group zeroes again) the rest. The
+	/// second phase's buffers aren't read: <paramref name="unused"/> stands for them. Whether its dispatch was recorded (not
+	/// where the shader has no compute stage). What <c>HiZSecondPhase</c> and the tests both record.
+	/// </summary>
+	internal static bool RecordHiZBuild( CommandList list, ShaderDrawer drawer, ShaderFile shader, ShaderAttributes attributes, byte[] constantBytes, HiZConstants constants, BufferHandle hiz, int counter, TextureHandle depth, int samples, BufferHandle unused )
+	{
+		var (groupsX, groupsY) = ((int)(constants.Width + 7) / 8, (int)(constants.Height + 7) / 8);
+		constants.Pass = 0;
+		constants.Samples = (uint)Math.Max( samples, 1 );
+		constants.Groups = (uint)(groupsX * groupsY);
+		constants.Counter = (uint)counter;
+		MemoryMarshal.Write( constantBytes, constants );
+		attributes.Clear();
+		attributes.SetById( Ids.BorealisHiZ, hiz );
+		attributes.SetById( Ids.BorealisCullFrame, unused );
+		attributes.SetById( Ids.BorealisCullStamps, unused );
+		attributes.SetById( Ids.BorealisMeshletStamps, unused );
+		attributes.SetCombo( "D_HIZ_DEPTH", 1 );
+		attributes.SetCombo( "D_MSAA", samples > 1 ? 1 : 0 );
+		attributes.SetById( Ids.BorealisHiZDepth, depth );
+		attributes.SetData( "BorealisHiZ_t", constantBytes );
+		return shader is not null && drawer.Dispatch( list, shader, attributes, groupsX * 16, groupsY * 16, 1 );
 	}
 
 	/// <summary>
@@ -1877,6 +1943,17 @@ internal sealed partial class BackendContext
 	/// </summary>
 	bool HiZWritesBits( BackendDevice.VisibilityView visibility )
 		=> device.HiZOcclusion && visibility is not null && visibility.HiZDecidedFrame == device.GpuDrivenFrame && visibility.HiZWriteBits;
+
+	/// <summary>
+	/// A batch's <see cref="BatchNoHiZ"/> and <see cref="BatchWhole"/>: its object opts out of occlusion culling, or its material
+	/// or its draw's own moves vertices (<see cref="MovesVertices"/>).
+	/// </summary>
+	static uint HiZFlags( in GpuDrivenBatch batch, bool surfaceDisplaces )
+	{
+		// The draw's own material too: a depth pass may draw it with a stand-in (depth_only, its shadow fast path)
+		if ( MovesVertices( batch.Material, surfaceDisplaces ) || batch.Draw.Material is { } own && !ReferenceEquals( own, batch.Material ) && MovesVertices( own, false ) ) return BatchNoHiZ | BatchWhole;
+		return batch.Owner is AggregateObject { OcclusionCulling: false } || batch.Owner is ResidentMeshes { NoOcclusion: true } ? BatchNoHiZ : 0;
+	}
 
 	uint HiZBitsSlot( BackendDevice.VisibilityView visibility ) => Gpu.BindlessIndex( visibility.HiZVisible[visibility.HiZCurrent ^ 1] ) is >= 0 and var slot ? (uint)slot : uint.MaxValue;
 

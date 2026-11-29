@@ -146,7 +146,7 @@ uint TakeSlot( uint nRun )
 	// Resident meshes: bit 7 means the draw dithers its LOD cross-fades (then below LOD 8)
 	bool bBatchDithers = ( vVisibility.z & 0x88u ) == 0x88u;
 	uint nBatchLod = ( vVisibility.z >> 4 ) & ( bBatchDithers ? 7u : 15u );
-	uint nStride = vVisibility.z >> 8;
+	uint nStride = ( vVisibility.z >> 8 ) & BatchStrideMask;
 
 	ByteAddressBuffer fragments = g_bindless_VertexBuffers[ g_nCullFragments ];
 	ByteAddressBuffer draws = g_bindless_VertexBuffers[ g_nCullDraws ];
@@ -278,7 +278,7 @@ uint TakeSlot( uint nRun )
 				// mesh shaders (its sixth word's top bit), takes a slot of the bucket's task run, a task group of
 				// borealis_meshlet_ids each
 				// (A depth prepass lists only aggregates' fragments: static meshes' draws have meshlets for shadow views.)
-				bool bMeshlets = !bListed && ( vVisibility.z & 1 ) != 0 && ( bShadow || ( vVisibility.z & 12 ) == 0 ) && g_nCullMeshletRuns != None && g_bindless_VertexBuffers[ g_nCullMeshletRuns ].Load( nDrawRecord * MeshletRun_Size + MeshletRun_Count ) - 1 < 4096u;
+				bool bMeshlets = !bListed && ( vVisibility.z & 1 ) != 0 && ( vVisibility.z & BatchWhole ) == 0 && ( bShadow || ( vVisibility.z & 12 ) == 0 ) && g_nCullMeshletRuns != None && g_bindless_VertexBuffers[ g_nCullMeshletRuns ].Load( nDrawRecord * MeshletRun_Size + MeshletRun_Count ) - 1 < 4096u;
 				if ( bMeshlets && ( vVisibility.y & TaskRun ) != 0 )
 				{
 					uint nSlot = TakeSlot( vVisibility.y & ~TaskRun );

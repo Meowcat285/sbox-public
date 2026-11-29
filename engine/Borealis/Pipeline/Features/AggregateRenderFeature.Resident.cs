@@ -301,7 +301,7 @@ internal sealed partial class AggregateRenderFeature
 	/// attributes hold but their lighting records (<see cref="GpuDevice.LightingFreeKey"/>), so meshes lit differently
 	/// share a group. The group keeps its owner while its meshes are the same.
 	/// </summary>
-	readonly record struct MeshGroupKey( ResidentCasters Casters, uint Mask, RenderMesh Mesh, GpuMaterial Override, long? Lightmap, long? Probe, int Order = 0, int First = -1 );
+	readonly record struct MeshGroupKey( ResidentCasters Casters, uint Mask, RenderMesh Mesh, GpuMaterial Override, long? Lightmap, long? Probe, int Order = 0, int First = -1, bool NoOcclusion = false );
 
 	/// <summary>A group's owner and the list version that last drew it: one no list of the last version drew is let go.</summary>
 	sealed class MeshOwner
@@ -1589,7 +1589,8 @@ internal sealed partial class AggregateRenderFeature
 
 			var lightmap = shadow || obj.LightmapAttributes is null ? (long?)null : device?.LightingFreeKey( obj.LightmapAttributes ) ?? 0;
 			var probe = shadow || member.Probe is null ? (long?)null : device?.LightingFreeKey( member.Probe ) ?? 0;
-			var key = new MeshGroupKey( casters, mask, obj.Mesh, obj.MaterialOverride, lightmap, probe );
+			// A main view's meshes that opt out of occlusion culling in groups of their own, which the GPU never Hi-Z tests
+			var key = new MeshGroupKey( casters, mask, obj.Mesh, obj.MaterialOverride, lightmap, probe, NoOcclusion: !shadow && !obj.OcclusionCulling );
 			if ( !groups.TryGetValue( key, out var members ) ) groups[key] = members = spareGroupMembers.TryPop( out var spare ) ? spare : new List<int>();
 			members.Add( m );
 		}
@@ -1643,6 +1644,7 @@ internal sealed partial class AggregateRenderFeature
 				if ( owner is not null ) ReleaseOwner( owner );
 				owner = new GpuContext.ResidentMeshes( key.Mesh, groupCenters.ToArray(), groupExtents.ToArray(), slots.ToArray(), scales.ToArray(), hasLightmaps ? lightmaps.ToArray() : null,
 					hasProbes ? probes.ToArray() : null, hasMoved ? moved.ToArray() : null );
+				owner.NoOcclusion = key.NoOcclusion;
 				meshOwners[key] = kept = new MeshOwner { Owner = owner };
 			}
 
