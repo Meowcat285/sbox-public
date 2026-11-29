@@ -77,15 +77,22 @@ public sealed partial class FeatureRules
 
 		var values = new Dictionary<string, int>( StringComparer.Ordinal ) { ["MATERIAL_INPUTS"] = 1, [ShaderDefine] = shader };
 		var surface = MaterialInputs.IsSurface( module );
-		var text = new System.Text.StringBuilder();
-		foreach ( var stage in surface ? [StageKind.Pixel] : new[] { StageKind.Vertex, StageKind.Pixel, StageKind.Compute } )
+
+		// The rules' lines, kept between runs (PassModule.Kept): preprocessing them was most of a module's first read in a load
+		var lines = module.Kept( values, "feature rules", () =>
 		{
-			if ( !surface && !module.Has( stage ) ) continue;
-			text.Append( MaterialInputs.Code( module.CompiledLines( stage, values ) ) ).Append( '\n' );
-		}
+			var text = new System.Text.StringBuilder();
+			foreach ( var stage in surface ? [StageKind.Pixel] : new[] { StageKind.Vertex, StageKind.Pixel, StageKind.Compute } )
+			{
+				if ( !surface && !module.Has( stage ) ) continue;
+				foreach ( Match m in RuleLine().Matches( MaterialInputs.Code( module.CompiledLines( stage, values ) ) ) ) text.Append( m.Value ).Append( '\n' );
+			}
+
+			return text.ToString();
+		}, static t => t, static t => t );
 
 		// A rule an include gives every stage counts once
-		var parsed = Parse( text.ToString() );
+		var parsed = Parse( lines );
 		if ( !surface && !parsed.IsEmpty ) parsed = new FeatureRules( parsed.Rules.DistinctBy( r => r.Text ).ToArray() );
 		lock ( known ) known[shader] = parsed;
 		return parsed;

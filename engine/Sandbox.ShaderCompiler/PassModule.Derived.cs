@@ -117,6 +117,38 @@ public sealed partial class PassModule
 		System.Threading.Tasks.Task.Delay( 2000 ).ContinueWith( _ => SaveDerived() );
 	}
 
+	/// <summary>
+	/// Something read from one or more of the module's preprocessings (<see cref="CompiledLines"/>) for
+	/// <paramref name="values"/>, kept as <see cref="Derived{T}"/> keeps a read of one, with the includes every preprocessing
+	/// it did read: what a material's renderer reads of a surface (<see cref="MaterialInputs.ReadAttributes(PassModule, IReadOnlyDictionary{string, int})"/>) and its feature
+	/// rules were preprocessed again each run, 190 ms of a warm load's frames on Construct.
+	/// </summary>
+	public T Kept<T>( IReadOnlyDictionary<string, int> values, string what, Func<T> reading, Func<T, string> encode, Func<string, T> decode )
+	{
+		var key = what + "|" + KeyOf( new Dictionary<string, int>( values, StringComparer.Ordinal ) );
+		if ( KeptRead( key, what ) is { } text ) return decode( text );
+
+		var outer = readingIncludes;
+		var includes = readingIncludes = [];
+		T value;
+		try
+		{
+			value = reading();
+		}
+		finally
+		{
+			readingIncludes = outer;
+		}
+
+		outer?.AddRange( includes );
+		KeepRead( key, what, encode( value ), [.. includes.Distinct()] );
+		return value;
+	}
+
+	/// <summary>The includes the preprocessings <see cref="Kept{T}"/>'s read on this thread used, or null outside one.</summary>
+	[ThreadStatic]
+	static List<(string Path, string Hash)> readingIncludes;
+
 	/// <summary>Write the kept reads now. For tests; the module writes them itself a moment after it reads something new.</summary>
 	public void SaveDerived()
 	{

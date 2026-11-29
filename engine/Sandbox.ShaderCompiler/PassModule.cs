@@ -381,7 +381,12 @@ public sealed partial class PassModule
 	/// render states and expansion in turn, and preprocessing a module with its includes takes milliseconds. Kept while every
 	/// include they read hashes the same (an edited include preprocesses again); a changed module is read again as a new one.
 	/// </summary>
-	List<string> Lines( Dictionary<string, int> all ) => Preprocess( all ).Lines;
+	List<string> Lines( Dictionary<string, int> all )
+	{
+		var made = Preprocess( all );
+		readingIncludes?.AddRange( made.Includes );
+		return made.Lines;
+	}
 
 	/// <summary>
 	/// How long a module trusts what it preprocessed before checking the includes it read again (each check reads every

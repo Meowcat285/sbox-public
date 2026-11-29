@@ -50,7 +50,13 @@ public sealed partial class PassModules : IShaderModules
 	readonly Dictionary<string, Task<CompiledPassStage>> running = new( StringComparer.Ordinal );
 	SlangCompiler compiler;
 
-	internal PassModules( BackendDevice device ) => this.device = device;
+	internal PassModules( BackendDevice device )
+	{
+		this.device = device;
+
+		// Surfaces' modules for materials keep their reads beside these modules' (the first device's), in a folder of their own
+		ConvertedMaterial.ReadsFolder ??= () => KeepDerivedReads ? Path.Combine( DerivedFolder, "materials" ) : null;
+	}
 
 	/// <summary>Defined (1) for vertex stages on devices without wave operations there (<see cref="DeviceCapabilities.VertexWaveOps"/>).</summary>
 	internal const string NoVertexWaves = "BOREALIS_NO_VERTEX_WAVES";
@@ -482,9 +488,12 @@ public sealed partial class PassModules : IShaderModules
 	/// </summary>
 	PassModule Kept( PassModule module )
 	{
-		if ( KeepDerivedReads ) module.DerivedCacheFolder = Path.Combine( CacheFolder ?? Path.Combine( Path.GetDirectoryName( Core ), ".source2", "borealispasses" ), "derived" );
+		if ( KeepDerivedReads ) module.DerivedCacheFolder = DerivedFolder;
 		return module;
 	}
+
+	/// <summary>Where modules made here keep what's read from their preprocessed lines (<see cref="PassModule.DerivedCacheFolder"/>).</summary>
+	string DerivedFolder => Path.Combine( CacheFolder ?? Path.Combine( Path.GetDirectoryName( Core ), ".source2", "borealispasses" ), "derived" );
 
 	/// <summary>Whether modules keep their reads between runs; off with <c>-no-derived-reads</c>, for comparisons.</summary>
 	public static bool KeepDerivedReads { get; set; } = !Environment.GetCommandLineArgs().Any( a => a.Equals( "-no-derived-reads", StringComparison.OrdinalIgnoreCase ) );

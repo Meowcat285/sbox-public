@@ -391,8 +391,29 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 
 		var text = System.IO.File.ReadAllText( path );
 		var module = MaterialInputs.SurfaceText( text ) ? PassModule.FromText( Path.GetFullPath( path ), text, [Path.GetDirectoryName( Path.GetFullPath( path ) )] ) : null;
+		if ( module is not null ) module.DerivedCacheFolder = KeptReadsFolder();
 		lock ( modules ) modules[path] = (written, module);
 		return module;
+	}
+
+	/// <summary>
+	/// Where surfaces' modules keep what's read from them for materials between runs (<see cref="PassModule.DerivedCacheFolder"/>:
+	/// the attributes and feature rules a load reads, which took its frames 190 ms of preprocessing on Construct): set by the
+	/// first device's pass modules, null for this run only.
+	/// </summary>
+	internal static Func<string> ReadsFolder { get; set; }
+
+	static string KeptReadsFolder()
+	{
+		try
+		{
+			return ReadsFolder?.Invoke();
+		}
+		catch ( InvalidOperationException )
+		{
+			// No content folder to keep them beside
+			return null;
+		}
 	}
 
 	static float[] Value( MaterialField field, MaterialFile file )

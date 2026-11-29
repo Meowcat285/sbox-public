@@ -190,11 +190,18 @@ public sealed partial class MaterialInputs
 	/// </summary>
 	public static IReadOnlyList<(string Name, string Kind, float[] Value)> ReadAttributes( PassModule module, IReadOnlyDictionary<string, int> features )
 	{
+		features = FeatureRules.Read( module ).Apply( features );
+
+		// Kept between runs (PassModule.Kept), as a module's entries and render states are: read again, it preprocessed every stage
+		return module.Kept( features, "attributes", () => ReadAttributesOf( module, features ), EncodeAttributes, DecodeAttributes );
+	}
+
+	static List<(string Name, string Kind, float[] Value)> ReadAttributesOf( PassModule module, IReadOnlyDictionary<string, int> features )
+	{
 		var attributes = new List<(string, string, float[])>();
 		var expressionAttributes = new HashSet<string>( StringComparer.Ordinal );
 		string representative = null;
 
-		features = FeatureRules.Read( module ).Apply( features );
 		foreach ( var stage in Stages( module, IsSurface( module ) ) )
 		{
 			var values = StageValues( module, stage, features );
@@ -210,6 +217,22 @@ public sealed partial class MaterialInputs
 			{
 				System.Buffers.ArrayPool<char>.Shared.Return( code );
 			}
+		}
+
+		return attributes;
+	}
+
+	/// <summary>Attributes as <see cref="PassModule.Kept{T}"/> keeps them: a line each, its name, kind and values (round-trip) by tabs.</summary>
+	static string EncodeAttributes( List<(string Name, string Kind, float[] Value)> attributes )
+		=> string.Join( '\n', attributes.Select( a => $"{a.Name}\t{a.Kind}\t{string.Join( ',', a.Value.Select( v => v.ToString( "R", CultureInfo.InvariantCulture ) ) )}" ) );
+
+	static List<(string Name, string Kind, float[] Value)> DecodeAttributes( string text )
+	{
+		var attributes = new List<(string, string, float[])>();
+		foreach ( var line in text.Split( '\n', StringSplitOptions.RemoveEmptyEntries ) )
+		{
+			var parts = line.Split( '\t' );
+			attributes.Add( (parts[0], parts[1], [.. parts[2].Split( ',', StringSplitOptions.RemoveEmptyEntries ).Select( v => float.Parse( v, NumberStyles.Float, CultureInfo.InvariantCulture ) )]) );
 		}
 
 		return attributes;
