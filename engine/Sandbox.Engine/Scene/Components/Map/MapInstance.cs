@@ -299,8 +299,14 @@ public partial class MapInstance : Component, Component.ExecuteInEditor
 		}
 	}
 
+	static readonly ProfileScope CpuLoadWorld = new( "MapInstance.LoadWorld" );
+	static readonly ProfileScope CpuPhysics = new( "MapInstance.LoadPhysics" );
+	static readonly ProfileScope CpuCollision = new( "MapInstance.AddCollision" );
+	static readonly ProfileScope CpuMapScene = new( "MapInstance.LoadMapScene" );
+
 	bool LoadWorld( string vpk )
 	{
+		using var cpu = CpuLoadWorld.Start();
 		var loader = new MapComponentMapLoader( this, NoOrigin ? 0 : WorldPosition );
 		loadedMap = new SceneMap( loader.World, vpk, loader );
 		if ( !loadedMap.IsValid() )
@@ -312,7 +318,7 @@ public partial class MapInstance : Component, Component.ExecuteInEditor
 		}
 
 		var path = $"{loadedMap.MapFolder}/world_physics.vphys";
-		Physics = PhysicsGroupDescription.Load( path );
+		using ( CpuPhysics.Start() ) Physics = PhysicsGroupDescription.Load( path );
 		if ( Physics is null )
 		{
 			Log.Warning( $"Couldn't find map physics: '{path}'" );
@@ -329,7 +335,7 @@ public partial class MapInstance : Component, Component.ExecuteInEditor
 		_mapPhysics.SetParent( GameObject, NoOrigin );
 		Collider = _mapPhysics.Components.Create<MapCollider>();
 		Collider.SetDeterministicId( $"{key}.MapCollider".ToGuid() );
-		AddCollision();
+		using ( CpuCollision.Start() ) AddCollision();
 		return true;
 	}
 
@@ -353,6 +359,7 @@ public partial class MapInstance : Component, Component.ExecuteInEditor
 
 	private bool LoadMapSceneGameObjects( string mapName, string path )
 	{
+		using var cpu = CpuMapScene.Start();
 		var sceneFile = SceneFile.Load( path ) ?? Game.Resources.LoadRawGameResource( path ) as SceneFile;
 		if ( sceneFile is null ) return false;
 

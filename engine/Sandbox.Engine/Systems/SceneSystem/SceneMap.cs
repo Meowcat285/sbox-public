@@ -114,11 +114,22 @@ public sealed partial class SceneMap : IValid
 	/// </summary>
 	internal SceneMap( SceneWorld sceneWorld, string map, MapLoader loader )
 	{
-		if ( !CreateWorld( sceneWorld, map, loader is null ? 0 : loader.WorldOrigin ) )
-			return;
+		using ( CpuCreateWorld.Start() )
+		{
+			if ( !CreateWorld( sceneWorld, map, loader is null ? 0 : loader.WorldOrigin ) )
+				return;
+		}
 
+		using var cpu = CpuCreateEntities.Start();
 		CreateEntities( loader );
 	}
+
+	static readonly ProfileScope CpuCreateWorld = new( "SceneMap.CreateWorld" );
+	static readonly ProfileScope CpuCreateEntities = new( "SceneMap.CreateEntities" );
+	static readonly ProfileScope CpuMount = new( "SceneMap.MountVpk" );
+	static readonly ProfileScope CpuAddContent = new( "SceneMap.AddMapContent" );
+	static readonly ProfileScope CpuReadWorld = new( "SceneMap.ReadWorld" );
+	static readonly ProfileScope CpuGeometry = new( "SceneMap.Geometry" );
 
 	/// <summary>
 	/// Invoked when a map file is updated (re-compiled in Hammer.)
@@ -175,13 +186,13 @@ public sealed partial class SceneMap : IValid
 		}
 
 		var mountName = System.IO.Path.GetFileNameWithoutExtension( vpk );
-		EngineGlue.MountWorldVPK( mountName, vpk );
+		using ( CpuMount.Start() ) EngineGlue.MountWorldVPK( mountName, vpk );
 
 		ContentFiles content;
 		Func<string, ModelFile> readModel;
 		if ( RenderBackend.Default is BorealisGpuRenderBackend gpu )
 		{
-			gpu.AddMapContent( fullVpk );
+			using ( CpuAddContent.Start() ) gpu.AddMapContent( fullVpk );
 			content = gpu.Services.Content;
 			readModel = path => gpu.Services.ReadModel( path ).GetAwaiter().GetResult();
 		}
@@ -199,6 +210,7 @@ public sealed partial class SceneMap : IValid
 		WorldFile world;
 		try
 		{
+			using var cpu = CpuReadWorld.Start();
 			world = WorldFile.Load( content, MapFolder + "/world.vwrld" );
 			entities = ReadEntities( content, world, "default_ents" );
 		}
@@ -213,7 +225,7 @@ public sealed partial class SceneMap : IValid
 
 		mountedVpk = mountName;
 		fullVpkPath = fullVpk;
-		Geometry = new MapGeometry( world, MapFolder, origin, readModel );
+		using ( CpuGeometry.Start() ) Geometry = new MapGeometry( world, MapFolder, origin, readModel );
 		World = sceneWorld;
 		World.AddSceneMap( this );
 		return true;
