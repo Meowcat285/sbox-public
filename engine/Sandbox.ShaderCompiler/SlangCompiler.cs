@@ -639,14 +639,17 @@ public sealed partial class SlangCompiler
 			var forwardAlphaTestJob = Entry( instance, "ForwardAlphaTestPs", StageKind.Pixel, AlphaTested );
 			var depthAlphaTestJob = Entry( instance, "DepthAlphaTestPs", StageKind.Pixel, AlphaTestedDepth );
 			var depthTranslucentJob = shadow ? Entry( instance, "DepthTranslucentPs", StageKind.Pixel, DitheredDepth ) : null;
-			var forwardTranslucentJob = Entry( instance, "ForwardTranslucentPs", StageKind.Pixel, Translucent );
+			// A surface none of whose materials can draw translucent has no translucent colour passes: about a third of its
+			// stages' compile time (Construct's surfaces, measured offline)
+			var translucent = layout.States().CanDrawTranslucent;
+			var forwardTranslucentJob = translucent ? Entry( instance, "ForwardTranslucentPs", StageKind.Pixel, Translucent ) : null;
 			var depthVertexJob = Entry( instance, "DepthVs", StageKind.Vertex );
 			var vertexSkinnedJob = stage ? null : Entry( instance, "MainVs", StageKind.Vertex, VertexAnimation );
 			var depthVertexSkinnedJob = stage ? null : Entry( instance, "DepthVs", StageKind.Vertex, VertexAnimation );
 			var gpuForwardJob = stage ? null : Entry( instance, "ForwardPsGpuDriven", StageKind.Pixel, GpuDriven );
 			var gpuForwardAlphaTestJob = stage ? null : Entry( instance, "ForwardAlphaTestPsGpuDriven", StageKind.Pixel, With( GpuDriven, AlphaTested ) );
 			var gpuDepthAlphaTestJob = stage ? null : Entry( instance, "DepthAlphaTestPsGpuDriven", StageKind.Pixel, With( GpuDriven, AlphaTestedDepth ) );
-			var gpuForwardTranslucentJob = stage ? null : Entry( instance, "ForwardTranslucentPsGpuDriven", StageKind.Pixel, With( GpuDriven, Translucent ) );
+			var gpuForwardTranslucentJob = stage || !translucent ? null : Entry( instance, "ForwardTranslucentPsGpuDriven", StageKind.Pixel, With( GpuDriven, Translucent ) );
 			Task<CompiledStage> GpuVertex( Task<CompiledStage> classic, IReadOnlyDictionary<string, string> defines ) => classic.ContinueWith( done =>
 				done.IsCompletedSuccessfully ? Entry( instance + GpuDrivenVertex( material.Name, displaces, interpolated, done.Result.Inputs ), "MainVsGpuDriven", StageKind.Vertex, defines ) : done, TaskScheduler.Default ).Unwrap();
 			var gpuVertexJob = stage ? null : GpuVertex( vertexJob, GpuDriven );
@@ -662,7 +665,7 @@ public sealed partial class SlangCompiler
 			var forwardAlphaTest = forwardAlphaTestJob.GetAwaiter().GetResult();
 			var depthAlphaTest = depthAlphaTestJob.GetAwaiter().GetResult();
 			var depthTranslucent = depthTranslucentJob?.GetAwaiter().GetResult();
-			var forwardTranslucent = forwardTranslucentJob.GetAwaiter().GetResult();
+			var forwardTranslucent = forwardTranslucentJob?.GetAwaiter().GetResult();
 			var depthVertex = depthVertexJob.GetAwaiter().GetResult();
 			var vertexSkinned = vertexSkinnedJob?.GetAwaiter().GetResult();
 			var depthVertexSkinned = depthVertexSkinnedJob?.GetAwaiter().GetResult();
@@ -672,7 +675,7 @@ public sealed partial class SlangCompiler
 			string gpuDrivenError = null;
 			foreach ( var (v, suffix) in new[] { (vertex, ""), (vertexLightmapped, ShaderPasses.Lightmapped) } )
 			{
-				foreach ( var (name, pixel) in new[] { (ShaderPasses.Forward, forward), (ShaderPasses.Forward + "AlphaTest", forwardAlphaTest), (ShaderPasses.Forward + "Translucent", forwardTranslucent), (ShaderPasses.Depth, null), (ShaderPasses.DepthAlphaTest, depthAlphaTest) } )
+				foreach ( var (name, pixel) in new[] { (ShaderPasses.Forward, forward), (ShaderPasses.Forward + "AlphaTest", forwardAlphaTest), (ShaderPasses.Forward + "Translucent", forwardTranslucent), (ShaderPasses.Depth, null), (ShaderPasses.DepthAlphaTest, depthAlphaTest) }.Where( p => p.Item2 is not null || p.Item1 == ShaderPasses.Depth ) )
 					passes[name + suffix] = new() { Name = name + suffix, Vertex = name == ShaderPasses.Depth ? depthVertex : v, Pixel = pixel };
 
 				// A surface with a shadow of its own (IShadowSurface): its dithered depth, drawn the classic way
@@ -681,7 +684,7 @@ public sealed partial class SlangCompiler
 
 			// And with the vertex stage of skinned draws from the vertex cache, which reads the skinned vertices by vertex id. A
 			// surface that owns its vertex stage has neither these nor GPU-driven passes: its draws go the classic way
-			foreach ( var (name, pixel) in stage ? [] : new[] { (ShaderPasses.Forward, forward), (ShaderPasses.Forward + "AlphaTest", forwardAlphaTest), (ShaderPasses.Forward + "Translucent", forwardTranslucent), (ShaderPasses.Depth, null), (ShaderPasses.DepthAlphaTest, depthAlphaTest) } )
+			foreach ( var (name, pixel) in stage ? [] : new[] { (ShaderPasses.Forward, forward), (ShaderPasses.Forward + "AlphaTest", forwardAlphaTest), (ShaderPasses.Forward + "Translucent", forwardTranslucent), (ShaderPasses.Depth, null), (ShaderPasses.DepthAlphaTest, depthAlphaTest) }.Where( p => p.Item2 is not null || p.Item1 == ShaderPasses.Depth ) )
 				passes[name + ShaderPasses.Skinned] = new() { Name = name + ShaderPasses.Skinned, Vertex = name == ShaderPasses.Depth ? depthVertexSkinned : vertexSkinned, Pixel = pixel };
 			if ( depthTranslucent is not null ) passes[DepthTranslucentPass + ShaderPasses.Skinned] = new() { Name = DepthTranslucentPass + ShaderPasses.Skinned, Vertex = vertexSkinned, Pixel = depthTranslucent };
 
@@ -697,12 +700,12 @@ public sealed partial class SlangCompiler
 					var gpuForward = gpuForwardJob.GetAwaiter().GetResult();
 					var gpuForwardAlphaTest = gpuForwardAlphaTestJob.GetAwaiter().GetResult();
 					var gpuDepthAlphaTest = gpuDepthAlphaTestJob.GetAwaiter().GetResult();
-					var gpuForwardTranslucent = gpuForwardTranslucentJob.GetAwaiter().GetResult();
+					var gpuForwardTranslucent = gpuForwardTranslucentJob?.GetAwaiter().GetResult();
 					// Skinned draws from the vertex cache too: the vertex stage generated from the skinned one, which pulls the vertex
 					// ids its classic draw binds (GpuDrivenTables.VertexCacheGeometry)
 					foreach ( var (v, suffix) in new[] { (gpuVertex, ShaderPasses.GpuDriven), (gpuVertexLightmapped, ShaderPasses.GpuDriven + ShaderPasses.Lightmapped), (gpuVertexSkinned, ShaderPasses.GpuDriven + ShaderPasses.Skinned) } )
 					{
-						foreach ( var (name, pixel) in new[] { (ShaderPasses.Forward, gpuForward), (ShaderPasses.Forward + "AlphaTest", gpuForwardAlphaTest), (ShaderPasses.Forward + "Translucent", gpuForwardTranslucent), (ShaderPasses.Depth, null), (ShaderPasses.DepthAlphaTest, gpuDepthAlphaTest) } )
+						foreach ( var (name, pixel) in new[] { (ShaderPasses.Forward, gpuForward), (ShaderPasses.Forward + "AlphaTest", gpuForwardAlphaTest), (ShaderPasses.Forward + "Translucent", gpuForwardTranslucent), (ShaderPasses.Depth, null), (ShaderPasses.DepthAlphaTest, gpuDepthAlphaTest) }.Where( p => p.Item2 is not null || p.Item1 == ShaderPasses.Depth ) )
 							passes[name + suffix] = new() { Name = name + suffix, Vertex = v, Pixel = pixel };
 					}
 				}

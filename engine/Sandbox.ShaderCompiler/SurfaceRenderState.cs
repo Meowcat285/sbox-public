@@ -181,6 +181,13 @@ public sealed record SurfaceStateLayout( SurfaceRenderDefaults Defaults, IReadOn
 		return new SurfaceRenderState( blend, depthWrite ?? blend == SurfaceBlend.Opaque, depthTest, d.DepthBias, d.SlopeDepthBias, twoSided, alphaTest, translucent );
 	}
 
+	/// <summary>
+	/// Whether any material of it can draw translucent (<see cref="SurfaceRenderState.DrawsTranslucent"/>): its defaults blend
+	/// or are translucent, or a field can change either. Nothing outside the record does, so a surface that can't has no use
+	/// for a translucent colour pass.
+	/// </summary>
+	public bool CanDrawTranslucent => Defaults.Blend != SurfaceBlend.Opaque || Defaults.Translucent || Fields.Any( f => f.Rule.State is SurfaceStateKind.Blend or SurfaceStateKind.Translucent );
+
 	/// <summary>A stable text for layout fingerprints.</summary>
 	public override string ToString() => $"{Defaults}|{string.Join( ";", Fields.Select( f => $"{f.Rule}@{f.Offset}" ) )}";
 }

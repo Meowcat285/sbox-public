@@ -250,11 +250,13 @@ public class SurfaceTests : GpuTest
 		var forward = rock.Pass( ShaderPasses.Forward ).Pixel;
 
 		// Opaque depth's vertex stage reads the position alone (and the instance id), so it can draw from positions-only
-		// vertices; translucent forward compiles with S_TRANSLUCENT, which keeps opacity in alpha
+		// vertices. Its render state can't blend or be translucent, so it has no translucent colour pass to compile
 		var depthInputs = rock.Pass( ShaderPasses.Depth ).Vertex.Inputs.Select( i => i.Semantic + i.SemanticIndex ).ToArray();
 		Assert.IsTrue( depthInputs.All( i => i is "POSITION0" or "TEXCOORD13" or "BLENDINDICES0" ), string.Join( ", ", depthInputs ) );
 		Assert.IsTrue( rock.Pass( ShaderPasses.Forward ).Vertex.Inputs.Any( i => i.Semantic == "NORMAL" ) );
-		Assert.IsNotNull( rock.Pass( ShaderPasses.Forward + "Translucent" )?.Pixel );
+		Assert.IsFalse( rock.Material.States().CanDrawTranslucent );
+		Assert.IsNull( rock.Pass( ShaderPasses.Forward + "Translucent" ) );
+		Assert.IsNull( rock.Pass( ShaderPasses.Forward + "Translucent" + ShaderPasses.GpuDriven ) );
 		Assert.IsTrue( forward.Bindings.Any( b => b.Kind == BindingKind.MaterialRecords && b.Set == 1 ) );
 		Assert.IsTrue( forward.Bindings.Any( b => b.Variable == "g_MaterialTextures2D" && b.Set == 4 && b.Binding == ShaderAbi.BindlessTextures ) );
 		Assert.IsTrue( forward.Bindings.Any( b => b.Name == "PerViewConstantBuffer_t" && b.Kind == BindingKind.ConstantBuffer && b.Size > 0 ) );
@@ -285,7 +287,7 @@ public class SurfaceTests : GpuTest
 	/// A program guesses the parts of the passes its materials noted (SurfaceShaders.NoteMaterial), not every pass it has:
 	/// an opaque static material its GPU-driven colour and depth passes where the device draws GPU-driven, its classic
 	/// ones otherwise; an alpha-tested skinned one its skinned alpha-tested passes; a blended one its translucent colour
-	/// pass alone; two materials' notes aren't crossed.
+	/// pass alone, where the surface can blend (standard; rock can't, and has none); two materials' notes aren't crossed.
 	/// </summary>
 	[TestMethod]
 	public void GuessesAreTheNotedMaterialsPasses()
@@ -300,7 +302,12 @@ public class SurfaceTests : GpuTest
 		CollectionAssert.AreEqual( new[] { "DepthGpuDriven", "ForwardGpuDriven" }, Names( SurfacePassNotes.Of( opaque, SurfaceDrawKinds.Static ), true ) );
 		CollectionAssert.AreEqual( new[] { "Depth", "Forward" }, Names( SurfacePassNotes.Of( opaque, SurfaceDrawKinds.Static ), false ) );
 		CollectionAssert.AreEqual( new[] { "DepthAlphaTestSkinned", "ForwardAlphaTestSkinned" }, Names( SurfacePassNotes.Of( opaque with { AlphaTest = true }, SurfaceDrawKinds.Skinned ), true ) );
-		CollectionAssert.AreEqual( new[] { "ForwardTranslucentGpuDriven" }, Names( SurfacePassNotes.Of( opaque with { Blend = SurfaceBlend.Alpha, DepthWrite = false }, SurfaceDrawKinds.Static ), true ) );
+		var blended = SurfacePassNotes.Of( opaque with { Blend = SurfaceBlend.Alpha, DepthWrite = false }, SurfaceDrawKinds.Static );
+		CollectionAssert.AreEqual( Array.Empty<string>(), Names( blended, true ) );
+		var standard = Compiler().CompileSurface( Path.Combine( Core, "shaders", "standard.shader" ) );
+		Assert.IsNull( standard.GpuDrivenError, standard.GpuDrivenError );
+		using ( var blendable = new SurfaceProgram( backend, standard ) )
+			CollectionAssert.AreEqual( new[] { "ForwardTranslucentGpuDriven" }, SurfacePassNotes.Resolve( blended, blendable, true ).Select( p => p.Pass.Pass.Name ).ToArray() );
 
 		var both = Names( SurfacePassNotes.Of( opaque, SurfaceDrawKinds.Static ) | SurfacePassNotes.Of( opaque with { AlphaTest = true }, SurfaceDrawKinds.Skinned ), true );
 		Assert.AreEqual( 4, both.Length, string.Join( ", ", both ) );
@@ -586,7 +593,7 @@ public class SurfaceTests : GpuTest
 
 		// Opaque depth reads the position alone, lightmapped or not
 		Assert.AreSame( rock.Pass( ShaderPasses.Depth ).Vertex, rock.Pass( ShaderPasses.Depth + ShaderPasses.Lightmapped ).Vertex );
-		foreach ( var name in new[] { ShaderPasses.Forward, ShaderPasses.Forward + "AlphaTest", ShaderPasses.Forward + "Translucent", ShaderPasses.DepthAlphaTest } )
+		foreach ( var name in new[] { ShaderPasses.Forward, ShaderPasses.Forward + "AlphaTest", ShaderPasses.DepthAlphaTest } )
 		{
 			var plain = rock.Pass( name );
 			var lightmapped = rock.Pass( name + ShaderPasses.Lightmapped );
@@ -597,21 +604,31 @@ public class SurfaceTests : GpuTest
 	}
 
 	/// <summary>
-	/// Every pass also comes GPU-driven, the translucent forward pass too: its vertex stage pulls its vertices (no vertex
-	/// inputs), and neither stage reads the classic records' buffer.
+	/// Every pass also comes GPU-driven, the translucent forward pass too where the surface has one: its vertex stage pulls
+	/// its vertices (no vertex inputs), and neither stage reads the classic records' buffer. A surface whose render state
+	/// can't draw translucent (rock, foliage, blendable) has no translucent colour pass, classic or GPU-driven; one that can (standard) has.
 	/// </summary>
 	[TestMethod]
 	public void SurfacesHaveGpuDrivenPasses()
 	{
-		foreach ( var path in new[] { Path.Combine( Surfaces, "rock.shader" ), Path.Combine( Core, "shaders", "foliage.shader" ), Path.Combine( Core, "shaders", "blendable.shader" ) } )
+		foreach ( var path in new[] { Path.Combine( Surfaces, "rock.shader" ), Path.Combine( Core, "shaders", "foliage.shader" ), Path.Combine( Core, "shaders", "blendable.shader" ), Path.Combine( Core, "shaders", "standard.shader" ) } )
 		{
 			var surface = Compiler().CompileSurface( path );
 			Assert.IsNull( surface.GpuDrivenError, surface.GpuDrivenError );
+			var translucent = surface.Material.States().CanDrawTranslucent;
+			Assert.AreEqual( path.EndsWith( "standard.shader", StringComparison.Ordinal ), translucent, Path.GetFileName( path ) );
+			Assert.AreEqual( translucent, surface.Pass( ShaderPasses.Forward + "Translucent" ) is not null, Path.GetFileName( path ) );
 			foreach ( var name in new[] { ShaderPasses.Forward, ShaderPasses.Forward + "AlphaTest", ShaderPasses.Forward + "Translucent", ShaderPasses.Depth, ShaderPasses.DepthAlphaTest } )
 			{
 				foreach ( var suffix in new[] { ShaderPasses.GpuDriven, ShaderPasses.GpuDriven + ShaderPasses.Lightmapped } )
 				{
 					var pass = surface.Pass( name + suffix );
+					if ( name == ShaderPasses.Forward + "Translucent" && !translucent )
+					{
+						Assert.IsNull( pass, $"{Path.GetFileName( path )} {name}{suffix}" );
+						continue;
+					}
+
 					Assert.IsNotNull( pass, $"{Path.GetFileName( path )} {name}{suffix}" );
 					Assert.AreEqual( 0, pass.Vertex.Inputs.Count, $"{name}{suffix} reads vertex inputs" );
 					foreach ( var stage in new[] { pass.Vertex, pass.Pixel } )
@@ -1919,7 +1936,7 @@ public class SurfaceTests : GpuTest
 		StringAssert.Contains( stage.Generated, "d.Ddx.Uv = ddx( v.Uv );" );
 		Assert.IsFalse( stage.Generated.Contains( "d.Ddx.Instance", StringComparison.Ordinal ), "an integer field got a derivative" );
 
-		foreach ( var name in new[] { ShaderPasses.Forward, ShaderPasses.Forward + "AlphaTest", ShaderPasses.Forward + "Translucent", ShaderPasses.Depth, ShaderPasses.DepthAlphaTest } )
+		foreach ( var name in new[] { ShaderPasses.Forward, ShaderPasses.Forward + "AlphaTest", ShaderPasses.Depth, ShaderPasses.DepthAlphaTest } )
 		{
 			foreach ( var suffix in new[] { "", ShaderPasses.Lightmapped } )
 			{
