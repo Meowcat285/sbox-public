@@ -2540,11 +2540,13 @@ internal sealed partial class BackendContext
 	internal static long CompactLargeBytes( int parts, int fragments ) => 48 + parts * 4L + fragments * (4 + CompactMaxParts) * 4L + CompactBitsParts( parts ) * 256L;
 	/// <summary>
 	/// Triangles a fragment of the call must be able to exceed for forward's compaction to take its list of large fragments
-	/// (<c>D_PARTS</c> 1 to 4). That list costs three more dispatches, each waiting on the one before; a group scans 2048
-	/// triangles at once, so one taking a fragment of fewer whole finishes first (a 3D skybox's, a small map's). The same
-	/// triangles are drawn either way.
+	/// (<c>D_PARTS</c> 1 to 4). That list costs three more dispatches, each waiting on the one before (about 0.01 ms on the
+	/// A10 with nothing in it); a group scans 2048 triangles at once, and one taking a fragment of up to two such chunks whole
+	/// finishes sooner (a 3D skybox's, a small map's). Past that, a fragment the prepass's meshlet cull leaves most of its
+	/// triangles is scanned chunk after chunk by its one group, which the list splits over many. The same triangles are drawn
+	/// either way.
 	/// </summary>
-	internal const uint CompactLargeTriangles = 49152;
+	internal const uint CompactLargeTriangles = 4096;
 
 	/// <summary>Indices of the largest fragment the current call's buckets can list (<see cref="GpuDrivenBucket.LargestIndices"/>).</summary>
 	uint LargestFragmentIndices()
