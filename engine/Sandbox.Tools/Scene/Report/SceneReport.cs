@@ -304,12 +304,12 @@ internal static class SceneReport
 			{
 				try
 				{
-					switch ( match.Component, match.PropertyName )
+					switch (match.Component, match.PropertyName)
 					{
-						case (null, "Name"):
+						case (null, "Name" ):
 							match.GameObject.Name = text;
 							break;
-						case (null, "Tags"):
+						case (null, "Tags" ):
 							match.GameObject.Tags.RemoveAll();
 							match.GameObject.Tags.Add( text.Split( [' ', ','], StringSplitOptions.RemoveEmptyEntries ) );
 							break;
