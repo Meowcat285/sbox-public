@@ -520,6 +520,8 @@ void Squeeze( uint nGroup, uint nThread )
 		GroupMemoryBarrierWithGroupSync();
 		uint nBefore = 0;
 		uint nTotal = 0;
+		// Kept a loop: unrolled, all 64 words are loaded into registers at once
+		[loop]
 		for ( uint t = 0; t < 64; t++ )
 		{
 			uint nKeep = g_nSqueezeKeep[t];
