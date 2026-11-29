@@ -34,6 +34,60 @@ public class AggregateTests
 		Fragment( 3, new Vector3( 900, 0, 0 ), size: 0.01f ),
 	] );
 
+	/// <summary>
+	/// An aggregate whose material sways is never in a light's cache, static or not, with resident aggregates or without: a
+	/// cache fill leaves it to what's drawn over the cache, which draws it, while a plain static aggregate fills the cache.
+	/// </summary>
+	[TestMethod]
+	public void SwayingAggregatesStayOutOfLightCaches()
+	{
+		foreach ( var resident in new[] { false, true } )
+		{
+			var device = HeadlessRenderHost.Headless;
+			device.ResidentAggregates = resident;
+			try
+			{
+				using var sways = new ShadowCacheTests.AnimatingMaterial { Animates = true };
+				AggregateObject Make( GpuMaterial material, float y, bool isStatic ) => new( new RenderMesh( UnitBox, [[new RenderMesh.Draw( 0, 0, 0, 36, 24, 0, material )]] ),
+					[Fragment( 0, new Vector3( 100, y, -20 ), size: 3 )] ) { IsStatic = isStatic };
+
+				var world = new RenderWorld();
+				world.Lighting.SunColor = Color.Black;
+				var staticSway = Make( sways, 0, true );
+				var movingSway = Make( sways, 10, false );
+				var plain = Make( null, -10, true );
+				world.Add( staticSway );
+				world.Add( movingSway );
+				world.Add( plain );
+				Assert.IsTrue( movingSway.AnimatesVertices, "known from the start, though it was never flagged static" );
+
+				using var system = new RenderSystem { DepthPrepass = false };
+				Borealis.Shadows.ShadowMapper.ResetCache();
+				var feature = system.GetFeature<AggregateRenderFeature>();
+				var view = LookingDownX();
+				bool In( ViewPass p, AggregateObject a ) => p.Visible( feature ).Contains( a.Index ) || feature.ResidentFor( p ) is { } list && list.Batches.Any( b => b.Aggregate == a );
+				bool Cached( AggregateObject a ) => system.ShadowMaps.Passes.ToArray().Any( p => p.StaticFilter is StaticFilter.Settled or StaticFilter.SettledNoStatic && In( p, a ) );
+				bool Live( AggregateObject a ) => system.ShadowMaps.Passes.ToArray().Any( p => p.StaticFilter == StaticFilter.Unsettled && In( p, a ) );
+
+				// Kept runs from the second frame; then everything has kept still, and the light comes on and fills its cache
+				CollectAndPrepare( system, world, view );
+				CollectAndPrepare( system, world, view );
+				Borealis.Shadows.SettledCasters.Reset( settled: true );
+				world.Add( new LightObject( LightObject.LightKind.Point, new Transform( new Vector3( 100, 0, 0 ) ) ) { Radius = 50, IsStatic = true } );
+				CollectAndPrepare( system, world, view );
+
+				Assert.IsTrue( system.ShadowMaps.Passes.ToArray().Count( p => p.StaticFilter is StaticFilter.Settled ) == 6, $"resident {resident}: the cache fills" );
+				Assert.IsTrue( Cached( plain ), $"resident {resident}: the plain aggregate is in it" );
+				Assert.IsFalse( Cached( staticSway ) || Cached( movingSway ), $"resident {resident}: neither swaying one is" );
+				Assert.IsTrue( Live( staticSway ) && Live( movingSway ), $"resident {resident}: both are drawn over it" );
+			}
+			finally
+			{
+				device.ResidentAggregates = false;
+			}
+		}
+	}
+
 	[TestMethod]
 	public void FragmentsAreCulledOnTheirOwn()
 	{

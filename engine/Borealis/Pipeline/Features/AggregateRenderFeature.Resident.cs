@@ -1519,8 +1519,12 @@ internal sealed partial class AggregateRenderFeature
 			ref readonly var member = ref members[m];
 			var aggregate = member.Aggregate;
 			if ( member.FirstSlot < 0 || (mask & 1u << member.Class) == 0 || !member.Visible ) continue;
-			if ( shadow ? !(member.CastShadows && member.LayerMatch == LayerMatch.None && TakesCaster( casters, member )) : !member.GameLayers ) continue;
+			if ( shadow ? !(member.CastShadows && member.LayerMatch == LayerMatch.None && TakesCaster( casters, SplitsLods( casters ) ? member.IsStatic : member.IsStatic && !aggregate.AnimatesVertices )) : !member.GameLayers ) continue;
 			if ( settles && !member.IsStatic && restlessAggregates.ContainsKey( aggregate ) ) continue;
+
+			// A swaying one never settles, as a swaying mesh doesn't: what's drawn over the cache draws it (its fragments are
+			// one draw, so it sways whole)
+			if ( shadow && LeavesOutAnimating( casters, aggregate ) ) continue;
 
 			var fragments = aggregate.Fragments;
 			long indices = 0;
@@ -2032,8 +2036,6 @@ internal sealed partial class AggregateRenderFeature
 		return settled;
 	}
 
-	/// <summary>Whether a shadow view's list of these casters holds an aggregate.</summary>
-	static bool TakesCaster( ResidentCasters casters, in Member member ) => TakesCaster( casters, member.IsStatic );
 
 	/// <summary>Whether a shadow view's list of these casters holds a static or moving caster.</summary>
 	static bool TakesCaster( ResidentCasters casters, bool isStatic ) => casters switch

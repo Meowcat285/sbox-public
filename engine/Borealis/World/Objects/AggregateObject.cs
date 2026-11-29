@@ -84,6 +84,9 @@ internal sealed class AggregateObject : RenderObject
 		MaxIndexCount = maxIndexCount;
 
 		LocalBounds = bounds;
+
+		// Whether its material sways, known from the start: one that isn't static is never flagged static, which would work it out
+		UpdateAnimation();
 	}
 
 	/// <summary>

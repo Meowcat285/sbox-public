@@ -39,7 +39,10 @@ public sealed class RenderWorld
 	/// Objects whose materials don't yet say whether they animate vertices (<see cref="RenderObject.AnimationPending"/>, a
 	/// surface still compiling): <see cref="ResolveAnimation"/> asks again each frame until they do.
 	/// </summary>
-	internal List<RenderObject> PendingAnimation { get; } = new();
+	internal HashSet<RenderObject> PendingAnimation { get; } = new( ReferenceEqualityComparer.Instance );
+
+	// What ResolveAnimation asks, as it was before it asked: asking takes an object out of the set
+	readonly List<RenderObject> resolving = new();
 
 	/// <summary>
 	/// Ask the objects in <see cref="PendingAnimation"/> again; one whose answer is known now updates the lights' static caches
@@ -47,10 +50,15 @@ public sealed class RenderWorld
 	/// </summary>
 	internal void ResolveAnimation()
 	{
-		for ( int i = PendingAnimation.Count - 1; i >= 0; i-- )
+		if ( PendingAnimation.Count == 0 ) return;
+		resolving.Clear();
+		resolving.AddRange( PendingAnimation );
+		foreach ( var obj in resolving )
 		{
-			if ( i < PendingAnimation.Count ) PendingAnimation[i].UpdateAnimation();
+			if ( PendingAnimation.Contains( obj ) ) obj.UpdateAnimation();
 		}
+
+		resolving.Clear();
 	}
 
 	// Each object's leaf in DynamicTree, or NotAdded
@@ -650,11 +658,9 @@ public sealed class RenderWorld
 		var index = obj.IndexIn( this );
 		if ( index < 0 ) return;
 		var leaf = _dynamicTreeLeaves[index];
-		if ( obj.AnimationPending != PendingAnimation.Contains( obj ) )
-		{
-			if ( obj.AnimationPending ) PendingAnimation.Add( obj );
-			else PendingAnimation.Remove( obj );
-		}
+		// A set: a load adds many objects sharing a surface still compiling, and they all resolve together
+		if ( obj.AnimationPending ) PendingAnimation.Add( obj );
+		else PendingAnimation.Remove( obj );
 
 		var wanted = _treeLeaves[index] >= 0 && !obj.CachesAsStatic;
 

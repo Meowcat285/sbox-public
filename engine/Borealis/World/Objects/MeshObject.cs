@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 
 namespace Borealis;
 
@@ -379,7 +380,8 @@ public sealed class MeshObject : RenderObject
 	/// </summary>
 	public void SetBones( ReadOnlySpan<Transform> worldBones )
 	{
-		if ( bones.Length != worldBones.Length )
+		var changed = bones.Length != worldBones.Length;
+		if ( changed )
 		{
 			bones = new Transform[worldBones.Length];
 			boneMatrices = new Matrix3x4[worldBones.Length];
@@ -387,14 +389,18 @@ public sealed class MeshObject : RenderObject
 
 		for ( int i = 0; i < worldBones.Length; i++ )
 		{
+			var matrix = Matrix3x4.From( worldBones[i] );
+			changed |= !SameMatrix( boneMatrices[i], matrix );
 			bones[i] = worldBones[i];
-			boneMatrices[i] = Matrix3x4.From( worldBones[i] );
+			boneMatrices[i] = matrix;
 		}
 
 		// Set whole here: a pose written in place before it isn't taken over this one
 		posePending = false;
-		Posed();
+		if ( changed ) Posed();
 	}
+
+	static bool SameMatrix( in Matrix3x4 a, in Matrix3x4 b ) => MemoryMarshal.AsBytes( new ReadOnlySpan<Matrix3x4>( in a ) ).SequenceEqual( MemoryMarshal.AsBytes( new ReadOnlySpan<Matrix3x4>( in b ) ) );
 
 	// The pose being written (PoseBoneMatrices), drawn once it's taken (TakePose); and whether one was written since
 	Matrix3x4[] poseWritten = [];
@@ -422,14 +428,16 @@ public sealed class MeshObject : RenderObject
 	{
 		if ( !posePending ) return;
 		posePending = false;
+		var changed = !MemoryMarshal.AsBytes( poseWritten.AsSpan() ).SequenceEqual( MemoryMarshal.AsBytes( boneMatrices.AsSpan() ) );
 		(boneMatrices, poseWritten) = (poseWritten, boneMatrices);
-		Posed();
+		if ( changed ) Posed();
 	}
 
 	/// <summary>
 	/// A new pose changes its silhouette where it stands: one that isn't static starts settling again, as if it had moved, so
-	/// no settled cache keeps the pose it had (<see cref="Shadows.SettledCasters"/>). A static one's caches are its owner's
-	/// promise that it doesn't change.
+	/// no settled cache keeps the pose it had (<see cref="Shadows.SettledCasters"/>). The same pose again (the editor's preview
+	/// sends the bind pose every frame) changes nothing, so a still skinned prop settles. A static one's caches are its
+	/// owner's promise that it doesn't change.
 	/// </summary>
 	void Posed()
 	{

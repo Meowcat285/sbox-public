@@ -280,21 +280,26 @@ public class CascadeCacheTests
 		var bounds = new BBox( new Vector3( -20 ), new Vector3( 20 ) );
 		var sways = new MeshObject( new RenderMesh( new HeadlessMesh( "box" ), bounds, [[new RenderMesh.Draw( 0, 0, 0, 36, 24, 0, animating )]] ), new Transform( new Vector3( 300, 0, 0 ) ) );
 		world.Add( sways );
-		for ( int i = 0; i < 10; i++ ) Box( world, new Vector3( 100 + i * 50, 100, 0 ), isStatic: false );
+		var plain = new List<MeshObject>();
+		for ( int i = 0; i < 10; i++ ) plain.Add( Box( world, new Vector3( 100 + i * 50, 100, 0 ), isStatic: false ) );
 		var view = LookingDownX();
 		using var system = new RenderSystem();
 		var mesh = system.GetFeature<MeshRenderFeature>();
 
+		// The first frame fills the cache with what has settled: the plain boxes, not the swaying mesh
 		SettledCasters.Tick( 1e6f );
 		SettledCasters.Reset( settled: true );
 		CollectAndPrepare( system, world, view );
+		var fill = CacheViews( system ).ToArray();
+		Assert.IsTrue( fill.Length > 0, "the cache fills" );
+		Assert.IsTrue( sways.AnimatesVertices );
+		Assert.IsTrue( fill.Any( p => plain.Any( b => p.Visible( mesh ).Contains( b.Index ) ) ), "a plain settled caster is in the fill" );
+		Assert.IsFalse( fill.Any( p => p.Visible( mesh ).Contains( sways.Index ) ), "the swaying one isn't" );
+
 		var far = ShadowMapper.FarCaches.Single();
 		far.DrawnAt -= SettledCasters.Seconds;
 		CollectAndPrepare( system, world, view );
 		CollectAndPrepare( system, world, view );
-
-		Assert.IsTrue( sways.AnimatesVertices );
-		Assert.IsFalse( CacheViews( system ).Any( p => p.Visible( mesh ).Contains( sways.Index ) ), "not in the cache" );
 		Assert.IsTrue( FarView( system ).Visible( mesh ).Contains( sways.Index ), "drawn over it" );
 	}
 
@@ -612,11 +617,58 @@ public class CascadeCacheTests
 		Assert.IsFalse( Settled(), "posed whole: settling again" );
 		Quiet();
 		Assert.IsTrue( Settled(), "settled after its pose" );
+		box.SetBones( [new Transform( Vector3.Up )] );
+		box.PoseBoneMatrices( 1 )[0] = Matrix3x4.From( new Transform( Vector3.Up ) );
+		box.TakePose();
+		Assert.IsTrue( Settled(), "the same pose again, either way, changes nothing" );
 
 		box.PoseBoneMatrices( 1 )[0] = Matrix3x4.From( new Transform( Vector3.Down ) );
 		Assert.IsTrue( Settled(), "a pose written isn't drawn yet" );
 		box.TakePose();
 		Assert.IsFalse( Settled(), "posed in place: settling again" );
+	}
+
+	/// <summary>
+	/// A skinned caster that isn't static, posed the same every frame with its bounds fixed (the editor previewing a prop in its
+	/// bind pose), settles into the far cascade's cache and stays there; one bone moving takes it out again, drawn over the
+	/// cache, whose cells it was in are drawn again.
+	/// </summary>
+	[TestMethod]
+	public void ASkinnedCasterPosedTheSameStaysInTheFarCache()
+	{
+		var world = SunWorld();
+		var bounds = new BBox( new Vector3( -20 ), new Vector3( 20 ) );
+		var prop = new MeshObject( TestSkinnedMesh( 1 ), new Transform( new Vector3( 300, 0, 0 ) ) ) { LocalBounds = bounds };
+		world.Add( prop );
+		var view = LookingDownX();
+		using var system = new RenderSystem();
+		var mesh = system.GetFeature<MeshRenderFeature>();
+		Transform[] pose = [new Transform( new Vector3( 300, 0, 0 ) ), new Transform( new Vector3( 300, 0, 10 ) )];
+		void Frame()
+		{
+			prop.SetBones( pose );
+			prop.LocalBounds = bounds;
+			CollectAndPrepare( system, world, view );
+		}
+
+		SettledCasters.Tick( 1e6f );
+		Frame();
+		SettledCasters.Reset( settled: true );
+		Frame();
+		var far = ShadowMapper.FarCaches.Single();
+		far.DrawnAt -= SettledCasters.Seconds;
+		Frame();
+		Assert.IsTrue( CacheViews( system ).Any( p => p.Visible( mesh ).Contains( prop.Index ) ), "the cache fills holding it" );
+		var draws = far.Draws;
+
+		for ( int i = 0; i < 5; i++ ) Frame();
+		Assert.AreEqual( draws, far.Draws, "the same pose again leaves the cache alone" );
+		Assert.IsFalse( FarView( system ).Visible( mesh ).Contains( prop.Index ), "and isn't drawn over it" );
+
+		pose[1] = new Transform( new Vector3( 300, 5, 10 ) );
+		Frame();
+		Assert.IsTrue( FarView( system ).Visible( mesh ).Contains( prop.Index ), "a bone moved: drawn over the cache" );
+		Assert.IsTrue( far.CellsDrawn > 0, "and the cells it was in drawn again" );
 	}
 
 	/// <summary>
