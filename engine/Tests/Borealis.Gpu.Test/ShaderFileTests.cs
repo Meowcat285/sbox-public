@@ -18,6 +18,29 @@ public class ShaderFileTests
 	internal static ContentFiles Files => Fixtures.WithCompiledShaders();
 
 	/// <summary>
+	/// A stream a mesh lacks reads the default stream: a texture coordinate (a vertex paint tint, TEXCOORD5) reads zeros, so
+	/// a shader that takes alpha 0 as "not painted" draws a mesh without vertex paint as it is; anything else reads
+	/// (0, 0, 0, 1). Streams the mesh has are its own.
+	/// </summary>
+	[TestMethod]
+	public void MissingTexCoordsReadZeros()
+	{
+		VertexInput[] inputs =
+		[
+			new( 0, VertexSemantic.Position, 0, SpirvScalar.Float, 3 ),
+			new( 1, VertexSemantic.TexCoord, 5, SpirvScalar.Float, 4 ),
+			new( 2, VertexSemantic.Color, 0, SpirvScalar.Float, 4 ),
+			new( 3, VertexSemantic.TexCoord, 4, SpirvScalar.UInt, 4 ),
+		];
+		var attributes = ShaderDefaults.MapVertices( inputs, input => input.Semantic == VertexSemantic.Position ? new VertexAttribute( 0, 0, VertexFormat.Float3, 0 ) : null, defaultBuffer: 2 );
+
+		Assert.AreEqual( new VertexAttribute( 0, 0, VertexFormat.Float3, 0 ), attributes[0] );
+		Assert.AreEqual( new VertexAttribute( 1, 2, VertexFormat.Float4, ShaderDefaults.ZeroDefaultOffset ), attributes[1] );
+		Assert.AreEqual( new VertexAttribute( 2, 2, VertexFormat.Float4, 0 ), attributes[2] );
+		Assert.AreEqual( new VertexAttribute( 3, 2, VertexFormat.UInt4, ShaderDefaults.ZeroDefaultOffset ), attributes[3] );
+	}
+
+	/// <summary>
 	/// Every combo of a compiled shader (line, a copy of the engine's old .shader kept by the tests) decompresses to valid SPIR-V
 	/// that reflects, and the vertex shader reads the position by semantic.
 	/// </summary>

@@ -28,7 +28,10 @@ public sealed class ShaderDefaults : IDisposable
 	/// <summary>A zeroed storage buffer.</summary>
 	public BufferHandle Storage { get; }
 
-	/// <summary>A 16-byte vertex stream, <c>(0, 0, 0, 1)</c> as floats, read with a stride of 0.</summary>
+	/// <summary>
+	/// A 32-byte vertex stream read with a stride of 0: <c>(0, 0, 0, 1)</c> as floats, then <c>(0, 0, 0, 0)</c> at
+	/// <see cref="ZeroDefaultOffset"/> for texture coordinates (<see cref="MapVertices"/>).
+	/// </summary>
 	public BufferHandle VertexDefaults { get; }
 
 	/// <summary>Defaults on <paramref name="gpu"/>.</summary>
@@ -37,12 +40,12 @@ public sealed class ShaderDefaults : IDisposable
 		this.gpu = gpu;
 		Uniform = gpu.CreateBuffer( new BufferInfo { Size = UniformSize, Usage = BufferUsage.Uniform, Name = "Default constants" } );
 		Storage = gpu.CreateBuffer( new BufferInfo { Size = BufferSize, Usage = BufferUsage.Storage, Name = "Default storage" } );
-		VertexDefaults = gpu.CreateBuffer( new BufferInfo { Size = 16, Usage = BufferUsage.Vertex, Name = "Default vertex stream" } );
+		VertexDefaults = gpu.CreateBuffer( new BufferInfo { Size = 32, Usage = BufferUsage.Vertex, Name = "Default vertex stream" } );
 
 		var zeros = new byte[BufferSize];
 		gpu.WriteBuffer( Uniform, zeros.AsSpan( 0, UniformSize ) );
 		gpu.WriteBuffer( Storage, zeros );
-		var defaults = new byte[16];
+		var defaults = new byte[32];
 		BinaryPrimitives.WriteSingleLittleEndian( defaults.AsSpan( 12 ), 1 );
 		gpu.WriteBuffer( VertexDefaults, defaults );
 	}
@@ -168,10 +171,15 @@ public sealed class ShaderDefaults : IDisposable
 		_ => Binding.Sampled( resource.Binding, Texture( resource.Dimension ) ),
 	};
 
+	/// <summary>Where <see cref="VertexDefaults"/> holds zeros, which texture coordinates a mesh lacks read.</summary>
+	public const int ZeroDefaultOffset = 16;
+
 	/// <summary>
 	/// Vertex attributes for a variant's inputs: those <paramref name="streams"/> supplies, and the rest from
 	/// <see cref="VertexDefaults"/> at buffer <paramref name="defaultBuffer"/> (stride 0), as native does for streams
-	/// a mesh lacks.
+	/// a mesh lacks: <c>(0, 0, 0, 1)</c>, and zeros for a texture coordinate. Shaders take a zero there as "not painted":
+	/// a vertex paint tint (<c>VertexPaintTintColor</c>, TEXCOORD5) whose alpha is 0 is white, so a mesh without vertex
+	/// paint draws its material as it is (with 1 there it was black).
 	/// </summary>
 	public static VertexAttribute[] MapVertices( IReadOnlyList<VertexInput> inputs, Func<VertexInput, VertexAttribute?> streams, int defaultBuffer )
 	{
@@ -181,7 +189,7 @@ public sealed class ShaderDefaults : IDisposable
 			var input = inputs[i];
 			attributes[i] = streams( input ) is { } attribute
 				? attribute with { Location = input.Location }
-				: new VertexAttribute( input.Location, defaultBuffer, input.Kind == SpirvScalar.Float ? VertexFormat.Float4 : VertexFormat.UInt4, 0 );
+				: new VertexAttribute( input.Location, defaultBuffer, input.Kind == SpirvScalar.Float ? VertexFormat.Float4 : VertexFormat.UInt4, input.Semantic == VertexSemantic.TexCoord ? ZeroDefaultOffset : 0 );
 		}
 
 		return attributes;
