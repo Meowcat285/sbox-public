@@ -506,6 +506,9 @@ public sealed unsafe partial class CommandList
 		AddEntry( &Execute, new Entry { Object1 = otherBuffer } );
 	}
 
+	/// <summary>Times the list was run (<see cref="ExecuteOnRenderThread"/>), for the tests.</summary>
+	internal int Replays { get; private set; }
+
 	/// <summary>
 	/// Run this command list
 	/// </summary>
@@ -517,6 +520,7 @@ public sealed unsafe partial class CommandList
 		// One execution at a time: the render-target stack is per-list state.
 		lock ( _playLock )
 		{
+			Replays++;
 			var listScope = OpenScopeFor( _sampler );
 
 			try

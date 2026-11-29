@@ -478,6 +478,9 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 			return;
 		}
 
+		// The command lists the frame being prepared runs, before what reads them (WantsDepthNormals)
+		TakeCommandLists();
+
 		// defaults - let components override
 		camera.CubemapFog.Enabled = false;
 		camera.Bloom.Enabled = false;
@@ -913,6 +916,9 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 		// Drawing blocks already have a prepared scene; don't run game preparation from their render jobs.
 		if ( !Graphics.IsActive )
 		{
+			// The render needs the device, so it waits for the render thread's frame anyway; waited for first, the camera
+			// is prepared with its registrations as they are now (TakeCommandLists)
+			if ( ThreadSafe.IsMainThread && !ThreadSafe.IsRenderThread ) Graphics.Backend.FinishDrawing();
 			Scene.PrepareSceneForRendering();
 			InitializeRendering();
 		}
@@ -1003,6 +1009,8 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 
 		using ( Scene.PushScope() )
 		{
+			// As at RenderToTexture: the render waits for the render thread's frame anyway
+			if ( ThreadSafe.IsMainThread && !ThreadSafe.IsRenderThread && !Graphics.IsActive ) Graphics.Backend.FinishDrawing();
 			Scene.PrepareSceneForRendering();
 			InitializeRendering();
 			if ( renderUI ) ResizeUI( targetBitmap.Size );
