@@ -351,14 +351,14 @@ public static class OfflineShaders
 	}
 
 	/// <summary>
-	/// A standalone pass module's vertex and pixel stages, every combination its offline compile makes, each named by the
+	/// A standalone pass module's vertex, pixel and compute stages, every combination its offline compile makes, each named by the
 	/// combos that differ from their minimum. Returns how many failed.
 	/// </summary>
 	static int DumpPassModule( SlangCompiler compiler, string source, string shaders, string name, string spirvFolder, string programFolder, Action<string> log )
 	{
 		var failed = 0;
 		var module = PassModule.Read( source, [shaders] );
-		foreach ( var (stage, kind) in new[] { ("VS", StageKind.Vertex), ("PS", StageKind.Pixel) } )
+		foreach ( var (stage, kind) in new[] { ("VS", StageKind.Vertex), ("PS", StageKind.Pixel), ("CS", StageKind.Compute) } )
 		{
 			var program = new DumpProgram( name, stage, [] );
 			foreach ( var values in SlangCompiler.OfflineCombinations( module, kind ) )

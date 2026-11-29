@@ -64,12 +64,6 @@ internal class ShaderStats( string[] asics, string[] shaders )
 
 	internal ExitCode Run() => BuildDisplay.Run( "Shader stats", () =>
 	{
-		if ( !OperatingSystem.IsWindows() )
-		{
-			Log.Error( "shader-stats needs Windows: it drives ShaderCompiler.exe and the Windows build of RGA." );
-			return ExitCode.Failure;
-		}
-
 		var unknown = asics.Where( x => !Targets.ContainsKey( x ) ).ToArray();
 		if ( unknown.Length > 0 )
 		{
@@ -89,7 +83,7 @@ internal class ShaderStats( string[] asics, string[] shaders )
 			var rga = FindRga( root, version );
 			if ( rga is null ) return ExitCode.Failure;
 
-			var llpc = Path.Combine( Path.GetDirectoryName( rga ), "utils", "amdllpc.exe" );
+			var llpc = Path.Combine( Path.GetDirectoryName( rga ), "utils", "amdllpc" + Exe );
 			if ( !File.Exists( llpc ) )
 			{
 				Log.Error( $"{llpc} is missing - RGA {version} ships it." );
@@ -119,6 +113,15 @@ internal class ShaderStats( string[] asics, string[] shaders )
 		return ExitCode.Success;
 	} );
 
+	static string Exe => OperatingSystem.IsWindows() ? ".exe" : "";
+
+	/// <summary>
+	/// The release archive of RGA <paramref name="version"/> for this OS: a zip on Windows, a tarball (named
+	/// <c>rga-linux-</c> before 2.14) on Linux.
+	/// </summary>
+	static string RgaArchive( string version ) => OperatingSystem.IsWindows() ? $"rga-windows-x64-{version}.zip"
+		: version == Gfx10RgaVersion ? $"rga-linux-{version}.tgz" : $"rga-{version}.tgz";
+
 	/// <summary>
 	/// The RGA release whose amdllpc compiles a target.
 	/// </summary>
@@ -137,13 +140,13 @@ internal class ShaderStats( string[] asics, string[] shaders )
 			return null;
 		}
 
-		var url = $"https://github.com/GPUOpen-Tools/radeon_gpu_analyzer/releases/download/{version}/rga-windows-x64-{version}.zip";
+		var archive = RgaArchive( version );
+		var url = $"https://github.com/GPUOpen-Tools/radeon_gpu_analyzer/releases/download/{version}/{archive}";
 		var dir = Path.Combine( root, "src", "thirdparty", "rga", version );
-		var exe = Path.Combine( dir, "rga.exe" );
-		if ( File.Exists( exe ) ) return exe;
+		if ( FindRgaIn( dir ) is { } found ) return found;
 
 		BuildDisplay.Status( $"Download Radeon GPU Analyzer {version}" );
-		var zip = Path.Combine( Path.GetTempPath(), $"rga-windows-x64-{version}.zip" );
+		var zip = Path.Combine( Path.GetTempPath(), archive );
 		try
 		{
 			using ( var http = new HttpClient { Timeout = TimeSpan.FromMinutes( 30 ) } )
@@ -164,7 +167,16 @@ internal class ShaderStats( string[] asics, string[] shaders )
 			}
 
 			BuildDisplay.Status( "Extract Radeon GPU Analyzer" );
-			ZipFile.ExtractToDirectory( zip, dir, true );
+			if ( zip.EndsWith( ".zip", StringComparison.Ordinal ) )
+			{
+				ZipFile.ExtractToDirectory( zip, dir, true );
+			}
+			else
+			{
+				Directory.CreateDirectory( dir );
+				using var tgz = new GZipStream( File.OpenRead( zip ), CompressionMode.Decompress );
+				System.Formats.Tar.TarFile.ExtractToDirectory( tgz, dir, true );
+			}
 		}
 		catch ( Exception e )
 		{
@@ -176,17 +188,24 @@ internal class ShaderStats( string[] asics, string[] shaders )
 			File.Delete( zip );
 		}
 
-		if ( File.Exists( exe ) ) return exe;
-		Log.Error( $"{url} didn't contain rga.exe" );
+		if ( FindRgaIn( dir ) is { } extracted ) return extracted;
+		Log.Error( $"{url} didn't contain rga{Exe}" );
 		return null;
 	}
+
+	/// <summary>
+	/// rga in an extracted release: at its root on Windows, in the versioned folder the Linux tarballs hold.
+	/// </summary>
+	static string FindRgaIn( string dir ) => Directory.Exists( dir )
+		? Directory.EnumerateFiles( dir, "rga" + Exe, new EnumerationOptions { RecurseSubdirectories = true, MaxRecursionDepth = 1 } ).FirstOrDefault()
+		: null;
 
 	/// <summary>
 	/// Compile every shader's stages with Slang (<c>ShaderCompiler -slang --dump-spirv</c>), writing SPIR-V instead of .shader_c.
 	/// </summary>
 	bool DumpSpirv( string game, string cache )
 	{
-		var compiler = Path.Combine( game, "bin", "managed", "ShaderCompiler.exe" );
+		var compiler = Path.Combine( game, "bin", "managed", "ShaderCompiler" + Exe );
 		if ( !File.Exists( compiler ) )
 		{
 			Log.Error( $"Shader compiler not found at {compiler} - build the engine first." );
