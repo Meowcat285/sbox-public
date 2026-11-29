@@ -196,13 +196,12 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 	static readonly ProfileScope _executeCommandList = new( "Camera.ExecuteCommandList" );
 
 	/// <summary>
-	/// What the custom command lists the view drawn with <paramref name="camera"/> runs read (<see cref="CommandList.Inputs"/>):
-	/// its copy's registrations, or the registrations as they are for a view this component never prepared. The built-in HUD
-	/// and overlay commands read none of the frame.
+	/// Whether the view drawn with <paramref name="camera"/> runs custom command lists: its copy's registrations, or the
+	/// registrations as they are for a view this component never prepared. They may read the normals G-buffer without saying
+	/// so (a blit's shader can sample it), so a view with any keeps it. The built-in HUD and overlay commands don't read it.
 	/// </summary>
-	StageInputs CustomCommandListInputs( SceneCamera camera )
+	bool HasCustomCommandLists( SceneCamera camera )
 	{
-		var inputs = StageInputs.None;
 		if ( TakenFor( camera ) is { } taken )
 		{
 			foreach ( var list in taken.Stages.Values )
@@ -210,11 +209,11 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 				foreach ( var entry in list )
 				{
 					if ( entry.List != _hudCommandList && entry.List != _overlayCommandList )
-						inputs |= entry.List.Inputs;
+						return true;
 				}
 			}
 
-			return inputs;
+			return false;
 		}
 
 		lock ( _commandListLock )
@@ -224,12 +223,12 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 				foreach ( var entry in list )
 				{
 					if ( entry.List != _hudCommandList && entry.List != _overlayCommandList )
-						inputs |= entry.List.Inputs;
+						return true;
 				}
 			}
 		}
 
-		return inputs;
+		return false;
 	}
 
 	/// <summary>

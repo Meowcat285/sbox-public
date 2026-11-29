@@ -23,6 +23,8 @@ internal sealed class DevToolsRenderingTab : DevToolsTab
 	readonly Label _detailHint;
 	readonly DevToolsFacts _counters;
 	readonly Panel _deviceLines;
+	readonly Panel _stageLines;
+	ManagedFramePlan.PublishedStages _stagesKey;
 	readonly List<DevTools.RenderPass> _passes = new();
 	readonly List<DevTools.SkippedLayer> _skipped = new();
 	readonly List<DevTools.GpuPass> _profilerPasses = new();
@@ -113,6 +115,10 @@ internal sealed class DevToolsRenderingTab : DevToolsTab
 		_counters = AddChild( new DevToolsFacts() );
 		_counters.AddClass( "span-all" );
 
+		var stages = AddChild( new DevToolsSection( "Stage plan", "span-all" ) );
+		_stageLines = new Panel( null, "device-lines" );
+		stages.Collapsible( body => body.AddChild( _stageLines ) );
+
 		var device = AddChild( new DevToolsSection( "Device report", "span-all" ) );
 		_deviceLines = new Panel( null, "device-lines" );
 		device.Collapsible( body => body.AddChild( _deviceLines ) );
@@ -155,7 +161,60 @@ internal sealed class DevToolsRenderingTab : DevToolsTab
 		RefreshTree( s, plan is not null );
 		RefreshDetail( s, plan, timeline );
 		RefreshCounters( f, m, isManaged );
+		RefreshStages( plan );
 		RefreshDevice( f );
+	}
+
+	/// <summary>
+	/// The shown frame's stage plan (<see cref="StagePlan"/>), as the renderer ran it for the window camera: each step in order,
+	/// where it drew, the colour it wrote, what it read, and why it didn't run. A picked frame shows its own.
+	/// </summary>
+	void RefreshStages( ManagedFramePlan plan )
+	{
+		if ( _stageLines.Parent is null ) return;
+		var stages = plan?.Stages;
+		if ( stages == _stagesKey && _stageLines.ChildrenCount > 0 ) return;
+		_stagesKey = stages;
+
+		_stageLines.DeleteChildren( true );
+		if ( stages is null )
+		{
+			_stageLines.AddChild( new Label( plan is null ? "No managed frame plan." : "No stage plan for this frame." ) );
+			return;
+		}
+
+		_stageLines.AddChild( new Label( $"{stages.Camera}: step, where, colour, reads, note" ) );
+		foreach ( var step in stages.Steps )
+		{
+			var note = step.Why ?? (step.Runs && !step.Draws ? "nothing to draw" : "");
+			var line = $"{(step.Runs ? " " : "-")} {step.Name,-18} {SectionText( step.Section ),-6} {ColourText( step.Colour ),-10} {InputsText( step.Inputs ),-22} {note}";
+			_stageLines.AddChild( new Label( line ) );
+		}
+	}
+
+	static string SectionText( StageSection section ) => section switch
+	{
+		StageSection.Scene => "scene",
+		StageSection.Frame => "frame",
+		_ => "output",
+	};
+
+	static string ColourText( StageColour colour ) => colour switch
+	{
+		StageColour.LinearHdr => "linear HDR",
+		StageColour.Linear => "linear",
+		_ => "gamma",
+	};
+
+	static string InputsText( StageInputs inputs )
+	{
+		if ( inputs == StageInputs.None ) return "-";
+		var parts = new List<string>( 4 );
+		if ( (inputs & StageInputs.Color) != 0 ) parts.Add( "colour" );
+		if ( (inputs & StageInputs.Depth) != 0 ) parts.Add( "depth" );
+		if ( (inputs & StageInputs.Normals) != 0 ) parts.Add( "normals" );
+		if ( (inputs & StageInputs.Motion) != 0 ) parts.Add( "motion" );
+		return string.Join( " ", parts );
 	}
 
 	void RefreshContext( DevTools.Summary s, FrameStats f, ManagedFrameCounters m, bool isManaged, DevTools.GpuLayout timeline )

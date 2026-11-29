@@ -32,11 +32,11 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 	}
 
 	/// <summary>
-	/// Whether this camera's drawing may read the depth-normals prepass's G-buffer: the scene asks, or a post processing layer
-	/// or custom command list reads normals (<see cref="StageInputs.Normals"/>, which a list whose entries can't all be told
-	/// does). A colour-only effect (a frame grab and a blit) doesn't.
+	/// Whether this camera's drawing may read the depth-normals prepass's G-buffer: the scene asks, or it has post processing
+	/// or custom command lists, any of whose shaders may sample normals without saying so. Conservative on purpose: what a
+	/// list records can't tell a blit that samples normals from a colour-only tint.
 	/// </summary>
-	bool WantsDepthNormals( SceneCamera camera ) => Scene.RenderAttributes.GetBool( "NeedsDepthNormals" ) || ((DrawnPostProcess.Inputs | CustomCommandListInputs( camera )) & StageInputs.Normals) != 0;
+	bool WantsDepthNormals( SceneCamera camera ) => Scene.RenderAttributes.GetBool( "NeedsDepthNormals" ) || DrawnPostProcess.HasLayers || HasCustomCommandLists( camera );
 
 	/// <summary>
 	/// Whether independent post processing can run ahead of <paramref name="stage"/> on <paramref name="queue"/>.

@@ -37,6 +37,13 @@ public class StagePlanTests
 		return names;
 	}
 
+	// The scene's stages, as before Borealis schedules them, then the frame block's
+	static void Resolve( StagePlan plan, in StagePlan.FrameSetup setup, IStageContents contents )
+	{
+		plan.ResolveScene( contents );
+		plan.ResolveFrame( setup, contents );
+	}
+
 	static StageStep Step( StagePlan plan, Stage stage )
 	{
 		foreach ( var step in plan.Steps )
@@ -66,7 +73,7 @@ public class StagePlanTests
 	{
 		var plan = new StagePlan();
 		var contents = new Contents();
-		plan.ResolveFrame( new StagePlan.FrameSetup { Upscaling = true, Exposure = true }, contents );
+		Resolve( plan, new StagePlan.FrameSetup { Upscaling = true, Exposure = true }, contents );
 		plan.ResolveOutput( Window with { EarlyUI = true, Overlays = true }, contents );
 
 		CollectionAssert.AreEqual( new[]
@@ -103,7 +110,7 @@ public class StagePlanTests
 		contents.Lists[Stage.EarlyUI] = new CommandList( "early ui" );
 
 		var plan = new StagePlan();
-		plan.ResolveFrame( default, contents );
+		Resolve( plan, default, contents );
 		plan.ResolveOutput( Window with { EarlyUI = true }, contents );
 
 		var names = Names( plan.Steps );
@@ -137,9 +144,9 @@ public class StagePlanTests
 		var tonemap = Uber( contents.Layers, Stage.Tonemapping, UberPostEffect.Tonemap );
 
 		var fused = new StagePlan();
-		fused.ResolveFrame( new StagePlan.FrameSetup { FoldTonemap = true }, contents );
+		Resolve( fused, new StagePlan.FrameSetup { FoldTonemap = true }, contents );
 		var unfused = new StagePlan();
-		unfused.ResolveFrame( new StagePlan.FrameSetup { FoldTonemap = false }, contents );
+		Resolve( unfused, new StagePlan.FrameSetup { FoldTonemap = false }, contents );
 
 		Assert.AreSame( tonemap, fused.OutputTonemap );
 		Assert.IsNull( unfused.OutputTonemap );
@@ -148,7 +155,7 @@ public class StagePlanTests
 		Assert.AreEqual( "tonemap drawn by the output copy", Step( fused, Stage.Tonemapping ).Why );
 
 		// A frame that was never output (rendered unseen) leaves nothing behind: its next plan decides again
-		fused.ResolveFrame( new StagePlan.FrameSetup { FoldTonemap = false }, contents );
+		Resolve( fused, new StagePlan.FrameSetup { FoldTonemap = false }, contents );
 		Assert.IsNull( fused.OutputTonemap );
 		Assert.IsTrue( contents.Layers.DrawsAt( Stage.Tonemapping, fused ) );
 	}
@@ -199,29 +206,142 @@ public class StagePlanTests
 	}
 
 	/// <summary>
-	/// A colour-only effect keeps neither depth nor normals alive: the frame block's inputs (which decide a multisampled frame's
-	/// depth resolve) and the layers' inputs (which decide <c>NeedsDepthNormals</c>) leave them out; an effect that draws
-	/// geometry keeps both.
+	/// A colour-only effect doesn't make the frame resolve depth: the frame block's inputs (which decide a multisampled frame's
+	/// depth resolve) leave it out once its blit's material is known not to use depth; an effect that draws geometry keeps it.
 	/// </summary>
 	[TestMethod]
-	public void AColourOnlyEffectReadsNoDepthOrNormals()
+	public void AColourOnlyEffectReadsNoDepth()
 	{
+		var material = Fake();
+		MaterialDepthUse.Observe( material, false );
 		var contents = new Contents();
 		var tint = contents.Layers.CreateLayer( Stage.BeforePostProcess );
 		tint.CommandList = new CommandList( "tint" );
 		tint.CommandList.Attributes.GrabFrameTexture( "ColorBuffer" );
+		tint.CommandList.Blit( material );
 
 		var plan = new StagePlan();
-		plan.ResolveFrame( default, contents );
+		Resolve( plan, default, contents );
 		Assert.AreEqual( StageInputs.Color, plan.FrameInputs );
 		Assert.AreEqual( StageInputs.Color, Step( plan, Stage.BeforePostProcess ).Inputs );
-		Assert.AreEqual( StageInputs.None, contents.Layers.Inputs & (StageInputs.Depth | StageInputs.Normals) );
 
 		var outline = contents.Layers.CreateLayer( Stage.AfterTransparent );
 		outline.CommandList = new CommandList( "outline" );
 		outline.CommandList.InsertList( new CommandList( "models" ) );
-		plan.ResolveFrame( default, contents );
+		Resolve( plan, default, contents );
 		Assert.AreEqual( StageInputs.Unknown, plan.FrameInputs & StageInputs.Unknown );
-		Assert.AreNotEqual( StageInputs.None, contents.Layers.Inputs & StageInputs.Normals );
+	}
+
+	// A material with no native one behind it: only its identity and shader version matter to MaterialDepthUse
+	static Material Fake()
+	{
+		var material = (Material)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject( typeof( Material ) );
+		GC.SuppressFinalize( material );
+		return material;
+	}
+
+	static void ChangeShader( Material material )
+	{
+		var property = typeof( Material ).GetProperty( "ShaderVersion", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic );
+		property.SetValue( material, (int)property.GetValue( material ) + 1 );
+	}
+
+	/// <summary>
+	/// A registered list's blit is asked about its material's depth use each time the view is planned, not when it was recorded:
+	/// recorded before the material first draws it uses depth, then not once a draw shows it doesn't, then again once the
+	/// material's shader changes, all without recording the list again.
+	/// </summary>
+	[TestMethod]
+	public void ABlitsDepthUseFollowsItsMaterialAcrossReplays()
+	{
+		var material = Fake();
+		var list = new CommandList( "persistent blit" );
+		list.Attributes.GrabFrameTexture( "ColorBuffer" );
+		list.Blit( material );
+		Assert.AreEqual( StageInputs.Color | StageInputs.Depth, list.Inputs, "not drawn yet: it may test depth" );
+
+		MaterialDepthUse.Observe( material, false );
+		Assert.AreEqual( StageInputs.Color, list.Inputs, "its draws don't use depth" );
+
+		ChangeShader( material );
+		Assert.AreEqual( StageInputs.Color | StageInputs.Depth, list.Inputs, "a new shader may test depth" );
+
+		MaterialDepthUse.Observe( material, true );
+		Assert.AreEqual( StageInputs.Color | StageInputs.Depth, list.Inputs );
+	}
+
+	/// <summary>
+	/// The scene's stages are planned before Borealis schedules them, and it schedules from the plan: a stage nothing draws at
+	/// isn't (except the first, which starts the frame's pipeline textures), and the plan says so.
+	/// </summary>
+	[TestMethod]
+	public void SceneStagesArePlannedBeforeTheyAreScheduled()
+	{
+		var contents = new Contents();
+		contents.Lists[Stage.AfterSkybox] = new CommandList( "sky" );
+		var plan = new StagePlan();
+		plan.ResolveScene( contents );
+
+		Assert.IsTrue( plan.DrawsInScene( Stage.AfterDepthPrepass ), "the first stage always runs" );
+		Assert.IsFalse( Step( plan, Stage.AfterDepthPrepass ).Draws );
+		Assert.IsFalse( plan.DrawsInScene( Stage.AfterOpaque ), "nothing draws after opaque: not scheduled" );
+		Assert.IsFalse( Step( plan, Stage.AfterOpaque ).Runs );
+		Assert.IsTrue( plan.DrawsInScene( Stage.AfterSkybox ) );
+		Assert.IsTrue( Step( plan, Stage.AfterSkybox ).Runs && Step( plan, Stage.AfterSkybox ).Draws );
+
+		// The frame block keeps the scene's rows
+		plan.ResolveFrame( default, contents );
+		Assert.IsFalse( Step( plan, Stage.AfterOpaque ).Runs );
+	}
+
+	/// <summary>A UI-only camera's plan runs none of the scene's or frame's steps; a cube face runs only AfterTransparent.</summary>
+	[TestMethod]
+	public void FramelessViewsAndCubeFacesPlanWhatTheyRun()
+	{
+		var contents = new Contents();
+		contents.Lists[Stage.AfterTransparent] = new CommandList( "probe" );
+		contents.Lists[Stage.BeforePostProcess] = new CommandList( "post" );
+
+		var ui = new StagePlan();
+		ui.ResolveFrameless();
+		ui.ResolveOutput( Window with { Frame = false }, contents );
+		foreach ( var step in ui.Steps )
+			if ( step.Section != StageSection.Output ) Assert.IsFalse( step.Runs, step.Name );
+		Assert.IsTrue( Step( ui, Stage.UI ).Runs && Step( ui, Stage.AfterUI ).Runs );
+		Assert.AreEqual( "Background", ui.OutputSteps[0].Name );
+
+		var face = new StagePlan();
+		face.ResolveCubeFace( contents );
+		Assert.AreEqual( 0, face.OutputSteps.Length );
+		foreach ( var step in face.Steps )
+			Assert.AreEqual( step.Kind == StageStepKind.Stage && step.Stage == Stage.AfterTransparent, step.Runs, step.Name );
+		Assert.IsTrue( Step( face, Stage.AfterTransparent ).Draws );
+	}
+
+	/// <summary>
+	/// A view's stage plan goes with the frame plan published for that view, so a picked frame shows its own stages, and
+	/// another view's plan isn't given them.
+	/// </summary>
+	[TestMethod]
+	public void StagesGoWithTheirViewsFramePlan()
+	{
+		ManagedFramePlan.Want();
+		object view = new(), other = new();
+		var older = new ManagedFramePlan { View = view };
+		older.Publish();
+		var steps = new[] { new StageStep { Kind = StageStepKind.Stage, Stage = Stage.UI, Runs = true } };
+		Assert.IsTrue( ManagedFramePlan.WantsStages( view ) );
+		ManagedFramePlan.AttachStages( view, "first", steps );
+		Assert.AreEqual( "first", older.Stages?.Camera );
+		Assert.IsFalse( ManagedFramePlan.WantsStages( view ), "attached once" );
+
+		var otherPlan = new ManagedFramePlan { View = other };
+		otherPlan.Publish();
+		var newer = new ManagedFramePlan { View = view };
+		newer.Publish();
+		ManagedFramePlan.AttachStages( view, "second", steps );
+		Assert.AreEqual( "second", newer.Stages?.Camera );
+		Assert.AreEqual( "first", older.Stages.Camera, "the older frame keeps its own" );
+		Assert.IsNull( otherPlan.Stages, "another view's plan gets none" );
 	}
 }

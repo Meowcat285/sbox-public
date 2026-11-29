@@ -68,8 +68,15 @@ internal sealed class GpuCameraStages : IRenderStages, IDisposable
 	public bool HasEarlyPostProcess( RenderStage stage, StageQueue queue )
 		=> Camera is not null && Frame is not null && View is not null && Camera.HasEarlyPostProcess( (Stage)stage, (PostProcessQueue)queue );
 
+	/// <summary>
+	/// Whether Borealis schedules a scene stage: as the view's plan says (<see cref="StagePlan.DrawsInScene"/>), so the plan the
+	/// dev tools show is the one that ran.
+	/// </summary>
 	public bool MayDrawAt( RenderStage stage )
-		=> Camera is not null && Frame is not null && View is not null && Camera.MayDrawAt( (Stage)stage );
+		=> Camera is not null && Frame is not null && View is not null && (Plan?.DrawsInScene( (Stage)stage ) ?? Camera.MayDrawAt( (Stage)stage ));
+
+	/// <summary>The plan of the view being drawn, its scene stages resolved (<see cref="StagePlan.ResolveScene"/>).</summary>
+	public StagePlan Plan { get; set; }
 
 	/// <summary>
 	/// The camera has command lists at <paramref name="stage"/> (<see cref="CameraComponent.AddCommandList"/>).

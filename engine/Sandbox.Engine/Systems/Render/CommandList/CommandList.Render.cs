@@ -17,11 +17,12 @@ public sealed unsafe partial class CommandList
 			if ( !renderer.IsValid() )
 				return;
 
-			// The engine's drawing of the renderer's scene object (no game code), so it replays on the render thread too
+			// The engine's drawing of the renderer's scene object (no game code), so it replays on the render thread too: its own
+			// materials, depth tested, into the bound target, so its reads can't be told (StageInputs.Unknown)
 			renderer.RenderSceneObject( commandList.PlayedRendererSetup( entry ) );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = renderer }, RendererSetupStore, rendererSetup, StageInputs.None );
+		AddEntry( &Execute, new Entry { Object1 = renderer }, RendererSetupStore, rendererSetup, StageInputs.Unknown );
 	}
 
 	/// <summary>

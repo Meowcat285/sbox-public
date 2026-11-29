@@ -273,7 +273,7 @@ internal sealed partial class SceneBridge
 		if ( plan is null )
 		{
 			plan = Output.FramelessPlan ??= new StagePlan();
-			plan.ResolveFrame( default, camera );
+			plan.ResolveFrameless();
 		}
 
 		var setup = new StagePlan.OutputSetup
@@ -301,11 +301,15 @@ internal sealed partial class SceneBridge
 		return plan;
 	}
 
-	/// <summary>The window camera's plan, for the dev tools's frame plan while it shows one (<see cref="ManagedFramePlan.Wanted"/>).</summary>
+	/// <summary>
+	/// The window camera's stage plan, given to the frame plan Borealis published for its view (<see cref="ManagedFramePlan.AttachStages"/>)
+	/// while the dev tools show plans: a copy only then.
+	/// </summary>
 	void PublishStagePlan( SceneCamera camera, StagePlan plan )
 	{
-		if ( !ManagedFramePlan.StagesDue || Output.WindowOutput.Camera != camera ) return;
-		ManagedFramePlan.PublishStages( camera.Name, plan.Snapshot() );
+		var (windowCamera, _, _, view) = Output.WindowOutput;
+		if ( windowCamera != camera || !ManagedFramePlan.WantsStages( view ) ) return;
+		ManagedFramePlan.AttachStages( view, camera.Name, plan.Snapshot() );
 	}
 
 	void DrawOutputStages( SceneCamera camera, BorealisGpuFrame frame, StagePlan plan, bool encode, bool flipX, bool flipY, RenderView overlay )
@@ -452,9 +456,16 @@ internal sealed partial class SceneBridge
 		stages.View = gpuView;
 		stages.PrepareScreenSpaceReflections();
 
+		// The view's stage plan, its scene stages first: Borealis schedules them from it (GpuCameraStages.MayDrawAt)
+		var plan = frame.Plan ??= new StagePlan();
+		plan.ResolveScene( camera );
+		stages.Plan = plan;
+
 		// Dynamic objects its overlay layers reach wait for the output (DrawOverlays)
 		BorealisGpuCustomDraw.ForgetOverlays( state.View );
 
+		var scenePlan = camera.StagePlan;
+		camera.StagePlan = plan;
 		try
 		{
 			using ( SceneTiming.Scope() )
@@ -464,6 +475,8 @@ internal sealed partial class SceneBridge
 		finally
 		{
 			stages.Camera = null;
+			stages.Plan = null;
+			camera.StagePlan = scenePlan;
 		}
 
 		frame.Adopt( state.GpuTarget, state.System.Frame.Constants, state.System.BloomObjects, state.System.ReactiveDepth, state.System.DepthChain, state.System.ObjectMotion );
@@ -476,7 +489,6 @@ internal sealed partial class SceneBridge
 		// its steps; a multisampled frame resolves its depth only when one of them reads it. Not under the reactive mask's
 		// debug view, drawn over the tonemapped frame
 		var reactiveMask = upscaling && gpuView.ToolsVisMode == (int)SceneCameraDebugMode.ReactiveMask;
-		var plan = frame.Plan ??= new StagePlan();
 
 		using var _ = PostTiming.Scope();
 		var outerPlan = camera.StagePlan;

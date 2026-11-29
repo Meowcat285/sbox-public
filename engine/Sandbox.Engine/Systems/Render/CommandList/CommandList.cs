@@ -139,13 +139,20 @@ public sealed unsafe partial class CommandList
 		/// <summary>Whether the list runs (<see cref="CommandList.Enabled"/>): not reset by <see cref="Clear"/>.</summary>
 		public bool Enabled = true;
 
-		/// <summary>What the recorded entries read of a view's frame (<see cref="CommandList.Inputs"/>).</summary>
+		/// <summary>What the recorded entries read of a view's frame (<see cref="CommandList.Inputs"/>), past their materials.</summary>
 		public StageInputs Inputs;
+
+		/// <summary>
+		/// The materials of the recorded blits and quads, whose depth use is asked each time the list's inputs are (at a view's
+		/// planning), not when they were recorded: a material's draws show it after it's recorded (<see cref="MaterialDepthUse"/>).
+		/// </summary>
+		public List<Material> Materials;
 
 		public void Clear()
 		{
 			Entries.Clear();
 			Inputs = StageInputs.None;
+			Materials?.Clear();
 			PayloadUsed = 0;
 			ViewSetups?.Clear();
 			ReflectionSetups?.Clear();
@@ -160,6 +167,7 @@ public sealed unsafe partial class CommandList
 			Enabled = other.Enabled;
 			Entries.AddRange( other.Entries );
 			Inputs = other.Inputs;
+			Copy( other.Materials, ref Materials );
 			if ( Payload.Length < other.PayloadUsed ) Payload = new byte[other.Payload.Length];
 			other.Payload.AsSpan( 0, other.PayloadUsed ).CopyTo( Payload );
 			PayloadUsed = other.PayloadUsed;
@@ -301,7 +309,40 @@ public sealed unsafe partial class CommandList
 	/// whose reads can't be told (a model, a custom draw, an inserted list) taken as reading all. What a replay on this thread
 	/// would run (<see cref="Playback"/>); none while it's disabled.
 	/// </summary>
-	internal StageInputs Inputs => Playback() is { Enabled: true } playback ? playback.Inputs : StageInputs.None;
+	internal StageInputs Inputs
+	{
+		get
+		{
+			if ( Playback() is not { Enabled: true } recorded ) return StageInputs.None;
+			var inputs = recorded.Inputs;
+			if ( recorded.Materials is { } materials )
+			{
+				foreach ( var material in materials )
+				{
+					if ( (inputs & StageInputs.Depth) != 0 ) break;
+					inputs |= MaterialDepthUse.Of( material );
+				}
+			}
+
+			return inputs;
+		}
+	}
+
+	/// <summary>
+	/// Add a draw of <paramref name="material"/> into the bound target (a blit, a quad): what it reads is its material's depth
+	/// use, asked each time the list's <see cref="Inputs"/> are rather than when it's recorded.
+	/// </summary>
+	void AddMaterialEntry( delegate*< ref Entry, CommandList, void > execute, Entry data, Material material )
+	{
+		data.Execute = execute;
+
+		lock ( _lock )
+		{
+			Writing();
+			_recorded.Entries.Add( data );
+			(_recorded.Materials ??= new List<Material>( 2 )).Add( material );
+		}
+	}
 
 	// Read while the entry executes, from the set being replayed
 	T ReadPayload<T>( in Entry entry ) where T : unmanaged => MemoryMarshal.Read<T>( (_playing ?? _recorded).Payload.AsSpan( entry.Count ) );
@@ -418,7 +459,7 @@ public sealed unsafe partial class CommandList
 			Graphics.Blit( (Material)entry.Object1, (RenderAttributes)entry.Object2 );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = material, Object2 = attributes }, MaterialDepthUse.Of( material ) );
+		AddMaterialEntry( &Execute, new Entry { Object1 = material, Object2 = attributes }, material );
 	}
 
 	public void DrawQuad( Rect rect, Material material, Color color )
@@ -428,7 +469,7 @@ public sealed unsafe partial class CommandList
 			Graphics.DrawQuad( new Rect( entry.Data1.x, entry.Data1.y, entry.Data1.z, entry.Data1.w ), (Material)entry.Object1, new Color( entry.Data2.x, entry.Data2.y, entry.Data2.z, entry.Data2.w ) );
 		}
 
-		AddEntry( &Execute, new Entry { Data1 = new Vector4( rect.Left, rect.Top, rect.Width, rect.Height ), Object1 = material, Data2 = new Vector4( color.r, color.g, color.b, color.a ) }, MaterialDepthUse.Of( material ) );
+		AddMaterialEntry( &Execute, new Entry { Data1 = new Vector4( rect.Left, rect.Top, rect.Width, rect.Height ), Object1 = material, Data2 = new Vector4( color.r, color.g, color.b, color.a ) }, material );
 	}
 
 	public void DrawScreenQuad( Material material, Color color )
@@ -438,7 +479,7 @@ public sealed unsafe partial class CommandList
 			Graphics.DrawQuad( Graphics.Viewport, (Material)entry.Object1, new Color( entry.Data1.x, entry.Data1.y, entry.Data1.z, entry.Data1.w ) );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = material, Data1 = new Vector4( color.r, color.g, color.b, color.a ) }, MaterialDepthUse.Of( material ) );
+		AddMaterialEntry( &Execute, new Entry { Object1 = material, Data1 = new Vector4( color.r, color.g, color.b, color.a ) }, material );
 	}
 
 	[Obsolete]

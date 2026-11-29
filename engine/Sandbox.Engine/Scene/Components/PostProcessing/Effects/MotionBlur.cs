@@ -34,6 +34,6 @@ public sealed class MotionBlur : BasePostProcess<MotionBlur>
 		Blit( blit, "MotionBlur" );
 
 		// It reads each pixel's motion, objects' own included
-		Camera.PostProcess.ReadsMotionVectors = true;
+		Camera.PostProcess.LastLayerReadsMotion();
 	}
 }

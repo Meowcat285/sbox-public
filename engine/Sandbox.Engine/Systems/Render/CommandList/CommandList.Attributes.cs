@@ -30,13 +30,13 @@ public sealed partial class CommandList
 				(Material)entry.Object1, new Color( entry.Data2.x, entry.Data2.y, entry.Data2.z, entry.Data2.w ),
 				((AttributeAccess)entry.Object2)._get() );
 		}
-		AddEntry( &Execute, new Entry
+		AddMaterialEntry( &Execute, new Entry
 		{
 			Data1 = new Vector4( rect.Left, rect.Top, rect.Width, rect.Height ),
 			Data2 = new Vector4( color.r, color.g, color.b, color.a ),
 			Object1 = material,
 			Object2 = attributes
-		}, MaterialDepthUse.Of( material ) );
+		}, material );
 	}
 
 	internal unsafe void DrawIndexedInstanced( GpuBuffer indices, Material material, int count, AttributeAccess attributes )

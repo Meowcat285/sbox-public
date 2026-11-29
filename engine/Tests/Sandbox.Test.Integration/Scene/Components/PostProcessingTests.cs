@@ -528,6 +528,71 @@ public class PostProcessingComponentTest
 	}
 
 	/// <summary>
+	/// A list that draws a renderer draws its scene object's own materials, depth tested, into the bound target: what it reads
+	/// can't be told, so a multisampled frame binds its resolved depth for it (an occluded mesh stays hidden).
+	/// </summary>
+	[TestMethod]
+	public void DrawingARendererReadsDepth()
+	{
+		var scene = new Scene();
+		try
+		{
+			using var sceneScope = scene.Push();
+			var renderer = scene.CreateObject().Components.Create<ModelRenderer>();
+			renderer.Model = Model.Load( "models/dev/box.vmdl" );
+
+			var list = new CommandList( "draw renderer" );
+			list.DrawRenderer( renderer );
+			Assert.AreEqual( StageInputs.Unknown, list.Inputs & StageInputs.Unknown );
+		}
+		finally
+		{
+			scene.Destroy();
+		}
+	}
+
+	/// <summary>
+	/// A custom command list keeps the depth-normals G-buffer even when it only grabs the frame's colour and blits: what it
+	/// records can't tell a tint from a shader that samples normals, so the requirement stays conservative. Without screen-space
+	/// reflections (which ask for it on every camera), an empty camera doesn't ask.
+	/// </summary>
+	[TestMethod]
+	public void ACustomCommandListKeepsTheNormalsGBuffer()
+	{
+		var oldRatio = ScreenSpaceReflectionsPass.DownsampleRatio;
+		ScreenSpaceReflectionsPass.DownsampleRatio = 0;
+
+		var scene = new Scene();
+		try
+		{
+			using var sceneScope = scene.Push();
+			var cam = scene.CreateObject().Components.Create<CameraComponent>();
+
+			Update();
+			Assert.IsFalse( cam.SceneCamera.TracesScreenSpaceReflections );
+			Assert.IsFalse( cam.SceneCamera.Attributes.GetBool( "NeedsDepthNormals" ), "nothing reads normals" );
+
+			var tint = new CommandList( "colour-only tint" );
+			tint.Attributes.GrabFrameTexture( "ColorBuffer" );
+			tint.Blit( null );
+			cam.AddCommandList( tint, Stage.BeforePostProcess );
+			Update();
+			Assert.IsTrue( cam.SceneCamera.Attributes.GetBool( "NeedsDepthNormals" ), "a blit's shader may sample normals" );
+
+			void Update()
+			{
+				scene.GameTick();
+				scene.PreCameraRender();
+			}
+		}
+		finally
+		{
+			ScreenSpaceReflectionsPass.DownsampleRatio = oldRatio;
+			scene.Destroy();
+		}
+	}
+
+	/// <summary>
 	/// The PostProcessSystem runs at scene-stage end of every game tick: it clears the
 	/// camera's internal PostProcessLayers and rebuilds them from the enabled BasePostProcess
 	/// components found on the camera and its descendants. Each effect blits into its pinned

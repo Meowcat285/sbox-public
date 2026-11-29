@@ -107,13 +107,22 @@ internal sealed partial class SceneBridge
 		view.RenderSceneObject = null;
 		view.SetCamera( face.Position, face.Rotation, face.FieldOfView, face.ZNear, face.ZFar, 1, face.Orthographic, face.OrthoSize );
 		view.CubeFace = i;
+		// The face's plan: only AfterTransparent runs on a cube face
+		var plan = frame.Plan ??= new StagePlan();
+		plan.ResolveCubeFace( camera );
+		var outerPlan = camera.StagePlan;
+		camera.StagePlan = plan;
 		try
 		{
 			using ( frame.Begin( view ) )
-				RunStage( camera, Stage.AfterTransparent );
+			{
+				foreach ( ref readonly var step in plan.FrameSteps )
+					if ( step.Runs ) RunStage( camera, step.Stage );
+			}
 		}
 		finally
 		{
+			camera.StagePlan = outerPlan;
 			view.CubeFace = -1;
 			frame.Release();
 		}

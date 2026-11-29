@@ -112,7 +112,8 @@ internal struct StageStep
 /// <summary>
 /// What draws for one view of a camera after its scene, in order: each camera stage and the renderer's own steps between them,
 /// which part of the view they draw in and into what target, how they're expected to write colour, and what they read. The
-/// game bridge resolves one for each view each frame (<see cref="ResolveFrame"/> before the frame's block, <see cref="ResolveOutput"/>
+/// game bridge resolves one for each view each frame (<see cref="ResolveScene"/> before Borealis schedules the scene, which
+/// schedules its stages from it, <see cref="ResolveFrame"/> in the frame's block, <see cref="ResolveOutput"/>
 /// before its output) and runs the steps from it; the dev tools's frame plan shows the same list. It also holds what the
 /// output copy took from post processing (the tonemap and the first run after it), which their stages then skip.
 /// <para>
@@ -139,7 +140,7 @@ internal sealed class StagePlan
 	public ReadOnlySpan<StageStep> Steps => steps.AsSpan( 0, count );
 
 	/// <summary>The steps of the frame's block after the scene.</summary>
-	public ReadOnlySpan<StageStep> FrameSteps => steps.AsSpan( SceneStages.Length, outputStart - SceneStages.Length );
+	public ReadOnlySpan<StageStep> FrameSteps => steps.AsSpan( SceneStages.Length, Math.Max( outputStart - SceneStages.Length, 0 ) );
 
 	/// <summary>The steps over the output, once <see cref="ResolveOutput"/> has run.</summary>
 	public ReadOnlySpan<StageStep> OutputSteps => steps.AsSpan( outputStart, count - outputStart );
@@ -203,17 +204,47 @@ internal sealed class StagePlan
 	}
 
 	/// <summary>
-	/// Start the view's plan: the scene's stages and the frame block's steps, with what <paramref name="stages"/> says draws at
-	/// each stage and reads, and what the output copy may take dropped (<see cref="ResolveOutput"/> decides it). Before the scene.
+	/// Start the view's plan with the stages Borealis runs inside its frame of the scene: whether anything may draw at each, which
+	/// Borealis then schedules from (<see cref="DrawsInScene"/>; a stage nothing draws at isn't, except the first, which starts
+	/// the frame's pipeline textures). Before the scene is rendered; <see cref="ResolveFrame"/> follows in the frame's block.
 	/// </summary>
-	public void ResolveFrame( in FrameSetup setup, IStageContents stages )
+	public void ResolveScene( IStageContents stages )
 	{
 		count = 0;
 		OutputTonemap = OutputRun = null;
 		OutputEffects = UberPostEffect.None;
 		EarlyUI = Encode = false;
+		FrameInputs = OutputInputs = StageInputs.None;
 
-		foreach ( var stage in SceneStages ) AddStage( stages, stage, StageSection.Scene, StageColour.LinearHdr, true, null );
+		foreach ( var stage in SceneStages )
+		{
+			var draws = stages.DrawsAt( stage, this );
+			var runs = draws || stage == Stage.AfterDepthPrepass;
+			Add( StageStepKind.Stage, StageSection.Scene, StageColour.LinearHdr, runs ? stages.InputsAt( stage, this ) : StageInputs.None, runs, draws, runs ? null : "nothing draws here: not scheduled" );
+			steps[count - 1].Stage = stage;
+		}
+
+		outputStart = count;
+	}
+
+	/// <summary>Whether Borealis schedules scene stage <paramref name="stage"/> for this view (<see cref="ResolveScene"/>).</summary>
+	public bool DrawsInScene( Stage stage )
+	{
+		for ( var i = 0; i < SceneStages.Length && i < count; i++ )
+			if ( steps[i].Stage == stage ) return steps[i].Runs;
+		return true;
+	}
+
+	/// <summary>
+	/// The frame block's steps after the scene's (<see cref="ResolveScene"/>), with what <paramref name="stages"/> says draws at
+	/// each stage and reads, and what the output copy may take dropped (<see cref="ResolveOutput"/> decides it). In the frame's
+	/// block, before its first step.
+	/// </summary>
+	public void ResolveFrame( in FrameSetup setup, IStageContents stages )
+	{
+		count = SceneStages.Length;
+		OutputTonemap = OutputRun = null;
+		OutputEffects = UberPostEffect.None;
 
 		AddStage( stages, Stage.AfterTransparent, StageSection.Frame, StageColour.LinearHdr, true, null );
 		AddStage( stages, Stage.AfterViewmodel, StageSection.Frame, StageColour.LinearHdr, true, null );
@@ -229,6 +260,50 @@ internal sealed class StagePlan
 		outputStart = count;
 		FrameInputs = Union( FrameSteps );
 		OutputInputs = StageInputs.None;
+	}
+
+	/// <summary>A view with no scene (a UI-only camera): none of the scene's or frame's steps run, only its output's.</summary>
+	public void ResolveFrameless()
+	{
+		count = 0;
+		OutputTonemap = OutputRun = null;
+		OutputEffects = UberPostEffect.None;
+		EarlyUI = Encode = false;
+		foreach ( var stage in SceneStages ) AddOff( stage, StageSection.Scene, "no scene: UI only" );
+		foreach ( var stage in FrameStages ) AddOff( stage, StageSection.Frame, "no scene: UI only" );
+		outputStart = count;
+		FrameInputs = OutputInputs = StageInputs.None;
+	}
+
+	/// <summary>
+	/// A cube capture face's plan: a hooked capture camera runs only <see cref="Stage.AfterTransparent"/> on each face, in a
+	/// block on the face's frame (no post processing, no output).
+	/// </summary>
+	public void ResolveCubeFace( IStageContents stages )
+	{
+		count = 0;
+		OutputTonemap = OutputRun = null;
+		OutputEffects = UberPostEffect.None;
+		EarlyUI = Encode = false;
+		foreach ( var stage in SceneStages ) AddOff( stage, StageSection.Scene, "cube face: AfterTransparent only" );
+		foreach ( var stage in FrameStages )
+		{
+			if ( stage == Stage.AfterTransparent ) AddStage( stages, stage, StageSection.Frame, StageColour.LinearHdr, true, "cube face" );
+			else AddOff( stage, StageSection.Frame, "cube face: AfterTransparent only" );
+		}
+
+		outputStart = count;
+		FrameInputs = Union( FrameSteps );
+		OutputInputs = StageInputs.None;
+	}
+
+	// The camera stages of the frame block, in order
+	static readonly Stage[] FrameStages = [Stage.AfterTransparent, Stage.AfterViewmodel, Stage.BeforePostProcess, Stage.Tonemapping];
+
+	void AddOff( Stage stage, StageSection section, string why )
+	{
+		Add( StageStepKind.Stage, section, StageColour.LinearHdr, StageInputs.None, false, false, why );
+		steps[count - 1].Stage = stage;
 	}
 
 	/// <summary>

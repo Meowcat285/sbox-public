@@ -21,6 +21,16 @@ internal partial class PostProcessLayers
 	/// </summary>
 	public bool ReadsMotionVectors;
 
+	/// <summary>
+	/// The layer built last reads objects' motion (<c>Motion::Get</c>): its stage's plan says so (<see cref="StageInputs.Motion"/>),
+	/// and the renderer resolves the frame's object motion (<see cref="ReadsMotionVectors"/>). On the main thread, building.
+	/// </summary>
+	public void LastLayerReadsMotion()
+	{
+		ReadsMotionVectors = true;
+		if ( _poolUsed > 0 ) _pool[_poolUsed - 1].ReadsMotion = true;
+	}
+
 	/// <summary>Cleared to be built again since the camera last took these for drawing (<c>CameraComponent.TakePostProcess</c>).</summary>
 	internal bool Rebuilt;
 
@@ -114,6 +124,7 @@ internal partial class PostProcessLayers
 		{
 			if ( entry.CommandList is null || (plan is not null && plan.TakenByOutput( entry )) ) continue;
 			inputs |= entry.CommandList.Inputs;
+			if ( entry.ReadsMotion ) inputs |= StageInputs.Motion;
 		}
 
 		return inputs;
@@ -201,6 +212,9 @@ internal class PostProcessLayer : IComparable<PostProcessLayer>
 	/// <summary>Creation order this build: equal orders run in it.</summary>
 	public int Index;
 
+	/// <summary>It reads objects' motion (<see cref="PostProcessLayers.LastLayerReadsMotion"/>).</summary>
+	public bool ReadsMotion;
+
 	/// <summary>
 	/// A standard effect drawn by the uber post pass (<see cref="PostProcessLayers.FoldUberLayers"/>), with its parameters in
 	/// <see cref="UberSource"/>; none for a layer with its own command list.
@@ -230,6 +244,7 @@ internal class PostProcessLayer : IComparable<PostProcessLayer>
 		EarlyQueue = null;
 		RanEarly = false;
 		Index = 0;
+		ReadsMotion = false;
 		Uber = UberPostEffect.None;
 		UberSource = null;
 		UberPrefix = null;

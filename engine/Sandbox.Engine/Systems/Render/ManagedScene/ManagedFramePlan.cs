@@ -25,23 +25,42 @@ internal sealed class ManagedFramePlan
 	/// </summary>
 	const double Interval = 0.1;
 
-	static double publishedAt, stagesAt;
+	static double publishedAt;
 
-	/// <summary>Whether to publish the window camera's stage plan (<see cref="PublishStages"/>): one is wanted, and the last is <see cref="Interval"/> old.</summary>
-	public static bool StagesDue => Wanted && RealTime.Now - stagesAt >= Interval;
+	/// <summary>
+	/// Whether the plan last published for <paramref name="view"/> (a camera's frame drawn into a window) has no stage plan yet
+	/// (<see cref="AttachStages"/>): the renderer resolves the view's stages after Borealis publishes the frame's plan.
+	/// </summary>
+	public static bool WantsStages( object view ) => view is not null && LatestOf( view ) is { Stages: null };
 
-	/// <summary>The window camera's stage plan as the renderer last ran it (<see cref="StagePlan"/>), or none.</summary>
-	public static PublishedStages Stages { get; private set; }
+	/// <summary>
+	/// Give the plan last published for <paramref name="view"/> its stage plan as the bridge ran it (<see cref="StagePlan.Snapshot"/>),
+	/// so the Rendering tab shows a picked frame's own stages.
+	/// </summary>
+	public static void AttachStages( object view, string camera, StageStep[] steps )
+	{
+		var stages = new PublishedStages( camera, steps );
+		if ( LatestOf( view ) is { Stages: null } plan ) plan.Stages = stages;
+		if ( Latest is { } latest && latest.View == view && latest.Stages is null ) latest.Stages = stages;
+	}
 
-	/// <summary>A camera's published stage plan: written by the render thread, read whole by the dev tools.</summary>
+	// The plan published last for a view, or null
+	static ManagedFramePlan LatestOf( object view )
+	{
+		for ( var i = 1; i <= published.Length; i++ )
+		{
+			var plan = published[(publishedNext - i + published.Length) % published.Length];
+			if ( plan is not null && plan.View == view ) return plan;
+		}
+
+		return null;
+	}
+
+	/// <summary>A camera's stage plan as the renderer ran it: written once by the render thread, then only read.</summary>
 	public sealed record PublishedStages( string Camera, StageStep[] Steps );
 
-	/// <summary>Publish the window camera's stage plan, a copy of its steps (<see cref="StagePlan.Snapshot"/>).</summary>
-	public static void PublishStages( string camera, StageStep[] steps )
-	{
-		stagesAt = RealTime.Now;
-		Stages = new PublishedStages( camera, steps );
-	}
+	/// <summary>The frame's view's stage plan (<see cref="AttachStages"/>), or null when none was attached.</summary>
+	public PublishedStages Stages { get; set; }
 
 	/// <summary>
 	/// Whether to make a plan of this frame: one is wanted, and the last is <see cref="Interval"/> old.
