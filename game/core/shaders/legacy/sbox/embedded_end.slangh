@@ -110,7 +110,7 @@ uint g_nMorphTextureAtlasWidth < Attribute( "MorphTextureAtlasWidth" ); >;
 #endif
 
 // A world position's screen position as SV_Position has it in a pixel stage: pixels, depth, 1 / view depth
-#if defined( LIGHT_HLSL ) || defined( AMBIENTLIGHT_HLSL )
+#if defined( LIGHT_HLSL ) || defined( AMBIENTLIGHT_HLSL ) || defined( ENVIRONMENTMAPPING_HLSL ) || defined( DIRECTIONAL_LIGHT_SHADOW_HLSL )
 float4 EmbeddedPositionSs( float3 vPositionWs )
 {
 	float4 vPositionPs = Position3WsToPs( vPositionWs );
@@ -145,6 +145,11 @@ extension Light
 		return From( vPositionWs, EmbeddedPositionSs( vPositionWs ), nLightIndex, vLightMapUV );
 	}
 }
+
+// The lookups' name before it was Light
+#ifdef SBOX_EMBEDDED_DYNAMIC_LIGHT
+typealias DynamicLight = Light;
+#endif
 #endif
 
 // common/classes/AmbientLight.hlsl's before it took a screen position
@@ -160,6 +165,49 @@ extension AmbientLight
 	{
 		return FromEnvMapProbe( WorldPosition, EmbeddedPositionSs( WorldPosition ), WorldNormal );
 	}
+
+	static float3 From( float3 WorldPosition, float2 PositionSs, float3 WorldNormal )
+	{
+		return From( WorldPosition, float4( PositionSs, EmbeddedPositionSs( WorldPosition ).zw ), WorldNormal );
+	}
+}
+#endif
+
+// common/classes/EnvMap.hlsl's lookup when it took the pixel's xy
+#ifdef ENVIRONMENTMAPPING_HLSL
+extension EnvMap
+{
+	static float3 From( float3 WorldPosition, float2 PositionSs, float3 WorldNormal, float2 Roughness = 0.0f )
+	{
+		return From( WorldPosition, float4( PositionSs, EmbeddedPositionSs( WorldPosition ).zw ), WorldNormal, Roughness );
+	}
+}
+#endif
+
+// The sun's shadow lookup when it took the pixel's xy
+#ifdef DIRECTIONAL_LIGHT_SHADOW_HLSL
+extension DirectionalLightShadow
+{
+	static float GetVisibility( float3 worldPosition, float2 vPositionSs )
+	{
+		return GetVisibility( worldPosition, float4( vPositionSs, EmbeddedPositionSs( worldPosition ).zw ) );
+	}
+}
+#endif
+
+// Shadows/ShadowFiltering.hlsl's normal offset before it took the receiver's normal, and common/lighting.hlsl's light
+// before it did
+#ifdef SHADOWS_SHADOWFILTERING
+float3 ApplyShadowNormalOffset( float3 vPositionWs, float flTexelWorldSize, float flHardness )
+{
+	return ApplyShadowNormalOffset( vPositionWs, ComputeShadowReceiverNormal( vPositionWs ), flTexelWorldSize, flHardness );
+}
+#endif
+
+#ifdef VR_LIGHTING_FXC
+void ComputeDirectLightingForLight( const FinalCombinerInput_t f, const BinnedLight lightData, inout float3 vDiffuse, inout float3 vSpecular, inout float3 vTransmissive )
+{
+	ComputeDirectLightingForLight( f, ShadowReceiverNormal( f ), lightData, vDiffuse, vSpecular, vTransmissive );
 }
 #endif
 

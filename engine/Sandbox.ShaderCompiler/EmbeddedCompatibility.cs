@@ -62,6 +62,10 @@ public static partial class EmbeddedCompatibility
 		// A sampler the engine declares for every module is declared once, by the engine
 		body = SamplerDeclaration().Replace( body, m => Array.IndexOf( EngineSamplers, m.Groups["name"].Value ) >= 0 ? $"// {m.Groups["name"].Value}: declared by the engine" : m.Value );
 
+		// A texture attribute names a texture for the tools (thumbnails, light baking), which read it from the compiled file;
+		// today's pixel includes declare the common ones themselves, so a package's own copy is left to the file
+		body = TextureAttributeLine().Replace( body, m => $"/* {m.Groups["name"].Value}: the compiled file's */" );
+
 		// HLSL's class is a struct (vfx compiled it with DXC); Slang's is a reference type, which nothing GPU takes. Today's
 		// engine structs were classes once, and packages derive from them (class ShadingModelX : ShadingModelStandard).
 		body = ClassKeyword().Replace( body, "struct" );
@@ -104,6 +108,7 @@ public static partial class EmbeddedCompatibility
 		if ( !body.Contains( "g_nMorphTextureAtlasWidth", StringComparison.Ordinal ) ) end.Append( "#define SBOX_EMBEDDED_MORPH_ATLAS_WIDTH\n" );
 		if ( InvProjectPositionUse().IsMatch( body ) && !InvProjectPositionDeclaration().IsMatch( body ) ) end.Append( "#define SBOX_EMBEDDED_INV_PROJECT_POSITION\n" );
 		if ( MaterialFromSamples().IsMatch( body ) ) end.Append( "#define SBOX_EMBEDDED_MATERIAL_FROM_SAMPLES\n" );
+		if ( DynamicLightUse().IsMatch( body ) && !DynamicLightDeclaration().IsMatch( body ) ) end.Append( "#define SBOX_EMBEDDED_DYNAMIC_LIGHT\n" );
 		end.Append( "#include \"sbox/embedded_end.slangh\"\n" );
 		return body + end;
 	}
@@ -258,6 +263,16 @@ public static partial class EmbeddedCompatibility
 	// Material::From given its samples (an older engine's overload), not only the pixel input
 	[GeneratedRegex( @"\bMaterial::From\s*\(\s*\w+\s*," )]
 	private static partial Regex MaterialFromSamples();
+
+	[GeneratedRegex( @"\bTextureAttribute\(\s*(?<name>\w+)\s*,[^;\n]*\)\s*;" )]
+	private static partial Regex TextureAttributeLine();
+
+	/// <summary>Light's lookups by their older name, DynamicLight.</summary>
+	[GeneratedRegex( @"\bDynamicLight\s*::" )]
+	private static partial Regex DynamicLightUse();
+
+	[GeneratedRegex( @"\b(?:struct|class|typedef|typealias)\s+(?:\w+\s+)?DynamicLight\b" )]
+	private static partial Regex DynamicLightDeclaration();
 
 	[GeneratedRegex( @"\bTextureFiltering\b" )]
 	private static partial Regex TextureFilteringUse();

@@ -546,6 +546,73 @@ public class EmbeddedCompatibilityTests
 		Compiles( pixel, "embedded_intrinsic_truncation" );
 	}
 
+	/// <summary>
+	/// An older engine's lookups by the pixel's xy (<c>EnvMap::From</c>, <c>AmbientLight::From</c>,
+	/// <c>DirectionalLightShadow::GetVisibility</c>; a water shader, a gaussian splat pass), <c>DynamicLight</c>, <c>Light</c>'s
+	/// older name, and the shadow normal offset and per-light lighting without the receiver's normal (Overboard's water): each
+	/// compiles as HLSL took it.
+	/// </summary>
+	[TestMethod]
+	public void OlderLightingSignaturesCompile()
+	{
+		const string pixel = """
+			#include "system.fxc"
+			#include "common.fxc"
+			#include "common/shared.hlsl"
+			struct PixelInput
+			{
+				#include "common/pixelinput.hlsl"
+			};
+			#include "common/pixel.hlsl"
+			#include "common/classes/EnvMap.hlsl"
+			#include "common/classes/AmbientLight.hlsl"
+			#include "Shadows/DirectionalLightShadow.hlsl"
+			float4 MainPs( PixelInput i ) : SV_Target0
+			{
+				float3 n = normalize( i.vNormalWs );
+				float3 c = EnvMap::From( i.vPositionWs, i.vPositionSs.xy, n, 0.5 );
+				c += AmbientLight::From( i.vPositionWs, i.vPositionSs.xy, n );
+				c *= DirectionalLightShadow::GetVisibility( i.vPositionWs, i.vPositionSs.xy );
+				for ( uint index = 0; index < DynamicLight::Count( i.vPositionSs.xy ); index++ )
+					c += DynamicLight::From( i.vPositionSs.xy, i.vPositionWs, index ).Color;
+				c += ApplyShadowNormalOffset( i.vPositionWs, 1.0, 0.5 );
+				Material m = Material::Init( i );
+				CombinerInput combiner = ShadingModelStandard::MaterialToCombinerInput( m );
+				float3 diffuse = 0, specular = 0, transmissive = 0;
+				ComputeDirectLightingForLight( combiner, DynamicLightConstantByIndex( 0 ), diffuse, specular, transmissive );
+				return float4( c + diffuse + specular, 1 );
+			}
+			""";
+		Compiles( pixel, "embedded_older_lighting" );
+	}
+
+	/// <summary>
+	/// A package's own <c>TextureAttribute</c> for a name today's pixel includes declare too (detail_flipbook_blend's
+	/// <c>RepresentativeTexture</c>) is left to the compiled file rather than declared twice.
+	/// </summary>
+	[TestMethod]
+	public void APackagesOwnTextureAttributeCompiles()
+	{
+		const string pixel = """
+			#include "system.fxc"
+			#include "common.fxc"
+			#include "common/shared.hlsl"
+			struct PixelInput
+			{
+				#include "common/pixelinput.hlsl"
+			};
+			#include "common/pixel.hlsl"
+			Texture2D g_tColorA < Attribute( "ColorA" ); >;
+			TextureAttribute( LightSim_DiffuseAlbedoTexture, g_tColorA );
+			TextureAttribute( RepresentativeTexture, g_tColorA );
+			float4 MainPs( PixelInput i ) : SV_Target0
+			{
+				return ShadingModelStandard::Shade( i, Material::From( i ) ) * g_tColorA.Sample( g_sAniso, i.vTextureCoords.xy );
+			}
+			""";
+		Compiles( pixel, "embedded_own_texture_attribute" );
+	}
+
 	/// <summary>An older engine's <c>TerrainStruct.Resolution</c>, its units per texel today (Rust Legacy's grass).</summary>
 	[TestMethod]
 	public void AnOlderTerrainResolutionCompiles()
