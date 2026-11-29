@@ -76,9 +76,10 @@ internal sealed class ViewEnvironment : IDisposable
 
 	public unsafe void Apply( GpuContext context, SceneLighting lighting, Features.LightBinnerFeature binner, in GPUDirectionalLight sun, in ViewSpace space = default, Vector3 lightingOffset = default, VolumetricFog fog = null, RenderView view = null )
 	{
-		// The extra suns' count rides in the sun's direction's spare w: they follow the binned lights in the light buffer
+		// The extra suns' count rides in the sun's direction's spare w (they follow the binned lights in the light buffer), and
+		// 16 on it when the sun has a baked entry (PrimarySunIndexed in sbox/light_binner.slangh)
 		var withSuns = sun;
-		withSuns.Direction.w = binner.ExtraSunCount;
+		withSuns.Direction.w = binner.ExtraSunCount + (binner.SunIndexed ? 16 : 0);
 		Apply( context, lighting, binner.DynamicCount, binner.BakedCount, binner.BakedIndexMapping, binner.EnvMapCount, binner.DecalCount, withSuns, space, lightingOffset, fog, view );
 	}
 

@@ -183,7 +183,8 @@ internal sealed partial class LightBinnerFeature : RenderFeature
 		EnsureLightCapacity( Count + 2 + 2 * SceneLighting.MaxExtraSuns );
 		PackExtraSuns( lighting );
 
-		if ( lighting.SunBaked is { } sun && lighting.SunBakeIndex >= 0 && lighting.SunBakeIndex < bakedIndexMapping.Length )
+		SunIndexed = lighting.SunBaked is not null && lighting.SunBakeIndex >= 0 && lighting.SunBakeIndex < bakedIndexMapping.Length;
+		if ( lighting.SunBaked is { } sun && SunIndexed )
 		{
 			bakedIndexMapping[lighting.SunBakeIndex] = Count + extraLights;
 			lights[Count + extraLights++] = sun;
@@ -200,6 +201,12 @@ internal sealed partial class LightBinnerFeature : RenderFeature
 	}
 
 	readonly int[] bakedIndexMapping = new int[256];
+
+	/// <summary>
+	/// Whether the sun has an entry its bake index maps to: baked surfaces then get it through their baked lights, others
+	/// directly. Without one every surface gets it directly, as an unbaked extra sun (<c>SunLight::PrimaryListed</c>).
+	/// </summary>
+	internal bool SunIndexed { get; private set; }
 	int extraLights;
 	int dummySlot;
 

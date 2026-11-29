@@ -153,13 +153,11 @@ struct StaticLight
 //-----------------------------------------------------------------------------
 struct LightShadow
 {
-    // The sun's cascades at a position with the lighting offset taken off (f.vPositionWithOffsetWs), 1 without cascades.
-    // Filtered once per pixel, in uniform control flow, ahead of any light loop
+    // The sun's shadow at a position with the lighting offset taken off (f.vPositionWithOffsetWs): its cascades times its
+    // contact shadows' mask, the mask alone without cascades (the mask is drawn whatever the cascade count). Filtered once
+    // per pixel, in uniform control flow, ahead of any light loop
     static float Sun( float3 vPositionWithOffsetWs, float3 vReceiverNormalWs, float4 vPositionSs )
     {
-        if ( g_DirectionalLightCascadeCount == 0 )
-            return 1.0f;
-
         return DirectionalLightShadow::GetVisibilityWithOffset( vPositionWithOffsetWs, vReceiverNormalWs, vPositionSs );
     }
 
@@ -216,11 +214,18 @@ struct SunLight
         return lightData;
     }
 
-    // As the stock loops light them: a surface without baked lights gets the sun (when it's on) then every extra sun; a baked
-    // one gets the baked suns through its baked lights instead, so the sun isn't listed and a baked extra sun's slot is empty
+    // Whether the stock loops light a surface with the sun directly: when it's on, unless the surface is baked and the sun
+    // is too (PrimarySunIndexed), which reaches it through its baked lights instead. The same rule as an extra sun's
+    static bool PrimaryListed( bool bBaked )
+    {
+        return g_DirectionalLightEnabled && !( bBaked && PrimarySunIndexed() );
+    }
+
+    // As the stock loops light them: the sun where it's listed, then every extra sun (a baked surface reaches a baked extra
+    // sun through its baked lights, so that one's slot is empty there)
     static uint Count( bool bBaked )
     {
-        return ( ( !bBaked && g_DirectionalLightEnabled ) ? 1 : 0 ) + ExtraSunCount();
+        return ( PrimaryListed( bBaked ) ? 1 : 0 ) + ExtraSunCount();
     }
 };
 
@@ -408,7 +413,7 @@ struct Light
         // The suns: the sun first where it's listed, then the extra suns
         const bool bBaked = StaticLight::Count() > 0;
         uint nSun = nStaticIndex - StaticLight::Count();
-        if ( !bBaked && g_DirectionalLightEnabled )
+        if ( SunLight::PrimaryListed( bBaked ) )
         {
             if ( nSun == 0 )
             {
@@ -435,9 +440,16 @@ struct Light
         return From( vPositionWs, vPositionSs, nLightIndex, vLightMapUV, ComputeShadowReceiverNormal( vPositionWs ) );
     }
 
+    // Every light, suns included. A package's source (an older engine's, compiled from what its .shader_c embeds) was written
+    // when the list ended at the baked slots and may add the sun itself: it keeps that list (SBOX_EMBEDDED_LIGHTS_WITHOUT_SUNS,
+    // which PassConverter.FromEmbedded defines)
     static uint Count( float4 vPositionSs )
     {
-        return Cluster::Query( ClusterItemType_Light, vPositionSs ).Count + StaticLight::Count() + SunLight::Count( StaticLight::Count() > 0 );
+        uint nCount = Cluster::Query( ClusterItemType_Light, vPositionSs ).Count + StaticLight::Count();
+    #ifndef SBOX_EMBEDDED_LIGHTS_WITHOUT_SUNS
+        nCount += SunLight::Count( StaticLight::Count() > 0 );
+    #endif
+        return nCount;
     }
 };
 

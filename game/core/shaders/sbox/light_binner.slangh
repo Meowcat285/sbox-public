@@ -75,7 +75,14 @@ BinnedEnvMap EnvironmentMapConstantByIndex( int index )
 // in the sun's direction's spare w (Borealis's; native leaves it 0), so the loop over them is uniform
 uint ExtraSunCount()
 {
-    return (uint)g_DirectionalLightDirection.w;
+    return (uint)g_DirectionalLightDirection.w & 15;
+}
+
+// Whether the sun has an entry its bake index maps to (16 on that count, LightBinnerFeature.SunIndexed): baked surfaces get it
+// through their baked lights then, and directly otherwise
+bool PrimarySunIndexed()
+{
+    return ( (uint)g_DirectionalLightDirection.w & 16 ) != 0;
 }
 
 BinnedLight ExtraSunByIndex( uint index )

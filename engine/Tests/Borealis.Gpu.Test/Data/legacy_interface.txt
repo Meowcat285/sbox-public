@@ -1110,6 +1110,7 @@ struct LightShadow{
 };
 struct SunLight{
   static BinnedLight Primary(){...}
+  static bool PrimaryListed(bool bBaked){...}
   static uint Count(bool bBaked){...}
 };
 struct Light{
@@ -1844,6 +1845,7 @@ BinnedLight DynamicLightConstantByIndex(int index){...}
 BinnedLight BakedIndexedLightConstantByIndex(int index){...}
 BinnedEnvMap EnvironmentMapConstantByIndex(int index){...}
 uint ExtraSunCount(){...}
+bool PrimarySunIndexed(){...}
 BinnedLight ExtraSunByIndex(uint index){...}
 #include "sbox/classes/cluster_culling.slangh"
 #endif

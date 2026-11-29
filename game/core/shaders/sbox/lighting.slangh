@@ -333,9 +333,10 @@ void PrepareSunShadow( const FinalCombinerInput_t f, float3 vReceiverNormalWs, b
 	s_vSunShadowPosition = asuint( f.vPositionWithOffsetWs );
 	s_flSunShadow = 1.0;
 
-	// Read by the baked light loop, which shades the sun on baked surfaces, or else by the sun's fast path when it's on
+	// Read by the baked light loop, which shades the sun on baked surfaces, or else by the sun's fast path when it's on: its
+	// cascades and contact shadows, or the contact shadows alone without cascades (LightShadow::Sun)
 	[branch]
-	if ( g_DirectionalLightCascadeCount > 0 && ( bBaked || g_DirectionalLightEnabled ) )
+	if ( bBaked || g_DirectionalLightEnabled )
 		s_flSunShadow = LightShadow::Sun( f.vPositionWithOffsetWs, vReceiverNormalWs, f.vPositionSs );
 }
 
@@ -354,7 +355,10 @@ void ComputeDirectLightingForLight( const FinalCombinerInput_t f, float3 vReceiv
 	if ( flDistSq > lightData.RadiusSquared && !bBaked )
 		return;
 
+	// A sun's packed direction, not towards its far-off stand-in position, which leans as the receiver moves from the origin
 	float3 vToLightDirWs = vToLightWs * rsqrt( flDistSq );
+	if ( lightData.Type == LightType::LightTypeDirectional )
+		vToLightDirWs = lightData.GetDirection();
 	float flNDotL = ClampToPositive( dot( f.vNormalWs, vToLightDirWs ) );
 	float flOuterConeCos = lightData.SpotLightInnerOuterConeCosines.y;
 	float flConeToDirection = dot( vToLightDirWs, -lightData.GetDirection() ) - flOuterConeCos;
@@ -455,8 +459,7 @@ void ComputeDirectionalLight( const FinalCombinerInput_t f, float3 vReceiverNorm
 	float flNDotL = ClampToPositive( dot( f.vNormalWs, vToLightDirWs ) );
 
 	float flShadow = 1.0f;
-	if ( g_DirectionalLightCascadeCount > 0 )
-		flShadow = s_flSunShadow;
+	flShadow = s_flSunShadow;
 
 	float3 vThickness = 1.0f;
 
@@ -544,8 +547,8 @@ void ComputeDirectLighting( inout LightingTerms_t o, const FinalCombinerInput_t 
 	// The sun's shadow before any loop
 	PrepareSunShadow( f, vReceiverNormalWs, bBaked );
 
-	// Baked surfaces get the sun through the baked loop instead, with its strength per texel
-	if ( !LightmappedLight::UsesLightmaps() && !ProbeLight::UsesProbes() )
+	// A baked surface gets a baked sun through the baked loop instead, with its strength per texel (SunLight::PrimaryListed)
+	if ( SunLight::PrimaryListed( bBaked ) )
 		ComputeDirectionalLight( f, vReceiverNormalWs, o.vDiffuse, o.vSpecular, o.vTransmissive );
 
 	ComputeExtraSuns( f, vReceiverNormalWs, bBaked, o.vDiffuse, o.vSpecular, o.vTransmissive );
