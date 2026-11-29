@@ -201,7 +201,7 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 	/// <summary>
 	/// The shadow mapper's picture of <paramref name="view"/>: what its cascades are fit to and depend on.
 	/// </summary>
-	static ShadowViewInfo InfoOf( RenderView view, bool skybox ) => new()
+	internal static ShadowViewInfo InfoOf( RenderView view, bool skybox ) => new()
 	{
 		// Cascades fit the view from its near plane, which an oblique projection leans along its clip plane
 		ProjectionToView = view.SquareViewToProjection.Inverted,

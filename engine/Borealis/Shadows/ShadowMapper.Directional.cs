@@ -104,6 +104,16 @@ internal partial class ShadowMapper
 			&& fit.RootState.Equals( view.RootState );
 
 	/// <summary>
+	/// Whether a view clipped by a plane (a refraction, <see cref="ShadowViewInfo.SharesCascades"/>) sees within
+	/// <paramref name="fit"/>'s frustum: the same camera, field of view and aspect, so the same sides, its clip plane only
+	/// cutting in. Cascades that left out casters whose shadows miss <paramref name="fit"/>'s pixels shade its pixels too.
+	/// </summary>
+	static bool SameFrustum( in ShadowViewInfo fit, in ShadowViewInfo view )
+		=> view.SharesCascades && fit.CameraPosition == view.CameraPosition && fit.ViewToWorldRotation == view.ViewToWorldRotation
+			&& fit.RootState.FieldOfView == view.RootState.FieldOfView
+			&& fit.ViewportSize.x * view.ViewportSize.y == view.ViewportSize.x * fit.ViewportSize.y;
+
+	/// <summary>
 	/// Sun cascades cull casters, and the last picks LODs, by the cascade's own texel size instead of the main view's
 	/// screen. Off: as native, by the main view.
 	/// </summary>
@@ -478,7 +488,8 @@ internal partial class ShadowMapper
 			&& SameTags( cache.LastCascades.RenderTags, fit.RenderTags ?? [] ) && (fit.SharesCascades || SameTags( cache.LastCascades.ExcludeTags, fit.ExcludeTags ?? [] ))
 			&& (cache.LastCascades.SubWorlds == fit.SubWorlds || fit.SharesCascades && (fit.SubWorlds & ~cache.LastCascades.SubWorlds) == 0)
 			&& cameraPosition.DistanceSquared( cache.LastCascades.CameraPosition ) <= cache.LastCascades.RadiusSquared
-			&& (!(cache.LastCascades.ForLead || cache.LastCascades.Culled) || SameView( cache.LastCascades.Fit, fit )) )
+			&& (!cache.LastCascades.ForLead || SameView( cache.LastCascades.Fit, fit ))
+			&& (!cache.LastCascades.Culled || SameView( cache.LastCascades.Fit, fit ) || SameFrustum( cache.LastCascades.Fit, fit )) )
 		{
 			// The lead took its own: they're its cascades now, for the views after it as any view's are
 			if ( !leading ) cache.LastCascades.ForLead = false;
