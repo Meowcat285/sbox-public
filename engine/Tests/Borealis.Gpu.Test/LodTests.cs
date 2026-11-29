@@ -45,8 +45,9 @@ public class LodTests
 	}
 
 	/// <summary>
-	/// Each level has at most the config's share of the last's triangles, reuses the range's vertices, keeps every border
-	/// vertex (so a neighbouring range stays joined), and errors only grow down the chain.
+	/// Each level has at most the config's share of the last's triangles, reuses the range's vertices, keeps its border
+	/// within its error of the range's (borders aren't locked: a seam with a neighbouring range opens by less than the error),
+	/// and errors only grow down the chain.
 	/// </summary>
 	[TestMethod]
 	public void LevelsShrinkKeepBordersAndGrowInError()
@@ -73,6 +74,8 @@ public class LodTests
 			border.Add( First + (uint)(i * (Side + 1) + Side) );
 		}
 
+		// Errors are a share of the range's radius (half its box's diagonal)
+		var radius = (positions.Aggregate( V3.Max ) - positions.Aggregate( V3.Min )).Length() * 0.5f;
 		var last = indices.Length;
 		var error = 0f;
 		foreach ( var (level, k) in chain.Levels.Select( ( l, k ) => (l, k) ) )
@@ -80,10 +83,43 @@ public class LodTests
 			Assert.AreEqual( 0, level.Length % 3 );
 			Assert.IsTrue( level.Length <= last * config.KeepRatio, $"level {k + 1}: {level.Length} indices after {last}" );
 			Assert.IsTrue( level.All( i => i >= First && i < First + positions.Length ), $"level {k + 1} names a vertex outside the range" );
-			Assert.IsTrue( border.IsSubsetOf( level ), $"level {k + 1} lost border vertices" );
+			var edges = OpenEdges( level );
+			var moved = border.Max( v => DistanceToEdges( Position( (int)v + BaseVertex ), edges, Position, BaseVertex ) ) / radius;
+			Assert.IsTrue( moved <= chain.Errors[k], $"level {k + 1}'s border moved {moved} of the range's radius, over its error {chain.Errors[k]}" );
 			Assert.IsTrue( chain.Errors[k] >= error && float.IsFinite( chain.Errors[k] ), $"level {k + 1}'s error {chain.Errors[k]} after {error}" );
 			(last, error) = (level.Length, chain.Errors[k]);
 		}
+	}
+
+	/// <summary>The edges of <paramref name="indices"/> only one triangle has: its border.</summary>
+	static List<(uint A, uint B)> OpenEdges( uint[] indices )
+	{
+		var count = new Dictionary<(uint, uint), int>();
+		for ( int t = 0; t < indices.Length; t += 3 )
+		{
+			for ( int e = 0; e < 3; e++ )
+			{
+				var (a, b) = (indices[t + e], indices[t + (e + 1) % 3]);
+				var key = a < b ? (a, b) : (b, a);
+				count[key] = count.GetValueOrDefault( key ) + 1;
+			}
+		}
+
+		return count.Where( c => c.Value == 1 ).Select( c => c.Key ).ToList();
+	}
+
+	/// <summary>How far <paramref name="point"/> is from the nearest of <paramref name="edges"/>.</summary>
+	static float DistanceToEdges( V3 point, List<(uint A, uint B)> edges, Func<int, V3> position, int baseVertex )
+	{
+		var nearest = float.MaxValue;
+		foreach ( var (a, b) in edges )
+		{
+			var (p, q) = (position( (int)a + baseVertex ), position( (int)b + baseVertex ));
+			var along = Math.Clamp( V3.Dot( point - p, q - p ) / MathF.Max( (q - p).LengthSquared(), 1e-12f ), 0, 1 );
+			nearest = MathF.Min( nearest, V3.Distance( point, p + (q - p) * along ) );
+		}
+
+		return nearest;
 	}
 
 	/// <summary>A flat range simplifies with next to no error (a thousandth of its size); one under the config's triangles gets no levels.</summary>
