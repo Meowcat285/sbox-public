@@ -352,7 +352,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	internal readonly ResidentCullState ResidentCulls = new();
 
 	/// <summary>Calls drawn from the resident cull, and its dispatches, items, views and entries, for tests and reports.</summary>
-	internal long ResidentCullCalls, ResidentCullDispatches, ResidentCullItems, ResidentCullViews, ResidentCullEntries, ResidentCullListsFromIds;
+	internal long ResidentCullCalls, ResidentCullDispatches, ResidentCullItems, ResidentCullViews, ResidentCullEntries, ResidentCullCandidates, ResidentCullListsFromIds;
 
 	/// <summary>Prepass calls culled in two phases (<see cref="HiZOcclusion"/>), and those that tested against a Hi-Z.</summary>
 	internal long HiZCalls, HiZTested;
@@ -498,8 +498,10 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		return true;
 	}
 
-	internal void CountResidentCull( int items, int views, long entries )
+	/// <summary>Counts a resident cull dispatch: its items, views, entries (threads) and candidates (each entry for each view of its item).</summary>
+	internal void CountResidentCull( int items, int views, long entries, long candidates )
 	{
+		System.Threading.Interlocked.Add( ref ResidentCullCandidates, candidates );
 		System.Threading.Interlocked.Increment( ref ResidentCullDispatches );
 		System.Threading.Interlocked.Add( ref ResidentCullItems, items );
 		System.Threading.Interlocked.Add( ref ResidentCullViews, views );

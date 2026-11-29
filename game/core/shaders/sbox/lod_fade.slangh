@@ -19,20 +19,18 @@ RWByteAddressBuffer g_LodFade < Attribute( "BorealisLodFade" ); >;
 // its LOD instead of fading back and forth (drawn twice) as the camera stirs
 static const float LodFadeHysteresis = 0.05;
 
-// Whether a batch of LOD nBatchLod keeps a mesh, updating its slot's state, and the fade its instance record carries in
-// its transform word's top byte: 0 none; else the share of pixels the new LOD keeps, of 128 (bits 0-6), bit 7 for the LOD
-// it fades from, which keeps the rest. nTarget is the mesh's LOD here; nNear and nFar its LODs with the switch distances
-// LodFadeHysteresis further and nearer: a mesh whose LOD is between them stays. A batch that doesn't dither keeps the old
-// LOD for the first half of a fade and the new one after. nNow is the frame's stamp (time and frame). Every view and
-// dispatch of a frame computes the same state from the same LOD camera and stamp, so whichever entry of the mesh writes
-// first, the rest write the same.
-bool LodFadeKeep( uint nSlot, uint nTarget, uint nNear, uint nFar, uint nBatchLod, bool bDithers, uint nNow, uint nTicks, out uint nFade )
+// A mesh's fade in a view that owns them, worked out once a frame and slot, updating its slot's state: x its LOD, y the LOD
+// it fades from (x when it isn't fading), z the LOD a batch that doesn't dither draws it in (the old one for the first half
+// of a fade, the new one after), w the share of pixels the new LOD keeps, of 128. nTarget is the mesh's LOD here; nNear and
+// nFar its LODs with the switch distances LodFadeHysteresis further and nearer: a mesh whose LOD is between them stays.
+// nNow is the frame's stamp (time and frame). Every view and dispatch of a frame computes the same state from the same LOD
+// camera and stamp, so whichever entry of the mesh writes first, the rest write the same.
+uint4 LodFadeState( uint nSlot, uint nTarget, uint nNear, uint nFar, uint nNow, uint nTicks )
 {
-	nFade = 0;
 	uint nBytes;
 	g_LodFade.GetDimensions( nBytes );
 	if ( nTicks == 0 || nSlot >= nBytes / 4 || nSlot >= ( 1u << 24 ) || nTarget > 14 || nFar > 14 )
-		return nTarget == nBatchLod;
+		return uint4( nTarget, nTarget, nTarget, 0 );
 
 	uint nTime = nNow & 0x3fffu;
 	uint nFrame = ( nNow >> 14 ) & 0x3ffu;
@@ -64,20 +62,34 @@ bool LodFadeKeep( uint nSlot, uint nTarget, uint nNear, uint nFar, uint nBatchLo
 		g_LodFade.Store( nAt, nNew );
 
 	if ( nPrevious == nCurrent )
-		return nCurrent == nBatchLod;
+		return uint4( nCurrent, nCurrent, nCurrent, 0 );
+	return uint4( nCurrent, nPrevious, nElapsed * 2 < nTicks ? nPrevious : nCurrent, clamp( nElapsed * 128 / nTicks, 1u, 127u ) );
+}
 
+// Whether a batch of LOD nBatchLod keeps a mesh in the fade vFade (LodFadeState), and the fade its instance record carries
+// in its transform word's top byte: 0 none; else the share of pixels the new LOD keeps, of 128 (bits 0-6), bit 7 for the
+// LOD it fades from, which keeps the rest. A batch whose material doesn't dither (bDithers) switches when the fade is half done
+bool LodFadeBatch( uint4 vFade, uint nBatchLod, bool bDithers, out uint nFade )
+{
+	nFade = 0;
+	if ( vFade.x == vFade.y )
+		return vFade.x == nBatchLod;
 	if ( !bDithers )
-		return ( nElapsed * 2 < nTicks ? nPrevious : nCurrent ) == nBatchLod;
-
-	uint nShare = clamp( nElapsed * 128 / nTicks, 1u, 127u );
-	if ( nBatchLod == nCurrent )
+		return vFade.z == nBatchLod;
+	if ( nBatchLod == vFade.x )
 	{
-		nFade = nShare;
+		nFade = vFade.w;
 		return true;
 	}
 
-	nFade = 0x80 | nShare;
-	return nBatchLod == nPrevious;
+	nFade = 0x80 | vFade.w;
+	return nBatchLod == vFade.y;
+}
+
+// Whether a batch of LOD nBatchLod keeps a mesh, updating its slot's state (LodFadeState, then LodFadeBatch)
+bool LodFadeKeep( uint nSlot, uint nTarget, uint nNear, uint nFar, uint nBatchLod, bool bDithers, uint nNow, uint nTicks, out uint nFade )
+{
+	return LodFadeBatch( LodFadeState( nSlot, nTarget, nNear, nFar, nNow, nTicks ), nBatchLod, bDithers, nFade );
 }
 
 #endif // SBOX_LOD_FADE_SLANGH

@@ -627,7 +627,9 @@ internal sealed partial class BackendContext
 			BarrierCullInputs( list );
 		}
 		DispatchResidentShader( shader, buffer, visibility?.Stamps ?? default, (int)entries, fades.States );
-		device.CountResidentCull( residentItems.Count, group.Count, entries );
+		var candidates = 0L;
+		for ( int i = 0; i < residentItems.Count; i++ ) candidates += (long)items[i].Entries * items[i].Views;
+		device.CountResidentCull( residentItems.Count, group.Count, entries, candidates );
 		if ( squeezeNow == 0 ) return;
 
 		// The empty commands the cull's instanced draws left, squeezed out of their multi-draws before anything draws them

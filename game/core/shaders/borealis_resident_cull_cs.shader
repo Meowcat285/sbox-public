@@ -19,26 +19,11 @@ Mode( Default );
 #include "sbox/view.slangh"
 #include "sbox/record_offsets.slangh"
 #include "sbox/lod_fade.slangh"
-
-// The raw buffer array in the bindless set (binding 63): the fragment and draw tables
-#ifndef BINDLESS_VERTEX_BUFFERS_DECLARED
-#define BINDLESS_VERTEX_BUFFERS_DECLARED
-ByteAddressBuffer g_bindless_VertexBuffers[] EXTERNAL_DESC_SET( t, g_globalLateBoundBindlessSet, 17 );
-#endif
-
-// The frame's region: the items and views in; each view's instance records, commands, multi-draw counts and listed
-// fragments out. Each plan's batch records and entry map are in a buffer of its own, in the bindless array (Borealis.Backend/ResidentRecords.cs, docs/reference/borealis-gpu-driven.md)
-RWByteAddressBuffer g_Frame < Attribute( "BorealisCullFrame" ); >;
+#include "sbox/gpu_driven_cull.slangh"
 
 // The visibility-driven forward pass: each fragment's frame stamp, written where a prepass view draws ids and read by its
 // forward view in the next dispatch
 RWByteAddressBuffer g_Stamps < Attribute( "BorealisCullStamps" ); >;
-
-// Generated LODs: the counters of level changes, then the levels views keep, a byte per visibility fragment
-RWByteAddressBuffer g_Levels < Attribute( "BorealisCullLevels" ); >;
-
-// What the culls let through, for the draw counters (Borealis.Backend/CullStats.cs)
-RWByteAddressBuffer g_Stats < Attribute( "BorealisCullStats" ); >;
 
 cbuffer BorealisResidentCull_t
 {
@@ -64,38 +49,6 @@ cbuffer BorealisResidentCull_t
 	uint g_nResidentPad;
 };
 
-static const uint None = 0xffffffffu;
-
-// What the culls let through, counted for the draw counters (Borealis.Backend/CullStats.cs): cumulative words in g_Stats, a
-// slot a render system (view flags bits 8-15) and a kind of pass each (shadow; else depth, view flag 32; else forward): batches
-// with a survivor, survivors, then triangles' low and high words
-static const uint StatsSlotBytes = 64;
-
-void CountSurvivors( uint nViewFlags, uint nBatches, uint nSurvivors, uint nTriangles )
-{
-	uint nKind = ( nViewFlags & 1 ) != 0 ? 2 : ( ( nViewFlags >> 5 ) & 1 );
-	uint nAt = ( ( nViewFlags >> 8 ) & 0xff ) * StatsSlotBytes + nKind * 16;
-	uint nOld;
-	g_Stats.InterlockedAdd( nAt, nBatches, nOld );
-	g_Stats.InterlockedAdd( nAt + 4, nSurvivors, nOld );
-	g_Stats.InterlockedAdd( nAt + 8, nTriangles, nOld );
-	if ( nOld + nTriangles < nOld )
-		g_Stats.InterlockedAdd( nAt + 12, 1, nOld );
-}
-
-bool Inside( float4 vPlane, float3 vCenter, float3 vExtents )
-{
-	return dot( vPlane.xyz, vCenter ) + vPlane.w + dot( vExtents, abs( vPlane.xyz ) ) >= 0;
-}
-
-// A resident mesh group's header (ResidentMeshHeader) as MeshLod reads it: its LOD word and switch distances 1 to 3, then 4 to 7
-void LoadMeshHeader( ByteAddressBuffer records, uint nAt, out uint4 vHeader0, out uint4 vHeader1 )
-{
-	uint nSwitches = nAt + ResidentMeshHeader_SwitchDistances;
-	vHeader0 = uint4( records.Load( nAt + ResidentMeshHeader_Lods ), records.Load( nSwitches ), records.Load( nSwitches + 4 ), records.Load( nSwitches + 8 ) );
-	vHeader1 = uint4( records.Load( nSwitches + 12 ), records.Load( nSwitches + 16 ), records.Load( nSwitches + 20 ), records.Load( nSwitches + 24 ) );
-}
-
 // A batch record (BatchRecord) as the culls read it: first, count, transform and run; then first visibility fragment,
 // moved words or compacted run, flags and first vertex bit
 void LoadBatch( ByteAddressBuffer records, uint nAt, out uint4 vBatch, out uint4 vVisibility )
@@ -110,144 +63,6 @@ void LoadBatch( RWByteAddressBuffer records, uint nAt, out uint4 vBatch, out uin
 	vVisibility = uint4( records.Load( nAt + BatchRecord_FirstVisibility ), records.Load( nAt + BatchRecord_Moved ), records.Load( nAt + BatchRecord_Flags ), records.Load( nAt + BatchRecord_FirstVertexBit ) );
 }
 
-// A resident filter's test (GpuContext.ResidentFilter): whether a view keeps a caster by its moved word (its frame, bit 31
-// restless; None for a static one) against the stamps the far cascade's cache was drawn at, as SettledCasters.SettledBy does.
-// 1: static and settled ones (the cache), 2: settled ones that aren't static (a baked sun's cache), 3: the rest that aren't
-// static (drawn over the cache)
-bool TakesMoved( uint nFilter, uint nMoved, uint nSettled, uint nRestless )
-{
-	bool bStatic = nMoved == None;
-	bool bSettled = bStatic || ( ( nMoved & 0x80000000u ) != 0 ? ( nMoved & 0x7fffffffu ) <= nRestless : nMoved <= nSettled );
-	if ( nFilter == 1 )
-		return bSettled;
-	if ( nFilter == 2 )
-		return !bStatic && bSettled;
-	return !bStatic && !bSettled;
-}
-
-// A resident mesh's LOD, as the CPU picks it (MeshRenderFeature.ChooseLod, RenderMesh.LodForScreenSize): its model's LOD count
-// and switch distances (1 to 7) in its group's header record, its LOD scale (largest scale; -1 - LOD for a fixed one), and
-// the view's LOD camera and tangent of half its field of view, and screen width, or texels per unit for a texel view
-uint MeshLod( uint4 vHeader0, uint4 vHeader1, float3 vCenter, float flScale, float4 vLodCamera, float flLodWidth, bool bTexels )
-{
-	uint nLods = vHeader0.x & 0xff;
-	if ( nLods <= 1 )
-		return 0;
-	if ( flScale < 0 )
-		return min( uint( -flScale ) - 1, nLods - 1 );
-
-	float flPixels = flLodWidth;
-	if ( !bTexels )
-	{
-		float flDistance = distance( vCenter, vLodCamera.xyz );
-		float flScreen = flDistance < 0.5 ? 1.0 : clamp( 0.5 / ( flDistance * vLodCamera.w ), 0.0, 1.0 );
-		flPixels = flScreen * flLodWidth;
-	}
-
-	float flMetric = flPixels > 0 ? 50.0 / flPixels : 0;
-	float flSwitch[8] = { 0, asfloat( vHeader0.y ), asfloat( vHeader0.z ), asfloat( vHeader0.w ), asfloat( vHeader1.x ), asfloat( vHeader1.y ), asfloat( vHeader1.z ), asfloat( vHeader1.w ) };
-	uint nSwitches = ( vHeader0.x >> 8 ) & 0xff;
-	uint nLod = nSwitches > 0 ? nSwitches - 1 : 0;
-	for ( ; nLod > 0; nLod-- )
-	{
-		float flSwitchDistance = flSwitch[nLod] * flScale;
-		if ( flSwitchDistance > 0 && flSwitchDistance < flMetric )
-			break;
-	}
-
-	return min( nLod, nLods - 1 );
-}
-
-// Generated LODs (Borealis.Backend/Lods/LodStore.cs, docs/reference/borealis-gpu-driven.md "Generated LODs"). A draw record's LOD
-// record, 128 bytes in the LOD table: its level count, a word unused and each level's error (a fraction of the fragment's
-// bounds' half diagonal); then 16 bytes per level: first index, index count, draw record and a word unused
-static const float LodHysteresis = 0.75;
-static const uint LodStateHeader = 64;
-static const uint LodSliceFragments = 524288;
-
-// The coarsest level whose error, in the view's units, is at most flLimit (level 0 has none)
-uint LodUnder( float flLimit, float flUnits, uint nLevels, float4 vErrors, float2 vMore )
-{
-	uint nLevel = 0;
-	nLevel = nLevels > 0 && vErrors.x * flUnits <= flLimit ? 1 : nLevel;
-	nLevel = nLevels > 1 && vErrors.y * flUnits <= flLimit ? 2 : nLevel;
-	nLevel = nLevels > 2 && vErrors.z * flUnits <= flLimit ? 3 : nLevel;
-	nLevel = nLevels > 3 && vErrors.w * flUnits <= flLimit ? 4 : nLevel;
-	nLevel = nLevels > 4 && vMore.x * flUnits <= flLimit ? 5 : nLevel;
-	nLevel = nLevels > 5 && vMore.y * flUnits <= flLimit ? 6 : nLevel;
-	return nLevel;
-}
-
-// A fragment's level in a view, by the view's LOD mode (CullViewRecord.LodMode: 0 none, 1 by distance, 2 by texels, 3 by
-// distance with the level kept per visibility fragment, its view's slice in bits 8-15) and units (LodUnits: pixels per unit at
-// distance 1, or texels per unit, over the limit). Mode 1 takes the coarsest level under LodHysteresis of the limit. Mode 3
-// keeps a fragment's level until its error goes over the limit, and goes coarser only to a level under LodHysteresis of it,
-// so a still camera changes none and a slowly moving one changes each once; the prepass and forward of a view read and
-// write the same byte, and every call picks the same (picking again from what one wrote changes nothing)
-uint PickLod( uint nMode, float flScale, float3 vEye, float3 vCenter, float3 vExtents, uint nLevels, float4 vErrors, float2 vMore, uint nFragment )
-{
-	uint nKind = nMode & 0xff;
-	if ( nKind == 0 || nLevels == 0 )
-		return 0;
-
-	// The error's units: per unit of error, pixels at the bounds' nearest point (never inside them), or texels
-	float flUnits = length( vExtents ) * flScale;
-	if ( nKind == 2 )
-		return LodUnder( 1.0, flUnits, nLevels, vErrors, vMore );
-
-	float flDistance = length( max( abs( vCenter - vEye ) - vExtents, 0.0 ) );
-	if ( !( flDistance > 0 ) )
-		return 0;
-	flUnits /= flDistance;
-	uint nFresh = LodUnder( LodHysteresis, flUnits, nLevels, vErrors, vMore );
-	if ( nKind != 3 || nFragment >= LodSliceFragments )
-		return nFresh;
-
-	// The level kept: a byte per fragment (bits 0-3 the level, 4 its last change was to a coarser one, 5 it has changed)
-	uint nAddress = LodStateHeader + ( nMode >> 8 ) * LodSliceFragments + nFragment;
-	uint nWordAt = nAddress & ~3u;
-	uint nShift = ( nAddress & 3u ) * 8;
-	uint nWord = g_Levels.Load( nWordAt );
-	uint nState = ( nWord >> nShift ) & 0xff;
-	uint nKept = min( nState & 15, nLevels );
-	float flKept = 0;
-	flKept = nKept == 1 ? vErrors.x : flKept;
-	flKept = nKept == 2 ? vErrors.y : flKept;
-	flKept = nKept == 3 ? vErrors.z : flKept;
-	flKept = nKept == 4 ? vErrors.w : flKept;
-	flKept = nKept == 5 ? vMore.x : flKept;
-	flKept = nKept == 6 ? vMore.y : flKept;
-	uint nLevel = flKept * flUnits > 1.0 ? LodUnder( 1.0, flUnits, nLevels, vErrors, vMore ) : max( nKept, nFresh );
-	if ( nLevel == ( nState & 15 ) )
-		return nLevel;
-
-	// Changed: written with a compare-exchange (the word's other bytes are other fragments'), and counted for the shimmer check
-	bool bCoarser = nLevel > ( nState & 15 );
-	uint nNew = nLevel | ( bCoarser ? 16u : 0u ) | 32u;
-	bool bReversal = ( nState & 32 ) != 0 && ( ( nState & 16 ) != 0 ) != bCoarser;
-	for ( uint nTry = 0; nTry < 16; nTry++ )
-	{
-		uint nOriginal;
-		g_Levels.InterlockedCompareExchange( nWordAt, nWord, ( nWord & ~( 0xffu << nShift ) ) | ( nNew << nShift ), nOriginal );
-		if ( nOriginal == nWord )
-		{
-			uint nCount;
-			g_Levels.InterlockedAdd( 0, 1, nCount );
-			if ( bReversal )
-				g_Levels.InterlockedAdd( 4, 1, nCount );
-			g_Levels.InterlockedAdd( bCoarser ? 8 : 12, 1, nCount );
-			return nLevel;
-		}
-
-		// Another fragment's byte changed under it, or another call wrote this one's level first
-		nWord = nOriginal;
-		if ( ( ( nWord >> nShift ) & 15 ) == nLevel )
-			return nLevel;
-	}
-
-	return min( ( nWord >> nShift ) & 15, nLevels );
-}
-
 // A lane's place in what a counter at nCounter (the same for the whole wave) counts: one atomic a wave instead of one a
 // lane. Every lane of the wave calls it
 uint WaveAppend( bool bTake, uint nCounter )
@@ -258,10 +73,6 @@ uint WaveAppend( bool bTake, uint nCounter )
 		g_Frame.InterlockedAdd( nCounter, nCount, nBase );
 	return WaveReadLaneFirst( nBase ) + WavePrefixCountBits( bTake );
 }
-
-// A batch record's sixth word with this bit: its bucket's meshlets are drawn with task and mesh shaders, from the task run
-// the rest names (its first slot and count, then a run of 1 and 1, which make the count a task draw's arguments)
-static const uint TaskRun = 0x80000000u;
 
 // The next slot of multi-draw nRun (multi-draws at nRuns: first slot and count each) for each lane that takes one: lanes of
 // the same multi-draw share one atomic. A wave's entries are a few batches', so it meets few multi-draws. Every lane calls it
@@ -330,45 +141,6 @@ uint WaveTakeDrawSlot( bool bTake, uint nRuns, uint nRun, uint3 vCommand, ByteAd
 		}
 	}
 	return nSlot;
-}
-
-// Two-phase Hi-Z occlusion (CullViewRecord.Flags bit 3; docs/reference/borealis-gpu-driven.md, "Hi-Z occlusion"), as
-// borealis_gpu_driven_cull_cs defers: an ids fragment (not a forward one) forward didn't see last frame (its bit clear in the
-// bits at bindless slot vViewFlags.z) is left for the second phase, as a 64-byte candidate at byte offset vViewFlags.w (group
-// count, 1, 1, count, occluded; then from byte 32 the candidates, 256 a group). bMeshlets: the view's prepass would list it for the meshlet pass
-bool HiZDeferred( uint4 vViewFlags, uint4 vVisibility, float3 vCenter, float3 vExtents, uint nTransform, uint nDrawRecord, uint3 vDraw, uint nVertexBase, uint nFragment, uint nRun, bool bMeshletView )
-{
-	if ( ( vViewFlags.x & 8 ) == 0 || ( vVisibility.z & 3 ) != 1 || nFragment == None || nVertexBase == None )
-		return false;
-	if ( ( ( g_bindless_VertexBuffers[ vViewFlags.z ].Load( ( nFragment >> 5 ) * 4 ) >> ( nFragment & 31 ) ) & 1 ) != 0 )
-		return false;
-
-	bool bMeshlets = false;
-	if ( bMeshletView && ( vVisibility.z & 12 ) == 0 && g_nResidentMeshletRuns != None && ( vVisibility.y & 0x80000000u ) == 0 )
-		bMeshlets = g_bindless_VertexBuffers[ g_nResidentMeshletRuns ].Load( nDrawRecord * MeshletRun_Size + MeshletRun_Count ) - 1 < 4096u;
-
-	uint nAt;
-	g_Frame.InterlockedAdd( vViewFlags.w + HiZCandidates_Count, 1, nAt );
-	if ( ( nAt & 255 ) == 0 )
-	{
-		uint nGroups;
-		g_Frame.InterlockedAdd( vViewFlags.w + HiZCandidates_GroupsX, 1, nGroups );
-	}
-
-	uint nEntry = vViewFlags.w + HiZCandidates_Size + nAt * HiZCandidate_Size;
-	g_Frame.Store3( nEntry + HiZCandidate_Center, asuint( vCenter ) );
-	g_Frame.Store( nEntry + HiZCandidate_Transform, nTransform );
-	g_Frame.Store3( nEntry + HiZCandidate_Extents, asuint( vExtents ) );
-	g_Frame.Store( nEntry + HiZCandidate_Draw, nDrawRecord );
-	g_Frame.Store( nEntry + HiZCandidate_FirstIndex, vDraw.x );
-	g_Frame.Store( nEntry + HiZCandidate_IndexCount, vDraw.y );
-	g_Frame.Store( nEntry + HiZCandidate_BaseVertex, vDraw.z );
-	g_Frame.Store( nEntry + HiZCandidate_VertexBase, nVertexBase );
-	g_Frame.Store( nEntry + HiZCandidate_Fragment, nFragment );
-	g_Frame.Store( nEntry + HiZCandidate_Run, nRun );
-	g_Frame.Store( nEntry + HiZCandidate_CompactRun, vVisibility.y );
-	g_Frame.Store( nEntry + HiZCandidate_Meshlets, bMeshlets ? 1u : 0u );
-	return true;
 }
 
 // An expand dispatch: entry n of a new plan, whose records are g_Frame. What the cull reads of its fragment or resident
@@ -661,20 +433,13 @@ void Squeeze( uint nGroup, uint nThread )
 
 	uint nFragment = vVisibility.x != None ? vVisibility.x + i : None;
 	uint nVertexBase = vVisibility.w != None ? vVisibility.w + i * nStride : None;
-	float flRadiusSquared = dot( vExtents, vExtents );
 
 	// A fragment's generated levels, or a resident mesh's of a model without LODs of its own, read once for every view
 	uint nLevels = 0;
 	float4 vLodErrors = 0;
 	float2 vLodMore = 0;
-	uint nLodAt = nDrawRecord * LodRecord_Size;
-	if ( bActive && ( !bMeshes || ( vHeader0.x & 0xff ) <= 1 ) && g_nResidentLodTable != None && nDrawRecord < g_nResidentLodCount )
-	{
-		ByteAddressBuffer lods = g_bindless_VertexBuffers[ g_nResidentLodTable ];
-		nLevels = min( lods.Load( nLodAt + LodRecord_Levels ), 6u );
-		vLodErrors = asfloat( lods.Load4( nLodAt + LodRecord_Errors ) );
-		vLodMore = asfloat( lods.Load2( nLodAt + LodRecord_Errors + 4 * LodRecord_ErrorsStride ) );
-	}
+	if ( bActive && ( !bMeshes || ( vHeader0.x & 0xff ) <= 1 ) )
+		nLevels = LoadLevels( g_nResidentLodTable, g_nResidentLodCount, nDrawRecord, vLodErrors, vLodMore );
 
 	// Each view in turn, the same for the whole group: its 32-byte record (view record, instance records, commands,
 	// multi-draws; first instance, fragment words, listed fragments, flags), then its CullViewRecord (six planes, the
@@ -697,20 +462,12 @@ void Squeeze( uint nGroup, uint nThread )
 		if ( bKept && nFilter != 0 && vVisibility.y != None )
 			bKept = TakesMoved( nFilter, records.Load( vVisibility.y + i * 4 ), vViewFlags.z, vViewFlags.w );
 
+		float4 vPlanes[6];
 		[unroll]
 		for ( uint p = 0; p < 6; p++ )
-			bKept = bKept && Inside( asfloat( frame.Load4( vView.x + CullViewRecord_Planes + p * CullViewRecord_PlanesStride ) ), vCenter, vExtents );
-
-		// Borealis's size cull: too small for the threshold unless the camera is inside the bounding sphere. A negative
-		// threshold is a sun cascade's, by its texel size: the squared radius below which it culls, wherever it is
+			vPlanes[p] = asfloat( frame.Load4( vView.x + CullViewRecord_Planes + p * CullViewRecord_PlanesStride ) );
 		float4 vCamera = asfloat( frame.Load4( vView.x + CullViewRecord_CameraAndThreshold ) );
-		bool bSize = !bMeshes || ( vViewFlags.y & 1 ) == 0;
-		float3 vToCamera = vCenter - vCamera.xyz;
-		float flDistanceSquared = dot( vToCamera, vToCamera );
-		if ( bSize && vCamera.w > 0 && flDistanceSquared > flRadiusSquared && flRadiusSquared < vCamera.w * flDistanceSquared )
-			bKept = false;
-		if ( bSize && vCamera.w < 0 && flRadiusSquared < -vCamera.w )
-			bKept = false;
+		bKept = bKept && BoundsKept( vPlanes, vCamera, !bMeshes || ( vViewFlags.y & 1 ) == 0, vCenter, vExtents );
 
 		// No lane in this wave can contribute a draw, an LOD update or a counter for this view.
 		if ( !WaveActiveAnyTrue( bKept ) )
@@ -724,16 +481,8 @@ void Squeeze( uint nGroup, uint nThread )
 			float4 vLodCamera = asfloat( frame.Load4( vView.x + CullViewRecord_LodCamera ) );
 			float flLodWidth = asfloat( frame.Load( vView.x + CullViewRecord_LodWidth ) );
 			bool bLodTexels = frame.Load( vView.x + CullViewRecord_LodTexels ) != 0;
-			uint nLod = MeshLod( vHeader0, vHeader1, vCenter, flLodScale, vLodCamera, flLodWidth, bLodTexels );
-			uint nFade = 0;
-			if ( ( vViewFlags.x & 64 ) != 0 && ( vHeader0.x & 0x10000u ) != 0 )
-			{
-				uint nNear = MeshLod( vHeader0, vHeader1, vCenter, flLodScale, vLodCamera, flLodWidth * ( 1 + LodFadeHysteresis ), bLodTexels );
-				uint nFar = MeshLod( vHeader0, vHeader1, vCenter, flLodScale, vLodCamera, flLodWidth * ( 1 - LodFadeHysteresis ), bLodTexels );
-				bKept = LodFadeKeep( nTransform, nLod, nNear, nFar, nBatchLod, bBatchDithers, g_nResidentLodFadeNow, g_nResidentLodFadeTicks, nFade );
-			}
-			else
-				bKept = nLod == nBatchLod;
+			uint nFade;
+			bKept = MeshLodKept( vHeader0, vHeader1, vCenter, flLodScale, vLodCamera, flLodWidth, bLodTexels, ( vViewFlags.x & 64 ) != 0, nTransform, nBatchLod, bBatchDithers, g_nResidentLodFadeNow, g_nResidentLodFadeTicks, nFade );
 			nViewTransform |= nFade << 24;
 		}
 
@@ -744,18 +493,13 @@ void Squeeze( uint nGroup, uint nThread )
 		{
 			uint nLevel = PickLod( frame.Load( vView.x + CullViewRecord_LodMode ), asfloat( frame.Load( vView.x + CullViewRecord_LodUnits ) ), asfloat( frame.Load3( vView.x + CullViewRecord_LodCamera ) ), vCenter, vExtents, nLevels, vLodErrors, vLodMore, nFragment );
 			if ( nLevel > 0 )
-			{
-				ByteAddressBuffer lods = g_bindless_VertexBuffers[ g_nResidentLodTable ];
-				uint nLevelAt = nLodAt + LodRecord_Level + ( nLevel - 1 ) * LodRecord_LevelStride;
-				nViewDraw = lods.Load( nLevelAt + LodLevel_Draw );
-				vViewRange = uint2( lods.Load( nLevelAt + LodLevel_FirstIndex ), lods.Load( nLevelAt + LodLevel_IndexCount ) );
-			}
+				nViewDraw = LevelDraw( g_nResidentLodTable, nDrawRecord, nLevel, vViewRange );
 		}
 
 		// A prepass's fragment forward didn't see last frame waits for the second phase (two-phase Hi-Z occlusion)
 		if ( bKept )
 		{
-			if ( HiZDeferred( vViewFlags, vVisibility, vCenter, vExtents, nViewTransform, nViewDraw, uint3( vViewRange, vDraw.z ), nVertexBase, nFragment, vBatch.w, ( vViewOut.w & 4 ) != 0 ) )
+			if ( HiZDeferred( vViewFlags, vVisibility, vCenter, vExtents, nViewTransform, nViewDraw, uint3( vViewRange, vDraw.z ), nVertexBase, nFragment, vBatch.w, ( vViewOut.w & 4 ) != 0, g_nResidentMeshletRuns ) )
 				bKept = false;
 		}
 
