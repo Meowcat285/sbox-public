@@ -53,6 +53,7 @@ internal sealed class SolidField
 		SpanCount++;
 	}
 
+	[MethodImpl( MethodImplOptions.AggressiveOptimization )]
 	void Merge( int column, int min, int max, int area, int mergeThreshold )
 	{
 		var spans = Spans;
@@ -108,6 +109,7 @@ internal sealed class SolidField
 		spans[start + first] = Pack( min, max, area );
 	}
 
+	[MethodImpl( MethodImplOptions.AggressiveOptimization )]
 	void Grow()
 	{
 		int columns = Width * Height;
