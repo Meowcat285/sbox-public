@@ -86,13 +86,15 @@ internal static class ClosedGameMemory
 	/// When there's too little for that, collect the young generations instead, twice, so what the load's last moments made
 	/// is in the oldest by the time the screen goes: the first collections after it copied it (a 30-40 ms gen1 a second into
 	/// Construct, then a 16-23 ms one after a single collection here, which left it a generation short).
+	/// With <paramref name="contentLoaded"/> the caller has waited for the renderer's content already (a scene's load), so it
+	/// doesn't wait again: waited twice, the load's last frames took 4 more behind the loading screen (0.4-0.5 s on Construct).
 	/// </summary>
-	internal static async Task CompactAfterLoad( Scene scene )
+	internal static async Task CompactAfterLoad( Scene scene, bool contentLoaded = false )
 	{
 		if ( Application.IsDedicatedServer || Application.IsHeadless || Application.IsUnitTest || Application.IsBenchmark ) return;
 
 		var load = ++loads;
-		await BorealisGpuRenderBackend.WaitForContent( scene );
+		if ( !contentLoaded ) await BorealisGpuRenderBackend.WaitForContent( scene );
 		if ( load != loads || !scene.IsValid ) return;
 
 		var full = GC.CollectionCount( GC.MaxGeneration );

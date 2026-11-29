@@ -106,7 +106,7 @@ public partial class Scene : GameObject
 			}
 
 			// While the loading screen is still up, give back the free space the load left in the managed heap
-			if ( this is not PrefabScene ) await ClosedGameMemory.CompactAfterLoad( this );
+			if ( this is not PrefabScene ) await ClosedGameMemory.CompactAfterLoad( this, contentLoaded: true );
 
 			if ( !IsValid ) return;
 
