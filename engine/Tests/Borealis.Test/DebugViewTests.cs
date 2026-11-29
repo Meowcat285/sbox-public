@@ -204,4 +204,45 @@ public class DebugViewTests
 		Assert.IsNotNull( HeadlessRenderHost.LastReport );
 		Assert.AreEqual( 1, HeadlessRenderHost.LastReport.Visible );
 	}
+	/// <summary>
+	/// A published report is the host's to read while the next frame renders (the overlay walks its shadow maps on the main
+	/// thread): the next frame publishes a new one and leaves it as it was.
+	/// </summary>
+	[TestMethod]
+	public void APublishedReportStaysAsItWasWhenTheNextFramePublishes()
+	{
+		var world = new RenderWorld();
+		world.Add( new MeshObject( Box( 1 ), new Transform( new Vector3( 40, 0, -10 ) ) ) );
+		var spot = new LightObject( LightObject.LightKind.Spot, new Transform( new Vector3( 20, 0, 0 ) ) ) { Radius = 80 };
+		world.Add( spot );
+		using var target = ViewTarget.Create( new Vector2Int( 1280, 720 ) );
+		using var system = new RenderSystem();
+		var view = LookingDownX();
+		view.Viewport = new Rect( 0, 0, 1280, 720 );
+		view.Update();
+		Borealis.Shadows.ShadowMapper.ResetCache();
+		HeadlessRenderHost.Views = DebugViews.ShadowMaps;
+
+		using ( HeadlessRenderHost.Headless.Capture() )
+		{
+			RenderHost.Current.NextFrame();
+			system.Render( world, view, target, null, window: true );
+		}
+
+		var first = HeadlessRenderHost.LastReport;
+		Assert.IsNotNull( first );
+		var maps = first.ShadowMaps.ToArray();
+		Assert.AreEqual( 1, maps.Count( m => m.Kind == ShadowMapKind.Spot ) );
+
+		world.Remove( spot );
+		using ( HeadlessRenderHost.Headless.Capture() )
+		{
+			RenderHost.Current.NextFrame();
+			system.Render( world, view, target, null, window: true );
+		}
+
+		Assert.AreNotSame( first, HeadlessRenderHost.LastReport, "each frame publishes its own report" );
+		Assert.AreEqual( 0, HeadlessRenderHost.LastReport.ShadowMaps.Count( m => m.Kind == ShadowMapKind.Spot ), "the second frame has no spot" );
+		CollectionAssert.AreEqual( maps, first.ShadowMaps.ToArray(), "the first report is as it was published" );
+	}
 }

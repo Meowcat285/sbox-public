@@ -620,11 +620,13 @@ public sealed partial class RenderSystem : IDisposable
 
 		host.Rendered( stats );
 
-		// Copied, so the frames this system renders into textures don't change what the host shows
+		// A new copy each frame: the frames this system renders into textures don't change what the host shows, and the main
+		// thread can still be reading the last one (the overlay walks its shadow maps) while this thread publishes the next
 		if ( frame.DebugViews != DebugViews.None && window )
 		{
-			DebugReport.CopyTo( publishedReport );
-			host.PublishDebugViews( publishedReport );
+			var published = new DebugViewReport();
+			DebugReport.CopyTo( published );
+			host.PublishDebugViews( published );
 		}
 
 		RunAfterSubmit();
@@ -687,7 +689,6 @@ public sealed partial class RenderSystem : IDisposable
 	/// </summary>
 	internal DebugViewReport DebugReport { get; } = new();
 
-	readonly DebugViewReport publishedReport = new();
 
 	/// <summary>
 	/// Start this frame's debug report with the main view's culling, and the LODs its meshes drew at.
