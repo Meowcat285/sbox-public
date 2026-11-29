@@ -31,7 +31,8 @@ internal sealed class LodChain
 
 /// <summary>
 /// Simplifies an index range into a chain of coarser levels with meshoptimizer (<c>meshopt_simplifyWithAttributes</c>): the
-/// range's borders locked so neighbouring ranges stay joined, each level from the last. Texture coordinates (the lightmap's
+/// range's borders free to move as far as its error allows (a seam with a neighbouring range opens by under the error, a
+/// fraction of a pixel where the level is drawn), each level from the last. Texture coordinates (the lightmap's
 /// among them) count in the error as far as the surface they map would slide, so a level keeps baked shadows and texture
 /// where they were. A level reuses the range's vertices, so only its indices are new.
 /// </summary>
@@ -210,7 +211,8 @@ internal static unsafe class LodBuilder
 		var errors = new List<float>();
 		var currentLength = count;
 		float total = 0;
-		const MeshOptimizer.SimplifyOptions Options = MeshOptimizer.SimplifyOptions.LockBorder | MeshOptimizer.SimplifyOptions.ErrorAbsolute;
+		// Borders aren't locked: a map's fragments are mostly open pieces, and locked they kept most ranges from simplifying at all
+		const MeshOptimizer.SimplifyOptions Options = MeshOptimizer.SimplifyOptions.ErrorAbsolute;
 		while ( levels.Count < config.MaxLevels && currentLength / 3 > config.MinTriangles )
 		{
 			var target = (nuint)Math.Min( Math.Max( (int)(currentLength / 3 * config.Ratio), config.MinTriangles ) * 3, currentLength );
