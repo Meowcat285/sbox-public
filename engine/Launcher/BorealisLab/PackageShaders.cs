@@ -20,7 +20,8 @@ namespace Sandbox.BorealisLab;
 /// that compiles. <c>-package-draw</c> also draws each surface that compiles beside its <c>.shader_c</c> on a Borealis.Gpu
 /// device, with the rope's textures in every texture. <c>-package-list file</c> takes only the files it names (one path a
 /// line), <c>-package-skip-today</c> leaves the module compile out, <c>-package-skip-surfaces</c> the surface conversion;
-/// <c>-package-threads n</c> surveys n files at once (the cores by default). Writes <c>results.tsv</c>, the converted surfaces and
+/// <c>-package-threads n</c> surveys n files at once (the cores by default); <c>-package-attributes "variable=x,y,z,w;..."</c> sets
+/// those variables on each material drawn from its module (what its game would set). Writes <c>results.tsv</c>, the converted surfaces and
 /// the pictures into the folder. Nothing of the engine starts.
 /// </summary>
 internal static class PackageShaders
@@ -271,6 +272,13 @@ internal static class PackageShaders
 			Message = m => { if ( m.Severity == MessageSeverity.Error ) Console.WriteLine( $"Borealis.Gpu: {m.Severity} {m.Text}" ); },
 		} );
 
+		var attributes = new List<(string, float[])>();
+		foreach ( var pair in (Args.String( "-package-attributes" ) ?? "").Split( ';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries ) )
+		{
+			var (attribute, values) = (pair[..pair.IndexOf( '=' )], pair[(pair.IndexOf( '=' ) + 1)..].Split( ',' ).Select( v => float.Parse( v, System.Globalization.CultureInfo.InvariantCulture ) ).ToArray());
+			attributes.Add( (attribute, values) );
+		}
+
 		var previous = RenderHost.Current;
 		try
 		{
@@ -317,6 +325,9 @@ internal static class PackageShaders
 					var color = SurfaceParity.Rope( device ).Color;
 					foreach ( var variable in material.Shader.Programs.Where( p => p is not null ).SelectMany( p => p.Variables ).Where( v => v.Name.StartsWith( "g_t", StringComparison.Ordinal ) ).Select( v => v.Name ).Distinct() )
 						material.SetTexture( variable, (BackendTexture)device.LoadTexture( color ) );
+
+					// -package-attributes "variable=x,y,z,w;...": values a game sets on the material (a spline's points, a shield's health)
+					foreach ( var (variable, value) in attributes ) material.Set( variable, value );
 
 					var errorShader = (BackendMaterial)((Borealis.GpuDevice)device).CreateMaterial( "error", ShaderLibrary.ErrorShader );
 					var reference = SurfaceParity.Render( device, errorShader );
