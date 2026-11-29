@@ -202,7 +202,8 @@ public class JobDispatcherTest
 	[DoNotParallelize]
 	public void WorkersUseTheCallersFloatingPointMode()
 	{
-		if ( !OperatingSystem.IsWindows() ) Assert.Inconclusive( "The mode is only carried over on Windows." );
+		var linuxX64 = OperatingSystem.IsLinux() && System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.X64;
+		if ( !OperatingSystem.IsWindows() && !linuxX64 ) Assert.Inconclusive( "The mode is only carried over on Windows and Linux x64." );
 
 		var previous = FloatingPointMode.Current;
 		var results = new int[512];
@@ -271,7 +272,33 @@ public class JobDispatcherTest
 			System.Runtime.CompilerServices.RuntimeHelpers.PrepareMethod( method.MethodHandle );
 		}
 
+		// Off Windows a test thread is the runtime's: denormals kept, rounding to nearest (Linux reads it, elsewhere it's 0)
 		if ( !OperatingSystem.IsWindows() ) Assert.AreEqual( 0u, FloatingPointMode.Current );
+	}
+
+	/// <summary>
+	/// On Linux the mode is the SSE control register's: <c>_DN_FLUSH</c> is flush-to-zero with denormals-are-zero, as the
+	/// engine's native threads set it (0x8040), and the rounding bits move between the two layouts unchanged.
+	/// </summary>
+	[TestMethod]
+	public void FloatingPointModeMapsToTheSseControlRegister()
+	{
+		const uint Default = 0x1F80, EngineThread = 0x1F80 | 0x8040;
+		Assert.AreEqual( 0u, FloatingPointMode.FromMxcsr( Default ) );
+		Assert.AreEqual( FloatingPointMode.FlushDenormals, FloatingPointMode.FromMxcsr( EngineThread ) );
+		Assert.AreEqual( EngineThread, FloatingPointMode.ToMxcsr( Default, FloatingPointMode.FlushDenormals, 0x03000300 ) );
+		Assert.AreEqual( Default, FloatingPointMode.ToMxcsr( EngineThread, 0, 0x03000300 ) );
+
+		// Every denormal and rounding setting goes there and back; exception masks and flags are left alone
+		foreach ( var denormals in new uint[] { 0, 0x01000000, 0x02000000, 0x03000000 } )
+		{
+			foreach ( var rounding in new uint[] { 0, 0x100, 0x200, 0x300 } )
+			{
+				var mxcsr = FloatingPointMode.ToMxcsr( Default | 0x3F, denormals | rounding, 0x03000300 );
+				Assert.AreEqual( denormals | rounding, FloatingPointMode.FromMxcsr( mxcsr ) );
+				Assert.AreEqual( Default | 0x3Fu, mxcsr & 0x1FBF );
+			}
+		}
 	}
 
 	/// <summary>
