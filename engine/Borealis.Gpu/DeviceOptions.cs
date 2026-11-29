@@ -118,6 +118,12 @@ public sealed class DeviceOptions
 	public bool MeshShaders { get; init; } = true;
 
 	/// <summary>
+	/// Use update-after-bind for the bindless table's storage buffers where the device has it; off makes the device as one
+	/// without it, so tests reach the fallback (<see cref="BindlessTable"/>'s raw buffers updated while unused instead).
+	/// </summary>
+	internal bool StorageBufferUpdateAfterBind { get; init; } = true;
+
+	/// <summary>
 	/// Link graphics pipelines from parts (VK_EXT_graphics_pipeline_library) where the device links them fast; off makes
 	/// each pipeline whole. See <see cref="DeviceCapabilities.PipelineLibraries"/>. Off by default when the process has the
 	/// <c>-no-pipeline-library</c> switch or <c>BOREALIS_PIPELINE_LIBRARY=0</c>, for comparisons.

@@ -34,6 +34,9 @@ internal sealed unsafe class BindlessTable : IDisposable
 
 	readonly bool buffersUpdateAfterBind;
 
+	/// <summary>Whether the storage buffer bindings update after bind (the device has it), or only while unused (the fallback).</summary>
+	public bool BuffersUpdateAfterBind => buffersUpdateAfterBind;
+
 	// What a slot that holds nothing points at (SetDefaults), or 0 before it's run
 	ulong defaultTexture, defaultStorage, defaultSampler, defaultBuffer, defaultBufferSize;
 
@@ -95,8 +98,13 @@ internal sealed unsafe class BindlessTable : IDisposable
 		bindings[4] = new VkDescriptorSetLayoutBinding { binding = ShaderAbi.BindlessStorageTextures, descriptorType = VkDescriptorType.StorageImage, descriptorCount = (uint)storageCount, stageFlags = Vulkan.Vk.StageCompute };
 		bindings[5] = new VkDescriptorSetLayoutBinding { binding = ShaderAbi.BindlessBuffers, descriptorType = VkDescriptorType.StorageBuffer, descriptorCount = BufferCount, stageFlags = all };
 
+		// Picked as the device is made: without update-after-bind for storage buffers (the device admits none it lacks the
+		// rest for), the buffer bindings still update while unused, which descriptorBindingUpdateUnusedWhilePending (required)
+		// allows: a raw buffer slot handed out is one no recorded or pending work reads, so it can be written while earlier
+		// work runs and after the table is bound. A partially bound binding with neither flag invalidated every command
+		// buffer that had the table bound, and made the write illegal while one was pending
 		var updatable = Vulkan.Vk.BindingPartiallyBound | Vulkan.Vk.BindingUpdateAfterBind | Vulkan.Vk.BindingUpdateUnusedWhilePending;
-		var bufferFlags = storageBufferUpdateAfterBind ? updatable : Vulkan.Vk.BindingPartiallyBound;
+		var bufferFlags = storageBufferUpdateAfterBind ? updatable : Vulkan.Vk.BindingPartiallyBound | Vulkan.Vk.BindingUpdateUnusedWhilePending;
 		var flags = stackalloc uint[6] { updatable, bufferFlags, bufferFlags, updatable, updatable, bufferFlags };
 		var flagsInfo = new VkDescriptorSetLayoutBindingFlagsCreateInfo { sType = VkStructureType.DescriptorSetLayoutBindingFlagsCreateInfo, bindingCount = 6, pBindingFlags = flags };
 
@@ -246,8 +254,8 @@ internal sealed unsafe class BindlessTable : IDisposable
 	}
 
 	/// <summary>
-	/// Add a range of a storage buffer to the raw buffer array (binding 63) and return its slot. Without
-	/// update-after-bind for storage buffers, only while no submitted work uses the table.
+	/// Add a range of a storage buffer to the raw buffer array (binding 63) and return its slot: at any time, as the slot
+	/// is one no recorded or submitted work reads.
 	/// </summary>
 	public int AddBuffer( ulong buffer, ulong offset, ulong size ) => TryAddBuffer( buffer, offset, size, out var slot ) ? slot : throw new GpuException( $"The bindless table is out of raw buffer slots ({BufferCount})" );
 
@@ -269,7 +277,8 @@ internal sealed unsafe class BindlessTable : IDisposable
 
 	public void RemoveBuffer( int slot )
 	{
-		// Without update-after-bind for storage buffers the slot can't be written while other work uses the table
+		// Without update-after-bind for storage buffers the slot can't be written while recorded or pending work may still
+		// read it (only unused descriptors update while pending): it keeps the freed buffer's descriptor until handed out again
 		if ( defaultBuffer != 0 && buffersUpdateAfterBind )
 		{
 			var info = new VkDescriptorBufferInfo { buffer = defaultBuffer, range = defaultBufferSize };

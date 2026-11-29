@@ -1781,8 +1781,8 @@ public sealed unsafe partial class Device
 
 	/// <summary>
 	/// A storage buffer's slot in the bindless raw buffer array (<c>g_bindless_VertexBuffers</c>, binding 63), added the
-	/// first time it's asked for and freed with the buffer. Ask before recording work that reads it; without
-	/// update-after-bind for storage buffers, only while no submitted work uses the table.
+	/// first time it's asked for and freed with the buffer. Ask before recording work that reads it, at any time: the slot
+	/// is written while no recorded or submitted work reads it, which every device Borealis.Gpu admits allows.
 	/// </summary>
 	public int BindlessIndex( BufferHandle buffer ) => TryBindlessIndex( buffer, out var slot ) ? slot : throw new GpuException( $"The bindless table is out of raw buffer slots ({BindlessTable.BufferCount})" );
 

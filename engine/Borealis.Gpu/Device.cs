@@ -526,6 +526,7 @@ public sealed unsafe partial class Device : IDisposable
 		];
 
 		foreach ( var f in v12 ) e12.values[f] = s12.values[f];
+		if ( !options.StorageBufferUpdateAfterBind ) e12.values[VkPhysicalDeviceVulkan12Features.DescriptorBindingStorageBufferUpdateAfterBind] = 0;
 		if ( options.BufferAddresses ) e12.values[VkPhysicalDeviceVulkan12Features.BufferDeviceAddress] = s12.values[VkPhysicalDeviceVulkan12Features.BufferDeviceAddress];
 
 		ReadOnlySpan<int> v13 =
