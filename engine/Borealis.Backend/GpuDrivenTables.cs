@@ -294,6 +294,94 @@ internal sealed class GpuDrivenTables : IDisposable
 	}
 
 	/// <summary>
+	/// What the vertex and index pages hold, for reports and probes: interior holes (<see cref="PageCensus.HeldHoleBytes"/>) are
+	/// meshes' ranges released (<see cref="ReleaseRange"/>) in pages that other meshes still hold, which aren't reused until
+	/// the page empties. Walks every page under the pages' lock; allocates nothing.
+	/// </summary>
+	public PageCensus Census()
+	{
+		lock ( pagesLock )
+		{
+			var census = new PageCensus();
+			Count( ref census, vertexPagesBySlot, vertices: true );
+			Count( ref census, indexPagesBySlot, vertices: false );
+			return census;
+		}
+
+		static void Count( ref PageCensus census, Dictionary<int, Page> pages, bool vertices )
+		{
+			foreach ( var page in pages.Values )
+			{
+				var holes = Math.Max( page.Used - Math.Max( page.Live, 0 ), 0 );
+				census.Pages++;
+				census.PageBytes += page.Size;
+				census.UsedBytes += page.Used;
+				census.LiveBytes += Math.Max( page.Live, 0 );
+				census.LevelBytes += page.Size - page.Limit;
+				if ( vertices ) census.VertexHoleBytes += holes;
+				else census.IndexHoleBytes += holes;
+				if ( page.Live <= 0 )
+				{
+					census.EmptyPages++;
+					census.EmptyHoleBytes += holes;
+				}
+				else if ( holes > 0 )
+				{
+					census.PagesWithHoles++;
+					var dead = (double)holes / page.Used;
+					if ( dead > census.WorstHoleFraction ) (census.WorstHoleFraction, census.WorstHolePageBytes) = (dead, page.Size);
+				}
+			}
+		}
+	}
+
+	/// <summary>What the geometry pages hold (<see cref="Census"/>).</summary>
+	public struct PageCensus
+	{
+		/// <summary>Vertex and index pages, and their bytes.</summary>
+		public int Pages;
+
+		/// <inheritdoc cref="Pages"/>
+		public long PageBytes;
+
+		/// <summary>Bytes filled so far (up to each page's fill point), and of those, bytes of meshes still held.</summary>
+		public long UsedBytes;
+
+		/// <inheritdoc cref="UsedBytes"/>
+		public long LiveBytes;
+
+		/// <summary>Bytes index pages give generated levels, from their ends down.</summary>
+		public long LevelBytes;
+
+		/// <summary>Bytes of released ranges in vertex and in index pages: dead until the page empties, including pages already empty and waiting to go.</summary>
+		public long VertexHoleBytes;
+
+		/// <inheritdoc cref="VertexHoleBytes"/>
+		public long IndexHoleBytes;
+
+		/// <summary>Pages no mesh holds any more, waiting to be freed (<see cref="FreeEmptyPages"/>).</summary>
+		public int EmptyPages;
+
+		/// <summary>Pages still held with released ranges in them, the largest dead share of one's filled bytes, and that page's size.</summary>
+		public int PagesWithHoles;
+
+		/// <inheritdoc cref="PagesWithHoles"/>
+		public double WorstHoleFraction;
+
+		/// <inheritdoc cref="PagesWithHoles"/>
+		public long WorstHolePageBytes;
+
+		/// <summary>Holes in pages waiting to be freed (all their filled bytes).</summary>
+		public long EmptyHoleBytes;
+
+		/// <summary>Holes in pages still held: what reusing interior ranges could get back.</summary>
+		public readonly long HeldHoleBytes => VertexHoleBytes + IndexHoleBytes - EmptyHoleBytes;
+
+		/// <inheritdoc/>
+		public override readonly string ToString() => $"{Pages} pages {PageBytes >> 20} MiB, filled {UsedBytes >> 20} MiB, live {LiveBytes >> 20} MiB, levels {LevelBytes >> 20} MiB; holes {(VertexHoleBytes + IndexHoleBytes) >> 20} MiB (vertices {VertexHoleBytes >> 20}, indices {IndexHoleBytes >> 20}), {HeldHoleBytes >> 20} MiB in {PagesWithHoles} pages still held (worst {WorstHoleFraction:P0} of a {WorstHolePageBytes >> 20} MiB page), {EmptyPages} empty pages waiting";
+	}
+
+	/// <summary>
 	/// Room kept in an index page for the generated levels of the ranges a mesh may draw (<see cref="Lods.LodStore"/>), as a
 	/// fraction of those ranges' indices (<see cref="AddIndices"/>): a level must be in its range's page, as a multi-draw binds
 	/// one page. Set before any index page is made; 0 keeps none.

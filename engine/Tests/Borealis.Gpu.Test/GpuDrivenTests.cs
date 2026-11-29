@@ -1647,6 +1647,44 @@ public class GpuDrivenTests : RenderGpuTest
 	}
 
 	/// <summary>
+	/// A mesh released from a page another mesh still holds leaves a hole the census counts (<see cref="GpuDrivenTables.Census"/>):
+	/// its bytes, the page, and the share of the page's filled bytes that's dead. Once the page empties its bytes are a page
+	/// waiting to go, and once it's freed they're gone.
+	/// </summary>
+	[TestMethod]
+	public void CensusCountsHolesInHeldPages()
+	{
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
+		var tables = backend.GpuDrivenTables;
+		tables.SmallFirstPages = false;
+		tables.StartNewPages();
+		var before = tables.Census();
+		var quarter = new byte[GpuDrivenTables.VertexPageSize / 4];
+		var (slotA, _) = tables.AddVertices( quarter );
+		var (slotB, _) = tables.AddVertices( quarter );
+		Assert.AreEqual( slotA, slotB );
+
+		tables.ReleaseRange( slotA, quarter.Length );
+		tables.FreeEmptyPages();
+		var census = tables.Census();
+		Assert.AreEqual( before.VertexHoleBytes + quarter.Length, census.VertexHoleBytes );
+		Assert.AreEqual( before.HeldHoleBytes + quarter.Length, census.HeldHoleBytes );
+		Assert.AreEqual( before.PagesWithHoles + 1, census.PagesWithHoles );
+		Assert.IsTrue( census.WorstHoleFraction >= 0.5, $"half the page's filled bytes are dead: {census.WorstHoleFraction}" );
+
+		tables.ReleaseRange( slotB, quarter.Length );
+		census = tables.Census();
+		Assert.AreEqual( before.HeldHoleBytes, census.HeldHoleBytes, "an empty page's bytes aren't held holes" );
+		Assert.AreEqual( before.EmptyPages + 1, census.EmptyPages );
+
+		tables.FreeEmptyPages();
+		census = tables.Census();
+		Assert.AreEqual( before.VertexHoleBytes, census.VertexHoleBytes );
+		Assert.AreEqual( before.EmptyPages, census.EmptyPages );
+		Device.WaitIdle();
+	}
+
+	/// <summary>
 	/// The draw records over a freed index page are taken by the next draws, lowest first, once the frames that may have
 	/// drawn them are done, rather than the next draws being appended: each map loaded made its draws on top of the last
 	/// one's, and the tables indexed by draw record (the LOD table, meshlet runs) doubled every visit.
