@@ -151,8 +151,16 @@ public sealed unsafe partial class Device
 			if ( !WaitSubmitted( QueueWaitReason.Replacement ) ) return;
 			ReplacementWaits++;
 
+			// Views of the textures made over their new images first, under the lock so no image is replaced meanwhile: one
+			// that can't be made leaves every replacement waiting
 			lock ( replacements )
 			{
+				foreach ( var (live, image) in replacements )
+				{
+					if ( Textures.IsAlive( live.Index, live.Generation ) ) takingImageOf[live] = image;
+				}
+
+				MakeViewsAhead();
 				foreach ( var (live, image) in replacements ) replacing.Add( (live, image) );
 				replacements.Clear();
 				replaceBytes = 0;
@@ -170,9 +178,9 @@ public sealed unsafe partial class Device
 			}
 
 			// Views made of them over the new images, and every set that names them, in their slots
+			PutViewsIn();
 			if ( movedTextures.Count > 0 )
 			{
-				RemakeViews();
 				RelocatedBindings += RewriteSets( new TexturesIn( movedTextures, movedViews ) );
 			}
 
@@ -182,6 +190,8 @@ public sealed unsafe partial class Device
 		}
 		finally
 		{
+			DestroyViewsAhead();
+			takingImageOf.Clear();
 			replacing.Clear();
 			movedTextures.Clear();
 			movedViews.Clear();

@@ -230,7 +230,11 @@ public class RelocationTests : GpuTest
 			Assert.AreEqual( memory, Device.Get( kept ).Buffer, "the buffer and its bindless slot still name its own memory" );
 			Assert.AreSame( block, Device.Get( kept ).Memory.Block );
 			Assert.AreEqual( slot, Device.BindlessIndex( kept ) );
-			Assert.AreEqual( buffers + 1, Device.ListResources().Buffers.Count, "the copy is kept" );
+			Assert.AreEqual( 1, Device.CopiesAbandoned, "the copy is let go" );
+			Assert.AreEqual( buffers, Device.ListResources().Buffers.Count, "its handle with it" );
+			Assert.IsTrue( Device.RetiringBytes >= Size, "but its memory is kept while the copy may run" );
+			for ( int i = 0; i <= Device.FramesInFlight; i++ ) Device.BeginFrame();
+			Assert.IsTrue( Device.RetiringBytes >= Size, "frames that don't see the GPU finish don't free it" );
 		}
 		finally
 		{
@@ -241,12 +245,139 @@ public class RelocationTests : GpuTest
 		Assert.IsTrue( finished, "the copy finished once signalled" );
 		for ( int i = 0; i <= Device.FramesInFlight; i++ ) Device.BeginFrame();
 		Assert.AreEqual( memory, Device.Get( kept ).Buffer, "nothing moves on a lost device" );
+		Assert.AreEqual( 0, Device.RetiringBytes, "and the copy's memory is freed once the GPU is past it" );
 
 		Device.Destroy( set );
 		Device.Destroy( kept );
 		foreach ( var buffer in rest ) Device.Destroy( buffer );
 		var errors = TakeValidationErrors();
 		CollectionAssert.AreEqual( new[] { "Borealis.Gpu.DeviceLost" }, errors, string.Join( ", ", errors ) );
+	}
+
+	/// <summary>
+	/// A move whose copy Vulkan has taken, when what follows the submit throws (a profiler's zone, here): the copy may still
+	/// run, so the copy's memory isn't freed before the GPU is past it, and nothing moves. Once the GPU finishes, the next
+	/// frames free it and the buffer is as it was.
+	/// </summary>
+	[TestMethod]
+	[Timeout( 60_000 )]
+	public void ACopyTakenByVulkanIsKeptWhenItsSubmitThrowsAfter()
+	{
+		var (kept, block, rest) = SparseBlock();
+		var data = new byte[Size];
+		for ( int i = 0; i < data.Length; i++ ) data[i] = (byte)(i * 5 + 2);
+		Device.WriteBuffer( kept, data );
+		var memory = Device.Get( kept ).Buffer;
+		if ( Device.QueueFor( QueueType.Compute ) == Device.QueueFor( QueueType.Graphics ) ) Assert.Inconclusive( "No separate compute queue" );
+
+		var profiler = new ThrowingProfiler();
+		ulong? never = null;
+		var finished = false;
+		try
+		{
+			// The copy waits for what only the host signals, and the zone after its submit throws
+			Device.Profiler = profiler;
+			Device.RelocationWaitsForTests = () =>
+			{
+				profiler.Armed = true;
+				return new SyncPoint( QueueType.Compute, (never = DeviceLostTests.Never( Device )).Value );
+			};
+
+			Device.Allocator.Drain( block );
+			Assert.ThrowsException<InvalidOperationException>( Device.BeginFrame );
+			profiler.Armed = false;
+
+			Assert.IsFalse( Device.IsComplete( Device.LastSubmitted( QueueType.Graphics ) ), "the copy is waiting" );
+			Assert.AreEqual( memory, Device.Get( kept ).Buffer, "nothing moved" );
+			Assert.AreSame( block, Device.Get( kept ).Memory.Block );
+			Assert.AreEqual( 0, Device.RelocatedBuffers );
+			Assert.AreEqual( 0, Device.GateUsers, "the gate is open" );
+			Assert.IsTrue( Device.RetiringBytes >= Size, "the copy's memory is kept while the copy may run" );
+		}
+		finally
+		{
+			profiler.Armed = false;
+			Device.Profiler = null;
+			Device.RelocationWaitsForTests = null;
+			finished = never is { } value && DeviceLostTests.Signal( Device, value, Device.LastSubmitted( QueueType.Graphics ) );
+		}
+
+		Assert.IsTrue( finished, "the copy finished once signalled" );
+		Device.HoldRelocation = true;
+		for ( int i = 0; i <= Device.FramesInFlight; i++ ) Device.BeginFrame();
+		Assert.AreEqual( 0, Device.RetiringBytes, "its memory freed once the GPU is past it" );
+		CollectionAssert.AreEqual( data, Contents( kept ), "and the buffer holds what it held" );
+
+		Device.HoldRelocation = false;
+		Device.Destroy( kept );
+		foreach ( var buffer in rest ) Device.Destroy( buffer );
+		var errors = TakeValidationErrors();
+		CollectionAssert.AreEqual( Array.Empty<string>(), errors, string.Join( ", ", errors ) );
+	}
+
+	/// <summary>Throws as the zone around a submitted list's layouts begins, while armed.</summary>
+	sealed class ThrowingProfiler : IDeviceProfiler
+	{
+		public volatile bool Armed;
+
+		public void BeginZone( nint name, uint color )
+		{
+			if ( Armed && name == Device.ApplyLayoutsZoneName ) throw new InvalidOperationException( "Thrown on purpose" );
+		}
+
+		public void EndZone()
+		{
+		}
+	}
+
+	/// <summary>
+	/// A move of a texture with two views, the second of which can't be made over its copy: nothing is swapped, so the
+	/// texture, both its views and the set that binds them still name its own image; the next frame moves it, texels and all.
+	/// </summary>
+	[TestMethod]
+	public void AViewThatCantBeMadeMovesNothing()
+	{
+		var (kept, block, rest) = SparseImageBlock();
+		var texels = new byte[512 * 512 * 4];
+		for ( int i = 0; i < texels.Length; i++ ) texels[i] = (byte)(i * 3 + 1);
+		Device.WriteTexture( kept, texels );
+		var first = Device.CreateView( kept, new TextureViewInfo { Dimension = TextureDimension.Texture2D, MipCount = 1 }, bindless: true );
+		var second = Device.CreateView( kept, new TextureViewInfo { Dimension = TextureDimension.Texture2D, MipCount = 1 }, bindless: true );
+		var layout = Device.CreateBindingLayout( [new BindingSlot( 0, BindingType.SampledTexture, ShaderStages.Compute ), new BindingSlot( 1, BindingType.SampledTexture, ShaderStages.Compute ), new BindingSlot( 2, BindingType.SampledTexture, ShaderStages.Compute )] );
+		var set = Device.CreateBindingSet( layout, [Binding.Sampled( 0, kept ), Binding.Sampled( 1, first ), Binding.Sampled( 2, second )] );
+		var image = Device.Get( kept ).Image;
+		var (firstView, secondView) = (Device.Get( first ).View, Device.Get( second ).View);
+
+		Device.MakingViewForTests = made =>
+		{
+			if ( made == 1 ) throw new GpuException( "vkCreateImageView", Borealis.Gpu.Vulkan.VkResult.ErrorOutOfDeviceMemory );
+		};
+
+		Device.Allocator.Drain( block );
+		Assert.ThrowsException<GpuException>( Device.BeginFrame );
+		Device.MakingViewForTests = null;
+
+		Assert.AreEqual( image, Device.Get( kept ).Image, "the texture still names its own image" );
+		Assert.AreSame( block, Device.Get( kept ).Memory.Block );
+		Assert.AreEqual( firstView, Device.Get( first ).View, "and so do both its views" );
+		Assert.AreEqual( secondView, Device.Get( second ).View );
+		Assert.AreEqual( 0, Device.RelocatedTextures );
+		Assert.AreEqual( 0, Device.RelocatedBindings, "the set isn't written" );
+		Assert.AreEqual( 0, Device.GateUsers, "the gate is open" );
+
+		Device.BeginFrame();
+		Assert.AreEqual( 1, Device.RelocatedTextures, "moved by the next frame" );
+		Assert.AreNotEqual( image, Device.Get( kept ).Image );
+		Assert.AreEqual( 3, Device.RelocatedBindings, "the set's bindings of the texture and both views are written again" );
+		CollectionAssert.AreEqual( texels, ReadBack( kept, ImageLayout.ShaderRead ), "with its texels" );
+
+		Device.Destroy( set );
+		Device.Destroy( first );
+		Device.Destroy( second );
+		Device.Destroy( kept );
+		foreach ( var texture in rest ) Device.Destroy( texture );
+		var errors = TakeValidationErrors();
+		CollectionAssert.AreEqual( Array.Empty<string>(), errors, string.Join( ", ", errors ) );
 	}
 
 	/// <summary>While a load holds moves (<see cref="Device.HoldRelocation"/>) nothing moves; once it lets go, the block drains.</summary>

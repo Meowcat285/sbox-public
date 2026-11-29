@@ -1088,10 +1088,13 @@ public sealed unsafe partial class Device
 				using ( Enter( "vkQueueSubmit2" ) ) Check( QueueSubmit( queue, submitCount, submits ), "vkQueueSubmit2" );
 				accepted = true;
 
-				Interlocked.Increment( ref submissions );
+				// Vulkan has it: the list says so at once, so a failure after this (a profiler's zone, say) is never taken
+				// for one before it, which would free what the GPU is about to use
+				var point = new SyncPoint( list.Queue, value );
+				list.Submitted = point;
 				queue.Pending.Clear();
 				Volatile.Write( ref queue.Flushed, value );
-				var point = new SyncPoint( list.Queue, value );
+				Interlocked.Increment( ref submissions );
 				if ( swapChain is not null )
 				{
 					swapChain.SubmitsForImage++;
@@ -1099,7 +1102,7 @@ public sealed unsafe partial class Device
 				}
 
 				using ( Zone( ZoneApplyLayouts ) ) ApplyLayouts( list );
-				return list.Submitted = point;
+				return point;
 			}
 			catch when ( !accepted )
 			{

@@ -226,17 +226,43 @@ public sealed unsafe partial class Device
 			}
 			catch
 			{
-				// Sent: the copies run into memory nothing names yet, and they're kept. Not sent: nothing was copied, and the
-				// copies are freed
-				if ( list.Submitted.IsValid ) throw;
-				list.Discard();
-				ReleaseCopies( 0, 0 );
+				// Sent (Vulkan took it): the copies run into memory nothing names, and go once the GPU is past them. Not sent:
+				// nothing was copied, and the copies are freed
+				if ( list.Submitted.IsValid ) AbandonCopies();
+				else
+				{
+					list.Discard();
+					ReleaseCopies( 0, 0 );
+				}
+
 				throw;
 			}
 
 			// The copy not seen to finish (the device was lost while waiting): it may still be running, reading the memory
-			// everything still names and writing the copies, so nothing is swapped or written and both are kept
-			if ( !copied ) return;
+			// everything still names and writing the copies, so nothing is swapped or written. The copies go once the GPU is
+			// seen past them
+			if ( !copied )
+			{
+				AbandonCopies();
+				return;
+			}
+
+			// Views of the moving textures made over their copies' images first: one that can't be made leaves everything as
+			// it was, and the copies, which the GPU has finished with, are freed
+			try
+			{
+				foreach ( var (moving, copy) in textureMoves )
+				{
+					if ( Textures.IsAlive( moving.Index, moving.Generation ) ) takingImageOf[moving] = copy;
+				}
+
+				MakeViewsAhead();
+			}
+			catch
+			{
+				ReleaseCopies( 0, 0 );
+				throw;
+			}
 
 			// Each handle takes its copy's memory, its bindless slots with it; a failure part way swaps back what it swapped
 			Relocations++;
@@ -247,12 +273,13 @@ public sealed unsafe partial class Device
 			}
 			catch
 			{
+				DestroyViewsAhead();
 				UndoMoves();
 				throw;
 			}
 
-			// Views made of moved textures are made again over their new images, in their slots
-			if ( movedTextures.Count > 0 ) RemakeViews();
+			// The views made ahead go in, in their slots
+			PutViewsIn();
 
 			// The bindings that name what moved point at the new buffers and images. The old ones (the copies' handles hold them
 			// now) go as anything destroyed does, once the frame is done: work recorded from here on can't name them, but a stale
@@ -271,6 +298,8 @@ public sealed unsafe partial class Device
 		}
 		finally
 		{
+			DestroyViewsAhead();
+			takingImageOf.Clear();
 			bufferMoves.Clear();
 			textureMoves.Clear();
 			movedBuffers.Clear();
@@ -495,7 +524,7 @@ public sealed unsafe partial class Device
 	/// <summary>
 	/// Move a texture into its copy once the copy has run (<see cref="CopyTextureFor"/>), as <see cref="MoveBuffer"/>: the
 	/// two swap their images, memory and views. Its bindless slots point at the new image; views made of it are made again
-	/// after (<see cref="RemakeViews"/>).
+	/// after (<see cref="PutViewsIn"/>).
 	/// </summary>
 	void MoveTexture( TextureHandle texture, TextureHandle copy )
 	{
@@ -563,22 +592,93 @@ public sealed unsafe partial class Device
 		}
 	}
 
-	/// <summary>Make every view of a moved texture again over its new image, keeping its handle and bindless slots.</summary>
-	void RemakeViews()
+	// Textures about to take another handle's image (a relocation's copy, a replacement's new image), and the views of them
+	// made over that image before anything is swapped
+	readonly Dictionary<TextureHandle, TextureHandle> takingImageOf = new();
+	readonly List<(uint Index, uint Generation, ulong View)> viewsAhead = new();
+
+	/// <summary>Called before each view is made ahead (<see cref="MakeViewsAhead"/>) with how many are made so far, for the tests to make one fail.</summary>
+	internal Action<int> MakingViewForTests { get; set; }
+
+	/// <summary>
+	/// Make every view of a texture in <see cref="takingImageOf"/> over the image it's taking, before anything is swapped:
+	/// one that can't be made destroys those made and throws, with nothing changed.
+	/// </summary>
+	void MakeViewsAhead()
 	{
-		var limit = Views.Limit;
-		for ( uint index = 1; index < limit; index++ )
+		if ( takingImageOf.Count == 0 ) return;
+		try
 		{
-			ref var view = ref Views.At( index, out var generation );
-			if ( view.View == 0 || !movedTextures.Contains( view.Texture ) ) continue;
+			var limit = Views.Limit;
+			for ( uint index = 1; index < limit; index++ )
+			{
+				ref var view = ref Views.At( index, out var generation );
+				if ( view.View == 0 || !takingImageOf.TryGetValue( view.Texture, out var source ) ) continue;
+				MakingViewForTests?.Invoke( viewsAhead.Count );
+				viewsAhead.Add( (index, generation, MakeViewOf( Get( source ), view.Info, out _ )) );
+			}
+		}
+		catch
+		{
+			DestroyViewsAhead();
+			throw;
+		}
+	}
+
+	/// <summary>Destroy the views made ahead that didn't go in: nothing ever named them.</summary>
+	void DestroyViewsAhead()
+	{
+		foreach ( var (_, _, made) in viewsAhead ) Vk.vkDestroyImageView( Vk.Device, made, null );
+		viewsAhead.Clear();
+	}
+
+	/// <summary>
+	/// Once the textures have swapped: each view made ahead takes its view's place, keeping its handle and bindless slots;
+	/// the view it replaces goes once the frame is done.
+	/// </summary>
+	void PutViewsIn()
+	{
+		foreach ( var (index, generation, made) in viewsAhead )
+		{
+			ref var view = ref Views.At( index, out var now );
+			if ( now != generation || view.View == 0 || !movedTextures.Contains( view.Texture ) )
+			{
+				// Its texture didn't swap (destroyed meanwhile): nothing names the view made for it
+				Vk.vkDestroyImageView( Vk.Device, made, null );
+				continue;
+			}
 
 			oldViews.Add( view.View );
-			view.View = MakeViewOf( Get( view.Texture ), view.Info, out _ );
+			view.View = made;
 			if ( view.BindlessIndex >= 0 ) Bindless.SetTexture( view.BindlessIndex, view.View, view.View );
 			if ( view.StorageIndex >= 0 ) Bindless.SetStorage( view.StorageIndex, view.View );
 			movedViews.Add( new TextureViewHandle( index, generation ) );
 		}
+
+		viewsAhead.Clear();
 	}
+
+	/// <summary>
+	/// The copies of a move that won't happen, after they were sent to the GPU: destroyed as anything is, so they go once the
+	/// GPU is seen past the frame that wrote them (on a device lost to a host timeout too), not before and not never.
+	/// </summary>
+	void AbandonCopies()
+	{
+		foreach ( var (_, copy) in bufferMoves )
+		{
+			if ( Buffers.IsAlive( copy.Index, copy.Generation ) ) Destroy( copy );
+		}
+
+		foreach ( var (_, copy) in textureMoves )
+		{
+			if ( Textures.IsAlive( copy.Index, copy.Generation ) ) Destroy( copy );
+		}
+
+		CopiesAbandoned += bufferMoves.Count + textureMoves.Count;
+	}
+
+	/// <summary>Copies of moves that didn't happen once sent to the GPU, destroyed after it (<see cref="AbandonCopies"/>), for the tests.</summary>
+	internal int CopiesAbandoned { get; private set; }
 
 	readonly struct BuffersIn( HashSet<BufferHandle> buffers ) : IBindingFilter
 	{
