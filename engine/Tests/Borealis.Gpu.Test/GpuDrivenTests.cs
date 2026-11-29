@@ -1546,6 +1546,46 @@ public class GpuDrivenTests : RenderGpuTest
 	}
 
 	/// <summary>
+	/// A load's pages of a kind start small (a 32nd of a vertex page, an eighth of an index page) and double up to a full page, and a mesh that doesn't fit the page
+	/// being filled leaves it to be filled by smaller meshes later: a game with a few models held a 32 MiB index page with
+	/// 0.8 MiB in it, and Construct's vertex pages left 41 MiB unfilled.
+	/// </summary>
+	[TestMethod]
+	public void PagesStartSmallDoubleAndFillFirstFit()
+	{
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
+		var tables = backend.GpuDrivenTables;
+		backend.Loading = true;
+		var before = tables.Bytes.Pages;
+		var first = GpuDrivenTables.VertexPageSize / 32;
+
+		// The first page is a 32nd of a page; the next, made for a mesh that doesn't fit what's left, twice that
+		var (slotA, _) = tables.AddVertices( new byte[first / 2] );
+		Assert.AreEqual( first, tables.Bytes.Pages - before );
+		var (slotB, _) = tables.AddVertices( new byte[2 * first] );
+		Assert.AreNotEqual( slotA, slotB );
+		Assert.AreEqual( 3L * first, tables.Bytes.Pages - before, "the second page is twice the first" );
+
+		// The second page is full: a small mesh goes in the first page's room
+		var (slotC, offsetC) = tables.AddVertices( new byte[1024] );
+		Assert.AreEqual( slotA, slotC, "the part-filled page is filled first" );
+		Assert.AreEqual( first / 2, offsetC );
+
+		// A mesh bigger than the next step gets a page as big as it needs, by doublings, at most a full page
+		var (slotD, _) = tables.AddVertices( new byte[GpuDrivenTables.VertexPageSize / 2 + 16] );
+		Assert.AreEqual( 3L * first + GpuDrivenTables.VertexPageSize, tables.Bytes.Pages - before );
+		Assert.AreNotEqual( slotB, slotD );
+
+		// Index pages the same, each size on its own
+		var indexBefore = tables.Bytes.Pages;
+		tables.AddIndices( new byte[1024], IndexFormat.UInt16 );
+		Assert.AreEqual( GpuDrivenTables.IndexPageSize / 8, tables.Bytes.Pages - indexBefore );
+		tables.AddIndices( new byte[1024], IndexFormat.UInt32 );
+		Assert.AreEqual( 2L * (GpuDrivenTables.IndexPageSize / 8), tables.Bytes.Pages - indexBefore );
+		Device.WaitIdle();
+	}
+
+	/// <summary>
 	/// A page all of whose meshes have gone (their models freed) is freed at a frame's start, with the records keyed by its
 	/// slot, so a page that takes the slot later doesn't find them; one that still holds a mesh stays. The page being filled
 	/// goes too once it's empty (a map unloaded left two 56 MiB index pages behind), and the next mesh starts a new one.
@@ -1555,6 +1595,7 @@ public class GpuDrivenTests : RenderGpuTest
 	{
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
 		var tables = backend.GpuDrivenTables;
+		tables.SmallFirstPages = false;
 		var layout = backend.Layout( new VertexLayout( 12, [new VertexLayout.Field( VertexSemantic.Position, 0, VertexFormat.Float3, 0 )] ) );
 
 		// Two meshes filling a page, then one that starts the next (the current page)

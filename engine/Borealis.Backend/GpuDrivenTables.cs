@@ -68,8 +68,33 @@ internal sealed class GpuDrivenTables : IDisposable
 		public long Live;
 	}
 
-	Page vertexPage;
-	readonly Dictionary<IndexFormat, Page> indexPages = new();
+	/// <summary>
+	/// The pages one kind of data (vertices, or indices of one size) is being put in: the page being filled, and pages a mesh
+	/// didn't fit in that still have room, which later meshes fill first. Started afresh for each load (<see cref="StartNewPages"/>).
+	/// </summary>
+	sealed class Filling
+	{
+		public Page Current;
+		public readonly List<Page> Spare = new();
+
+		/// <summary>The size of the next page of this kind (0 before the load's first): each is twice the last, up to a full page.</summary>
+		public long Next;
+	}
+
+	/// <summary>Most part-filled pages a kind keeps filling; past it the fullest is dropped.</summary>
+	const int MaxSparePages = 8;
+
+	/// <summary>Bytes a part-filled page must have free to be filled later.</summary>
+	const long MinSpareBytes = 64 << 10;
+
+	/// <summary>
+	/// A load's first page of a kind is this fraction of a page (unless its first mesh needs more): a 32nd of a vertex page,
+	/// an eighth of an index page, as each index page is a multi-draw per bucket and vertex pages are bound all at once.
+	/// </summary>
+	const int FirstVertexPageDivisor = 32, FirstIndexPageDivisor = 8;
+
+	readonly Filling vertexFilling = new();
+	readonly Dictionary<IndexFormat, Filling> indexFilling = new();
 	readonly Dictionary<int, Page> indexPagesBySlot = new();
 	readonly Dictionary<int, Page> vertexPagesBySlot = new();
 
@@ -275,6 +300,13 @@ internal sealed class GpuDrivenTables : IDisposable
 	/// </summary>
 	public float LevelRoom { get; set; }
 
+	/// <summary>
+	/// Each load's pages of a kind start small (a 32nd of a vertex page, an eighth of an index page) and double, up to a full
+	/// page, so a load with little geometry (a game with a few models) holds a 256 KiB vertex and a 4 MiB index page rather
+	/// than 8 and 32 MiB, and a map's last pages aren't mostly empty. Off for tests that need every page full size.
+	/// </summary>
+	public bool SmallFirstPages { get; set; } = true;
+
 	/// <summary>Bytes index pages still keep free for levels, and bytes of levels placed, for reports.</summary>
 	public (long Room, long Used) LevelBytes
 	{
@@ -344,7 +376,7 @@ internal sealed class GpuDrivenTables : IDisposable
 	{
 		lock ( pagesLock )
 		{
-			var page = Place( ref vertexPage, data.Length, VertexPageSize, BufferUsage.Storage | BufferUsage.Vertex, "Borealis vertex page" );
+			var page = Place( vertexFilling, data.Length, VertexPageSize, BufferUsage.Storage | BufferUsage.Vertex, "Borealis vertex page" );
 			var offset = page.Used;
 			if ( data.Length > 0 ) gpu.WriteBuffer( page.Buffer, data, offset );
 			page.Used = (offset + data.Length + 15) & ~15;
@@ -362,7 +394,7 @@ internal sealed class GpuDrivenTables : IDisposable
 	{
 		lock ( pagesLock )
 		{
-			var page = Place( ref vertexPage, data.Length, VertexPageSize, BufferUsage.Storage | BufferUsage.Vertex, "Borealis vertex page" );
+			var page = Place( vertexFilling, data.Length, VertexPageSize, BufferUsage.Storage | BufferUsage.Vertex, "Borealis vertex page" );
 			var offset = page.Used;
 			if ( data.Length > 0 ) gpu.WriteBuffer( page.Buffer, data, offset );
 			page.Used = (offset + data.Length + 15) & ~15;
@@ -382,10 +414,9 @@ internal sealed class GpuDrivenTables : IDisposable
 		lock ( pagesLock )
 		{
 			var room = LevelRoom > 0 ? ((long)(rangeBytes * (double)LevelRoom) + 15) & ~15L : 0;
-			indexPages.TryGetValue( format, out var current );
-			var page = Place( ref current, data.Length, IndexPageSize, BufferUsage.Index | BufferUsage.Storage, $"Borealis index page {format}", room );
+			if ( !indexFilling.TryGetValue( format, out var filling ) ) indexFilling[format] = filling = new Filling();
+			var page = Place( filling, data.Length, IndexPageSize, BufferUsage.Index | BufferUsage.Storage, $"Borealis index page {format}", room );
 			page.Reserved += room;
-			if ( ReferenceEquals( page, current ) ) indexPages[format] = current;
 			indexPagesBySlot[page.Slot] = page;
 			var offset = page.Used;
 			if ( data.Length > 0 ) gpu.WriteBuffer( page.Buffer, data, offset );
@@ -419,8 +450,10 @@ internal sealed class GpuDrivenTables : IDisposable
 	{
 		lock ( pagesLock )
 		{
-			vertexPage = null;
-			indexPages.Clear();
+			vertexFilling.Current = null;
+			vertexFilling.Spare.Clear();
+			vertexFilling.Next = 0;
+			indexFilling.Clear();
 			NewPagesStarted++;
 		}
 	}
@@ -431,12 +464,12 @@ internal sealed class GpuDrivenTables : IDisposable
 	/// <summary>Stop filling <paramref name="page"/> if it's the one being filled: the next mesh of its kind starts a new page. Under the pages' lock.</summary>
 	void StopFilling( Page page )
 	{
-		if ( page == vertexPage ) vertexPage = null;
-		foreach ( var (format, current) in indexPages )
+		if ( vertexFilling.Current == page ) vertexFilling.Current = null;
+		vertexFilling.Spare.Remove( page );
+		foreach ( var filling in indexFilling.Values )
 		{
-			if ( current != page ) continue;
-			indexPages.Remove( format );
-			break;
+			if ( filling.Current == page ) filling.Current = null;
+			filling.Spare.Remove( page );
 		}
 	}
 
@@ -511,26 +544,61 @@ internal sealed class GpuDrivenTables : IDisposable
 
 	/// <summary>
 	/// Room for <paramref name="bytes"/> and <paramref name="room"/> more kept free (an index page's for levels, besides what
-	/// it keeps already): the current page, a new one, or a buffer of its own when it's bigger than a page.
+	/// it keeps already): the page being filled, else the first part-filled page it fits in, else a new page (a small one if
+	/// it's among the load's first of its kind, <see cref="SmallFirstPages"/>), or a buffer of its own when it's bigger than a page.
+	/// A page a mesh didn't fit in keeps being filled by smaller meshes: Construct's vertex pages left 41 MiB unfilled.
 	/// </summary>
-	Page Place( ref Page current, int bytes, int pageSize, BufferUsage usage, string name, long room = 0 )
+	Page Place( Filling filling, int bytes, int pageSize, BufferUsage usage, string name, long room = 0 )
 	{
-		if ( current is not null && current.Used + bytes + current.Reserved + room <= current.Limit ) return current;
+		var current = filling.Current;
+		if ( current is not null && Fits( current, bytes, room ) ) return current;
+
+		var spare = filling.Spare;
+		for ( int i = 0; i < spare.Count; i++ )
+		{
+			if ( !Fits( spare[i], bytes, room ) ) continue;
+			var found = spare[i];
+			if ( Free( found ) - ((bytes + 15) & ~15L) - room < MinSpareBytes ) spare.RemoveAt( i );
+			return found;
+		}
 
 		var aligned = (bytes + 15) & ~15L;
-
-		var size = Math.Max( pageSize, aligned + room );
+		var size = SmallFirstPages ? Math.Max( filling.Next, pageSize / (pageSize == IndexPageSize ? FirstIndexPageDivisor : FirstVertexPageDivisor) ) : pageSize;
+		while ( size < aligned + room && size < pageSize ) size *= 2;
+		size = Math.Max( size, aligned + room );
 		var buffer = gpu.CreateBuffer( new BufferInfo { Size = size, Usage = usage | BufferUsage.CopyDestination, Memory = MemoryLocation.Device, Name = name, Content = true } );
 		owned.Add( buffer );
 		pageBytes += size;
 		var page = new Page { Buffer = buffer, Slot = gpu.BindlessIndex( buffer ), Size = size, Limit = size };
 
 		// A buffer bigger than a page stands alone; the page being filled stays current, and the one it was goes once empty
+		// or is filled later while it has room
 		if ( size > pageSize ) return page;
-		if ( current is { Live: <= 0 } && !emptyPages.Contains( current ) ) emptyPages.Add( current );
-		current = page;
+		filling.Next = Math.Min( size * 2, pageSize );
+		if ( current is { Live: <= 0 } )
+		{
+			if ( !emptyPages.Contains( current ) ) emptyPages.Add( current );
+		}
+		else if ( current is not null && Free( current ) >= MinSpareBytes )
+		{
+			if ( spare.Count >= MaxSparePages )
+			{
+				var fullest = 0;
+				for ( int i = 1; i < spare.Count; i++ ) if ( Free( spare[i] ) < Free( spare[fullest] ) ) fullest = i;
+				spare.RemoveAt( fullest );
+			}
+
+			spare.Add( current );
+		}
+
+		filling.Current = page;
 		return page;
 	}
+
+	static bool Fits( Page page, int bytes, long room ) => page.Used + bytes + page.Reserved + room <= page.Limit;
+
+	/// <summary>Bytes a page has for more meshes: less what it keeps for levels.</summary>
+	static long Free( Page page ) => page.Limit - page.Used - page.Reserved;
 
 	/// <summary>
 	/// The geometry record for vertices laid out as <paramref name="layout"/> at <paramref name="offset"/> in a page: one bit

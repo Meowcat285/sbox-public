@@ -13,7 +13,7 @@ public class IndexPageTests : GpuTest
 	[TestMethod]
 	public void PagesKeepRoomOnlyForLevelCandidatesAndFillLevelsFromTheEnd()
 	{
-		using var tables = new GpuDrivenTables( Device ) { LevelRoom = 0.5f };
+		using var tables = new GpuDrivenTables( Device ) { LevelRoom = 0.5f, SmallFirstPages = false };
 
 		// A mesh whose ranges may all get levels keeps half its indices again free; one with none keeps nothing
 		var (_, slot, first) = tables.AddIndices( new byte[64 << 10], IndexFormat.UInt16, rangeBytes: 64 << 10 );
