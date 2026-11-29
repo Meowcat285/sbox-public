@@ -54,7 +54,7 @@ public class ShaderDeclarationTests
 	[TestMethod]
 	public void HooksAreRecordedFromTheInterfaces()
 	{
-		MaterialDeclaration Of( string interfaces ) => ShaderDeclaration.Parse( $"[Material]\nstruct S : {interfaces}\n{{\n}}\n" ).Material;
+		static MaterialDeclaration Of( string interfaces ) => ShaderDeclaration.Parse( $"[Material]\nstruct S : {interfaces}\n{{\n}}\n" ).Material;
 
 		Assert.AreEqual( SurfaceHooks.None, Of( "ISurface" ).Hooks );
 		Assert.IsTrue( Of( "ISurface" ).IsSurface );
