@@ -139,7 +139,8 @@ bool MeshletHidden( MeshletView view, float3 vCenter, float3 vExtents, float3x4 
 	float flNear = 0;
 	float2 vMin = 1e30;
 	float2 vMax = -1e30;
-	[unroll]
+	// A loop, not unrolled: the eight corners at once held the culls 9 VGPRs over (75 to 66), Hi-Z off or not
+	[loop]
 	for ( uint k = 0; k < 8; k++ )
 	{
 		float4 v = vC + ( ( k & 1 ) != 0 ? vA0 : -vA0 ) + ( ( k & 2 ) != 0 ? vA1 : -vA1 ) + ( ( k & 4 ) != 0 ? vA2 : -vA2 );
