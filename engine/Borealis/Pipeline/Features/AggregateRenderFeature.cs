@@ -746,9 +746,9 @@ internal sealed partial class AggregateRenderFeature : RenderFeature
 	{
 		stripPixelShader = false;
 		if ( depth && forceDepthOnly && depthOnlyMaterial is not null ) return depthOnlyMaterial;
-		if ( depth && (draw.ShadowFastPath || draw.Material is { DepthOnlyNow: true }) && MeshRenderFeature.DepthOnlyFor( draw.Material, depthOnlyMaterial, depthOnlyTwoSided ) is { } depthOnly ) return depthOnly;
+		if ( depth && MeshRenderFeature.DepthFastPath( draw ) && MeshRenderFeature.DepthOnlyFor( draw.Material, depthOnlyMaterial, depthOnlyTwoSided ) is { } depthOnly ) return depthOnly;
 
-		stripPixelShader = depth && !draw.Translucent && !draw.AlphaTest;
+		stripPixelShader = depth && MeshRenderFeature.StripsDepthPixel( draw );
 		return draw.Material;
 	}
 

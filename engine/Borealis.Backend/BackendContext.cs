@@ -1196,10 +1196,11 @@ internal sealed partial class BackendContext : GpuContext
 	/// Borealis doesn't strip it: their depth comes from what it clips (alpha test, alpha to coverage). So do a fading object's
 	/// draws (<c>D_OPAQUE_FADE</c>, the depth-only material's dither, <paramref name="opaqueFade"/>), or its shadow would be solid. A variant
 	/// whose pixel shader discards or writes depth (<see cref="SpirvReflection.Discards"/>) always keeps it, as native runs a depth
-	/// mode's pixel shader: a package shader that cuts holes with <c>clip</c> without the alpha test.
+	/// mode's pixel shader: a package shader that cuts holes with <c>clip</c> without the alpha test. A material that alpha
+	/// tests keeps it even when asked to strip it: a batch kept from before its alpha test was set asks with its old flags.
 	/// </summary>
 	internal static bool StripsPixelShader( BackendMaterial material, ShaderVariant variant, bool noColor, bool stripPixelShader, bool opaqueFade = false )
-		=> (stripPixelShader || (noColor && !material.IsAlphaTest && !material.IsTranslucent && !opaqueFade)) && variant.Pixel?.Reflection is not { Discards: true };
+		=> !material.IsAlphaTest && (stripPixelShader || (noColor && !material.IsTranslucent && !opaqueFade)) && variant.Pixel?.Reflection is not { Discards: true };
 
 	/// <summary>
 	/// A depth-only draw fetches its vertices from the positions-only copy, when the model has one, if that changes nothing

@@ -2390,59 +2390,113 @@ public class GpuDrivenTests : RenderGpuTest
 	}
 
 	/// <summary>
-	/// A depth-only bucket (its depth pass strips the pixel shader) that draws its ids with its variant's pixel shader has a
-	/// pixel material record for it: an alpha-tested generic material (a standard surface) on boxes whose draws aren't
-	/// flagged alpha-tested read texture slots from record 0 there, another material's words, which lost the device. (Its ids
-	/// pass alpha-tests where the stripped depth pass doesn't, so its cut-out pixels aren't the classic ones; frames with ids
-	/// draw alike.)
+	/// The material's coverage decides depth, ids and forward alike: a material alpha-tested in code after the meshes were made
+	/// (foliage with the rail's colour and <c>F_ALPHA_TEST</c>, as its surface and as its <c>.shader</c>), so their draws
+	/// aren't flagged alpha-tested, as an aggregate and as a static mesh, draws the same colour and the same depth with visibility off, on its first frame with
+	/// visibility (no ids yet) and once it draws ids, at 1x and 4x. Its depth-only
+	/// bucket draws ids with its variant's pixel shader and has a pixel material record for it (record 0 there read another
+	/// material's words, which lost the device).
 	/// </summary>
 	[TestMethod]
-	public void DepthOnlyBucketsDrawingIdsHaveAPixelRecord()
+	[DataRow( 1, true )]
+	[DataRow( 4, true )]
+	[DataRow( 1, false )]
+	[DataRow( 4, false )]
+	public void CutoutsMatchWithVisibilityOnAndOff( int samples, bool surface )
 	{
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDrivenVisibility = true };
 		var previousHost = RenderHost.Current;
 		RenderHost.Current = new BackendRenderHost( backend );
 		try
 		{
-			if ( backend.Content.Find( "models/vr/autochap_hand.vmat" ) is null ) { Missing.Content( "models/vr/autochap_hand.vmat isn't compiled" ); return; }
-			var material = ((GpuDevice)backend).LoadMaterial( "models/vr/autochap_hand.vmat" );
-			Assert.IsInstanceOfType<SurfaceMaterial>( material, "autochap_hand draws as the standard surface" );
-			Assert.IsTrue( material.IsAlphaTest, "autochap_hand is alpha-tested" );
+			// foliage made in code with the cut-out rail's colour, as its surface or as its .shader
+			const string rail = "materials/dev/simple/simple_rail_32.vmat";
+			if ( backend.Content.Find( rail ) is null ) { Missing.Content( "The rail isn't built" ); return; }
+			var color = (backend.LoadMaterial( rail ) as ConvertedMaterial)?.Texture( "g_tColor" );
+			Assert.IsNotNull( color, "the rail's colour" );
+			backend.Surfaces.ConvertShaders = surface;
+			var material = backend.CreateRawMaterial( "Cut-out test", "shaders/foliage.shader" );
+			if ( surface ) Assert.IsInstanceOfType<SurfaceMaterial>( material, "foliage draws as its surface" );
+			else Assert.IsInstanceOfType<BackendMaterial>( material, "foliage draws as its .shader" );
+			if ( material is BackendMaterial { Shader: null } ) Assert.Inconclusive( "foliage.shader isn't built here" );
+			backend.SetOnMaterial( material, null, new Dictionary<string, GpuTexture> { ["g_tColor"] = color } );
+			Assert.IsFalse( material.IsAlphaTest, "it doesn't alpha test yet" );
 
 			using var system = new RenderSystem { ParallelRecording = false };
-			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "GPU-driven depth-only ids test" );
+			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), samples, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "GPU-driven cut-out test" );
 			var world = new RenderWorld();
+			world.Lighting.SunShadowCascades = 0;
 			var (mesh, fragments) = Boxes( backend, material, 0 );
+			Assert.IsFalse( mesh.Draws[0].AlphaTest, "the boxes' draws aren't flagged alpha-tested" );
 			world.Add( new AggregateObject( mesh, fragments ) );
-			var view = new RenderView { Name = "GPU-driven depth-only ids test", FieldOfView = 70, ZNear = 4, ZFar = 4000, ClearColor = new Color( 0.3f, 0.4f, 0.5f ), Viewport = new Rect( 0, 0, Width, Height ) };
+			var (meshBoxes, _) = Boxes( backend, material, 120 );
+			world.Add( new MeshObject( meshBoxes, Transform.Zero ) );
+			// Behind them, so the cut-out holes show something with depth of its own
+			var (wall, _) = Boxes( backend, backend.CreateMaterial( "Cut-out test wall", new Color( 0.9f, 0.9f, 0.9f ) ), 260 );
+			world.Add( new MeshObject( wall, new Transform( Vector3.Zero, Rotation.Identity, new Vector3( 1, 1, 3 ) ) ) );
+			// It alpha tests once code sets the feature, after the meshes were made
+			backend.SetFeaturesOnMaterial( material, new Dictionary<string, int> { ["F_ALPHA_TEST"] = 1 } );
+			Assert.IsTrue( material.IsAlphaTest, "the feature set in code alpha tests" );
+			var view = new RenderView { Name = "GPU-driven cut-out test", FieldOfView = 70, ZNear = 4, ZFar = 4000, ClearColor = new Color( 0.3f, 0.4f, 0.5f ), Viewport = new Rect( 0, 0, Width, Height ) };
 			view.Position = new Vector3( -500, -300, 300 );
 			view.Rotation = Rotation.LookAt( -view.Position.WithZ( view.Position.z - 40 ) );
 
-			// The view's second frame is the first to draw ids
-			byte[] Frame()
+			// The frame's colour, and its depth as the depth chain's first mip holds it
+			(byte[] Colour, byte[] Depth) Frame( bool visibility )
 			{
 				backend.GpuDriven = true;
+				backend.GpuDrivenVisibility = visibility;
 				backend.BeginFrame();
 				RenderHost.Current.NextFrame();
 				system.Render( world, view, target );
 				Device.WaitIdle();
-				var (texture, layout) = BackendDevice.Unwrap( target.Color );
+				var resolved = samples > 1 ? target.Resolved : target.Color;
+				var (texture, layout) = BackendDevice.Unwrap( resolved );
 				var pixels = ReadBack( texture, layout );
-				BackendDevice.SetLayout( target.Color, ImageLayout.CopySource );
-				return pixels;
+				BackendDevice.SetLayout( resolved, ImageLayout.CopySource );
+				return (pixels, DepthOf( backend, target, samples ));
 			}
 
-			Frame();
-			var ids = Frame();
-			var again = Frame();
+			Frame( false );
+			var off = Frame( false );
+			var cold = Frame( true );
+			var ids = Frame( true );
+			var again = Frame( true );
+			var offAgain = Frame( false );
 			Assert.AreEqual( 0, Device.ValidationErrors, "no validation errors" );
-			Assert.AreEqual( 0, Different( ids, again ), "frames with ids draw alike" );
+			Assert.AreEqual( 0, Different( off.Colour, offAgain.Colour ), "visibility off draws the same twice" );
+			Assert.AreEqual( 0, Different( off.Depth, cold.Depth ), "the first frame with visibility has visibility off's depth" );
+			Assert.AreEqual( 0, Different( off.Depth, ids.Depth ), "a frame with ids has visibility off's depth" );
+			Assert.AreEqual( 0, Different( off.Depth, again.Depth ), "and the next" );
+			Assert.AreEqual( 0, Different( off.Colour, cold.Colour ), "the first frame with visibility draws visibility off's pixels" );
+			Assert.AreEqual( 0, Different( off.Colour, ids.Colour ), "a frame with ids draws visibility off's pixels" );
+			Assert.AreEqual( 0, Different( off.Colour, again.Colour ), "and the next" );
 		}
 		finally
 		{
 			Device.WaitIdle();
 			RenderHost.Current = previousHost;
 		}
+	}
+
+	/// <summary>A frame's depth as its depth chain's first mip holds it (RG32F; sample 0 of a multisampled one).</summary>
+	static byte[] DepthOf( BackendDevice backend, ViewTarget target, int samples )
+	{
+		using var chain = backend.CreateTexture( SharedPasses.DepthChainDesc( Width, Height ), "Cut-out test depth" );
+		using ( var context = new BackendContext( backend, null ) )
+		{
+			context.Begin();
+			SharedPasses.BuildDepthChain( context, target.Depth, chain, msaaInput: samples > 1, Width, Height );
+			context.BarrierComputeToPixelShaderRead( chain );
+			context.Submit();
+		}
+
+		backend.Gpu.WaitIdle();
+		var (handle, layout) = BackendDevice.Unwrap( chain );
+		var texels = ReadBack( backend.Gpu, handle, layout );
+		BackendDevice.SetLayout( chain, ImageLayout.CopySource );
+		// The first mip alone
+		return texels[..(Width * Height * 8)];
 	}
 
 	/// <summary>

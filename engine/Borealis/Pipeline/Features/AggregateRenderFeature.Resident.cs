@@ -2067,7 +2067,7 @@ internal sealed partial class AggregateRenderFeature
 				if ( draw.ShadowFastPath || draw.Material is not { } material ) continue;
 
 				ref var pair = ref CollectionsMarshal.GetValueRefOrAddDefault( groups, material, out _ );
-				ref var group = ref (draw.Translucent || draw.AlphaTest ? ref pair.KeepsPixel : ref pair.StripsPixel);
+				ref var group = ref (!MeshRenderFeature.StripsDepthPixel( draw ) ? ref pair.KeepsPixel : ref pair.StripsPixel);
 				if ( group == 0 )
 				{
 					next[i] = -1;

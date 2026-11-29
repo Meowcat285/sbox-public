@@ -1810,13 +1810,27 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 
 		if ( materialOverride is { } material )
 		{
-			stripPixelShader = depth && !overrideBlends;
+			stripPixelShader = depth && !overrideBlends && !RenderMesh.IsAlphaTest( material );
 			return material;
 		}
 
-		if ( depth && (draw.ShadowFastPath || draw.Material is { DepthOnlyNow: true }) && DepthOnlyFor( draw.Material, depthOnlyMaterial, depthOnlyTwoSided ) is { } depthOnly ) return depthOnly;
+		if ( depth && DepthFastPath( draw ) && DepthOnlyFor( draw.Material, depthOnlyMaterial, depthOnlyTwoSided ) is { } depthOnly ) return depthOnly;
 
-		stripPixelShader = depth && !draw.Translucent && !draw.AlphaTest;
+		stripPixelShader = depth && StripsDepthPixel( draw );
 		return draw.Material ?? defaultMaterial;
 	}
+
+	/// <summary>
+	/// Whether an opaque depth draw goes without its pixel shader: not when it blends, and not when its material alpha tests
+	/// now, whatever its draw's flags said when the mesh was made (a feature set in code since, a material reloaded): the
+	/// material's coverage is what depth, ids and forward all draw. The device's own check
+	/// (<c>BackendContext.StripsPixelShader</c>) reads the material again for batches kept from earlier frames.
+	/// </summary>
+	internal static bool StripsDepthPixel( in RenderMesh.Draw draw ) => !draw.Translucent && !draw.AlphaTest && !RenderMesh.IsAlphaTest( draw.Material );
+
+	/// <summary>
+	/// Whether a depth draw takes the shared depth-only material: its draw's fast path, unless its material alpha tests now,
+	/// or its material's own say (<see cref="GpuMaterial.DepthOnlyNow"/>).
+	/// </summary>
+	internal static bool DepthFastPath( in RenderMesh.Draw draw ) => draw.ShadowFastPath && !RenderMesh.IsAlphaTest( draw.Material ) || draw.Material is { DepthOnlyNow: true };
 }
