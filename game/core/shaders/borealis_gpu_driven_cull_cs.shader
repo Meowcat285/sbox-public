@@ -338,11 +338,13 @@ uint TakeSlot( uint nRun )
 
 	// View record (CullViewRecord): six planes, the camera and the squared size threshold, then whether it's a shadow view
 	float4 vPlanes[6];
+	// The same record for every lane, read as one (WaveReadLaneFirst): from the writable frame buffer the loads stay per lane
+	// and kept the planes, camera and flags in VGPRs (82 to 53 on RDNA 2)
 	[unroll]
 	for ( uint p = 0; p < 6; p++ )
-		vPlanes[p] = asfloat( g_Frame.Load4( g_nCullInput + CullViewRecord_Planes + p * CullViewRecord_PlanesStride ) );
-	float4 vCamera = asfloat( g_Frame.Load4( g_nCullInput + CullViewRecord_CameraAndThreshold ) );
-	uint4 vViewFlags = uint4( g_Frame.Load( g_nCullInput + CullViewRecord_Flags ), g_Frame.Load( g_nCullInput + CullViewRecord_KeepsSmallMeshes ), g_Frame.Load( g_nCullInput + CullViewRecord_SettledStamp ), g_Frame.Load( g_nCullInput + CullViewRecord_RestlessStamp ) );
+		vPlanes[p] = WaveReadLaneFirst( asfloat( g_Frame.Load4( g_nCullInput + CullViewRecord_Planes + p * CullViewRecord_PlanesStride ) ) );
+	float4 vCamera = WaveReadLaneFirst( asfloat( g_Frame.Load4( g_nCullInput + CullViewRecord_CameraAndThreshold ) ) );
+	uint4 vViewFlags = WaveReadLaneFirst( uint4( g_Frame.Load( g_nCullInput + CullViewRecord_Flags ), g_Frame.Load( g_nCullInput + CullViewRecord_KeepsSmallMeshes ), g_Frame.Load( g_nCullInput + CullViewRecord_SettledStamp ), g_Frame.Load( g_nCullInput + CullViewRecord_RestlessStamp ) ) );
 	bool bShadow = ( vViewFlags.x & 1 ) != 0;
 
 	// A resident filter (bits 1-2) and its settled and restless stamps: a batch's casters are kept by when each last moved,
