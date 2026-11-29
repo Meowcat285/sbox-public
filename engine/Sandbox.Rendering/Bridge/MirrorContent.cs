@@ -351,7 +351,7 @@ internal static class MirrorContent
 		// A render target (a screen a game draws into) or any texture made in code (a voxel atlas array a game fills layer by
 		// layer) is the engine's copy on the device: its path is only its name
 		var engine = RenderBackend.Default as BorealisGpuRenderBackend;
-		if ( engine is not null && !texture.native.IsNull && (texture.IsRenderTarget || texture.MadeAtRunTime) ) return engine.BorealisViewOf( texture );
+		if ( engine is not null && texture.IsValid && (texture.IsRenderTarget || texture.MadeAtRunTime) ) return engine.BorealisViewOf( texture );
 
 		var path = texture.ResourcePath;
 		if ( !string.IsNullOrEmpty( path ) ) return gpu.LoadTexture( path );
@@ -361,7 +361,7 @@ internal static class MirrorContent
 			return gpu.LoadedMaterialTexture( o.Material, o.Parameter );
 
 		// Any other texture with no file (an engine texture of any shape) is the engine's copy on the device
-		return engine is not null && !texture.native.IsNull ? engine.BorealisViewOf( texture ) : null;
+		return engine is not null && texture.IsValid ? engine.BorealisViewOf( texture ) : null;
 	}
 
 	sealed class Capture

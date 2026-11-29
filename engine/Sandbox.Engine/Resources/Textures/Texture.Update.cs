@@ -83,7 +83,7 @@ public partial class Texture
 
 	private unsafe void UpdateInternal( ReadOnlySpan<byte> data, int x, int y, int z, int width, int height, int depth )
 	{
-		if ( native.IsNull ) throw new ObjectDisposedException( "Texture" );
+		if ( destroyed ) throw new ObjectDisposedException( "Texture" );
 
 		if ( x < 0 || y < 0 || z < 0 || width < 0 || height < 0 || depth < 0 )
 			throw new ArgumentException( "Update region can't be negative" );

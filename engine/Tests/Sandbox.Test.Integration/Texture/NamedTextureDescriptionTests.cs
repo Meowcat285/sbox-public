@@ -4,8 +4,8 @@ using System;
 namespace TextureTests;
 
 /// <summary>
-/// A texture made at run time with a name is described by what it was made with, as an anonymous one is, without asking
-/// Source 2's device; one Source 2 finds again by its name keeps the description it was made with.
+/// A texture made at run time with a name is described by what it was made with, as an anonymous one is; one found again
+/// by its name keeps the description it was made with.
 /// </summary>
 [TestClass]
 public class NamedTextureDescriptionTests
@@ -29,8 +29,8 @@ public class NamedTextureDescriptionTests
 		var first = Texture.Create( 16, 16 ).WithName( "named_found_again_test" ).WithAnonymous( false ).Finish();
 		var again = Texture.Create( 64, 64 ).WithName( "named_found_again_test" ).WithAnonymous( false ).Finish();
 
-		// Source 2 found the first rather than making a second
-		Assert.AreEqual( first.native.GetBindingPtr(), again.native.GetBindingPtr() );
+		// The first was found rather than a second made
+		Assert.AreSame( first, again );
 		Assert.AreEqual( 16, again.Width );
 		GC.KeepAlive( first );
 	}

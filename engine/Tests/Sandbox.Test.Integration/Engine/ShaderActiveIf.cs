@@ -110,7 +110,7 @@ public class ShaderActiveIfTest
 				Assert.IsNotNull( supplied );
 				active.SetFeature( "F_AGE_TEXTURE", 0 );
 				active.SetFeature( "F_AGE_TEXTURE", 1 );
-				Assert.AreEqual( supplied.native, active.GetTexture( "g_tAgeColor" )?.native, "Feature toggle discarded the supplied texture." );
+				Assert.AreSame( supplied, active.GetTexture( "g_tAgeColor" ), "Feature toggle discarded the supplied texture." );
 			}
 			finally { active.Destroy(); }
 		}

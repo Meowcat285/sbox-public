@@ -95,6 +95,9 @@ public partial class Material
 	/// </summary>
 	public Texture GetTexture( string name )
 	{
+		// One code set (Set): the material system holds only its file's
+		if ( SetInCode is not null && SetInCode.TryGetValue( name, out var set ) && set is Texture fromCode ) return fromCode;
+
 		var texture = Texture.FromNative( native.GetTexture( name ) );
 
 		// Remember where it came from, for devices that read it from the material's file: a material's own texture has no path,
@@ -136,7 +139,7 @@ public partial class Material
 	/// </summary>
 	public unsafe bool Set( string param, Texture texture )
 	{
-		if ( texture == null || texture.native.IsNull ) return false;
+		if ( texture == null || !texture.IsValid ) return false;
 
 		//
 		// Legacy support for old style param names - 16/10/2025
@@ -147,8 +150,8 @@ public partial class Material
 			param = $"g_t{param}";
 		}
 
-		native.Set( param, texture.native );
-
+		// The material system holds no texture of it: what reads the material's textures (GetTexture, the drawing device) reads
+		// what code set first
 		native.SetEdited( true );
 		RememberSet( param, texture );
 		return true;

@@ -207,12 +207,10 @@ public partial class RenderAttributes
 		(Managed ?? Shadow)?.SetTexture( k, value, mip );
 		if ( !attributes.IsValid ) return;
 
-		var native = value?.native ?? default;
-
-		// Native and tracked texture have to change together or a parallel set can leave native bound to a released handle
+		// The texture is kept here, and whatever the native set held for the name (a material's file's) is cleared
 		lock ( usedTexturesLock )
 		{
-			Set( k, native, ClampMip( value, mip ) );
+			attributes.SetTextureValue( k, default, -1 );
 			SetUsedTexture( k, value );
 		}
 	}
@@ -231,12 +229,6 @@ public partial class RenderAttributes
 		if ( !attributes.IsValid ) return;
 
 		attributes.SetSamplerValue( k, new( value ) );
-	}
-
-	internal void Set( in StringToken k, in ITexture value, in int mip = -1 )
-	{
-		if ( !attributes.IsValid ) return;
-		attributes.SetTextureValue( k, value, mip );
 	}
 
 	public void Set( in StringToken k, in float value )
@@ -448,10 +440,12 @@ public partial class RenderAttributes
 	public Texture GetTexture( in StringToken name, in Texture defaultValue = default )
 	{
 		if ( !attributes.IsValid ) return Managed?.Get( name ) is ManagedRenderAttributes.TextureValue t ? t.Texture : defaultValue;
+		if ( GetUsedTexture( name ) is { } set ) return set;
+
 		var texturePointer = attributes.GetTextureValue( name, default );
 		if ( texturePointer.IsNull ) return defaultValue;
 
-		return Texture.FromNative( texturePointer );
+		return Texture.FromNative( texturePointer ) ?? defaultValue;
 	}
 
 	public void Set( in StringToken k, in Matrix value )
@@ -481,13 +475,6 @@ public partial class RenderAttributes
 			attributes.MergeToPtr( renderAttributes.attributes );
 			MergeUsedTexturesTo( renderAttributes );
 		}
-	}
-
-	// For attributes that only live for one draw, the source keeps its textures alive and its buffers bound
-	internal void MergeToUntracked( RenderAttributes renderAttributes )
-	{
-		if ( !attributes.IsValid || !renderAttributes.attributes.IsValid ) return;
-		attributes.MergeToPtr( renderAttributes.attributes );
 	}
 
 	// These are for backwards compatibility with compiled shit

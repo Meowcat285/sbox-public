@@ -764,7 +764,7 @@ public sealed partial class BakedLightmap : ISceneCompile
 	{
 		if ( !texture.IsValid() || texture.IsError ) return null;
 
-		var smallest = texture.GetPixels( g_pRenderDevice.GetTextureDesc( texture.native ).m_nNumMipLevels - 1 );
+		var smallest = texture.GetPixels( texture.Mips - 1 );
 		if ( smallest is not { Length: > 0 } ) return null;
 
 		return new Vector3( Linear( smallest.Average( x => x.r ) ), Linear( smallest.Average( x => x.g ) ), Linear( smallest.Average( x => x.b ) ) );

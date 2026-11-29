@@ -1,3 +1,4 @@
+using NativeEngine;
 
 namespace Sandbox;
 
@@ -28,10 +29,8 @@ public partial class Texture
 		var config = builder._config.GetWithFixes();
 		config.m_nImageFormat.ThrowIfInvalid();
 
-		var texture = g_pRenderDevice.FindOrCreateTexture2( string.IsNullOrEmpty( name ) ? "unnamed" : name, anonymous, config, data, dataSize );
-		//bool isRenderTarget = builder.common.m_nFlags.HasFlag( RuntimeTextureSpecificationFlags.TSPEC_RENDER_TARGET );
-
-		var result = FromNative( texture );
+		var made = DescriptionOf( config, dataSize );
+		var result = FindOrMake( string.IsNullOrEmpty( name ) ? "unnamed" : name, anonymous, config, made, data, dataSize, out var found );
 		if ( !string.IsNullOrWhiteSpace( name ) )
 			result?.RegisterWeakResourceId( name );
 
@@ -41,21 +40,17 @@ public partial class Texture
 			result.MadeAtRunTime = true;
 		}
 
-		// An anonymous texture is always a new one, described by what it was made with; a named one may be one found by its
-		// name (NamedDescription)
-		if ( result is not null && !result.gotdesc && DescriptionOf( config, dataSize ) is var made )
+		// A new texture is described by what it was made with, unless it's named as a compiled file that exists (then by the
+		// file); one found by its name keeps its description
+		if ( result is not null && !found && !result.gotdesc && (anonymous || !IsCompiledName( name ) || result.FileHeader is null) )
 		{
-			var desc = anonymous ? made : NamedDescription( name, result, made );
-			if ( desc is { } d )
-			{
-				result._desc = d;
-				result.gotdesc = true;
-				result.describedAtCreation = true;
-			}
+			result._desc = made;
+			result.gotdesc = true;
+			result.describedAtCreation = true;
 		}
 
-		// The drawing device makes its copy from these (Source 2's empty device holds no pixels), and a headless process reads
-		// them back; what's drawn makes a copy cleared (InitialColor)
+		// The drawing device makes its copy from these, and a headless process reads them back; what's drawn makes a copy
+		// cleared (InitialColor)
 		if ( result is not null )
 		{
 			result.InitialPixels = data != IntPtr.Zero && dataSize > 0 ? new ReadOnlySpan<byte>( (void*)data, dataSize ).ToArray() : null;
@@ -65,43 +60,102 @@ public partial class Texture
 		return result;
 	}
 
-	/// <summary>Named textures made at run time, by native texture: the name and description each was made with.</summary>
-	static readonly Dictionary<long, (string Name, NativeEngine.CTextureDesc Desc)> namedTextures = new();
+	static bool IsCompiledName( string name ) => !string.IsNullOrEmpty( name )
+		&& (name.EndsWith( ".vtex", StringComparison.OrdinalIgnoreCase ) || name.EndsWith( ".vtex_c", StringComparison.OrdinalIgnoreCase ));
 
 	/// <summary>
-	/// The description of a texture made with a name, new to managed code: what it was made with (<paramref name="made"/>),
-	/// unless it's a texture found by its name. One made here before at the same texture and name with another description
-	/// was found, and keeps that description; a name that's a compiled file's that exists is described by the file (null).
+	/// Textures made at run time with a name (not anonymous), by that name as <see cref="NameKey"/> makes it. In a class of
+	/// its own: the static textures above are made before the rest of this class's statics are.
 	/// </summary>
-	static NativeEngine.CTextureDesc? NamedDescription( string name, Texture texture, in NativeEngine.CTextureDesc made )
+	static class Named
 	{
-		if ( string.IsNullOrEmpty( name ) ) return made;
-		if ( name.EndsWith( ".vtex", StringComparison.OrdinalIgnoreCase ) || name.EndsWith( ".vtex_c", StringComparison.OrdinalIgnoreCase ) )
-			return texture.FileHeader is null ? made : null;
+		internal static readonly Dictionary<string, WeakReference<Texture>> Textures = new();
+	}
 
-		// As Source 2 names it (FindOrCreateTexture)
-		var key = name.Replace( ':', '_' ).TrimStart( '/' ).ToLowerInvariant();
-		var at = texture.native.GetBindingPtr().ToInt64();
-		lock ( namedTextures )
+	/// <summary>A run-time texture's name as names are compared: <c>:</c> as <c>_</c>, no leading slash, any case.</summary>
+	static string NameKey( string name ) => name.Replace( ':', '_' ).TrimStart( '/' ).ToLowerInvariant();
+
+	/// <summary>
+	/// The texture made at run time with <paramref name="name"/>: one already made with that name when it isn't
+	/// <paramref name="anonymous"/> (<paramref name="found"/>, whatever it was made with), else a new one. Null, with a warning,
+	/// for what can't be made: no mips, no usage or scope, a scoped texture that isn't dynamic, a static one with no data, a
+	/// render target in a format that can't be drawn to, or data that's neither the top mip nor every mip.
+	/// </summary>
+	static Texture FindOrMake( string name, bool anonymous, in TextureCreationConfig_t config, in CTextureDesc desc, IntPtr data, int dataSize, out bool found )
+	{
+		found = false;
+		if ( !CanMake( config, desc, data, dataSize, out var problem ) )
 		{
-			if ( namedTextures.TryGetValue( at, out var known ) && known.Name == key && !SameDescription( known.Desc, made ) )
-				return known.Desc;
+			Log.Warning( $"Texture.Create: {problem}" );
+			return null;
+		}
 
-			namedTextures[at] = (key, made);
-			return made;
+		var key = NameKey( name );
+		Texture texture;
+		lock ( Named.Textures )
+		{
+			if ( !anonymous )
+			{
+				if ( Named.Textures.TryGetValue( key, out var weak ) && weak.TryGetTarget( out var known ) && known.IsValid )
+				{
+					found = true;
+					return known;
+				}
+
+				// A compiled file's texture already loaded by that name
+				if ( IsCompiledName( key ) && Find( key.EndsWith( "_c" ) ? key[..^2] : key ) is { IsValid: true } loaded )
+				{
+					found = true;
+					return loaded;
+				}
+			}
+
+			texture = new Texture( key );
+			if ( !anonymous ) Named.Textures[key] = new WeakReference<Texture>( texture );
+		}
+
+		return texture;
+	}
+
+	/// <summary>Whether a texture can be made with this config and data, else why not.</summary>
+	static bool CanMake( in TextureCreationConfig_t config, in CTextureDesc desc, IntPtr data, int dataSize, out string problem )
+	{
+		problem = config switch
+		{
+			{ m_nNumMipLevels: <= 0 } => "texture mip count must be greater than zero",
+			{ m_nUsage: TextureUsage.TEXTURE_USAGE_INVALID } => "texture usage is unspecified",
+			{ m_nScope: TextureScope.TEXTURE_SCOPE_INVALID } => "texture scope is unspecified",
+			_ when config.m_nScope != TextureScope.TEXTURE_SCOPE_GLOBAL && config.m_nUsage != TextureUsage.TEXTURE_USAGE_DYNAMIC => "only dynamic textures can have non-global scope",
+			_ when config.m_nUsage == TextureUsage.TEXTURE_USAGE_STATIC && (data == IntPtr.Zero || dataSize <= 0) => "cannot create static textures with no data",
+			_ when desc.m_nFlags.HasFlag( RuntimeTextureSpecificationFlags.TSPEC_RENDER_TARGET ) && !config.m_nImageFormat.IsRenderTargetFormat() => $"a render target can't have the image format {config.m_nImageFormat}",
+			_ => null,
+		};
+
+		if ( problem is null && data != IntPtr.Zero )
+		{
+			var slices = desc.ArrayCount;
+			var topMip = slices * ImageLoader.GetMemRequired( desc.m_nWidth, desc.m_nHeight, desc.Depth, 1, desc.m_nImageFormat );
+			var allMips = slices * ImageLoader.GetMemRequired( desc.m_nWidth, desc.m_nHeight, desc.Depth, desc.m_nNumMipLevels, desc.m_nImageFormat );
+			if ( dataSize != topMip && (desc.m_nNumMipLevels <= 1 || dataSize != allMips) )
+				problem = desc.m_nNumMipLevels > 1
+					? $"tried to set texture data with invalid sized data ({dataSize} should have been {topMip}, or {allMips} with all mips)"
+					: $"tried to set texture data with invalid sized data ({dataSize} should have been {topMip})";
+		}
+
+		return problem is null;
+	}
+
+	/// <summary>
+	/// The texture let go of what it held: one made again with its name is a new texture.
+	/// </summary>
+	static void ForgetNamed( Texture texture )
+	{
+		if ( texture.SourceName is not { } name ) return;
+		var key = NameKey( name );
+		lock ( Named.Textures )
+		{
+			if ( Named.Textures.TryGetValue( key, out var weak ) && (!weak.TryGetTarget( out var known ) || ReferenceEquals( known, texture )) )
+				Named.Textures.Remove( key );
 		}
 	}
-
-	/// <summary>
-	/// The wrapper of a texture let its handle go: one made again with that name may be a new texture at the same place,
-	/// described by what it's made with.
-	/// </summary>
-	static void ForgetNamed( long at )
-	{
-		lock ( namedTextures ) namedTextures.Remove( at );
-	}
-
-	static bool SameDescription( in NativeEngine.CTextureDesc a, in NativeEngine.CTextureDesc b ) => a.m_nWidth == b.m_nWidth && a.m_nHeight == b.m_nHeight && a.m_nDepth == b.m_nDepth
-		&& a.m_nNumMipLevels == b.m_nNumMipLevels && a.m_nImageFormat == b.m_nImageFormat && a.m_nFlags == b.m_nFlags && a.m_nDecodeFlags == b.m_nDecodeFlags
-		&& a.m_nDisplayRectWidth == b.m_nDisplayRectWidth && a.m_nDisplayRectHeight == b.m_nDisplayRectHeight;
 }

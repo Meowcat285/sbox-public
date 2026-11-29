@@ -594,7 +594,7 @@ internal sealed partial class SceneBridge : ISceneRenderer
 		return reusable;
 
 		static bool CanReplace( object old, object next )
-			=> old is null || ReferenceEquals( old, next ) || old is Texture texture && (texture.native.IsNull || !texture.DrawnByView);
+			=> old is null || ReferenceEquals( old, next ) || old is Texture texture && (!texture.IsValid || !texture.DrawnByView);
 	}
 
 	/// <summary>
@@ -1007,8 +1007,8 @@ internal sealed partial class SceneBridge : ISceneRenderer
 	bool RenderTexture( SceneCamera camera, Texture target, Texture depthTarget, Vector2? size, in ViewSetup setup, out ViewData viewData )
 	{
 		viewData = default;
-		if ( target is null || target.native.IsNull || !camera.World.IsValid() || Gpu is not { } gpu ) return false;
-		if ( depthTarget is not null && depthTarget.native.IsNull ) return false;
+		if ( target is null || !target.IsValid || !camera.World.IsValid() || Gpu is not { } gpu ) return false;
+		if ( depthTarget is not null && !depthTarget.IsValid ) return false;
 
 		if ( !Graphics.IsActive && depthTarget is null )
 			return RenderIntoTexture( gpu, camera, target, size ?? target.Size, setup, out viewData );

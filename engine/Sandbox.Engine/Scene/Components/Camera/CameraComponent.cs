@@ -668,7 +668,7 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 		if ( initialize ) InitializeRendering();
 
 		// What the frame draws into: the game may replace the target (a resize) while the render thread draws
-		_preparedTarget = RenderTarget is { } target && target.native.IsValid ? target : null;
+		_preparedTarget = RenderTarget is { IsValid: true } target ? target : null;
 		_preparedSize = CustomSize;
 		return true;
 	}
@@ -680,7 +680,7 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 	/// <summary>
 	/// Whether <see cref="DrawToRenderList"/> draws the camera into the window rather than into its render target.
 	/// </summary>
-	internal bool DrawsIntoWindow => ThreadSafe.IsRenderThread ? _preparedTarget is null : RenderTarget is not { native.IsValid: true };
+	internal bool DrawsIntoWindow => ThreadSafe.IsRenderThread ? _preparedTarget is null : RenderTarget is not { IsValid: true };
 
 	/// <summary>
 	/// The size <see cref="DrawToRenderList"/> draws the camera at, given the window's.
@@ -708,7 +708,7 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 			// If the prepared target has since been disposed, don't draw into the window instead.
 			if ( _preparedTarget is { } target )
 			{
-				if ( target.native.IsValid ) renderer.RenderToTexture( SceneCamera, target, drawSize, default );
+				if ( target.IsValid ) renderer.RenderToTexture( SceneCamera, target, drawSize, default );
 				return;
 			}
 
@@ -894,7 +894,7 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 	{
 		viewData = default;
 
-		if ( target is null || target.native.IsNull )
+		if ( target is null || !target.IsValid )
 			return false;
 
 		if ( depthTarget is not null )

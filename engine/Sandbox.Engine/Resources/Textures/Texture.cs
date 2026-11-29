@@ -12,7 +12,20 @@ namespace Sandbox;
 [ResourceType( "vtex" )]
 public partial class Texture : Resource, IDisposable
 {
-	internal ITexture native;
+	/// <summary>Disposed (or collected): what it held is let go, and it's no longer valid.</summary>
+	bool destroyed;
+
+	/// <summary>Loaded from a compiled file the resource system had no texture for: an error texture.</summary>
+	bool loadedAsError;
+
+	/// <summary>
+	/// The resource name its contents come from: the compiled file a loaded texture was read from, or the name one made at
+	/// run time was made with. Taken from the other texture by <see cref="CopyFrom"/>. Null when it has none.
+	/// </summary>
+	internal string SourceName { get; private set; }
+
+	/// <summary>The GUID the resource system had for the compiled file it was loaded from, else empty.</summary>
+	internal Guid SourceGuid { get; private set; }
 
 	private CTextureDesc _desc;
 	bool gotdesc;
@@ -23,7 +36,13 @@ public partial class Texture : Resource, IDisposable
 	internal object ParentObject;
 
 	/// <summary>
-	/// Bumped when the native handle is swapped, so the size may have changed. A version, not
+	/// Bumped when it takes another texture's contents (<see cref="CopyFrom"/>), not when its pixels are updated: what holds
+	/// a texture's identity (a decal's applied state) is applied again.
+	/// </summary>
+	internal int ContentsVersion;
+
+	/// <summary>
+	/// Bumped when it takes another texture's contents or its pixels change, so the size may have changed. A version, not
 	/// a flag - one texture can be shared by many panels, and a flag is consumed by whichever
 	/// one happens to rebuild first, leaving the rest stale.
 	/// </summary>
@@ -32,9 +51,9 @@ public partial class Texture : Resource, IDisposable
 	/// <summary>
 	/// Whether this texture is an error or invalid or not.
 	/// </summary>
-	public override bool IsError => native.IsNull || !native.IsStrongHandleValid() || native.IsError();
+	public override bool IsError => destroyed || loadedAsError;
 
-	public override bool IsValid => native.IsValid;
+	public override bool IsValid => !destroyed;
 
 	/// <summary>
 	/// Flags providing hints about this texture
@@ -42,12 +61,13 @@ public partial class Texture : Resource, IDisposable
 	public TextureFlags Flags { get; set; } = TextureFlags.None;
 
 	/// <summary>
-	/// Private constructor, use <see cref="FromNative(ITexture)"/>
+	/// Private constructor: textures are loaded (<see cref="Load(string, bool)"/>) or made (<see cref="Create(int, int, ImageFormat)"/>).
+	/// Nothing of Source 2's is held: a texture is its description, its file or the pixels it was made with.
 	/// </summary>
-	private Texture( ITexture native )
+	private Texture( string sourceName, Guid sourceGuid = default )
 	{
-		if ( native.IsNull ) throw new Exception( "Texture pointer cannot be null!" );
-		this.native = native;
+		SourceName = string.IsNullOrEmpty( sourceName ) ? null : sourceName;
+		SourceGuid = sourceGuid;
 	}
 
 	~Texture()
@@ -60,12 +80,6 @@ public partial class Texture : Resource, IDisposable
 	/// </summary>
 	public int Index => Graphics.Backend.TextureIndex( this );
 
-	/// <summary>
-	/// Replace our strong handle with a copy of the strong handle of the passed texture
-	/// Which means that this texture will invisibly become that texture.
-	/// I suspect that there might be a decent way to do this in native using the resource system.
-	/// In which case we should change all this code to use that way instead of doing this.
-	/// </summary>
 	/// <summary>
 	/// What the texture was made with, until the device that draws it has made its copy from it: a process whose only device is
 	/// Borealis.Gpu's (<see cref="RenderBackend.IsOnlyDevice"/>) lets the pixels go then, and what reads them back
@@ -118,6 +132,10 @@ public partial class Texture : Resource, IDisposable
 	/// <summary>Changes when a view takes over or replaces a backing, or when the engine takes it back.</summary>
 	internal static int ViewDraws => Volatile.Read( ref viewDraws );
 
+	/// <summary>
+	/// Take the contents of another texture: this texture becomes that one (its description, file, sheet and pixels), so what
+	/// holds this one shows the other's (a placeholder replaced by what it was loading, a texture reloaded).
+	/// </summary>
 	internal void CopyFrom( Texture texture )
 	{
 		if ( !texture.IsValid() )
@@ -132,23 +150,12 @@ public partial class Texture : Resource, IDisposable
 		// A device that let the pixels go once it made its copy has nothing to make this texture from: it copies that copy
 		if ( InitialPixels is null && MadeAtRunTime ) RenderBackend.AdoptEverywhere( texture, this );
 
-		if ( !native.IsNull )
-		{
-			var n = native;
-			native = IntPtr.Zero;
-
-			// Evict from NativeResourceCache so a new wrapper can be created
-			// if the same native pointer is reused (e.g. RenderTarget pool, TextBlock rebuild).
-			NativeResourceCache.Remove( n.GetBindingPtr().ToInt64() );
-			ForgetNamed( n.GetBindingPtr().ToInt64() );
-
-			MainThread.Queue( () => n.DestroyStrongHandle() );
-		}
-
-		// Copy the handle from the other texture.
-		// Important - we can't just use the handle because when
-		// they release it, it'll be a hanging pointer!
-		native = texture.native.CopyStrongHandle();
+		// It's the other texture's contents from now on: a texture made again with its old name is a new one
+		ForgetNamed( this );
+		SourceName = texture.SourceName;
+		SourceGuid = texture.SourceGuid;
+		loadedAsError = texture.loadedAsError;
+		ContentsVersion++;
 
 		IsAnimated = texture.IsAnimated;
 
@@ -212,7 +219,7 @@ public partial class Texture : Resource, IDisposable
 			else
 			{
 				_desc = default;
-				if ( System.Threading.Interlocked.Increment( ref Undescribed ) <= 64 ) UndescribedNames.Enqueue( ResourcePath ?? RenderTools.GetTextureResourceName( native ) );
+				if ( System.Threading.Interlocked.Increment( ref Undescribed ) <= 64 ) UndescribedNames.Enqueue( ResourcePath ?? SourceName );
 			}
 
 			gotdesc = true;
@@ -301,7 +308,7 @@ public partial class Texture : Resource, IDisposable
 	/// <summary>
 	/// Returns how many frames ago this texture was last used by the renderer
 	/// </summary>
-	public int LastUsed => !native.IsValid ? 1000
+	public int LastUsed => destroyed ? 1000
 		: (int)Math.Clamp( (long)(Application.FrameCount - Math.Max( _markedUsedFrame, _deviceUsedFrame )), 0, 1000 ); // When the device last used it
 
 	/// <summary>
@@ -313,7 +320,7 @@ public partial class Texture : Resource, IDisposable
 	{
 		get
 		{
-			if ( !native.IsValid ) return RenderMultisampleType.RENDER_MULTISAMPLE_NONE;
+			if ( destroyed ) return RenderMultisampleType.RENDER_MULTISAMPLE_NONE;
 			return CreatedMultisample;
 		}
 	}
@@ -323,17 +330,12 @@ public partial class Texture : Resource, IDisposable
 
 	internal override void Destroy()
 	{
-		if ( !native.IsNull )
+		if ( !destroyed )
 		{
-			var n = native;
-			native = IntPtr.Zero;
+			destroyed = true;
 
-			// Evict from NativeResourceCache so a new wrapper can be created
-			// if the same native pointer is reused (e.g. RenderTarget pool, TextBlock rebuild).
-			NativeResourceCache.Remove( n.GetBindingPtr().ToInt64() );
-			ForgetNamed( n.GetBindingPtr().ToInt64() );
-
-			MainThread.Queue( () => n.DestroyStrongHandle() );
+			// A texture made again with its name is a new one
+			ForgetNamed( this );
 		}
 
 		base.Destroy();
@@ -359,7 +361,7 @@ public partial class Texture : Resource, IDisposable
 		var newTex = TryToLoad( filesystem, filename, false );
 
 		//
-		// FromNative can return this same cached wrapper - nothing to copy.
+		// The same texture (one loaded by a path that names it) - nothing to copy.
 		//
 		if ( newTex is null || ReferenceEquals( newTex, this ) )
 			return;

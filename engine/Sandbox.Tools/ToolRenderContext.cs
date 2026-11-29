@@ -86,7 +86,11 @@ namespace Editor
 		public static void Draw2DRectangleTextured( Vector2 topLeft, Vector2 bottomRight, Texture texture, bool alpha = true, bool srgb = true )
 		{
 			AssertValid();
-			native.Draw2DRectangleTextured( topLeft, bottomRight, texture.native, alpha, srgb );
+
+			// The tool's renderer finds a compiled texture by its name: a texture holds nothing of Source 2's
+			var handle = texture?.SourceName is { } name && name.EndsWith( ".vtex", System.StringComparison.OrdinalIgnoreCase ) ? NativeEngine.g_pResourceSystem.LoadTexture( name ) : default;
+			native.Draw2DRectangleTextured( topLeft, bottomRight, handle, alpha, srgb );
+			if ( !handle.IsNull ) handle.DestroyStrongHandle();
 		}
 	}
 }

@@ -38,7 +38,7 @@ public sealed class SceneCubemap : SceneLight
 		this.tint = tint;
 		this.feathering = feathering;
 		projectionBounds = bounds;
-		if ( texture != null && texture.native.IsValid ) this.texture = texture;
+		if ( texture != null && texture.IsValid ) this.texture = texture;
 
 		Transform = transform;
 		Calculate();

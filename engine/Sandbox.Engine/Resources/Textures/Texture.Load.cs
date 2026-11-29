@@ -12,31 +12,33 @@ public partial class Texture
 	/// <summary>Where textures read from materials came from, for the Borealis.Gpu device, which reads them by path.</summary>
 	internal static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Texture, object> MaterialOrigins = new();
 
-	internal static Texture FromNative( ITexture native )
+	/// <summary>Textures something native handed over (a material's), by the resource name they have there.</summary>
+	static readonly System.Collections.Concurrent.ConcurrentDictionary<string, WeakReference<Texture>> nativeHeld = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>
+	/// The texture of a handle something native holds (a material's parameter): a managed texture of the compiled file it was
+	/// loaded from, found again by that file's name (or the handle, for one without a name). The handle is let go: the texture
+	/// holds nothing of Source 2's.
+	/// </summary>
+	internal static Texture FromNative( ITexture native ) => FromNative( native, out _ );
+
+	static Texture FromNative( ITexture native, out string name )
 	{
-		if ( !native.IsStrongHandleValid() )
+		name = null;
+		if ( native.IsNull || !native.IsStrongHandleValid() )
 			return default;
 
-		if ( native.IsNull )
-			return default;
+		name = RenderTools.GetTextureResourceName( native );
+		var key = string.IsNullOrEmpty( name ) ? $"#{native.GetBindingPtr().ToInt64()}" : name;
+		var error = native.IsError();
+		var guid = native.GetGuid();
+		native.DestroyStrongHandle();
 
-		var instanceId = native.GetBindingPtr().ToInt64();
-		if ( NativeResourceCache.TryGetValue<Texture>( instanceId, out var cached ) )
-		{
-			// If the cached texture was explicitly disposed, evict it and create a fresh wrapper.
-			if ( !cached.IsValid )
-			{
-				NativeResourceCache.Remove( instanceId );
-			}
-			else
-			{
-				native.DestroyStrongHandle();
-				return cached;
-			}
-		}
+		if ( nativeHeld.TryGetValue( key, out var weak ) && weak.TryGetTarget( out var known ) && known.IsValid )
+			return known;
 
-		var texture = new Texture( native );
-		NativeResourceCache.Add( instanceId, texture );
+		var texture = new Texture( name, guid ) { loadedAsError = error };
+		nativeHeld[key] = new WeakReference<Texture>( texture );
 		return texture;
 	}
 
@@ -61,14 +63,33 @@ public partial class Texture
 	/// </summary>
 	internal static Texture FromNativeFile( ITexture native )
 	{
-		var texture = FromNative( native );
+		var texture = FromNative( native, out var name );
 		if ( texture is null || !string.IsNullOrEmpty( texture.ResourcePath ) ) return texture;
 
-		var name = RenderTools.GetTextureResourceName( texture.native );
 		if ( string.IsNullOrEmpty( name ) ) return texture;
 		if ( name.EndsWith( ".vtex_c", StringComparison.OrdinalIgnoreCase ) ) name = name[..^2];
-		if ( name.EndsWith( ".vtex", StringComparison.OrdinalIgnoreCase ) ) texture.RegisterWeakResourceId( name, texture.native.GetGuid() );
+		if ( name.EndsWith( ".vtex", StringComparison.OrdinalIgnoreCase ) ) texture.RegisterWeakResourceId( name, texture.SourceGuid );
 		return texture;
+	}
+
+	/// <summary>
+	/// A compiled texture, as the resource system finds it by <paramref name="path"/> (and <paramref name="guid"/>, if it's
+	/// known): it compiles one in the editor, follows a GUID to a moved file, and says when there's no such texture (an error
+	/// texture, as before). The texture is managed only: its description comes from the file, which the drawing device reads.
+	/// </summary>
+	static Texture LoadCompiled( string path, Guid guid )
+	{
+		var handle = NativeGlue.Resources.GetTexture( path, guid );
+		if ( handle.IsNull || !handle.IsStrongHandleValid() ) return null;
+
+		var name = RenderTools.GetTextureResourceName( handle );
+		var error = handle.IsError();
+		var found = handle.GetGuid();
+		handle.DestroyStrongHandle();
+
+		if ( string.IsNullOrEmpty( name ) ) name = path;
+		if ( name.EndsWith( ".vtex_c", StringComparison.OrdinalIgnoreCase ) ) name = name[..^2];
+		return new Texture( name, found ) { loadedAsError = error };
 	}
 
 	/// <summary>
@@ -116,7 +137,7 @@ public partial class Texture
 			return null;
 
 		if ( !TextureLoader.ImageDataUri.IsAppropriate( filepath ) )
-			tex.RegisterWeakResourceId( filepath, tex.native.GetGuid() );
+			tex.RegisterWeakResourceId( filepath, tex.SourceGuid );
 
 		return tex;
 	}
@@ -136,8 +157,7 @@ public partial class Texture
 			if ( Game.Resources.TryGet<Texture>( guid, out var resource ) )
 				return resource;
 
-			var textureHandle = NativeGlue.Resources.GetTexture( id.Path, guid );
-			var t = FromNative( textureHandle );
+			var t = LoadCompiled( id.Path, guid );
 			t?.RegisterWeakResourceId( id.Path, guid );
 			return t;
 		}
@@ -284,8 +304,7 @@ public partial class Texture
 		// Try to load from engine, which will worst case give us an error texture
 		//
 		ThreadSafe.AssertIsMainThread();
-		var textureHandle = NativeGlue.Resources.GetTexture( filepath, Guid.Empty );
-		return FromNative( textureHandle );
+		return LoadCompiled( filepath, Guid.Empty );
 	}
 
 	/// <summary>

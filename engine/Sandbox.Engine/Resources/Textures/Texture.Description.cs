@@ -47,15 +47,15 @@ public partial class Texture
 	bool fileHeaderRead;
 
 	/// <summary>
-	/// The header of the compiled <c>.vtex</c> a loaded texture came from, as the drawing device finds the file, when the
-	/// process has no Source 2 device to ask: null for one made at run time, or whose file isn't found.
+	/// The header of the compiled <c>.vtex</c> a loaded texture came from, as the drawing device finds the file: null for one
+	/// made at run time, or whose file isn't found.
 	/// </summary>
 	TextureHeader FileHeader
 	{
 		get
 		{
 			if ( fileHeaderRead ) return fileHeader;
-			if ( describedAtCreation || native.IsNull ) return null;
+			if ( describedAtCreation || destroyed ) return null;
 
 			var path = FilePath();
 			TextureHeader header = null;
@@ -70,7 +70,7 @@ public partial class Texture
 				}
 				catch ( System.IO.InvalidDataException )
 				{
-					// Not a texture we can read: Source 2's description
+					// Not a texture we can read: undescribed
 				}
 			}
 
@@ -80,12 +80,12 @@ public partial class Texture
 		}
 	}
 
-	/// <summary>The compiled file a loaded texture came from: its path, else the resource name Source 2 loaded it by.</summary>
+	/// <summary>The compiled file a loaded texture came from: its path, else the resource name it was loaded by.</summary>
 	string FilePath()
 	{
 		var path = ResourcePath;
 		if ( string.IsNullOrEmpty( path ) || !path.EndsWith( ".vtex", StringComparison.OrdinalIgnoreCase ) )
-			path = RenderTools.GetTextureResourceName( native );
+			path = SourceName;
 
 		if ( string.IsNullOrEmpty( path ) ) return null;
 		if ( path.EndsWith( ".vtex_c", StringComparison.OrdinalIgnoreCase ) ) path = path[..^2];
