@@ -293,6 +293,40 @@ public class ShadowCacheTests
 	}
 
 	/// <summary>
+	/// A mesh that isn't static and whose material animates vertices never settles into a cached light's cache: it keeps still,
+	/// but its silhouette doesn't, so the light draws it live however long ago it last moved. A plain one beside it settles.
+	/// </summary>
+	[TestMethod]
+	public void AMeshThatIsNotStaticAndAnimatesVerticesIsDrawnLiveInACachedLight()
+	{
+		var world = new RenderWorld();
+		world.Lighting.SunColor = Color.Black;
+		using var animating = new AnimatingMaterial { Animates = true };
+		using var plain = new AnimatingMaterial { Animates = false };
+		RenderMesh Box( GpuMaterial material ) => new( new HeadlessMesh( "box" ), UnitBox, [[new RenderMesh.Draw( 0, 0, 0, 36, 24, 0, material )]] );
+		var sways = new MeshObject( Box( animating ), new Transform( new Vector3( 100, 0, -20 ) ) );
+		var still = new MeshObject( Box( plain ), new Transform( new Vector3( 100, 20, -20 ) ) );
+		world.Add( sways );
+		world.Add( still );
+
+		var view = LookingDownX();
+		using var system = new RenderSystem();
+		var feature = system.GetFeature<MeshRenderFeature>();
+		bool Live( RenderObject obj ) => system.ShadowMaps.Passes.ToArray().Any( p => p.StaticFilter == StaticFilter.Unsettled && p.Visible( feature ).Contains( obj.Index ) );
+		bool Cached( RenderObject obj ) => system.ShadowMaps.Passes.ToArray().Any( p => IsCache( p ) && p.Visible( feature ).Contains( obj.Index ) );
+
+		// A frame later both have kept still long enough, and the light comes on
+		CollectAndPrepare( system, world, view );
+		Borealis.Shadows.SettledCasters.Reset( settled: true );
+		world.Add( new LightObject( LightObject.LightKind.Point, new Transform( new Vector3( 100, 0, 0 ) ) ) { Radius = 50, IsStatic = true } );
+		CollectAndPrepare( system, world, view );
+		Assert.AreEqual( 6, StaticCacheViews( system ), "the cache is drawn" );
+		Assert.IsTrue( sways.AnimatesVertices, "its material animates" );
+		Assert.IsTrue( Live( sways ) && !Cached( sways ), "drawn live, though it has kept still" );
+		Assert.IsTrue( Cached( still ) && !Live( still ), "a plain mesh that has kept still is cached" );
+	}
+
+	/// <summary>
 	/// A static mesh that animates vertices at only some of its LODs isn't cached by a light either, whole: a light picks LODs
 	/// from the main camera, so its cache can't know which one it will need. Only the sun's far cascade, which picks them by its
 	/// own texels, keeps the LODs that don't animate (<see cref="CascadeCacheTests"/>).

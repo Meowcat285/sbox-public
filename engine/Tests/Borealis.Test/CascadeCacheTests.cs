@@ -268,6 +268,36 @@ public class CascadeCacheTests
 		Assert.IsTrue( FarView( system ).Visible( mesh ).Contains( sways.Index ), "drawn over it" );
 	}
 
+	/// <summary>
+	/// A caster that isn't static whose material animates vertices never settles into the far cascade's cache either: it keeps
+	/// still, but its silhouette doesn't, so the view drawn over the cache takes it however long ago it last moved.
+	/// </summary>
+	[TestMethod]
+	public void ACasterThatIsNotStaticAndAnimatesVerticesIsDrawnOverTheFarCache()
+	{
+		var world = SunWorld();
+		using var animating = new AnimatingMaterial();
+		var bounds = new BBox( new Vector3( -20 ), new Vector3( 20 ) );
+		var sways = new MeshObject( new RenderMesh( new HeadlessMesh( "box" ), bounds, [[new RenderMesh.Draw( 0, 0, 0, 36, 24, 0, animating )]] ), new Transform( new Vector3( 300, 0, 0 ) ) );
+		world.Add( sways );
+		for ( int i = 0; i < 10; i++ ) Box( world, new Vector3( 100 + i * 50, 100, 0 ), isStatic: false );
+		var view = LookingDownX();
+		using var system = new RenderSystem();
+		var mesh = system.GetFeature<MeshRenderFeature>();
+
+		SettledCasters.Tick( 1e6f );
+		SettledCasters.Reset( settled: true );
+		CollectAndPrepare( system, world, view );
+		var far = ShadowMapper.FarCaches.Single();
+		far.DrawnAt -= SettledCasters.Seconds;
+		CollectAndPrepare( system, world, view );
+		CollectAndPrepare( system, world, view );
+
+		Assert.IsTrue( sways.AnimatesVertices );
+		Assert.IsFalse( CacheViews( system ).Any( p => p.Visible( mesh ).Contains( sways.Index ) ), "not in the cache" );
+		Assert.IsTrue( FarView( system ).Visible( mesh ).Contains( sways.Index ), "drawn over it" );
+	}
+
 	sealed class AnimatingMaterial : GpuMaterial
 	{
 		public override string Name => "Animating";
@@ -554,6 +584,39 @@ public class CascadeCacheTests
 		var world = SunWorld();
 		var box = Box( world, Vector3.Zero, isStatic: false );
 		Assert.IsFalse( SettledCasters.Settled( world.MovedStamps[box.Index] ) );
+	}
+
+	/// <summary>
+	/// A new pose changes a skinned caster's silhouette where it stands: one that isn't static starts settling again, as if it
+	/// had moved, whether it's posed whole (<see cref="MeshObject.SetBones"/>) or in place (<see cref="MeshObject.TakePose"/>).
+	/// A pose written but not taken changes nothing yet.
+	/// </summary>
+	[TestMethod]
+	public void ANewPoseUnsettlesACaster()
+	{
+		SettledCasters.Reset();
+		var world = SunWorld();
+		var box = Box( world, Vector3.Zero, isStatic: false );
+		var time = 1e6f;
+		bool Settled() => SettledCasters.Settled( world.MovedStamps[box.Index] );
+		void Quiet()
+		{
+			SettledCasters.Tick( time += 0.01f );
+			SettledCasters.Tick( time += SettledCasters.Seconds + 1 );
+		}
+
+		Quiet();
+		Assert.IsTrue( Settled(), "settled" );
+
+		box.SetBones( [new Transform( Vector3.Up )] );
+		Assert.IsFalse( Settled(), "posed whole: settling again" );
+		Quiet();
+		Assert.IsTrue( Settled(), "settled after its pose" );
+
+		box.PoseBoneMatrices( 1 )[0] = Matrix3x4.From( new Transform( Vector3.Down ) );
+		Assert.IsTrue( Settled(), "a pose written isn't drawn yet" );
+		box.TakePose();
+		Assert.IsFalse( Settled(), "posed in place: settling again" );
 	}
 
 	/// <summary>

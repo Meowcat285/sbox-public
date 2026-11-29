@@ -207,7 +207,8 @@ public abstract class RenderObject
 	internal virtual RenderMesh.LodAnimation MaterialAnimation => default;
 
 	/// <summary>
-	/// Which LODs of a static object animate vertices; none for one that isn't static, whose casting a light's cache never holds.
+	/// Which LODs animate vertices. Every LOD of one that isn't static, if any does: it's never a static caster, and its LODs
+	/// aren't split between a cache and what's drawn on top, so it's drawn live whole, however long it has kept still.
 	/// </summary>
 	internal RenderMesh.LodAnimation Animation { get; private set; }
 
@@ -235,7 +236,8 @@ public abstract class RenderObject
 	/// </summary>
 	internal void UpdateAnimation()
 	{
-		var animation = IsStatic ? MaterialAnimation : default;
+		// One that isn't static keeps still but sways all the same: no settled cache can hold it either
+		var animation = IsStatic ? MaterialAnimation : MaterialAnimation.Whole();
 
 		// How many LODs there are only matters once one animates
 		if ( !animation.Any ) animation = animation with { All = 0 };
@@ -246,8 +248,9 @@ public abstract class RenderObject
 		Changed( WorldNote.SyncDynamic );
 		if ( !moved ) return;
 
-		// Which LODs animate decides what the far cascade's cache holds of it as well as whether a light's does
-		Changed( WorldNote.StaticCaster );
+		// Which LODs animate decides what the far cascade's cache holds of it as well as whether a light's does, and whether a
+		// settled cache can hold one that isn't static
+		Changed( IsStatic ? WorldNote.StaticCaster : WorldNote.Caster );
 		DrawChanged();
 	}
 

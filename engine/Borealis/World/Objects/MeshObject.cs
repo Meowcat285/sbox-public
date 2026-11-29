@@ -393,6 +393,7 @@ public sealed class MeshObject : RenderObject
 
 		// Set whole here: a pose written in place before it isn't taken over this one
 		posePending = false;
+		Posed();
 	}
 
 	// The pose being written (PoseBoneMatrices), drawn once it's taken (TakePose); and whether one was written since
@@ -422,6 +423,17 @@ public sealed class MeshObject : RenderObject
 		if ( !posePending ) return;
 		posePending = false;
 		(boneMatrices, poseWritten) = (poseWritten, boneMatrices);
+		Posed();
+	}
+
+	/// <summary>
+	/// A new pose changes its silhouette where it stands: one that isn't static starts settling again, as if it had moved, so
+	/// no settled cache keeps the pose it had (<see cref="Shadows.SettledCasters"/>). A static one's caches are its owner's
+	/// promise that it doesn't change.
+	/// </summary>
+	void Posed()
+	{
+		if ( !IsStatic ) ShadowChanged();
 	}
 
 	/// <summary>
