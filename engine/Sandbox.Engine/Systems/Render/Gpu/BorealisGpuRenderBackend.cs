@@ -777,6 +777,10 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		files.AddFallback( Sandbox.Engine.Shaders.GameShaders.SlangFolder );
 		services = new BackendDevice( gpu, files );
 		services.Shaders.Unloaded = message => Log.Warning( $"Borealis.Gpu: {message}" );
+
+		// A .shader or Slang file dropped into a watched folder (the editor, hotload): shaders not found are looked for again
+		shaderFileAppeared = services.Shaders.FileAppeared;
+		BaseFileSystem.FileAppeared += shaderFileAppeared;
 		services.Passes.Error = message => Log.Warning( $"Borealis.Gpu: {message}" );
 		services.Passes.Info = message => Log.Info( message );
 		services.Surfaces.Info = message => Log.Info( message );
@@ -3440,8 +3444,11 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	/// <summary>The renderer services' frame, which every device frame moves on: GPU-driven drawing recycles its per-frame memory by it.</summary>
 	internal uint ServicesFrame => services.GpuDrivenFrame;
 
+	readonly Action<string> shaderFileAppeared;
+
 	public void Dispose()
 	{
+		BaseFileSystem.FileAppeared -= shaderFileAppeared;
 		StopFrameThread();
 		BorealisGpuFrameLatency.Forget( gpu );
 		Unregister( this );

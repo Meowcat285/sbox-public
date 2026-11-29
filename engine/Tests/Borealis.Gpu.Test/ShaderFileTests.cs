@@ -553,6 +553,123 @@ public class ShaderDrawTests : GpuTest
 		}
 	}
 
+	/// <summary>
+	/// A shader not found is found once its file appears (the editor or hotload dropping it into a mounted folder): an
+	/// unrelated file appearing keeps the miss without looking again, a shader file appearing drops it.
+	/// </summary>
+	[TestMethod]
+	public void ShadersMissedAreFoundOnceTheirFileAppears()
+	{
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-appear-miss-{Guid.NewGuid():N}" );
+		System.IO.Directory.CreateDirectory( folder );
+		var compiled = System.IO.Path.Combine( folder, "appear_miss_test.shader_c" );
+		try
+		{
+			using var backend = new Borealis.Backend.BackendDevice( Device );
+			var lookups = 0;
+			backend.Content.Resolve = path =>
+			{
+				if ( !path.EndsWith( "appear_miss_test.shader_c", StringComparison.OrdinalIgnoreCase ) ) return null;
+				lookups++;
+				return System.IO.File.Exists( compiled ) ? compiled : null;
+			};
+
+			Assert.IsNull( backend.Shaders.Load( "shaders/appear_miss_test.shader" ) );
+			var looked = lookups;
+			Assert.IsTrue( looked > 0 );
+			Assert.IsNull( backend.Shaders.Load( "shaders/appear_miss_test.shader" ) );
+			Assert.AreEqual( looked, lookups, "a miss is kept" );
+
+			System.IO.File.WriteAllBytes( compiled, CoreUnlit() );
+			backend.Shaders.FileAppeared( "/materials/rock.vmat_c" );
+			backend.Shaders.FileAppeared( "/textures/rock_color.vtex_c" );
+			Assert.IsNull( backend.Shaders.Load( "shaders/appear_miss_test.shader" ), "an unrelated file doesn't drop the miss" );
+			Assert.AreEqual( looked, lookups, "nor look again" );
+
+			backend.Shaders.FileAppeared( "/shaders/appear_miss_test.shader_c" );
+			Assert.IsNotNull( backend.Shaders.Load( "shaders/appear_miss_test.shader" ), "found once its file appeared" );
+		}
+		finally
+		{
+			System.IO.Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// Each kind of shader file appearing (a .shader, a Slang module or header, a compile) drops what wasn't found, in any
+	/// case of extension.
+	/// </summary>
+	[TestMethod]
+	public void EveryShaderFileKindDropsMisses()
+	{
+		foreach ( var name in (string[])["/shaders/a.shader", "/shaders/a.SHADER_C", "/shaders/a.slang", "/shaders/common/a.slangh", "/shaders/a.slang_c"] )
+		{
+			using var backend = new Borealis.Backend.BackendDevice( Device );
+			var lookups = 0;
+			backend.Content.Resolve = path => { if ( path.Contains( "kinds_miss_test", StringComparison.OrdinalIgnoreCase ) ) lookups++; return null; };
+			Assert.IsNull( backend.Shaders.Load( "shaders/kinds_miss_test.shader" ) );
+			var looked = lookups;
+			backend.Shaders.FileAppeared( name );
+			Assert.IsNull( backend.Shaders.Load( "shaders/kinds_miss_test.shader" ) );
+			Assert.IsTrue( lookups > looked, $"{name} appearing looks again" );
+		}
+	}
+
+	/// <summary>
+	/// A look still going when a shader file appears keeps its miss with what it started in: a look after the file appeared
+	/// doesn't join it, and finds the file.
+	/// </summary>
+	[TestMethod]
+	public void ALookFromBeforeAFileAppearedIsntJoinedOrKept()
+	{
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-appear-inflight-{Guid.NewGuid():N}" );
+		System.IO.Directory.CreateDirectory( folder );
+		var compiled = System.IO.Path.Combine( folder, "appear_inflight_test.shader_c" );
+		using var looking = new System.Threading.ManualResetEventSlim();
+		using var appearedDone = new System.Threading.ManualResetEventSlim();
+		try
+		{
+			using var backend = new Borealis.Backend.BackendDevice( Device );
+			var first = 1;
+			backend.Content.Resolve = path =>
+			{
+				if ( !path.EndsWith( "appear_inflight_test.shader_c", StringComparison.OrdinalIgnoreCase ) ) return null;
+				if ( System.Threading.Interlocked.Exchange( ref first, 0 ) == 1 )
+				{
+					// The look from before the file appeared: still going when it does
+					looking.Set();
+					appearedDone.Wait( TimeSpan.FromSeconds( 20 ) );
+					return null;
+				}
+
+				return System.IO.File.Exists( compiled ) ? compiled : null;
+			};
+
+			var before = System.Threading.Tasks.Task.Run( () => backend.Shaders.Load( "shaders/appear_inflight_test.shader" ) );
+			Assert.IsTrue( looking.Wait( TimeSpan.FromSeconds( 20 ) ), "the first look started" );
+
+			System.IO.File.WriteAllBytes( compiled, CoreUnlit() );
+			backend.Shaders.FileAppeared( "/shaders/appear_inflight_test.shader_c" );
+			var after = System.Threading.Tasks.Task.Run( () => backend.Shaders.Load( "shaders/appear_inflight_test.shader" ) );
+			var finished = after.Wait( TimeSpan.FromSeconds( 10 ) );
+			appearedDone.Set();
+			Assert.IsTrue( finished, "a look after the file appeared doesn't wait for the one before it" );
+			Assert.IsNotNull( after.Result, "found after it appeared" );
+
+			Assert.IsTrue( before.Wait( TimeSpan.FromSeconds( 20 ) ) );
+			Assert.IsNull( before.Result );
+			Assert.IsNotNull( backend.Shaders.Load( "shaders/appear_inflight_test.shader" ), "the miss from before isn't kept" );
+		}
+		finally
+		{
+			appearedDone.Set();
+			System.IO.Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>A compiled vfx shader: the engine's own unlit (the game's core, not the test content, which may be an LFS pointer).</summary>
+	static byte[] CoreUnlit() => ContentFiles.FindGame().Read( "shaders/unlit.shader" );
+
 	static Vector4 Half4( byte[] pixels, int x, int y )
 	{
 		var i = (y * Size + x) * 8;

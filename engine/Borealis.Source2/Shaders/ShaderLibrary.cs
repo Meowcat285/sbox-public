@@ -16,15 +16,41 @@ public sealed class ShaderLibrary : IDisposable
 	readonly Device gpu;
 	readonly Dictionary<string, ShaderFile> files = new( StringComparer.OrdinalIgnoreCase );
 
-	// Loads in progress, with the files' version each started in, so threads asking for the same shader at once (in the same
-	// version) load (and recompile) it once
-	readonly Dictionary<string, ((int, long) Version, Lazy<(ShaderFile Shader, bool Found)> Load)> loading = new( StringComparer.OrdinalIgnoreCase );
+	// What a look saw: the files' version (ContentFiles.Version) and how many shader files had appeared (FileAppeared)
+	readonly record struct LookedIn( (int, long) Files, long Appeared );
 
-	// Shaders not found, with the files' version they weren't found in (ContentFiles.Version): asked again with nothing
-	// mounted or added since, they're still not there. A surface shader (complex, blendable, static_overlay, glass) has no
-	// compiled file or module of its own, and every material of it looked for one again, through every mounted file system:
-	// ~1,800 looks in a Construct load, a third of its models' make time on the main thread
-	readonly Dictionary<string, (int, long)> missing = new( StringComparer.OrdinalIgnoreCase );
+	// Loads in progress, with what each started in, so threads asking for the same shader at once (in the same version) load
+	// (and recompile) it once
+	readonly Dictionary<string, (LookedIn Version, Lazy<(ShaderFile Shader, bool Found)> Load)> loading = new( StringComparer.OrdinalIgnoreCase );
+
+	// Shaders not found, with what they weren't found in: asked again with nothing mounted, added or appeared since, they're
+	// still not there. A surface shader (complex, blendable, static_overlay, glass) has no compiled file or module of its
+	// own, and every material of it looked for one again, through every mounted file system: ~1,800 looks in a Construct
+	// load, a third of its models' make time on the main thread
+	readonly Dictionary<string, LookedIn> missing = new( StringComparer.OrdinalIgnoreCase );
+	long appeared;
+
+	/// <summary>
+	/// A file appeared in a folder shaders are found in (created, or renamed to its name: the editor and hotload drop a
+	/// <c>.shader</c> or a Slang file into a mounted folder): if it's a shader's (<c>.shader</c>, <c>.shader_c</c>,
+	/// <c>.slang</c>, <c>.slangh</c>, <c>.slang_c</c>), shaders not found before are looked for again. Any thread.
+	/// </summary>
+	public void FileAppeared( string path )
+	{
+		if ( IsShaderFile( path ) ) System.Threading.Interlocked.Increment( ref appeared );
+	}
+
+	static bool IsShaderFile( string path )
+	{
+		if ( path is null ) return false;
+		var extension = Path.GetExtension( path.AsSpan() );
+		foreach ( var known in (ReadOnlySpan<string>)[".shader", ".shader_c", ".slang", ".slangh", ".slang_c"] )
+		{
+			if ( extension.Equals( known, StringComparison.OrdinalIgnoreCase ) ) return true;
+		}
+
+		return false;
+	}
 	readonly Dictionary<byte[], ShaderHandle> modules = new( ReferenceEqualityComparer.Instance );
 
 	// Modules with outputs left out (ModuleWithoutOutputs), by SPIR-V, then the locations left out
@@ -112,7 +138,8 @@ public sealed class ShaderLibrary : IDisposable
 		var key = path.Replace( '\\', '/' );
 		if ( key.EndsWith( "_c", StringComparison.OrdinalIgnoreCase ) ) key = key[..^2];
 		Lazy<(ShaderFile Shader, bool Found)> load;
-		var version = Files.Version;
+		// Read before looking: a file that appears after this is counted after it, so a miss kept with it is looked at again
+		var version = new LookedIn( Files.Version, System.Threading.Interlocked.Read( ref appeared ) );
 		lock ( files )
 		{
 			if ( files.TryGetValue( key, out var cached ) ) return cached;

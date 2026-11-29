@@ -522,6 +522,7 @@ public class BaseFileSystem
 				watcher.Changed += OnDirectoryContentsChanged;
 				watcher.Deleted += OnDirectoryContentsChanged;
 				watcher.Created += OnDirectoryContentsChanged;
+				watcher.Created += OnFileCreated;
 				watcher.Renamed += OnDirectoryContentsRenamed;
 				watcher.Error += OnDirectoryContentsError;
 
@@ -623,6 +624,20 @@ public class BaseFileSystem
 	}
 
 
+	/// <summary>
+	/// A file appeared in a watched file system: created, or renamed to its name (an editor saving through a temporary file),
+	/// with its path in that file system. Raised on the watcher's thread. What remembers a path as not found looks again for
+	/// the ones it cares about (the renderer's shader library, for a <c>.shader</c> or Slang file dropped into a mounted folder).
+	/// </summary>
+	internal static event Action<string> FileAppeared;
+
+	void OnFileCreated( object sender, Zio.FileChangedEventArgs e ) => Appeared( e.FullPath.FullName );
+
+	void Appeared( string path )
+	{
+		if ( WatchEnabled ) FileAppeared?.Invoke( path );
+	}
+
 	private static Stopwatch timeSinceActivity = Stopwatch.StartNew();
 
 	void OnDirectoryContentsRenamed( object sender, Zio.FileRenamedEventArgs e )
@@ -637,6 +652,7 @@ public class BaseFileSystem
 
 		AddChangedFile( path );
 		AddChangedFile( oldpath );
+		Appeared( path );
 	}
 
 	private void OnDirectoryContentsError( object sender, Zio.FileSystemErrorEventArgs e )
