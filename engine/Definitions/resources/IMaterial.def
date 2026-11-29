@@ -8,8 +8,6 @@ native class IMaterial2 as NativeEngine.IMaterial
 
 	CRenderAttributes GetRenderAttributes();
 
-	ITexture GetFirstTextureAttribute();
-
 	bool GetBoolAttributeOrDefault( StringToken name, bool i );
 	int GetIntAttributeOrDefault( StringToken name, int i );
 	float GetFloatAttributeOrDefault( StringToken name, float f );
@@ -43,9 +41,6 @@ native class IMaterial2 as NativeEngine.IMaterial
 
 	void Set( string name, Vector4 value );
 	Vector4 GetVector4( string name );
-
-	void Set( string name, ITexture value );
-	ITexture GetTexture( string name );
 
 	void SetEdited( bool b );
 

@@ -1,7 +1,6 @@
 ﻿
 #include "rendersystem/sheet.h"
 
-native struct TextureCreationConfig_t is NativeEngine.TextureCreationConfig_t;
 native struct CTextureDesc is NativeEngine.CTextureDesc;
 native enum RenderDeviceAPI_t is NativeEngine.RenderDeviceAPI_t;
 native pointer SwapChainHandle_t;
@@ -14,15 +13,6 @@ native enum RenderBufferFlags_t is NativeEngine.RenderBufferFlags;
 native enum DeviceSpecificInfo_t is NativeEngine.DeviceSpecificInfo_t;
 native struct VulkanDeviceSpecificTexture_t is NativeEngine.VulkanDeviceSpecificTexture_t;
 native struct CSamplerStateDesc is NativeEngine.CSamplerStateDesc;
-
-native accessor g_pRenderDevice
-{
-	ITexture FindOrCreateTexture2( string pResourceName, bool bIsAnonymous, TextureCreationConfig_t pDescriptor, void* data, int dataSize );
-
-	asref cast CTextureDesc GetTextureDesc( ITexture hTexture );
-
-	int GetTextureViewIndex( ITexture hTexture, CastTo[RenderColorSpace_t] byte colorSpace, RenderTextureDimension_t dim );
-}
 
 native static class ImageLoader as NativeEngine.ImageLoader
 {

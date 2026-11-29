@@ -210,7 +210,7 @@ public partial class RenderAttributes
 		// The texture is kept here, and whatever the native set held for the name (a material's file's) is cleared
 		lock ( usedTexturesLock )
 		{
-			attributes.SetTextureValue( k, default, -1 );
+			attributes.ClearTextureValue( k );
 			SetUsedTexture( k, value );
 		}
 	}
@@ -443,10 +443,7 @@ public partial class RenderAttributes
 		if ( !attributes.IsValid ) return Managed?.Get( name ) is ManagedRenderAttributes.TextureValue t ? t.Texture : defaultValue;
 		if ( GetUsedTexture( name ) is { } set ) return set;
 
-		var texturePointer = attributes.GetTextureValue( name, default );
-		if ( texturePointer.IsNull ) return defaultValue;
-
-		return Texture.FromNative( texturePointer ) ?? defaultValue;
+		return Texture.FromAttributes( attributes, name ) ?? defaultValue;
 	}
 
 	public void Set( in StringToken k, in Matrix value )

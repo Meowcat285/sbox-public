@@ -202,7 +202,7 @@ public class LightProbeVolumeTests
 	{
 		using var scope = scene.Push();
 		using var texture = Texture.CreateVolume( 2, 2, 12 ).Finish();
-		var missing = Texture.FromNative( NativeGlue.Resources.GetTexture( $"maps/{Guid.NewGuid():N}/lightmaps/env_light_probe_volume_1.vtex", Guid.Empty ) );
+		var missing = Texture.LoadCompiled( $"maps/{Guid.NewGuid():N}/lightmaps/env_light_probe_volume_1.vtex", Guid.Empty );
 		Assert.IsNotNull( missing );
 		Assert.IsTrue( missing.IsError );
 

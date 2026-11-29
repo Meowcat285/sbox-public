@@ -100,4 +100,21 @@ public class ManagedTextureTests
 
 		Assert.AreSame( texture, material.GetTexture( "g_tColor" ) );
 	}
+
+	[TestMethod]
+	public void MaterialTexturesArriveByTheirFile()
+	{
+		// Native hands over a texture's compiled file name, never a handle
+		var material = Material.Load( "materials/dev/primary_white.vmat" );
+		var color = material.GetTexture( "g_tColor" );
+
+		Assert.IsNotNull( color );
+		Assert.IsFalse( color.IsError );
+		Assert.IsTrue( color.SourceName?.EndsWith( ".vtex", StringComparison.OrdinalIgnoreCase ) == true, color.SourceName );
+		Assert.IsNull( material.GetTexture( $"NoSuchParameter{Guid.NewGuid():N}" ) );
+
+		var first = material.FirstTexture;
+		Assert.IsNotNull( first );
+		Assert.IsFalse( string.IsNullOrEmpty( first.ResourcePath ), "known by its file's path" );
+	}
 }

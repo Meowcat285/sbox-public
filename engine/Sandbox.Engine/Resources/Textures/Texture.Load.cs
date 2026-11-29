@@ -16,54 +16,49 @@ public partial class Texture
 	static readonly System.Collections.Concurrent.ConcurrentDictionary<string, WeakReference<Texture>> nativeHeld = new( StringComparer.OrdinalIgnoreCase );
 
 	/// <summary>
-	/// The texture of a handle something native holds (a material's parameter): a managed texture of the compiled file it was
-	/// loaded from, found again by that file's name (or the handle, for one without a name). The handle is let go: the texture
-	/// holds nothing of Source 2's.
+	/// The texture something native holds (a material's parameter, a native attribute set's value), as the glue describes it: the
+	/// compiled file's resource name (empty for one with none, found again by <paramref name="id"/>), its GUID and state (0 no
+	/// texture, 1 loaded, 2 the error texture). A managed texture of that file, found again by its name: no handle crosses over.
 	/// </summary>
-	internal static Texture FromNative( ITexture native ) => FromNative( native, out _ );
-
-	static Texture FromNative( ITexture native, out string name )
+	static Texture FromNative( string name, Guid guid, int state, long id )
 	{
-		name = null;
-		if ( native.IsNull || !native.IsStrongHandleValid() )
-			return default;
+		if ( state == 0 ) return default;
 
-		name = RenderTools.GetTextureResourceName( native );
-		var key = string.IsNullOrEmpty( name ) ? $"#{native.GetBindingPtr().ToInt64()}" : name;
-		var error = native.IsError();
-		var guid = native.GetGuid();
-		native.DestroyStrongHandle();
-
+		var key = string.IsNullOrEmpty( name ) ? $"#{id}" : name;
 		if ( nativeHeld.TryGetValue( key, out var weak ) && weak.TryGetTarget( out var known ) && known.IsValid )
 			return known;
 
-		var texture = new Texture( name, guid ) { loadedAsError = error };
+		var texture = new Texture( string.IsNullOrEmpty( name ) ? null : name, guid ) { loadedAsError = state == 2 };
 		nativeHeld[key] = new WeakReference<Texture>( texture );
 		return texture;
 	}
 
-	/// <summary>
-	/// A texture native loaded (takes the strong handle), by its resource name where it has one, so a renderer that reads
-	/// textures by path (Borealis.Gpu) can read it: a map native loads for a tool's preview has its probes' textures so.
-	/// </summary>
-	internal static Texture FromNativeResource( ITexture native )
+	/// <summary>A native material's texture parameter <paramref name="param"/> (see <see cref="FromNative(string, Guid, int, long)"/>).</summary>
+	internal static Texture FromMaterial( IMaterial material, string param )
 	{
-		if ( native.IsNull ) return null;
+		// An empty name asks the glue for the first texture (FirstTexture)
+		if ( material.IsNull || string.IsNullOrEmpty( param ) ) return default;
+		var name = NativeGlue.Resources.GetMaterialTexture( material, param, out var guid, out var state, out var id );
+		return FromNative( name, guid, state, id );
+	}
 
-		var name = RenderTools.GetTextureResourceName( native );
-		if ( string.IsNullOrEmpty( name ) ) return FromNative( native );
-
-		native.DestroyStrongHandle();
-		return Load( name, false );
+	/// <summary>The texture a native attribute set holds for <paramref name="token"/> (see <see cref="FromNative(string, Guid, int, long)"/>).</summary>
+	internal static Texture FromAttributes( CRenderAttributes attributes, StringToken token )
+	{
+		if ( attributes.IsNull ) return default;
+		var name = NativeGlue.Resources.GetAttributeTexture( attributes, token, out var guid, out var state, out var id );
+		return FromNative( name, guid, state, id );
 	}
 
 	/// <summary>
-	/// A texture something native holds (a material's), knowing the compiled file it was loaded from by that file's path,
-	/// as <see cref="Load(string, bool)"/> would: a device that reads textures by path (Borealis.Gpu) can read it.
+	/// A native material's first texture, knowing the compiled file it was loaded from by that file's path, as
+	/// <see cref="Load(string, bool)"/> would: a device that reads textures by path (Borealis.Gpu) can read it.
 	/// </summary>
-	internal static Texture FromNativeFile( ITexture native )
+	internal static Texture FromMaterialFirst( IMaterial material )
 	{
-		var texture = FromNative( native, out var name );
+		if ( material.IsNull ) return default;
+		var name = NativeGlue.Resources.GetMaterialTexture( material, "", out var guid, out var state, out var id );
+		var texture = FromNative( name, guid, state, id );
 		if ( texture is null || !string.IsNullOrEmpty( texture.ResourcePath ) ) return texture;
 
 		if ( string.IsNullOrEmpty( name ) ) return texture;
@@ -77,19 +72,14 @@ public partial class Texture
 	/// known): it compiles one in the editor, follows a GUID to a moved file, and says when there's no such texture (an error
 	/// texture, as before). The texture is managed only: its description comes from the file, which the drawing device reads.
 	/// </summary>
-	static Texture LoadCompiled( string path, Guid guid )
+	internal static Texture LoadCompiled( string path, Guid guid )
 	{
-		var handle = NativeGlue.Resources.GetTexture( path, guid );
-		if ( handle.IsNull || !handle.IsStrongHandleValid() ) return null;
-
-		var name = RenderTools.GetTextureResourceName( handle );
-		var error = handle.IsError();
-		var found = handle.GetGuid();
-		handle.DestroyStrongHandle();
+		var name = NativeGlue.Resources.LoadTexture( path, guid, out var found, out var state );
+		if ( state == 0 ) return null;
 
 		if ( string.IsNullOrEmpty( name ) ) name = path;
 		if ( name.EndsWith( ".vtex_c", StringComparison.OrdinalIgnoreCase ) ) name = name[..^2];
-		return new Texture( name, found ) { loadedAsError = error };
+		return new Texture( name, found ) { loadedAsError = state == 2 };
 	}
 
 	/// <summary>

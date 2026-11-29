@@ -33,8 +33,11 @@ native class CRenderAttributes as NativeEngine.CRenderAttributes
 	void SetBoolValue( StringToken nTokenID, bool bValue );
 	bool GetBoolValue( StringToken nTokenID, bool bValue );
 
-	void SetTextureValue( StringToken nTokenID, ITexture txtr, int nSingleMipLevelToBind );
-	ITexture GetTextureValue( StringToken nTokenID, ITexture defaultTxtr );
+	// Code keeps its textures in managed code: this clears what the native set holds for the name (a material's file's)
+	inline void ClearTextureValue( StringToken nTokenID )
+	{
+		self->SetTextureValue( nTokenID, RENDER_TEXTURE_HANDLE_INVALID, -1 );
+	}
 
 	void SetSamplerValue( StringToken nTokenID, CSamplerStateDesc samplerDesc );
 

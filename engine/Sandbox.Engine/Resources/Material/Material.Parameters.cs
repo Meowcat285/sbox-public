@@ -53,7 +53,7 @@ public partial class Material
 	/// <summary>
 	/// Get thje first texture assigned to this material, if any.
 	/// </summary>
-	public Texture FirstTexture => Texture.FromNativeFile( native.GetFirstTextureAttribute() );
+	public Texture FirstTexture => Texture.FromMaterialFirst( native );
 
 	// Made from an anonymous shader, which can't be loaded by the name the material has for it
 	internal Shader anonymousShader;
@@ -98,7 +98,7 @@ public partial class Material
 		// One code set (Set): the material system holds only its file's
 		if ( SetInCode is not null && SetInCode.TryGetValue( name, out var set ) && set is Texture fromCode ) return fromCode;
 
-		var texture = Texture.FromNative( native.GetTexture( name ) );
+		var texture = Texture.FromMaterial( native, name );
 
 		// Remember where it came from, for devices that read it from the material's file: a material's own texture has no path,
 		// and one that has (the same file, once something loaded it by path) is still the material's; one already noted with the same origin isn't noted again: fog asks for the sky's cubemap every frame, and each

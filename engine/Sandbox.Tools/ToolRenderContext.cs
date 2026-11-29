@@ -87,10 +87,9 @@ namespace Editor
 		{
 			AssertValid();
 
-			// The tool's renderer finds a compiled texture by its name: a texture holds nothing of Source 2's
-			var handle = texture?.SourceName is { } name && name.EndsWith( ".vtex", System.StringComparison.OrdinalIgnoreCase ) ? NativeEngine.g_pResourceSystem.LoadTexture( name ) : default;
-			native.Draw2DRectangleTextured( topLeft, bottomRight, handle, alpha, srgb );
-			if ( !handle.IsNull ) handle.DestroyStrongHandle();
+			// The tool's renderer knows a compiled texture by its name: a texture holds nothing of Source 2's
+			var name = texture?.SourceName is { } source && source.EndsWith( ".vtex", System.StringComparison.OrdinalIgnoreCase ) ? source : null;
+			native.Draw2DRectangleTextured( topLeft, bottomRight, name, alpha, srgb );
 		}
 	}
 }

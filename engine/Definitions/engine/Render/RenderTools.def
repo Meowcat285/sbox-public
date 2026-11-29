@@ -7,16 +7,6 @@ native static class RenderTools as NativeEngine.RenderTools
 	void GetWorldWind( CastTo[Vector4D*] void* pStrengthFreq, CastTo[Vector4D*] void* pDir );
 	float GetTextureLodScale( bool bFallback );
 
-
-	// The resource a texture was loaded from, or empty for one made at run time
-	inline string GetTextureResourceName( ITexture texture )
-	{
-		static thread_local CBufferString name;
-		name.RemoveAll();
-		if ( texture != RENDER_TEXTURE_HANDLE_INVALID )
-			texture.GetResourceName( &name );
-		return name.String();
-	}
 }
 
 native class VertexLayout as NativeEngine.VertexLayout
