@@ -1857,6 +1857,10 @@ int NoClusteredLightShadows<Attribute("NoClusteredLightShadows");
 Default(0);
 SpecializedConstant();
 >;
+int SimpleEnvMaps<Attribute("SimpleEnvMaps");
+Default(0);
+SpecializedConstant();
+>;
 bool g_bShowLPVVoxels<Attribute("g_bShowLPVVoxels");
 >;
 #if ( S_SUBSURFACE_SCATTERING )
