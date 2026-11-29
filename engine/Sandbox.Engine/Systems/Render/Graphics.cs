@@ -301,11 +301,11 @@ public static partial class Graphics
 
 
 	/// <summary>
-	/// The most multisampling up to <paramref name="wanted"/> the device renders with: Borealis.Gpu's answer when it's the
-	/// device, else Source 2's.
+	/// The most multisampling up to <paramref name="wanted"/> the device renders with: Borealis.Gpu's answer, none before
+	/// there's a device (or without one, as on a dedicated server).
 	/// </summary>
 	internal static RenderMultisampleType BestMultisampleType( RenderMultisampleType wanted )
-		=> RenderBackend.Default is BorealisGpuRenderBackend borealis ? borealis.BestMultisampleType( wanted ) : RenderDeviceManager.GetBestMultisampleType( wanted );
+		=> RenderBackend.Default is BorealisGpuRenderBackend borealis ? borealis.BestMultisampleType( wanted ) : RenderMultisampleType.RENDER_MULTISAMPLE_NONE;
 
 	internal static int RenderMultiSampleToNum( RenderMultisampleType msaaLevel )
 	{

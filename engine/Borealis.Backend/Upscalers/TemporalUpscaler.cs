@@ -189,14 +189,19 @@ public sealed unsafe class TemporalUpscaler : IDisposable
 	}
 
 	/// <summary>
+	/// Whether an upscaler of <paramref name="kind"/> can run on <paramref name="gpu"/>: the library is there, and for DLSS
+	/// the GPU is NVIDIA's. <see cref="Create"/> can still fail where the library refuses (it says why).
+	/// </summary>
+	public static bool Supports( Device gpu, TemporalUpscalerKind kind ) => Load() && (kind != TemporalUpscalerKind.Dlss || gpu.Adapter.VendorId == 0x10DE);
+
+	/// <summary>
 	/// An upscaler of <paramref name="kind"/> on <paramref name="gpu"/>, from <paramref name="render"/> to
 	/// <paramref name="display"/>. Null where it can't run: no library, DLSS on a GPU that isn't NVIDIA's, or the library
 	/// refused (it says why through <see cref="Message"/>).
 	/// </summary>
 	public static TemporalUpscaler Create( Device gpu, TemporalUpscalerKind kind, (int Width, int Height) render, (int Width, int Height) display )
 	{
-		if ( render.Width < 1 || render.Height < 1 || display.Width < 1 || display.Height < 1 || !Load() ) return null;
-		if ( kind == TemporalUpscalerKind.Dlss && gpu.Adapter.VendorId != 0x10DE ) return null;
+		if ( render.Width < 1 || render.Height < 1 || display.Width < 1 || display.Height < 1 || !Supports( gpu, kind ) ) return null;
 
 		lock ( loadLock )
 		{

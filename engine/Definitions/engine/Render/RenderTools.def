@@ -17,12 +17,6 @@ native static class RenderTools as NativeEngine.RenderTools
 			texture.GetResourceName( &name );
 		return name.String();
 	}
-
-	inline void SetDynamicConstantBufferData( CRenderAttributes attributes, StringToken nTokenID, void* data, int dataSize )
-	{
-		RenderTools::SetDynamicConstantBufferData( attributes, nTokenID, nullptr, data, dataSize );
-	}
-
 }
 
 native class VertexLayout as NativeEngine.VertexLayout

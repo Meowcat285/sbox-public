@@ -295,7 +295,7 @@ public partial class RenderAttributes
 	// Source 2's empty device makes no buffers, so only the managed values hold one
 	public void Set( in StringToken k, in GpuBuffer value ) => (Managed ?? Shadow)?.SetObject( k, value );
 
-	// Largest pooled dynamic constant buffer bucket, 512 float4s
+	// The largest constant buffer native attributes take: Source 2's largest pooled bucket was 512 float4s, and the limit stays
 	internal const int MaxConstantBufferSize = 8 * 1024;
 
 	static void ThrowIfConstantBufferTooLarge( long size )
@@ -321,8 +321,6 @@ public partial class RenderAttributes
 		}
 		ThrowIfConstantBufferTooLarge( actualSize );
 		Shadow?.SetBytes( k, MemoryMarshal.AsBytes( value ) );
-		fixed ( T* ptr = value )
-			RenderTools.SetDynamicConstantBufferData( attributes, k, (IntPtr)ptr, (int)actualSize );
 	}
 
 	/// <summary>
@@ -338,7 +336,6 @@ public partial class RenderAttributes
 		int actualSize = Unsafe.SizeOf<T>();
 		if ( actualSize <= 0 ) return;
 		ThrowIfConstantBufferTooLarge( actualSize );
-		RenderTools.SetDynamicConstantBufferData( attributes, k, (IntPtr)(&value), actualSize );
 	}
 
 

@@ -78,6 +78,8 @@ public class TemporalUpscalerTests : GpuTest
 		if ( !TemporalUpscaler.Available ) Missing.Content( "borealis_upscalers isn't built" );
 		if ( Device.Adapter.VendorId == 0x10DE ) Assert.Inconclusive( "An NVIDIA GPU: DLSS may run here" );
 
+		Assert.IsFalse( TemporalUpscaler.Supports( Device, TemporalUpscalerKind.Dlss ), "what the settings offer" );
+		Assert.IsTrue( TemporalUpscaler.Supports( Device, TemporalUpscalerKind.Fsr3 ) );
 		using var dlss = TemporalUpscaler.Create( Device, TemporalUpscalerKind.Dlss, (RenderSize, RenderSize), (DisplaySize, DisplaySize) );
 		Assert.IsNull( dlss );
 		Assert.AreEqual( 0, TemporalUpscaler.DlssDeviceExtensions( Device.Native.Instance, Device.Native.PhysicalDevice ).Count );

@@ -71,13 +71,12 @@ internal static class GoldenTruthRun
 	}
 
 	/// <summary>
-	/// The adapter's name, e.g. <c>llvmpipe (LLVM 21.1.0, 256 bits)</c>: the Borealis.Gpu device's (<see cref="Adapter"/>), or
-	/// Source 2's.
+	/// The adapter's name, e.g. <c>llvmpipe (LLVM 21.1.0, 256 bits)</c>: the Borealis.Gpu device's (<see cref="Adapter"/>).
 	/// </summary>
-	static string Gpu => Adapter ?? NativeEngine.RenderDeviceManager.GetAdapterName();
+	static string Gpu => Adapter;
 
 	/// <summary>
-	/// The adapter of the Borealis.Gpu device the captures render on, or null when they render on Source 2's.
+	/// The adapter of the Borealis.Gpu device the captures render on, or null before one is made.
 	/// </summary>
 	public static string Adapter { get; set; }
 

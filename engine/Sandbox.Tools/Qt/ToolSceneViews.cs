@@ -314,7 +314,7 @@ internal static partial class ToolSceneViews
 			var window = BorealisGpuWindow.FromNativeWindow( gpu, request.Window, new Vector2( request.Width, request.Height ), vsync: false );
 			if ( window is null ) return;
 
-			window.Samples = Graphics.RenderMultiSampleToNum( NativeEngine.RenderDeviceManager.GetBestMultisampleType( RenderSettings.Instance.AntiAliasQuality.ToEngine() ) );
+			window.Samples = Graphics.RenderMultiSampleToNum( Graphics.BestMultisampleType( RenderSettings.Instance.AntiAliasQuality.ToEngine() ) );
 			view = new View { Window = window, Camera = NewCamera( "Tool scene view" ) };
 			views[request.Window] = view;
 		}
