@@ -107,6 +107,12 @@ public class ShaderUpgradeCompileTests
 	{
 		var result = await Upgrade( "plain.shader", Vfx );
 		Assert.AreEqual( ShaderUpgrade.UpgradeKind.Upgraded, result.Kind, $"{result.Message}\n{result.Errors}" );
+
+		// The same report the device and the corpus give: where its includes were found, the combinations checked
+		Assert.IsNotNull( result.Report );
+		Assert.AreEqual( Sandbox.ShaderCompiler.ConversionSource.Vfx, result.Report.Source );
+		Assert.IsTrue( result.Report.Checked.Count > 0 );
+		Assert.IsNotNull( result.Report.Includes.FirstOrDefault( i => i.Include == "common/pixel.hlsl" ).Path, string.Join( ", ", result.Report.Includes ) );
 	}
 
 	[TestMethod]

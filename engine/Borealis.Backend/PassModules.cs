@@ -368,16 +368,70 @@ public sealed partial class PassModules : IShaderModules
 
 	/// <summary>
 	/// The module for an outdated shader's embedded source (<see cref="PassConverter.FromEmbedded"/>), made once per shader;
-	/// a stand-in's (<see cref="StandInSource"/>) for one that embeds none; null when it's of a kind modules don't draw (no
-	/// pixel or compute stage).
+	/// a stand-in's (<see cref="StandInSource"/>) for one that embeds none or whose embedded source is damaged; null when it's
+	/// of a kind modules don't draw (no pixel or compute stage). What the conversion found is told once (<see cref="Tell"/>)
+	/// and kept (<see cref="ReportOf"/>).
 	/// </summary>
 	PassModule EmbeddedModule( ShaderFile shader )
 	{
 		if ( !FromEmbeddedSource ) return null;
 		if ( embedded.TryGetValue( shader, out var known ) ) return known.Value;
-		var source = shader.EmbeddedSource ?? (StandIns ? StandInSource( shader ) : null);
-		if ( source is null || PassConverter.RefuseEmbedded( source ) is not null ) return null;
-		return embedded.GetValue( shader, s => new( MakeEmbedded( s, source ) ) ).Value;
+		var folders = IncludeFolders();
+		var (file, report) = Conversion( shader, StandIns, folders );
+		Tell( report );
+		if ( report.Module is null ) return null;
+		return embedded.GetValue( shader, s => new( MakeEmbedded( s, file, report, folders ) ) ).Value;
+	}
+
+	/// <summary>
+	/// What converting an outdated shader gives: the module's file name (as <see cref="EmbeddedModuleFile"/> names it; null
+	/// without one) and the <see cref="ConversionReport"/> the device, the shader corpus and offline compiles share. Its code
+	/// is the embedded source, or with <paramref name="standIns"/> a stand-in (<see cref="StandInSource"/>) when the file has
+	/// none (an older compiler's) or the block is damaged (<see cref="ShaderFile.EmbeddedSourceProblem"/>: told apart from
+	/// missing in <see cref="ConversionReport.SourceProblem"/>). Includes are resolved in <paramref name="includeFolders"/>.
+	/// </summary>
+	public static (string FileName, ConversionReport Report) Conversion( ShaderFile shader, bool standIns, IReadOnlyList<string> includeFolders )
+	{
+		var name = Path.GetFileName( shader.Name ?? "" );
+		var embeddedSource = shader.EmbeddedSource;
+		var source = embeddedSource ?? (standIns ? StandInSource( shader ) : null);
+		var kind = embeddedSource is not null ? ConversionSource.Embedded : source is not null ? ConversionSource.StandIn : ConversionSource.None;
+		var problem = shader.EmbeddedSourceProblem;
+		if ( source is null )
+			return (null, ConversionReport.Of( name, kind, null, includeFolders, problem, standIns ? "it has no embedded source, and no pixel stage for a stand-in" : "it has no embedded source" ));
+		if ( PassConverter.RefuseEmbedded( source ) is { } refused ) return (null, ConversionReport.Of( name, kind, null, includeFolders, problem, refused ));
+
+		var (file, text) = EmbeddedModuleFile( shader, source, includeFolders );
+		return (file, ConversionReport.Of( name, kind, text, includeFolders, problem ));
+	}
+
+	readonly System.Runtime.CompilerServices.ConditionalWeakTable<PassModule, ConversionReport> reports = new();
+
+	/// <summary>
+	/// What converting an outdated shader found (<see cref="Conversion"/>), as its module was made; null for a shader that
+	/// isn't outdated, or with <see cref="FromEmbeddedSource"/> off.
+	/// </summary>
+	public ConversionReport ReportOf( ShaderFile shader )
+	{
+		if ( shader?.Outdated is null || !FromEmbeddedSource ) return null;
+		if ( EmbeddedModule( shader ) is { } module && reports.TryGetValue( module, out var report ) ) return report;
+		return Conversion( shader, StandIns, IncludeFolders() ).Report;
+	}
+
+	/// <summary>
+	/// A conversion's findings, each told once per shader: a damaged embedded source as an error (the package's file is
+	/// broken, and draws a stand-in), the rest (notes, includes not found, why there's no module) as information.
+	/// </summary>
+	void Tell( ConversionReport report )
+	{
+		foreach ( var finding in report.Findings() )
+		{
+			bool first;
+			lock ( reported ) first = reported.Add( $"{report.Shader}|{finding}" );
+			if ( !first ) continue;
+			if ( finding == report.SourceProblem ) Error?.Invoke( $"{report.Shader}: {finding}{(report.Source == ConversionSource.StandIn ? ", so it draws a stand-in" : "")}" );
+			else Info?.Invoke( $"Borealis.Gpu: {report.Shader}: {finding}" );
+		}
 	}
 
 	/// <summary>
@@ -472,10 +526,9 @@ public sealed partial class PassModules : IShaderModules
 		return [Path.Combine( Core, "shaders" ), .. SlangCompiler.ContentFolders( SlangCompiler.ContentRoots )];
 	}
 
-	PassModule MakeEmbedded( ShaderFile shader, IReadOnlyDictionary<string, string> source )
+	PassModule MakeEmbedded( ShaderFile shader, string name, ConversionReport report, IReadOnlyList<string> folders )
 	{
-		var folders = IncludeFolders();
-		var (name, text) = EmbeddedModuleFile( shader, source, folders );
+		var text = report.Module;
 		var folder = EmbeddedFolder ?? Path.Combine( Path.GetDirectoryName( Core ), ".source2", "borealisembedded" );
 		var path = Path.Combine( folder, name );
 
@@ -498,8 +551,8 @@ public sealed partial class PassModules : IShaderModules
 			if ( embeddedModules.TryGetValue( path, out var weak ) && weak.TryGetTarget( out var known ) && known.Text == text ) return known;
 		}
 
-		ReportNotes( Path.GetFileName( shader.Name ), text );
 		var module = Kept( PassModule.FromText( path, text, folders ) );
+		reports.AddOrUpdate( module, report );
 		lock ( embeddedPaths ) embeddedModules[path] = new( module );
 		return module;
 	}

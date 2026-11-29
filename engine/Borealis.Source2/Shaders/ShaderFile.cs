@@ -63,14 +63,22 @@ public sealed class ShaderFile
 	/// </summary>
 	public string Outdated { get; }
 
-	readonly Lazy<IReadOnlyDictionary<string, string>> embeddedSource;
+	readonly Lazy<(IReadOnlyDictionary<string, string> Source, string Problem)> embeddedSource;
 
 	/// <summary>
 	/// The source the compiler embedded for each program (a package's shader; core shaders have none), by program name
 	/// (<c>VFX_PROGRAM_VS</c>, <c>VFX_PROGRAM_PS</c>, <c>VFX_PROGRAM_CS</c>, ...): the <c>.shader</c>'s text with the other
-	/// programs' blocks blanked, its own includes expanded and the engine's kept. Null when there's none.
+	/// programs' blocks blanked, its own includes expanded and the engine's kept. Null when there's none, or when it's there
+	/// but can't be read (<see cref="EmbeddedSourceProblem"/>).
 	/// </summary>
-	public IReadOnlyDictionary<string, string> EmbeddedSource => embeddedSource.Value;
+	public IReadOnlyDictionary<string, string> EmbeddedSource => embeddedSource.Value.Source;
+
+	/// <summary>
+	/// Why a file that has an embedded source block gives no <see cref="EmbeddedSource"/>: the block is empty, isn't the
+	/// compiler's JSON (a damaged file), or names no program. Null when there's no block at all (an older compiler's file, or
+	/// one that left it out) and when the source reads.
+	/// </summary>
+	public string EmbeddedSourceProblem => embeddedSource.Value.Problem;
 
 	/// <summary>
 	/// Whether there's no compiled file: a shader with only a Slang module (<see cref="FromModule"/>), whose stages only its
@@ -83,7 +91,7 @@ public sealed class ShaderFile
 		Name = name;
 		Modes = modes;
 		ModuleOnly = true;
-		embeddedSource = new( () => null );
+		embeddedSource = new( () => (null, null) );
 		Programs[(int)ShaderProgramType.Features] = new ShaderProgram( this, ShaderProgramType.Features, features, [] );
 		foreach ( var (type, statics, dynamics) in programs ) Programs[(int)type] = new ShaderProgram( this, type, statics, dynamics );
 	}
@@ -190,20 +198,31 @@ public sealed class ShaderFile
 	}
 
 	// The HLSL block: the compiler's JSON, { "Programs": { "VFX_PROGRAM_VS": "...", ... } }
-	static IReadOnlyDictionary<string, string> ReadEmbeddedSource( ResourceFile resource )
+	static (IReadOnlyDictionary<string, string> Source, string Problem) ReadEmbeddedSource( ResourceFile resource )
 	{
-		if ( !resource.Has( "HLSL" ) ) return null;
+		if ( !resource.Has( "HLSL" ) ) return (null, null);
 		var block = resource.Block( "HLSL" );
-		if ( block.IsEmpty ) return null;
+		if ( block.IsEmpty ) return (null, "its embedded source block is empty");
 
 		try
 		{
 			var programs = System.Text.Json.JsonSerializer.Deserialize<EmbeddedPrograms>( block )?.Programs;
-			return programs is { Count: > 0 } ? programs : null;
+			if ( programs is not null )
+			{
+				var empty = new List<string>();
+				foreach ( var (name, text) in programs )
+				{
+					if ( name.Length == 0 || text is null ) empty.Add( name );
+				}
+
+				foreach ( var name in empty ) programs.Remove( name );
+			}
+
+			return programs is { Count: > 0 } ? (programs, null) : (null, "its embedded source names no program");
 		}
-		catch ( System.Text.Json.JsonException )
+		catch ( System.Text.Json.JsonException e )
 		{
-			return null;
+			return (null, $"its embedded source is damaged ({e.Message})");
 		}
 	}
 

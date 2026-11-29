@@ -21,7 +21,7 @@ namespace Sandbox.BorealisLab;
 /// </summary>
 internal static class SurfaceParity
 {
-	const int Width = 640, Height = 400;
+	internal const int Width = 640, Height = 400;
 
 	public static bool Requested => Args.String( "-surface-parity" ) is not null;
 

@@ -67,6 +67,7 @@ internal static class BorealisLabApp
 
 		// Package shaders through the converter: nothing of the engine starts
 		if ( PackageShaders.Requested ) return PackageShaders.Run();
+		if ( PackageCorpus.Requested ) return PackageCorpus.Run();
 		if ( PackageMountCost.Requested ) return PackageMountCost.Run();
 		if ( PackageCompileTime.Requested ) return PackageCompileTime.Run();
 		if ( PackagePrecompile.Requested ) return PackagePrecompile.Run();

@@ -30,7 +30,14 @@ public static partial class ShaderUpgrade
 	/// An upgrade: what it made and where, what the conversion left out or stubbed (its <c>// compat:</c> notes), the compile
 	/// error (null when it compiled) and a one-line reason or outcome for the editor to show.
 	/// </summary>
-	public sealed record UpgradeResult( UpgradeKind Kind, string Path, IReadOnlyList<string> Notes, string Errors, string Message );
+	public sealed record UpgradeResult( UpgradeKind Kind, string Path, IReadOnlyList<string> Notes, string Errors, string Message )
+	{
+		/// <summary>
+		/// The conversion's report for an upgrade that compiled, as the device and the shader corpus give theirs: the includes
+		/// it reads and where they were found, what was dropped, and the combinations compiled to check it. Null otherwise.
+		/// </summary>
+		public ConversionReport Report { get; init; }
+	}
 
 	/// <summary>Where an upgrade keeps the VFX source it replaced: <c>name.shader.legacy</c>, which nothing compiles.</summary>
 	public static string LegacyPath( string shaderPath ) => shaderPath + ".legacy";
@@ -149,9 +156,10 @@ public static partial class ShaderUpgrade
 		await File.WriteAllTextAsync( shaderPath, module.Replace( "\r\n", "\n" ).Replace( "\n", lineEnding ) );
 
 		string errors;
+		var checkedSets = new List<(StageKind Stage, IReadOnlyDictionary<string, int> Values)>();
 		try
 		{
-			errors = compile is not null ? compile( shaderPath ) : await Task.Run( () => CompileModule( shaderPath ) );
+			errors = compile is not null ? compile( shaderPath ) : await Task.Run( () => CompileModule( shaderPath, SearchFolders( shaderPath ), checkedSets ) );
 		}
 		catch ( Exception e )
 		{
@@ -168,9 +176,11 @@ public static partial class ShaderUpgrade
 		}
 
 		var kept = $"original kept as {Path.GetFileName( legacy )}";
+		var report = ConversionReport.Of( file, ConversionSource.Vfx, module, SearchFolders( shaderPath ) ) with { Checked = checkedSets };
+		var tried = checkedSets.Count > 0 ? $" ({checkedSets.Count} combination{(checkedSets.Count == 1 ? "" : "s")} checked)" : "";
 		return notes.Count == 0
-			? new UpgradeResult( UpgradeKind.Upgraded, shaderPath, notes, null, $"upgraded and compiles; {kept}" )
-			: new UpgradeResult( UpgradeKind.UpgradedWithNotes, shaderPath, notes, null, $"upgraded and compiles, {notes.Count} note{(notes.Count == 1 ? "" : "s")}: {string.Join( "; ", notes )}; {kept}" );
+			? new UpgradeResult( UpgradeKind.Upgraded, shaderPath, notes, null, $"upgraded and compiles{tried}; {kept}" ) { Report = report }
+			: new UpgradeResult( UpgradeKind.UpgradedWithNotes, shaderPath, notes, null, $"upgraded and compiles{tried}, {notes.Count} note{(notes.Count == 1 ? "" : "s")}: {string.Join( "; ", notes )}; {kept}" ) { Report = report };
 
 		UpgradeResult Failed( string reason ) => new( UpgradeKind.Failed, null, [], null, $"{file} {reason}" );
 	}
@@ -234,9 +244,9 @@ public static partial class ShaderUpgrade
 	/// gives (all of a few; else every pair of combos at every pair of values, so features that break only together are
 	/// found); the first error, after the stage and combination it's from, or null.
 	/// </summary>
-	public static string CompileModule( string path ) => CompileModule( path, SearchFolders( path ) );
+	public static string CompileModule( string path ) => CompileModule( path, SearchFolders( path ), null );
 
-	static string CompileModule( string path, List<string> folders )
+	static string CompileModule( string path, List<string> folders, List<(StageKind Stage, IReadOnlyDictionary<string, int> Values)> checkedSets )
 	{
 		try
 		{
@@ -251,6 +261,7 @@ public static partial class ShaderUpgrade
 			string first = null;
 			foreach ( var (stage, values, task) in compiles )
 			{
+				checkedSets?.Add( (stage, values) );
 				try
 				{
 					task.GetAwaiter().GetResult();

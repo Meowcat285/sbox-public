@@ -202,8 +202,12 @@ public static class ShaderCorpus
 		}
 	}
 
-	/// <summary>A package <c>.shader_c</c>: the pass module made from its embedded source, each stage at its combos' first values and each combo at its last.</summary>
-	static Result Package( SlangCompiler compiler, string id, string path, string shaders, string root, string modules )
+	/// <summary>
+	/// A package <c>.shader_c</c>, converted as the device converts it (<see cref="PassModules.Conversion"/>: its embedded
+	/// source, or the stand-in it draws when it has none), each stage compiled with <see cref="PassCombinations"/>'s
+	/// combinations. A damaged embedded source is an error, told apart from a missing one; the detail is the conversion's report.
+	/// </summary>
+	internal static Result Package( SlangCompiler compiler, string id, string path, string shaders, string root, string modules )
 	{
 		ShaderFile shader;
 		try
@@ -215,27 +219,31 @@ public static class ShaderCorpus
 			return new Result( id, "error", First( $"unreadable: {e.Message}" ) );
 		}
 
-		if ( shader?.EmbeddedSource is not { } source ) return new Result( id, "skip", "no embedded source" );
-		if ( PassConverter.RefuseEmbedded( source ) is { } refused ) return new Result( id, "refused", First( refused ) );
+		if ( shader is null ) return new Result( id, "error", "unreadable" );
+		var (_, report) = PassModules.Conversion( shader, standIns: true, [shaders, .. SlangCompiler.ContentFolders( [root] )] );
+		if ( report.SourceProblem is not null ) return new Result( id, "error", First( report.SourceProblem ) );
+		if ( report.Module is null ) return report.Source == ConversionSource.None ? new Result( id, "skip", First( report.Refused ?? "no module" ) ) : new Result( id, "refused", First( report.Refused ?? "no module" ) );
 
 		try
 		{
 			var stem = Regex.Replace( Path.GetFileName( path ).Split( '.' )[0], "[^a-zA-Z0-9_]", "_" );
-			var text = PassConverter.FromEmbedded( source, (shader.Features?.StaticCombos ?? []).Select( c => (c.Name, c.Min, c.Max) ), stem );
 			var module = Path.Combine( modules, $"{stem}.{Hash( id )}.shader" );
-			File.WriteAllText( module, text );
-			var pass = PassModule.FromText( module, text, [shaders, root] );
-			var stages = 0;
+			File.WriteAllText( module, report.Module );
+			var pass = PassModule.FromText( module, report.Module, [shaders, root] );
+			var checkedSets = new List<(StageKind, IReadOnlyDictionary<string, int>)>();
 			foreach ( var stage in new[] { StageKind.Vertex, StageKind.Pixel, StageKind.Compute } )
 			{
 				foreach ( var values in PassCombinations.ToCheck( pass, stage ) )
 				{
 					compiler.CompilePass( pass, stage, values );
-					stages++;
+					checkedSets.Add( (stage, values) );
 				}
 			}
 
-			return stages == 0 ? new Result( id, "skip", "no stage to compile" ) : new Result( id, "ok", "" );
+			report = report with { Checked = checkedSets };
+			var findings = report.Findings().ToList();
+			var detail = report.Source == ConversionSource.StandIn || findings.Count > 0 ? First( report.ToString() ) : "";
+			return checkedSets.Count == 0 ? new Result( id, "skip", "no stage to compile" ) : new Result( id, "ok", detail );
 		}
 		catch ( ShaderCompileException e )
 		{

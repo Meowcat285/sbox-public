@@ -396,7 +396,7 @@ internal static class PackageShaders
 	/// material's own textures <paramref name="texture"/>), or as a panel's quad with <c>Graphics.DrawQuad</c> over a plain
 	/// background, <paramref name="texture"/> its <c>Texture</c>.
 	/// </summary>
-	static Color32[] DrawScreen( BackendDevice device, BackendMaterial material, Color32[] frame, bool post, string texture )
+	internal static Color32[] DrawScreen( BackendDevice device, BackendMaterial material, Color32[] frame, bool post, string texture )
 	{
 		// A draw whose pipeline is still being made is skipped: wait for it and draw again
 		for ( int attempt = 0; ; attempt++ )

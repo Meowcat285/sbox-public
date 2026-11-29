@@ -282,6 +282,88 @@ public class EmbeddedSourceTests : GpuTest
 	}
 
 	/// <summary>
+	/// A file with no embedded source (an older compiler's) and one whose source block is damaged both draw a stand-in, but
+	/// are told apart: the damaged one's report says so (<see cref="Sandbox.ShaderCompiler.ConversionReport.SourceProblem"/>)
+	/// and it's told once as an error; the missing one is the stand-in's ordinary note.
+	/// </summary>
+	[TestMethod]
+	public void MissingAndDamagedEmbeddedSourceAreToldApart()
+	{
+		var folder = Folder();
+		try
+		{
+			using var backend = Backend( folder, out var current );
+			var errors = new List<string>();
+			backend.Passes.Error = errors.Add;
+			backend.Passes.UseOffline = false;
+			Write( folder, Outdated( current, null ), "package_nosource" );
+			Write( folder, OutdatedBlock( current, Encoding.UTF8.GetBytes( "{ \"Programs\": { \"VFX_PROGRAM_PS\": " ) ), "package_damaged" );
+
+			var missing = ShaderFile.LoadOutdated( Path.Combine( folder, "shaders", "package_nosource.shader_c" ) );
+			Assert.IsNull( missing.EmbeddedSource );
+			Assert.IsNull( missing.EmbeddedSourceProblem, "no block: nothing wrong with the file" );
+			var damaged = ShaderFile.LoadOutdated( Path.Combine( folder, "shaders", "package_damaged.shader_c" ) );
+			Assert.IsNull( damaged.EmbeddedSource );
+			StringAssert.Contains( damaged.EmbeddedSourceProblem, "damaged" );
+
+			var missingReport = backend.Passes.ReportOf( backend.Shaders.Load( "shaders/package_nosource.shader" ) );
+			Assert.AreEqual( Sandbox.ShaderCompiler.ConversionSource.StandIn, missingReport.Source );
+			Assert.IsNull( missingReport.SourceProblem );
+			var damagedReport = backend.Passes.ReportOf( backend.Shaders.Load( "shaders/package_damaged.shader" ) );
+			Assert.AreEqual( Sandbox.ShaderCompiler.ConversionSource.StandIn, damagedReport.Source );
+			StringAssert.Contains( damagedReport.SourceProblem, "damaged" );
+
+			Assert.AreEqual( 1, errors.Count( e => e.Contains( "package_damaged", StringComparison.Ordinal ) && e.Contains( "damaged", StringComparison.Ordinal ) ), string.Join( "\n", errors ) );
+			Assert.IsFalse( errors.Any( e => e.Contains( "package_nosource", StringComparison.Ordinal ) ), string.Join( "\n", errors ) );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// The shader corpus converts a package <c>.shader_c</c> as the device does (<see cref="PassModules.Conversion"/>): one with
+	/// embedded source compiles with the combinations checked, one with none compiles the stand-in the device draws (it was
+	/// skipped before), and a damaged one is an error rather than a skip.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void CorpusConvertsPackageShadersAsTheDeviceDoes()
+	{
+		var folder = Folder();
+		try
+		{
+			using ( Backend( folder, out var current ) )
+			{
+				Write( folder, Outdated( current, Embedded( File.ReadAllText( Source() ) ) ) );
+				Write( folder, Outdated( current, null ), "package_nosource" );
+				Write( folder, OutdatedBlock( current, Encoding.UTF8.GetBytes( "not json" ) ), "package_damaged" );
+			}
+
+			var core = ShaderFileTests.Files.Roots.First( r => File.Exists( Path.Combine( r, "shaders", "sbox", "pass.slangh" ) ) );
+			var shaders = Path.Combine( core, "shaders" );
+			var compiler = new Sandbox.ShaderCompiler.SlangCompiler( EngineFolders.NativeIn( Path.GetDirectoryName( core ) ), [shaders, folder] ) { CacheFolder = Path.Combine( folder, "corpus" ), UseOffline = false, Unvalidated = _ => true };
+			var modules = Path.Combine( folder, "modules" );
+			Directory.CreateDirectory( modules );
+			ShaderCorpus.Result Package( string name ) => ShaderCorpus.Package( compiler, $"package/test/{name}.shader_c", Path.Combine( folder, "shaders", $"{name}.shader_c" ), shaders, folder, modules );
+
+			var embedded = Package( "package_vignette" );
+			Assert.AreEqual( "ok", embedded.Status, embedded.Detail );
+			var standIn = Package( "package_nosource" );
+			Assert.AreEqual( "ok", standIn.Status, standIn.Detail );
+			StringAssert.Contains( standIn.Detail, "stand-in" );
+			var damaged = Package( "package_damaged" );
+			Assert.AreEqual( "error", damaged.Status, damaged.Detail );
+			StringAssert.Contains( damaged.Detail, "damaged" );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
 	/// A package shader compiled offline from its <c>.shader_c</c> (<see cref="PassModules.CompileEmbeddedOfflineAsync"/>, as
 	/// publishing or a backend job could for every package): the module made from its embedded source and its offline compile
 	/// beside it, in the device's embedded folder, are read like any <c>_c</c>: the package mounts and draws with no compile at
@@ -681,7 +763,11 @@ public class EmbeddedSourceTests : GpuTest
 	/// A compiled file as an older engine would have written it: its programs stamped with another ABI epoch, and the
 	/// embedded source (null for none) in an <c>HLSL</c> block, as the compiler writes a package's.
 	/// </summary>
-	internal static byte[] Outdated( byte[] current, Dictionary<string, string> source )
+	internal static byte[] Outdated( byte[] current, Dictionary<string, string> source ) =>
+		OutdatedBlock( current, source is null ? null : JsonSerializer.SerializeToUtf8Bytes( new { Programs = source } ) );
+
+	/// <summary>As <see cref="Outdated"/>, with <paramref name="hlsl"/> as the <c>HLSL</c> block's bytes (null for no block).</summary>
+	static byte[] OutdatedBlock( byte[] current, byte[] hlsl )
 	{
 		var file = (byte[])current.Clone();
 		var resource = Borealis.Source2.Resources.ResourceFile.Read( file );
@@ -695,7 +781,7 @@ public class EmbeddedSourceTests : GpuTest
 
 		// The blocks as they are, then the HLSL block, then a table of them all. The compiler embeds the file's own source
 		// already: that block's entry goes, so the given source (or none) is what's read
-		var json = source is null ? [] : JsonSerializer.SerializeToUtf8Bytes( new { Programs = source } );
+		var json = hlsl ?? [];
 		var table = 8 + BinaryPrimitives.ReadInt32LittleEndian( file.AsSpan( 8 ) );
 		var count = BinaryPrimitives.ReadInt32LittleEndian( file.AsSpan( 12 ) );
 		var entries = new List<(byte[] Name, int Offset, int Size)>();
@@ -706,7 +792,7 @@ public class EmbeddedSourceTests : GpuTest
 			entries.Add( (file.AsSpan( entry, 4 ).ToArray(), entry + 4 + BinaryPrimitives.ReadInt32LittleEndian( file.AsSpan( entry + 4 ) ), BinaryPrimitives.ReadInt32LittleEndian( file.AsSpan( entry + 8 ) )) );
 		}
 
-		if ( source is not null ) entries.Add( (Encoding.ASCII.GetBytes( "HLSL" ), file.Length, json.Length) );
+		if ( hlsl is not null ) entries.Add( (Encoding.ASCII.GetBytes( "HLSL" ), file.Length, json.Length) );
 		var newTable = file.Length + json.Length;
 		var result = new byte[newTable + entries.Count * 12];
 		file.CopyTo( result, 0 );
