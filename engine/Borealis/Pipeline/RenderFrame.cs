@@ -107,6 +107,7 @@ internal sealed class RenderFrame
 
 	static readonly StringToken TimeAttribute = new( "Time" );
 	static readonly StringToken DisableScreenSpaceEffects = new( "DisableScreenSpaceEffects" );
+	static readonly StringToken SimpleEnvMaps = new( "SimpleEnvMaps" );
 
 	/// <summary>
 	/// Start a frame of <paramref name="world"/> through <paramref name="view"/>.
@@ -169,6 +170,7 @@ internal sealed class RenderFrame
 		context.Attributes.Set( TimeAttribute, Time );
 		// The managed skybox is a child frame; AO and SSR belong to the main camera.
 		context.Attributes.Set( DisableScreenSpaceEffects, IsSkybox );
+		context.Attributes.Set( SimpleEnvMaps, View.SimpleEnvMaps ? 1 : 0 );
 		constants = new ViewConstants();
 		View.FillConstants( ref constants, Output.Size, Time, Output.Samples, DepthMin, DepthMax );
 

@@ -31,6 +31,10 @@ int NoBakedLightShadows < Attribute( "NoBakedLightShadows" ); Default( 0 ); Spec
 // The same for the clustered lights' loop: set when no light the clusters list has a shadow map
 int NoClusteredLightShadows < Attribute( "NoClusteredLightShadows" ); Default( 0 ); SpecializedConstant(); >;
 
+// Baked surfaces take the cube maps' specular from their baked irradiance, which the cubes are normalized to, without
+// walking the cubes (the low preset's r.envmaps.simple): sharp reflections go, their brightness stays
+int SimpleEnvMaps < Attribute( "SimpleEnvMaps" ); Default( 0 ); SpecializedConstant(); >;
+
 // Tools: checker the lighting of probe-lit surfaces by probe volume voxel.
 bool g_bShowLPVVoxels < Attribute( "g_bShowLPVVoxels" ); >;
 
@@ -840,6 +844,14 @@ void CalculateIndirectLighting( inout LightingTerms_t lightingTerms, const Final
 	// Specular dropped: the cubes are walked only for an unbaked surface's diffuse
 	if ( s_bSpecularDropped && bHasBakedLighting )
 		cubes.Pending = 0xFFFFFFFF;
+
+	// Simple env maps: where the cluster has a cube, a baked surface's cube specular is its irradiance through the BRDF, as
+	// a fully covering cube normalized to it would give, and the cubes aren't walked
+	if ( SimpleEnvMaps != 0 && bHasBakedLighting && !s_bSpecularDropped && cubes.Count > 0 )
+	{
+		cubes.Pending = 0xFFFFFFFF;
+		vCubeSpecular = lightingTerms.vIndirectDiffuse * CalcBRDFReflectionFactor( flNDotV, flIsotropicRoughness, f.vSpecularColor );
+	}
 	ClusterForEach( cubes )
 	{
 		// Wave-uniform by construction (WaveActiveMin in Cluster::Next), which Slang can't prove: hence asDynamicUniform

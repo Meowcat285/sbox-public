@@ -8,6 +8,7 @@
             "r.lod.permissive": "1",
             "r.sizecull": "0.5",
             "r.refraction.blur": "0",
+            "r.envmaps.simple": "1",
             "r_texture_stream_max_resolution": "1024.0",
             "r_texture_stream_resolution_bias_min": "0.5",
             "r_max_anisotropy": "4"
@@ -19,6 +20,7 @@
             "r.lod.permissive": "0",
             "r.sizecull": "0.25",
             "r.refraction.blur": "1",
+            "r.envmaps.simple": "0",
             "r_texture_stream_max_resolution": "2048.0",
             "r_texture_stream_resolution_bias_min": "0.8",
             "r_max_anisotropy": "8"
@@ -30,6 +32,7 @@
             "r.lod.permissive": "0",
             "r.sizecull": "0.25",
             "r.refraction.blur": "1",
+            "r.envmaps.simple": "0",
             "r_texture_stream_max_resolution": "4096.0",
             "r_texture_stream_resolution_bias_min": "0.9",
             "r_max_anisotropy": "16"
@@ -41,6 +44,7 @@
             "r.lod.permissive": "0",
             "r.sizecull": "0.25",
             "r.refraction.blur": "1",
+            "r.envmaps.simple": "0",
             "r_texture_stream_max_resolution": "-1",
             "r_texture_stream_resolution_bias_min": "1.0",
             "r_max_anisotropy": "16"

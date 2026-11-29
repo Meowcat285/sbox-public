@@ -33,6 +33,14 @@ internal static class QualitySettings
 	public static bool FoliageShadows { get; set; } = true;
 
 	/// <summary>
+	/// Whether baked surfaces (lightmaps, probe volumes) take their cube-map specular from their baked irradiance, which the
+	/// cubes are normalized to, without sampling the cube maps: the indirect specular keeps its brightness, sharp reflections
+	/// go, and lit shading skips the cube loop. The low preset's.
+	/// </summary>
+	[ConVar( "r.envmaps.simple", Help = "Baked surfaces take their reflections' brightness from their baked lighting instead of sampling the cube maps: cheaper, without sharp reflections." )]
+	public static bool SimpleEnvMaps { get; set; }
+
+	/// <summary>
 	/// Whether the generated LODs of models and map geometry without LODs of their own may collapse across hard edges and
 	/// texture seams: far fewer triangles in the distance, small recessed detail going sooner. Read when the first map makes
 	/// its levels: a change applies after a restart.

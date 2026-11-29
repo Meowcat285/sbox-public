@@ -220,6 +220,7 @@ public sealed partial class RenderSystem
 		into.SizeCullThreshold = 0;
 		into.LodScale = main.LodScale;
 		into.RefractionBlur = main.RefractionBlur;
+		into.SimpleEnvMaps = main.SimpleEnvMaps;
 		into.BloomObjects = main.BloomObjects;
 
 		// Native's template frustum takes the main view's clip-space bounds but not its projection override

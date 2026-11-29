@@ -887,10 +887,12 @@ internal sealed partial class SceneBridge : ISceneRenderer
 		view.TextureLodScale = RenderTools.GetTextureLodScale( false );
 		view.FallbackTextureLodScale = RenderTools.GetTextureLodScale( true );
 
-		// What the graphics settings leave a view: its LOD bias, size cull and refraction blur (r.lod.scale, r.sizecull, r.refraction.blur)
+		// What the graphics settings leave a view: its LOD bias, size cull, refraction blur and env maps (r.lod.scale, r.sizecull,
+		// r.refraction.blur, r.envmaps.simple)
 		view.LodScale = QualitySettings.LodScale;
 		view.SizeCullThreshold = QualitySettings.SizeCullPercent / 100.0f;
 		view.RefractionBlur = QualitySettings.RefractionBlur;
+		view.SimpleEnvMaps = QualitySettings.SimpleEnvMaps;
 
 		// Only bloom reads the bloom objects (r_bloom)
 		view.BloomObjects = Bloom.UserEnabled;

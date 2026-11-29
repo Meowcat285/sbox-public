@@ -135,6 +135,12 @@ public sealed class RenderView
 	public bool RefractionBlur { get; set; } = true;
 
 	/// <summary>
+	/// Whether baked surfaces take their cube-map specular from their baked irradiance instead of sampling the cube maps
+	/// (the <c>SimpleEnvMaps</c> specialization constant; the low preset's <c>r.envmaps.simple</c>).
+	/// </summary>
+	public bool SimpleEnvMaps { get; set; }
+
+	/// <summary>
 	/// Gamma-space clear colour, converted to linear before clearing the viewport (<c>SceneCamera.BackgroundColor</c>).
 	/// </summary>
 	public Color ClearColor { get; set; } = Color.Black;
