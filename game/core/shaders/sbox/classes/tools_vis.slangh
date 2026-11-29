@@ -200,8 +200,20 @@ struct ToolsVis
     #endif
     }
 
+    // Where the pixel's cluster left lights or probes out for want of room (ClusterFeature_Overflow): diagonal magenta
+    // stripes over the view's colour, so a creator sees where a crowded spot drops some
+    void HandleClusterOverflow(inout float4 vColor, ClusterRange lightRange, ClusterRange envRange, float4 PositionSs)
+    {
+        bool overflow = ( ( lightRange.Features | envRange.Features ) & ClusterFeature_Overflow ) != 0;
+        if ( overflow && ( ( uint( PositionSs.x + PositionSs.y ) / 6 ) & 1 ) != 0 )
+            vColor.rgb = float3( 1.0, 0.0, 1.0 );
+    }
+
     void HandleLightingComplexity(inout float4 vColor, float3 WorldPosition, float4 PositionSs, float3 Normal)
     {
+        if ( ToolsVisMode != ToolsVisModes::LightingComplexity && ToolsVisMode != ToolsVisModes::IndexedLightingCount )
+            return;
+
         uint nNumLights = 0;
 
         ClusterRange lightRange = Cluster::Query( ClusterItemType_Light, PositionSs );
@@ -219,6 +231,9 @@ struct ToolsVis
         }
 
         HandleLightingComplexity(vColor, nNumLights);
+
+        if ( ToolsVisMode == ToolsVisModes::LightingComplexity )
+            HandleClusterOverflow( vColor, lightRange, Cluster::Query( ClusterItemType_EnvMap, PositionSs ), PositionSs );
     }
 
     void HandleAlbedo(inout float4 vColor, float3 vAlbedo)
@@ -421,6 +436,8 @@ struct ToolsVis
             bool misaligned = fwidth(lightRange.BaseOffset) != 0;
             if(misaligned && Blink(0.5))
                 vColor.r = 1;
+
+            HandleClusterOverflow( vColor, lightRange, envRange, PositionSs );
         }
     }
 

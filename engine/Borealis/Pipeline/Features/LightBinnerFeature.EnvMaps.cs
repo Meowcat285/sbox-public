@@ -31,7 +31,7 @@ internal sealed partial class LightBinnerFeature
 		public Vector4 NormalizationSH;
 
 		/// <summary>
-		/// The cubemap's bindless index, flags (unused), priority (sorting only), unused.
+		/// The cubemap's bindless index, flags (its <see cref="EnvMapProjection"/>), priority (sorting only), unused.
 		/// </summary>
 		public uint CubemapIndex, Flags, Priority, Unused;
 
@@ -47,15 +47,24 @@ internal sealed partial class LightBinnerFeature
 
 	GpuEnvMap[] envMaps = new GpuEnvMap[8];
 	EnvMapObject[] envMapObjects = new EnvMapObject[8];
-	(uint Priority, float Size)[] envMapKeys = new (uint, float)[8];
+	(uint Priority, float Size, int Order)[] envMapKeys = new (uint, float, int)[8];
 	GpuTexture blackCube;
 
 	/// <summary>
-	/// Extract and pack probes by descending priority, then ascending size (<c>CLightBinnerStandard</c>).
+	/// Visible probes past <see cref="MaxEnvMaps"/> the current view left out: the lowest priority, then the largest.
+	/// </summary>
+	public int EnvMapsDropped { get; private set; }
+
+	/// <summary>
+	/// Extract and pack probes by descending priority, then ascending size (<c>CLightBinnerStandard</c>), then the order
+	/// they're visible in. Every visible probe is ranked before the <see cref="MaxEnvMaps"/> best are packed, so a high
+	/// priority probe is never left out for a lower one.
 	/// </summary>
 	void PrepareEnvMaps( ReadOnlySpan<RenderObject> objects, List<int> visible )
 	{
 		EnvMapCount = 0;
+		EnvMapsDropped = 0;
+		var found = 0;
 
 		var span = CollectionsMarshal.AsSpan( visible );
 		var lightCount = 0;
@@ -67,28 +76,30 @@ internal sealed partial class LightBinnerFeature
 				continue;
 			}
 
-			if ( EnvMapCount == MaxEnvMaps ) continue;
-			if ( EnvMapCount == envMaps.Length )
+			// Ranked, then cut: the arrays grow past the cap to hold every visible probe
+			if ( found == envMapObjects.Length )
 			{
-				var size = Math.Min( envMaps.Length * 2, MaxEnvMaps );
-				Array.Resize( ref envMaps, size );
-				Array.Resize( ref envMapObjects, size );
-				Array.Resize( ref envMapKeys, size );
+				Array.Resize( ref envMapObjects, found * 2 );
+				Array.Resize( ref envMapKeys, found * 2 );
 			}
 
-			envMapObjects[EnvMapCount] = envMap;
-			envMapKeys[EnvMapCount] = (PriorityKey( envMap.Priority ), envMap.ProjectionSize);
-			EnvMapCount++;
+			envMapObjects[found] = envMap;
+			envMapKeys[found] = (PriorityKey( envMap.Priority ), envMap.ProjectionSize, found);
+			found++;
 		}
 
 		// What's left is the lights
 		visible.RemoveRange( lightCount, visible.Count - lightCount );
 
-		// Sort only the object references, then copy each packed record once in GPU order.
-		var probes = envMapObjects.AsSpan( 0, EnvMapCount );
+		// Sort only the object references, then copy each packed record of the best once in GPU order.
+		var probes = envMapObjects.AsSpan( 0, found );
 		if ( probes.Length > 1 ) envMapKeys.AsSpan( 0, probes.Length ).Sort( probes );
-		for ( int i = 0; i < probes.Length; i++ ) envMaps[i] = probes[i].Packed;
+		EnvMapCount = Math.Min( found, MaxEnvMaps );
+		EnvMapsDropped = found - EnvMapCount;
+		if ( EnvMapCount > envMaps.Length ) Array.Resize( ref envMaps, Math.Min( Math.Max( EnvMapCount, envMaps.Length * 2 ), MaxEnvMaps ) );
+		for ( int i = 0; i < EnvMapCount; i++ ) envMaps[i] = probes[i].Packed;
 
+		// Don't keep the dropped ones or removed ones alive
 		envMapObjects.AsSpan( EnvMapCount ).Clear();
 	}
 
@@ -119,6 +130,7 @@ internal sealed partial class LightBinnerFeature
 			BoxMins = new( bounds.Mins, 0 ),
 			BoxMaxs = new( bounds.Maxs, 0 ),
 			Color = new( tint.r, tint.g, tint.b, envMap.Feathering ),
+			Flags = (uint)envMap.Projection,
 
 			// Offset because it's unsigned, and flipped so higher priority sorts first
 			Priority = PriorityKey( envMap.Priority ),

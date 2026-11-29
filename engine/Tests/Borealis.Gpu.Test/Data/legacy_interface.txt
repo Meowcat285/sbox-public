@@ -811,6 +811,7 @@ enum ClusterItemType{
   ClusterItemType_Light,ClusterItemType_EnvMap,ClusterItemType_Decal
 };
 static const uint ClusterFeature_LightModulators=1;
+static const uint ClusterFeature_Overflow=0x8000;
 static const uint ClusterFeatureShift=16;
 static const uint ClusterCountMask=0xFFFF;
 struct ClusterRange{
@@ -967,6 +968,8 @@ struct EnvMap{
   static float3 From(float3 WorldPosition,float4 PositionSs,float3 WorldNormal,float2 Roughness=0.0f){...}
 };
 float3 CubeMapBoxProjection(float3 vReflectionCubemapLocal,float3 vPositionCubemapLocal,float3 vBoxMins,float3 vBoxMaxs,float flClamp=0.0f){...}
+float3 CubeMapSphereProjection(float3 vReflectionCubemapLocal,float3 vPositionCubemapLocal,float3 vBoxMins,float3 vBoxMaxs){...}
+float3 CubeMapProjection(float3 vReflectionCubemapLocal,float3 vPositionCubemapLocal,uint nEnvMap){...}
 float3 CalcParallaxReflectionCubemapLocal(float3 vPositionWs,float3 vNormalWs,float2 vAnisotropy,float flRetroReflectivity,float3 vTangentUWs,float3 vTangentVWs,uint nEnvMap){...}
 float3 CalcParallaxReflectionCubemapLocal(float3 vPositionWs,float3 vNormalWs,uint nEnvMap){...}
 #endif
@@ -1361,6 +1364,7 @@ struct ToolsVis{
   void HandleSpecularLighting(inout float4 vColor){...}
   void HandleTransmissiveLighting(inout float4 vColor){...}
   void HandleLightingComplexity(inout float4 vColor,uint nNumLights){...}
+  void HandleClusterOverflow(inout float4 vColor,ClusterRange lightRange,ClusterRange envRange,float4 PositionSs){...}
   void HandleLightingComplexity(inout float4 vColor,float3 WorldPosition,float4 PositionSs,float3 Normal){...}
   void HandleAlbedo(inout float4 vColor,float3 vAlbedo){...}
   void HandleReflectivity(inout float4 vColor,float3 vAlbedo){...}
@@ -1612,6 +1616,7 @@ float3 EnvMapBoxMins(uint nEnvMap){...}
 float3 EnvMapBoxMaxs(uint nEnvMap){...}
 float3 EnvMapColor(uint nEnvMap){...}
 float EnvMapFeathering(uint nEnvMap){...}
+uint EnvMapProjection(uint nEnvMap){...}
 struct EnvMapBlend{
   float Distance;
   float Feathering;

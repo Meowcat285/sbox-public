@@ -107,6 +107,7 @@ public class WorldRenderWriteTests
 			spot.ConeOuter = 40;
 			spot.RenderingEnabled = false;
 			cubemap.Priority = 3;
+			cubemap.Projection = SceneCubemap.ProjectionMode.Sphere;
 			cubemap.Position = new Vector3( 4, 5, 6 );
 			custom.ColorTint = Color.Green;
 			dynamic.RenderingEnabled = false;
@@ -121,6 +122,7 @@ public class WorldRenderWriteTests
 			Assert.IsFalse( ((Borealis.LightObject)spot.RenderObject).Visible, "a hidden light lights nothing" );
 			var envMap = (Borealis.EnvMapObject)cubemap.RenderObject;
 			Assert.AreEqual( 3, envMap.Priority );
+			Assert.AreEqual( Borealis.EnvMapProjection.Sphere, envMap.Projection, "the projection it asks for" );
 			Assert.AreEqual( new Vector3( 4, 5, 6 ), envMap.Transform.Position );
 			Assert.AreEqual( Color.Green, ((Borealis.CustomObject)custom.RenderObject).Tint );
 			Assert.IsFalse( ((Borealis.CustomObject)dynamic.RenderObject).Visible );

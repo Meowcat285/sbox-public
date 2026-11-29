@@ -87,6 +87,34 @@ float3 CubeMapBoxProjection(float3 vReflectionCubemapLocal, float3 vPositionCube
 }
 
 //--------------------------------------------------------------------------------------------------
+// Sphere projection: where the reflection leaves the sphere about the box's centre through its corners, which holds every
+// position in the box, so the ray always starts inside it. At the centre it's the reflection itself, as the box's is
+float3 CubeMapSphereProjection( float3 vReflectionCubemapLocal, float3 vPositionCubemapLocal, float3 vBoxMins, float3 vBoxMaxs )
+{
+    const float3 vCenter = ( vBoxMins + vBoxMaxs ) * 0.5f;
+    const float3 vHalf = ( vBoxMaxs - vBoxMins ) * 0.5f;
+    const float3 vFromCenter = vPositionCubemapLocal - vCenter;
+
+    // |p + t r - c| = R for the positive t, r not normalized
+    const float a = max( dot( vReflectionCubemapLocal, vReflectionCubemapLocal ), 1e-12f );
+    const float b = dot( vFromCenter, vReflectionCubemapLocal );
+    const float c = dot( vFromCenter, vFromCenter ) - dot( vHalf, vHalf );
+    const float t = ( -b + sqrt( max( b * b - a * c, 0.0f ) ) ) / a;
+
+    return vPositionCubemapLocal + vReflectionCubemapLocal * t;
+}
+
+//--------------------------------------------------------------------------------------------------
+// The probe's parallax correction as it asks (EnvMapProjection, its Sphere or Box setting): uniform per probe
+float3 CubeMapProjection( float3 vReflectionCubemapLocal, float3 vPositionCubemapLocal, uint nEnvMap )
+{
+    if ( EnvMapProjection( nEnvMap ) == (uint)EnvMapFlags::ProjectionSphere )
+        return CubeMapSphereProjection( vReflectionCubemapLocal, vPositionCubemapLocal, EnvMapBoxMins( nEnvMap ), EnvMapBoxMaxs( nEnvMap ) );
+
+    return CubeMapBoxProjection( vReflectionCubemapLocal, vPositionCubemapLocal, EnvMapBoxMins( nEnvMap ), EnvMapBoxMaxs( nEnvMap ) );
+}
+
+//--------------------------------------------------------------------------------------------------
 // Calculates parallax-corrected reflection vector in local cubemap space
 float3 CalcParallaxReflectionCubemapLocal( float3 vPositionWs, float3 vNormalWs, float2 vAnisotropy, float flRetroReflectivity, float3 vTangentUWs, float3 vTangentVWs, uint nEnvMap )
 {
@@ -120,7 +148,7 @@ float3 CalcParallaxReflectionCubemapLocal( float3 vPositionWs, float3 vNormalWs,
 	vPositionCubemapLocal = mul( float4( vPositionWs.xyz, 1.0 ), EnvMapWorldToLocal( nEnvMap ) ).xyz;
 	vReflectionCubemapLocal = mul( float4( vReflectionWs.xyz, 0.0 ), EnvMapWorldToLocal( nEnvMap ) ).xyz;
 
-	return CubeMapBoxProjection( vReflectionCubemapLocal.xyz, vPositionCubemapLocal.xyz, EnvMapBoxMins( nEnvMap ).xyz, EnvMapBoxMaxs( nEnvMap ).xyz );
+	return CubeMapProjection( vReflectionCubemapLocal.xyz, vPositionCubemapLocal.xyz, nEnvMap );
 }
 
 
@@ -138,13 +166,8 @@ float3 CalcParallaxReflectionCubemapLocal(float3 vPositionWs, float3 vNormalWs, 
     float3 vPositionCubemapLocal = mul(float4(vPositionWs, 1.0f), EnvMapWorldToLocal(nEnvMap)).xyz;
     float3 vReflectionCubemapLocal = mul(float4(vReflectionWs, 0.0f), EnvMapWorldToLocal(nEnvMap)).xyz;
 
-    // Perform box projection to correct for parallax
-    return CubeMapBoxProjection(
-        vReflectionCubemapLocal,
-        vPositionCubemapLocal,
-        EnvMapBoxMins(nEnvMap),
-        EnvMapBoxMaxs(nEnvMap)
-    );
+    // Correct for parallax by the probe's projection
+    return CubeMapProjection( vReflectionCubemapLocal, vPositionCubemapLocal, nEnvMap );
 }
 
 #endif

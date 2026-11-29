@@ -37,6 +37,9 @@ float3 EnvMapBoxMaxs( uint nEnvMap ) { return BinnedEnvMapBuffer[nEnvMap].BoxMax
 float3 EnvMapColor( uint nEnvMap ) { return BinnedEnvMapBuffer[nEnvMap].Color.xyz; }
 float EnvMapFeathering( uint nEnvMap ) { return BinnedEnvMapBuffer[nEnvMap].Color.w; }
 
+/// The probe's projection, an EnvMapFlags value (its Sphere or Box setting; native's flags word).
+uint EnvMapProjection( uint nEnvMap ) { return BinnedEnvMapBuffer[nEnvMap].Attributes.y; }
+
 /// How a probe blends at a position, for every walk over a cluster's probes (the stock shading's, EnvMap::From,
 /// AmbientLight::FromEnvMapProbe): in cluster order, each probe's sample over what the earlier ones left uncovered,
 ///   vColor = lerp( vColor, vSample, 1.0 - flCovered ); if ( blend.Cover( flCovered ) ) break;

@@ -192,6 +192,7 @@ public sealed class SceneCubemap : SceneLight
 			envMap.Tint = TintColor;
 			envMap.Feathering = Feathering;
 			envMap.Priority = Priority;
+			envMap.Projection = Projection == ProjectionMode.Box ? Borealis.EnvMapProjection.Box : Borealis.EnvMapProjection.Sphere;
 		}
 	}
 }

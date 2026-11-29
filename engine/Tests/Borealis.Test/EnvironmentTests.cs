@@ -2,6 +2,8 @@ using Borealis;
 using Borealis.Features;
 using Borealis.Gpu;
 using System;
+using System.Collections.Generic;
+using System.Linq;
 
 namespace BorealisTests;
 
@@ -62,6 +64,58 @@ public class EnvironmentTests
 		Assert.AreEqual( new Vector4( 10, 20, 30, 0 ), packed.BoxMaxs );
 		Assert.AreEqual( new Vector4( 0.5f, 0.25f, 1, 3 ), packed.Color, "tint, and feathering in w" );
 		Assert.AreEqual( 19995u, packed.Priority );
+	}
+
+	/// <summary>
+	/// More probes in view than a view packs (256): every one is ranked before the cut, so a high priority probe seen last
+	/// is packed first and the lowest priority ones are dropped, counted.
+	/// </summary>
+	[TestMethod]
+	public void EnvMapPriorityBeforeTheCap()
+	{
+		var world = new RenderWorld();
+		var bounds = new BBox( new Vector3( -50 ), new Vector3( 50 ) );
+		var plain = new List<EnvMapObject>();
+		for ( int i = 0; i < 300; i++ )
+		{
+			var probe = new EnvMapObject( null, bounds, new Transform( new Vector3( 200, i % 20 * 5 - 50, i / 20 * 5 - 35 ) ) );
+			plain.Add( probe );
+			world.Add( probe );
+		}
+
+		var low = new EnvMapObject( null, bounds, new Transform( new Vector3( 200, 0, 0 ) ) ) { Priority = -1 };
+		var important = new EnvMapObject( null, bounds, new Transform( new Vector3( 200, 0, 0 ) ) ) { Priority = 5 };
+		world.Add( low );
+		world.Add( important );
+
+		var view = new RenderView { FieldOfView = 90, ZNear = 1, ZFar = 1000, Viewport = new Rect( 0, 0, 1000, 1000 ) };
+		view.Update();
+
+		using var system = new RenderSystem();
+		var stats = new RenderStats();
+		system.Collect( world, view, ref stats );
+		system.Prepare( world, view );
+
+		var binner = system.GetFeature<LightBinnerFeature>();
+		var packed = binner.PackedEnvMaps.ToArray();
+		Assert.AreEqual( 256, packed.Length );
+		Assert.AreSame( important, packed[0], "the highest priority probe, seen last, is packed first" );
+		Assert.IsFalse( packed.Contains( low ), "the lowest priority probe is dropped" );
+		Assert.AreEqual( 46, binner.EnvMapsDropped );
+		Assert.IsTrue( packed[1..].All( plain.Contains ), "then 255 of the equal ones" );
+	}
+
+	/// <summary>
+	/// A probe's projection (<c>SceneCubemap.Projection</c>) goes in its record's flags word, as the shaders'
+	/// <c>EnvMapFlags</c> number it: box 0, sphere 1.
+	/// </summary>
+	[TestMethod]
+	public void EnvMapProjectionPacksIntoFlags()
+	{
+		var probe = new EnvMapObject( null, new BBox( new Vector3( -10 ), new Vector3( 10 ) ), new Transform( Vector3.Zero ) );
+		Assert.AreEqual( 0u, LightBinnerFeature.Pack( probe ).Flags, "box by default" );
+		probe.Projection = EnvMapProjection.Sphere;
+		Assert.AreEqual( 1u, probe.Packed.Flags, "repacked as a sphere" );
 	}
 
 	/// <summary>

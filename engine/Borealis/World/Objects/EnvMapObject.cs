@@ -1,6 +1,15 @@
 namespace Borealis;
 
 /// <summary>
+/// A probe's parallax correction, as the shaders' <c>EnvMapFlags</c> number it (sbox/light_binner.slangh).
+/// </summary>
+internal enum EnvMapProjection : uint
+{
+	Box = 0,
+	Sphere = 1,
+}
+
+/// <summary>
 /// Clustered, box-projected reflection probe (<c>CEnvMapSceneObject</c>).
 /// Overlaps prefer higher priority, then smaller bounds, with feathered edges.
 /// Also supplies ambient light according to <see cref="SceneLighting.AmbientColor"/> alpha.
@@ -105,6 +114,20 @@ public sealed class EnvMapObject : RenderObject
 			packedValid = false;
 		}
 	}
+
+	/// <summary>
+	/// How reflections are corrected for the probe's position: against its box, or against the sphere through the box's
+	/// corners (<c>SceneCubemap.Projection</c>). Box by default, as probes made here have always been.
+	/// </summary>
+	internal EnvMapProjection Projection
+	{
+		get;
+		set
+		{
+			field = value;
+			packedValid = false;
+		}
+	} = EnvMapProjection.Box;
 
 	/// <summary>
 	/// Small projected bounds can still affect visible reflections.

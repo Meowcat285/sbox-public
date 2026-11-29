@@ -359,11 +359,19 @@ Mode( Default );
                 while ( any( mask != 0 ) )
                 {
                     const uint slot = PopLowest( mask );
-                    if ( active && count < capacity && clusterBox.TouchesLight( SharedSphere[slot], SharedApex[slot], SharedAxis[slot] ) )
+                    if ( active && clusterBox.TouchesLight( SharedSphere[slot], SharedApex[slot], SharedAxis[slot] ) )
                     {
-                        ClusterItemIndices[baseOffset + count] = first + slot;
-                        features |= SharedFeatures[slot];
-                        count++;
+                        // A full cluster drops the rest, which the tools' views show (ClusterFeature_Overflow)
+                        if ( count < capacity )
+                        {
+                            ClusterItemIndices[baseOffset + count] = first + slot;
+                            features |= SharedFeatures[slot];
+                            count++;
+                        }
+                        else
+                        {
+                            features |= ClusterFeature_Overflow;
+                        }
                     }
                 }
 
@@ -382,6 +390,7 @@ Mode( Default );
             const uint capacity = Cluster::Capacity( ClusterItemType_Decal );
             const uint baseOffset = Cluster::IndexBase( ClusterItemType_Decal, flatIndex );
             uint count = 0;
+            uint features = 0;
 
             for ( uint first = 0; first < itemCount; first += GROUP_SIZE, batch++ )
             {
@@ -401,10 +410,12 @@ Mode( Default );
                 while ( any( mask != 0 ) )
                 {
                     const uint slot = PopLowest( mask );
-                    if ( active && count < capacity && clusterBox.TouchesSphere( SharedSphere[slot] ) )
+                    if ( active && clusterBox.TouchesSphere( SharedSphere[slot] ) )
                     {
-                        ClusterItemIndices[baseOffset + count] = first + slot;
-                        count++;
+                        if ( count < capacity )
+                            ClusterItemIndices[baseOffset + count++] = first + slot;
+                        else
+                            features |= ClusterFeature_Overflow;
                     }
                 }
 
@@ -412,7 +423,7 @@ Mode( Default );
             }
 
             if ( active )
-                ClusterItemCounts[Cluster::CountSlot( ClusterItemType_Decal, flatIndex )] = count;
+                ClusterItemCounts[Cluster::CountSlot( ClusterItemType_Decal, flatIndex )] = count | ( features << ClusterFeatureShift );
         }
 
         //
@@ -447,6 +458,7 @@ Mode( Default );
             const uint capacity = Cluster::Capacity( ClusterItemType_EnvMap );
             const uint baseOffset = Cluster::IndexBase( ClusterItemType_EnvMap, flatIndex );
             uint count = 0;
+            uint features = 0;
 
             for ( uint first = 0; first < itemCount; first += GROUP_SIZE, batch++ )
             {
@@ -466,13 +478,15 @@ Mode( Default );
                 while ( any( mask != 0 ) )
                 {
                     const uint slot = PopLowest( mask );
-                    if ( active && count < capacity )
+                    if ( active )
                     {
                         EnvMapBounds envMap = EnvMapBounds::Staged( slot );
                         if ( clusterBox.TouchesEnvMap( envMap ) && ( !boxTest || pixelBox.TouchesEnvMapBox( envMap ) ) )
                         {
-                            ClusterItemIndices[baseOffset + count] = first + slot;
-                            count++;
+                            if ( count < capacity )
+                                ClusterItemIndices[baseOffset + count++] = first + slot;
+                            else
+                                features |= ClusterFeature_Overflow;
                         }
                     }
                 }
@@ -481,7 +495,7 @@ Mode( Default );
             }
 
             if ( active )
-                ClusterItemCounts[Cluster::CountSlot( ClusterItemType_EnvMap, flatIndex )] = count;
+                ClusterItemCounts[Cluster::CountSlot( ClusterItemType_EnvMap, flatIndex )] = count | ( features << ClusterFeatureShift );
         }
     }
 

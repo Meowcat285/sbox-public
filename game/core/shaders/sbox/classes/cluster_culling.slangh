@@ -28,6 +28,10 @@ enum ClusterItemType
 // They share the cluster's light count word: the count in the low 16 bits, these above it.
 static const uint ClusterFeature_LightModulators = 1;
 
+// Any type's: an item that reached the cluster was left out, the cluster holding as many as it can (64 lights, 32 probes,
+// 64 decals). The tools' light views show it
+static const uint ClusterFeature_Overflow = 0x8000;
+
 static const uint ClusterFeatureShift = 16;
 static const uint ClusterCountMask = 0xFFFF;
 
@@ -151,7 +155,7 @@ struct Cluster
     static ClusterRange Query( ClusterItemType type, uint flatIndex )
     {
         // Build range
-        // A light count carries its cluster's features above the count; the others' high bits are zero
+        // A count carries its cluster's features above it (ClusterFeature_*)
         uint packed = ClusterItemCounts[CountSlot( type, flatIndex )];
 
         ClusterRange range;
