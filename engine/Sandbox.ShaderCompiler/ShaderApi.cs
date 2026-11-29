@@ -126,7 +126,8 @@ public static partial class ShaderApi
 
 	/// <summary>
 	/// Whether <paramref name="name"/> (as an include names it, <c>sbox/view.slangh</c>) is public: every <c>sbox/*.slangh</c>
-	/// header and <c>sbox/*.slang</c> module is, and authors may rely on it from one level to the next. Only the <c>.fxc</c>
+	/// header and <c>sbox/*.slang</c> module is, and a shader includes it without a warning. Which are stable from one level
+	/// to the next, and which (record layouts, bindings) may change, is docs/reference/shader-api.md's list. Only the <c>.fxc</c>
 	/// names, Valve's old headers, aren't: they're legacy shims (<see cref="SlangHeaders.Replaced"/>), as are the HLSL headers
 	/// old code includes (<see cref="LegacyShaders"/>).
 	/// </summary>

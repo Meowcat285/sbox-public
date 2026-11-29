@@ -79,11 +79,19 @@ public sealed class MaterialDeclaration
 	/// <summary>The line its <c>[Material]</c> attribute is on, from 1.</summary>
 	public int Line { get; }
 
-	internal MaterialDeclaration( string name, IReadOnlyList<string> interfaces, int line )
+	/// <summary>Where its head (<c>[Material] ... struct Name : ... {</c>) starts in the text; <see cref="HeadLength"/> runs to its opening brace.</summary>
+	internal int HeadIndex { get; }
+
+	/// <summary>How long its head is, its opening brace included.</summary>
+	internal int HeadLength { get; }
+
+	internal MaterialDeclaration( string name, IReadOnlyList<string> interfaces, int line, int headIndex = 0, int headLength = 0 )
 	{
 		Name = name;
 		Interfaces = interfaces;
 		Line = line;
+		HeadIndex = headIndex;
+		HeadLength = headLength;
 		foreach ( var i in interfaces )
 		{
 			if ( !InterfaceHooks.TryGetValue( i, out var hooks ) ) continue;
@@ -201,7 +209,10 @@ public sealed partial class ShaderDeclaration
 	/// <summary><c>[Lighting( "A, B = C" )]</c>: defines before the engine's includes for its lighting (<c>S_DIFFUSE_TWO_SIDED</c>).</summary>
 	public IReadOnlyList<(string Name, string Value)> LightingDefines { get; }
 
-	/// <summary><c>[ClipDistances( n )]</c>: how many clip distances a vertex-stage surface writes, 0 without one.</summary>
+	/// <summary>
+	/// <c>[ClipDistances( n )]</c>: how many clip distances a vertex-stage surface writes, 0 without one; -1 for a count that
+	/// isn't a number an <c>int</c> holds, which the compile reports.
+	/// </summary>
 	public int ClipDistances { get; }
 
 	/// <summary>Whether it declares a <c>[Material]</c> struct (a surface's, or a raw module's parameters).</summary>
@@ -218,32 +229,95 @@ public sealed partial class ShaderDeclaration
 	/// <summary>The text with its comments blanked to spaces (newlines kept), so positions and lines match <see cref="Text"/>.</summary>
 	internal string Code { get; }
 
+	/// <summary><see cref="Code"/> with string literals' contents blanked too (quotes kept): where declarations can be.</summary>
+	internal string Bare { get; }
+
+	/// <summary>
+	/// Whether the attributes, entry points and Varyings alias the compiler acts on read differently with comments and
+	/// strings counted, as the compiler before this type read them (a commented <c>[Lighting( ... )]</c> was a define): its
+	/// compiles from then are stale (<see cref="CacheSalt"/>).
+	/// </summary>
+	public bool ReadDifferentlyBefore { get; }
+
 	ShaderDeclaration( string text )
 	{
 		Text = text ?? "";
-		Code = Uncommented( Text );
+		(Code, Bare) = Masked( Text );
 
 		var materials = new List<MaterialDeclaration>();
-		foreach ( Match m in MaterialStruct().Matches( Code ) )
+		foreach ( Match m in MaterialStruct().Matches( Bare ) )
 		{
 			var interfaces = m.Groups["bases"].Success
 				? m.Groups["bases"].Value.Split( ',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries )
 				: [];
-			materials.Add( new MaterialDeclaration( m.Groups["name"].Value, interfaces, LineAt( Code, m.Index ) ) );
+			materials.Add( new MaterialDeclaration( m.Groups["name"].Value, interfaces, LineAt( Bare, m.Index ), m.Index, m.Length ) );
 		}
 
 		Materials = materials;
-		Entries = [.. EntryPoint().Matches( Code ).Select( m => (m.Groups["stage"].Value, m.Groups["name"].Value) )];
-		VaryingsType = VaryingsAlias().Match( Code ) is { Success: true } alias ? alias.Groups["type"].Value : null;
-		CombinerDefines = Defines( CombinerAttribute() );
-		LightingDefines = Defines( LightingAttribute() );
-		ClipDistances = ClipDistancesAttribute().Match( Code ) is { Success: true } clip ? int.Parse( clip.Groups["count"].Value, System.Globalization.CultureInfo.InvariantCulture ) : 0;
+		Entries = [.. Declared( EntryPoint(), false ).Select( m => (m.Groups["stage"].Value, m.Groups["name"].Value) )];
+		VaryingsType = VaryingsAlias().Match( Bare ) is { Success: true } alias ? alias.Groups["type"].Value : null;
+		CombinerDefines = Defines( Declared( CombinerAttribute(), true ) );
+		LightingDefines = Defines( Declared( LightingAttribute(), true ) );
+		ClipDistances = Count( Declared( ClipDistancesAttribute(), true ).FirstOrDefault() );
 
 		Kind = PassInclude().IsMatch( Code ) ? ShaderModuleKind.Pass
-			: RawEntry().IsMatch( Code ) ? ShaderModuleKind.Raw
+			: RawEntry().IsMatch( Bare ) ? ShaderModuleKind.Raw
 			: materials.Count > 0 ? ShaderModuleKind.Surface
 			: ShaderModuleKind.None;
+
+		ReadDifferentlyBefore = ReadsDifferentlyRaw();
 	}
+
+	/// <summary>A <c>[ClipDistances( n )]</c> match's count: 0 without one, -1 when it isn't an <c>int</c>.</summary>
+	static int Count( Match clip ) => clip is null ? 0
+		: int.TryParse( clip.Groups["count"].Value, System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out var count ) ? count : -1;
+
+	/// <summary>
+	/// The matches of <paramref name="pattern"/> in <see cref="Code"/> that start outside string literals and, for an
+	/// <paramref name="attribute"/>, in an attribute list (after <c>[</c> or <c>,</c>): what a string or a call can't fake.
+	/// </summary>
+	List<Match> Declared( Regex pattern, bool attribute )
+	{
+		var declared = new List<Match>();
+		foreach ( Match m in pattern.Matches( Code ) )
+		{
+			if ( Bare[m.Index] != Code[m.Index] ) continue;
+			if ( attribute )
+			{
+				var before = m.Index - 1;
+				while ( before >= 0 && char.IsWhiteSpace( Bare[before] ) ) before--;
+				if ( before < 0 || Bare[before] is not ('[' or ',') ) continue;
+			}
+
+			declared.Add( m );
+		}
+
+		return declared;
+	}
+
+	/// <summary>
+	/// Whether the attributes, entry points and Varyings alias read differently from the whole text, as the compiler before
+	/// this type read them (regexes over comments and strings too).
+	/// </summary>
+	bool ReadsDifferentlyRaw()
+	{
+		if ( ReferenceEquals( Bare, Text ) ) return false;
+		var entries = EntryPoint().Matches( Text ).Select( e => (e.Groups["stage"].Value, e.Groups["name"].Value) );
+		var varyings = VaryingsAlias().Match( Text ) is { Success: true } a ? a.Groups["type"].Value : null;
+		return Count( ClipDistancesAttribute().Match( Text ) is { Success: true } m ? m : null ) != ClipDistances || varyings != VaryingsType || !entries.SequenceEqual( Entries )
+			|| !Defines( CombinerAttribute().Matches( Text ) ).SequenceEqual( CombinerDefines ) || !Defines( LightingAttribute().Matches( Text ) ).SequenceEqual( LightingDefines );
+	}
+
+	/// <summary>
+	/// What the caches add to a compile's identity for <paramref name="text"/>: nothing, unless it reads differently than it
+	/// did before comments and strings stopped counting (<see cref="ReadDifferentlyBefore"/>), so a compile from then isn't
+	/// taken as current. Every other text keeps the key it had.
+	/// </summary>
+	public static string CacheSalt( string text ) =>
+		text is not null && SaltWords.Any( w => text.Contains( w, StringComparison.Ordinal ) ) && Parse( text ).ReadDifferentlyBefore ? "|declared" : "";
+
+	/// <summary>What a text must name for its reading to have changed: one of the attributes, an entry point or the alias.</summary>
+	static readonly string[] SaltWords = ["Combiner", "Lighting", "ClipDistances", "Varyings", "shader"];
 
 	/// <summary>Read <paramref name="text"/>'s declarations.</summary>
 	public static ShaderDeclaration Parse( string text ) => new( text );
@@ -254,10 +328,10 @@ public sealed partial class ShaderDeclaration
 	/// </summary>
 	public static ShaderModuleKind KindOf( string text ) => Parse( text ).Kind;
 
-	List<(string, string)> Defines( Regex attribute )
+	static List<(string, string)> Defines( IEnumerable<Match> matches )
 	{
 		var defines = new List<(string, string)>();
-		foreach ( Match m in attribute.Matches( Code ) )
+		foreach ( Match m in matches )
 		{
 			foreach ( var entry in m.Groups["defines"].Value.Split( ',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries ) )
 			{
@@ -281,13 +355,15 @@ public sealed partial class ShaderDeclaration
 	}
 
 	/// <summary>
-	/// <paramref name="text"/> with every <c>//</c> and <c>/* */</c> comment blanked to spaces (newlines kept) and string
-	/// literals kept as written, so a comment can't declare anything and a <c>//</c> in a string isn't a comment.
+	/// <paramref name="text"/> with every <c>//</c> and <c>/* */</c> comment blanked to spaces (newlines kept), as
+	/// <c>Code</c>; and the same with string literals' contents blanked too, as <c>Bare</c>. A <c>//</c> in a string isn't a
+	/// comment. Positions and lines match the text's; with neither, both are the text itself.
 	/// </summary>
-	internal static string Uncommented( string text )
+	internal static (string Code, string Bare) Masked( string text )
 	{
-		if ( text.IndexOf( '/' ) < 0 ) return text;
+		if ( text.IndexOf( '/' ) < 0 && text.IndexOf( '"' ) < 0 ) return (text, text);
 		var chars = text.ToCharArray();
+		var strings = new List<int>();
 		for ( int i = 0; i < chars.Length; i++ )
 		{
 			var c = chars[i];
@@ -295,7 +371,8 @@ public sealed partial class ShaderDeclaration
 			{
 				for ( i++; i < chars.Length && chars[i] != '"' && chars[i] != '\n'; i++ )
 				{
-					if ( chars[i] == '\\' ) i++;
+					strings.Add( i );
+					if ( chars[i] == '\\' && i + 1 < chars.Length && chars[i + 1] != '\n' ) strings.Add( ++i );
 				}
 
 				continue;
@@ -326,7 +403,14 @@ public sealed partial class ShaderDeclaration
 			}
 		}
 
-		return new string( chars );
+		var code = new string( chars );
+		if ( strings.Count == 0 ) return (code, code);
+		foreach ( var at in strings )
+		{
+			if ( chars[at] != '\r' ) chars[at] = ' ';
+		}
+
+		return (code, new string( chars ));
 	}
 
 	/// <summary>A <c>[Material]</c> struct's head, up to its opening brace: its name and the interfaces after its colon.</summary>

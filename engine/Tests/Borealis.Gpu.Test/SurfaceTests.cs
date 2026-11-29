@@ -961,6 +961,136 @@ public class SurfaceTests : GpuTest
 		}
 	}
 
+	static string Plain( string name, string attributes = "", string fields = "" ) => "import sbox.surface;\n\n[Material" + attributes + "]\npublic struct " + name + " : ISurface\n{\n\t[Group( \"Color\" )] float Glow;\n" + fields
+		+ "\n\tpublic Material Evaluate( SurfaceInput i )\n\t{\n\t\tMaterial m = {};\n\t\tm.Albedo = float3( 1, 1, 1 ) * Glow;\n\t\tm.Opacity = 1;\n\t\tm.Roughness = 0.5;\n\t\treturn m;\n\t}\n}\n";
+
+	/// <summary>
+	/// One shader that can't be read right doesn't stop the editor describing the others: a group label naming an
+	/// attribute with a count no int holds, and the attribute itself, are a shader's own problem.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void OneBadShaderDoesntStopDiscovery()
+	{
+		Compiler();
+		var folder = Path.Combine( Path.GetTempPath(), "borealis-discovery-test-" + Guid.NewGuid().ToString( "N" ) );
+		var shaders = Path.Combine( folder, "shaders" );
+		Directory.CreateDirectory( shaders );
+		try
+		{
+			File.WriteAllText( Path.Combine( shaders, "a_labelled.shader" ), Plain( "Labelled", fields: "\t[Group( \"ClipDistances(2147483648)\" )] float Label;\n" ) );
+			File.WriteAllText( Path.Combine( shaders, "b_counted.shader" ), Plain( "Counted", ", ClipDistances( 2147483648 )" ) );
+			File.WriteAllText( Path.Combine( shaders, "c_fine.shader" ), Plain( "Fine" ) );
+			var described = OfflineShaders.DescribeGameSurfaces( Path.GetDirectoryName( Core ), folder ).Select( d => d.Path ).ToList();
+			CollectionAssert.Contains( described, "shaders/a_labelled.shader", "a label is only a label" );
+			CollectionAssert.Contains( described, "shaders/c_fine.shader", "the shader after a bad one" );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// A surface's offline compile made by the compiler that counted comments (a commented <c>[Lighting( ... )]</c> was a
+	/// define) isn't taken as current: it compiles again. One whose reading didn't change stays current.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void CompilesFromBeforeCommentsStoppedCountingAreStale()
+	{
+		Compiler();
+		var folder = Path.Combine( Path.GetTempPath(), "borealis-upgrade-test-" + Guid.NewGuid().ToString( "N" ) );
+		var shaders = Path.Combine( folder, "shaders" );
+		Directory.CreateDirectory( shaders );
+		try
+		{
+			var bin = EngineFolders.NativeIn( Path.GetDirectoryName( Core ) );
+			var compiler = new SlangCompiler( bin, [shaders, Path.Combine( Core, "shaders" )] ) { CacheFolder = Path.Combine( folder, "cache" ), UseOffline = false };
+			// What the earlier compiler wrote for a surface: its identity then (the compiler's and the tier's, nothing else)
+			var before = $"{CompileCache.Identity( bin )}|surface";
+			OfflineResult Recompiled( string name, string text )
+			{
+				var path = Path.Combine( shaders, name + ".shader" );
+				File.WriteAllText( path, text );
+				SlangOutput.Write( SlangOutput.PathOf( path ), before, text, true, [], [], null, [(name + ".shader", text)] );
+				return compiler.CompileOfflineAsync( path ).GetAwaiter().GetResult();
+			}
+
+			Assert.AreEqual( OfflineResult.Compiled, Recompiled( "lit_note", "// [Lighting( \"S_DIFFUSE_TWO_SIDED\" )] lit both sides once\n" + Plain( "LitNote" ) ) );
+			Assert.AreEqual( OfflineResult.UpToDate, Recompiled( "plain_note", "// lit from the front\n" + Plain( "PlainNote" ) ) );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// A plain surface whose struct is named like the engine's vertex calls (<c>SurfaceStageVertexPaint</c>) has no vertex
+	/// hook fresh, from the cache, or from its offline compile; a lit one keeps its hook through both.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void HooksSurviveTheCacheAndOfflineCompiles()
+	{
+		Compiler();
+		var folder = Path.Combine( Path.GetTempPath(), "borealis-hooks-test-" + Guid.NewGuid().ToString( "N" ) );
+		var shaders = Path.Combine( folder, "shaders" );
+		Directory.CreateDirectory( shaders );
+		try
+		{
+			var bin = EngineFolders.NativeIn( Path.GetDirectoryName( Core ) );
+			var path = Path.Combine( shaders, "vertex_paint.shader" );
+			File.WriteAllText( path, Plain( "SurfaceStageVertexPaint" ) );
+			SlangCompiler New( string cache, bool offline ) => new( bin, [shaders, Path.Combine( Core, "shaders" )] ) { CacheFolder = Path.Combine( folder, cache ), UseOffline = offline };
+
+			var fresh = New( "cache1", false ).CompileSurface( path );
+			Assert.AreEqual( SurfaceHooks.None, fresh.Hooks );
+			var cached = New( "cache1", false ).CompileSurface( path );
+			Assert.IsTrue( cached.FromCache );
+			Assert.AreEqual( SurfaceHooks.None, cached.Hooks, "from the cache" );
+
+			Assert.AreEqual( OfflineResult.Compiled, New( "cache2", false ).CompileOfflineAsync( path ).GetAwaiter().GetResult() );
+			var offline = New( "cache3", true ).CompileSurface( path );
+			Assert.IsTrue( offline.Offline );
+			Assert.AreEqual( SurfaceHooks.None, offline.Hooks, "from the offline compile" );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// A surface that only mentions <c>MATERIAL_INPUTS</c> in a comment still gets its generated material inputs: its
+	/// fields show in the material editor. Only a block of its own (<c>#if MATERIAL_INPUTS</c>) replaces them.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void ACommentDoesntReplaceTheMaterialInputs()
+	{
+		Compiler();
+		var folder = Path.Combine( Path.GetTempPath(), "borealis-inputs-test-" + Guid.NewGuid().ToString( "N" ) );
+		Directory.CreateDirectory( folder );
+		var slang = SurfaceDeclarations.SlangDirectory;
+		try
+		{
+			SurfaceDeclarations.SlangDirectory = EngineFolders.NativeIn( Path.GetDirectoryName( Core ) );
+			var path = Path.Combine( folder, "commented_inputs.shader" );
+			File.WriteAllText( path, "// MATERIAL_INPUTS are generated from the fields below\n" + Plain( "CommentedInputs", fields: "\t[Group( \"Color\" ), Range( 0, 4 ), Default( 2 )] float Brightness;\n" ) );
+			var module = PassModule.Read( path, [folder, Path.Combine( Core, "shaders" )] );
+			StringAssert.Contains( module.Text, "#if " + SurfaceDeclarations.BlockDefine );
+			var editor = MaterialEditorDescription.Describe( module, new Dictionary<string, int>() );
+			StringAssert.Contains( editor, "Brightness" );
+		}
+		finally
+		{
+			SurfaceDeclarations.SlangDirectory = slang;
+			Directory.Delete( folder, true );
+		}
+	}
+
 	/// <summary>
 	/// A package shader that shares a core shader's name is its own: core surfaces are matched by their whole path
 	/// (<c>shaders/water.shader</c>), so <c>shaders/mygame/water.shader</c> draws as the package's surface, with default

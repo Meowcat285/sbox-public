@@ -64,43 +64,37 @@ public static class MaterialClassWriter
 		return s.ToString();
 	}
 
-	/// <summary>The first line of <see cref="Describe"/>'s text, with its version.</summary>
-	public const string DescriptionHeader = "sbox-surface\t1";
+	/// <summary>The first line of <see cref="Describe"/>'s text, with its version (<see cref="SurfaceDescription.Header"/>).</summary>
+	public const string DescriptionHeader = SurfaceDescription.Header;
 
 	/// <summary>
 	/// A surface's or raw module's material, as game code's typed class is generated from it (Sandbox.Generator's
-	/// <c>SurfaceClassWriter</c>, when game code compiles): the same reflection <see cref="Write"/> reads, as tab-separated
-	/// lines. <c>type</c> (the struct's name: the class's), <c>shader</c> (what its materials name, <paramref name="shader"/>),
-	/// then a <c>field</c> line per field: its name (the property's), the name <c>Material.Set</c> takes for it (its
-	/// <c>[Source]</c>, else its name), kind, components, default values, group, range and whether it's sRGB. Fields
-	/// <c>Material.Set</c> can't reach (a <c>[Source( "Shader: … " )]</c>) are left out.
+	/// <c>SurfaceClassWriter</c>, when game code compiles): the same reflection <see cref="Write"/> reads, written as a
+	/// <see cref="SurfaceDescription"/> (whose reader the generator shares), materials naming <paramref name="shaderName"/>.
+	/// Fields <c>Material.Set</c> can't reach (a <c>[Source( "Shader: … " )]</c>) are left out.
 	/// </summary>
 	public static string Describe( CompiledShader shader, string shaderName )
 	{
 		var layout = shader.Material;
-		var s = new StringBuilder();
-		s.Append( DescriptionHeader ).Append( '\n' );
-		s.Append( "type\t" ).Append( layout.Type ).Append( '\n' );
-		s.Append( "shader\t" ).Append( shaderName.Replace( '\\', '/' ) ).Append( '\n' );
-		s.Append( "file\t" ).Append( Path.GetFileName( shader.Path ) ).Append( '\n' );
+		var description = new SurfaceDescription { Type = layout.Type, Shader = shaderName.Replace( '\\', '/' ), File = Path.GetFileName( shader.Path ) };
 		foreach ( var field in layout.Fields )
 		{
 			if ( field.ShaderNames is not null ) continue;
-			var kind = KindName( field.Kind );
-
-			s.Append( "field\t" ).Append( field.Name )
-				.Append( '\t' ).Append( field.Source ?? field.Name )
-				.Append( '\t' ).Append( kind )
-				.Append( '\t' ).Append( field.Components.ToString( CultureInfo.InvariantCulture ) )
-				.Append( '\t' ).Append( field.IsTexture || field.Default is null ? "" : string.Join( ",", field.Default.Select( v => v.ToString( "R", CultureInfo.InvariantCulture ) ) ) )
-				.Append( '\t' ).Append( (field.Group ?? "").Replace( '\t', ' ' ).Replace( '\n', ' ' ) )
-				.Append( '\t' ).Append( field.Min is { } min ? min.ToString( "R", CultureInfo.InvariantCulture ) : "" )
-				.Append( '\t' ).Append( field.Max is { } max ? max.ToString( "R", CultureInfo.InvariantCulture ) : "" )
-				.Append( '\t' ).Append( field.Srgb ? "srgb" : "" )
-				.Append( '\n' );
+			description.Fields.Add( new SurfaceDescriptionField
+			{
+				Name = field.Name,
+				SetName = field.Source ?? field.Name,
+				Kind = KindName( field.Kind ),
+				Components = field.Components,
+				Default = field.IsTexture ? null : field.Default,
+				Group = field.Group,
+				Min = field.Min,
+				Max = field.Max,
+				Srgb = field.Srgb,
+			} );
 		}
 
-		return s.ToString();
+		return description.Write();
 	}
 
 	/// <summary>A fingerprint of a layout (field names, kinds, sizes, offsets), which the class and the compiled shader must share.</summary>

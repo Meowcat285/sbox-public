@@ -26,8 +26,8 @@ public sealed class CompiledShader
 
 	/// <summary>
 	/// The hooks a surface's struct takes over (<see cref="MaterialDeclaration.Hooks"/>): whether it moves or places its
-	/// vertices, lights or shades itself. None for a raw module. Read back from the cache or an offline compile, only the
-	/// vertex hooks are known (<see cref="SlangCompiler.InstanceHooks"/>).
+	/// vertices, lights or shades itself. None for a raw module. Kept with it in the cache and offline compiles; from an entry
+	/// made before they were, only the vertex hooks are known (<see cref="SlangCompiler.InstanceHooks"/>).
 	/// </summary>
 	public SurfaceHooks Hooks { get; init; }
 

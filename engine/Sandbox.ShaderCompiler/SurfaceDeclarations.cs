@@ -31,13 +31,14 @@ public static partial class SurfaceDeclarations
 
 	/// <summary>
 	/// <paramref name="text"/> with its generated block appended, when it's a surface (a <c>[Material]</c> struct) without
-	/// a block of its own; otherwise the text as it is. Generated once per text.
+	/// a block of its own (an <c>#if MATERIAL_INPUTS</c> in code, not the word in a comment); otherwise the text as it is.
+	/// Generated once per text.
 	/// </summary>
 	public static string Append( string path, string text, IReadOnlyList<string> searchPaths )
 	{
-		if ( text.Contains( BlockDefine, StringComparison.Ordinal ) ) return text;
 		var declaration = ShaderDeclaration.Parse( text );
 		if ( !declaration.HasMaterial ) return text;
+		if ( text.Contains( BlockDefine, StringComparison.Ordinal ) && OwnBlock().IsMatch( declaration.Code ) ) return text;
 
 		var key = path + "\n" + string.Join( "\n", searchPaths ?? [] ) + "\n" + Hash( text );
 		var block = generated.GetOrAdd( key, _ => new Lazy<string>( () => Block( path, declaration, searchPaths ) ) ).Value;
@@ -45,6 +46,10 @@ public static partial class SurfaceDeclarations
 	}
 
 	static string Hash( string text ) => Convert.ToHexString( System.Security.Cryptography.SHA256.HashData( Encoding.UTF8.GetBytes( text ) ) );
+
+	/// <summary>A block of the module's own: a preprocessor line testing <see cref="BlockDefine"/>.</summary>
+	[GeneratedRegex( @"^[ \t]*#[ \t]*(?:if|ifdef|elif)\b[^\r\n]*\bMATERIAL_INPUTS\b", RegexOptions.Multiline )]
+	private static partial Regex OwnBlock();
 
 	static string Block( string path, ShaderDeclaration declaration, IReadOnlyList<string> searchPaths )
 	{

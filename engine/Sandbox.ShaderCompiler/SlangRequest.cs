@@ -188,7 +188,7 @@ public sealed class ShaderCompileException( string path, string errors ) : Excep
 	public string Errors { get; } = errors;
 
 	/// <summary>
-	/// The files the compile read before it failed, where it says (<see cref="SlangCompiler.ReflectAsync"/>): the same files
+	/// The files the compile read before it failed, where it says (<see cref="SlangCompiler.ReflectAsync(string, CompilePriority)"/>): the same files
 	/// with the same contents fail the same way, unless one it looked for and didn't find appears. Empty otherwise.
 	/// </summary>
 	internal IReadOnlyList<string> Dependencies { get; init; } = [];

@@ -35,9 +35,12 @@ internal static class CompileCache
 
 	internal static string Hash( string text ) => Convert.ToHexString( SHA256.HashData( Encoding.UTF8.GetBytes( text ) ) );
 
-	/// <summary>An entry's key: the compiler, the tier, the file's name and its text; whether it's the layout entry.</summary>
+	/// <summary>
+	/// An entry's key: the compiler, the tier (with <see cref="ShaderDeclaration.CacheSalt"/> for a text read differently
+	/// before), the file's name and its text; whether it's the layout entry.
+	/// </summary>
 	public static string Key( string slangDirectory, ShaderTier tier, string path, string text, bool layout ) =>
-		Hash( $"{Format}|{Identity( slangDirectory )}|{tier}|{Path.GetFileName( path ).ToLowerInvariant()}|{layout}|{text}" );
+		Hash( $"{Format}|{Identity( slangDirectory )}|{tier}{ShaderDeclaration.CacheSalt( text )}|{Path.GetFileName( path ).ToLowerInvariant()}|{layout}|{text}" );
 
 	/// <summary>The file an entry for <paramref name="path"/> lives in, and the prefix every entry for that file shares.</summary>
 	static (string File, string Prefix) Place( string folder, string path, string key, bool layout )

@@ -437,11 +437,17 @@ public sealed partial class SlangCompiler
 	/// the cache's layout entry when it's there, else one Slang request on a compile thread. For loading materials while
 	/// the stages compile. Faults with <see cref="ShaderCompileException"/> where the compile would.
 	/// </summary>
-	public Task<CompiledShader> ReflectAsync( string path, CompilePriority priority = null )
+	public Task<CompiledShader> ReflectAsync( string path, CompilePriority priority = null ) => ReflectAsync( path, null, priority );
+
+	/// <summary>
+	/// <see cref="ReflectAsync(string, CompilePriority)"/> of the module at <paramref name="path"/> as read already
+	/// (<paramref name="declaration"/>; null reads it), so the layout is of that revision and the text isn't read or parsed again.
+	/// </summary>
+	public Task<CompiledShader> ReflectAsync( string path, ShaderDeclaration declaration, CompilePriority priority = null )
 	{
 		path = Path.GetFullPath( path );
-		var text = File.ReadAllText( path );
-		var declaration = ShaderDeclaration.Parse( text );
+		declaration ??= ShaderDeclaration.Parse( File.ReadAllText( path ) );
+		var text = declaration.Text;
 		var tier = declaration.Kind == ShaderModuleKind.Raw ? ShaderTier.Raw : ShaderTier.Surface;
 		using ( Zone( CompilePhase.CacheLoad ) )
 		{
@@ -461,7 +467,7 @@ public sealed partial class SlangCompiler
 			MaterialLayout layout;
 			try
 			{
-				layout = Reflected( path, declaration.Source, name, tier, read );
+				layout = Reflected( path, declaration, name, tier, read );
 			}
 			catch ( ShaderCompileException e ) when ( e.Dependencies.Count == 0 )
 			{
@@ -595,7 +601,7 @@ public sealed partial class SlangCompiler
 			// A surface that owns its vertex stage gets its Varyings' derivatives: their float fields, by reflection
 			var varyingFields = stage ? new List<string>() : null;
 			var varyingsType = varyingFields is null ? null : declaration.VaryingsType ?? $"{material.Name}.Varyings";
-			var layout = await SlangWorkers.Run( () => Reflected( path, source, material.Name, ShaderTier.Surface, read, varyingsType, varyingFields ), priority ).ConfigureAwait( false );
+			var layout = await SlangWorkers.Run( () => Reflected( path, declaration, material.Name, ShaderTier.Surface, read, varyingsType, varyingFields ), priority ).ConfigureAwait( false );
 
 			var defines = declaration.CombinerDefines.ToList();
 			if ( defines.Count > 0 && !combiner ) throw new ShaderCompileException( path, $"{material.Name}: [Combiner( ... )] is for an ICombinerSurface or IInterpolatedCombinerSurface" );
@@ -733,7 +739,7 @@ public sealed partial class SlangCompiler
 		var directory = Path.GetDirectoryName( path );
 		{
 			var read = new ReadFiles( path );
-			var layoutJob = declared.Count == 1 ? SlangWorkers.Run( () => Reflected( path, source, declared[0].Name, ShaderTier.Raw, read ), priority ) : Task.FromResult( MaterialLayout.Create( "", [] ) );
+			var layoutJob = declared.Count == 1 ? SlangWorkers.Run( () => Reflected( path, declaration, declared[0].Name, ShaderTier.Raw, read ), priority ) : Task.FromResult( MaterialLayout.Create( "", [] ) );
 			var vertexJob = SlangWorkers.Run( () => CompileEntry( path, source, "MainVs", StageKind.Vertex, directory, read ), priority );
 			var forwardJob = SlangWorkers.Run( () => CompileEntry( path, source, "MainPs", StageKind.Pixel, directory, read ), priority );
 			var depthJob = Has( "DepthPs", "pixel" ) ? SlangWorkers.Run( () => CompileEntry( path, source, "DepthPs", StageKind.Pixel, directory, read ), priority ) : null;
@@ -768,16 +774,16 @@ public sealed partial class SlangCompiler
 	private static partial Regex ModuleName();
 
 	/// <summary>
-	/// <see cref="ReflectMaterial"/> as a compile's first step, its layout entry written at once (<see cref="ReflectAsync"/>),
+	/// <see cref="ReflectMaterial"/> as a compile's first step, its layout entry written at once (<see cref="ReflectAsync(string, CompilePriority)"/>),
 	/// so a material that loads while the stages compile has its layout without a request of its own.
 	/// </summary>
-	MaterialLayout Reflected( string path, string source, string type, ShaderTier tier, ReadFiles read, string varyingsType = null, List<string> varyingFields = null )
+	MaterialLayout Reflected( string path, ShaderDeclaration declaration, string type, ShaderTier tier, ReadFiles read, string varyingsType = null, List<string> varyingFields = null )
 	{
-		var layout = ReflectMaterial( path, source, type, Path.GetDirectoryName( path ), read, varyingsType, varyingFields );
+		var layout = ReflectMaterial( path, declaration.Source, type, Path.GetDirectoryName( path ), read, varyingsType, varyingFields );
 		if ( CacheFolder is null ) return layout;
 
 		var shader = new CompiledShader { Name = type, Tier = tier, Path = path, Material = layout, Passes = new Dictionary<string, CompiledPass>(), Dependencies = read.Sorted() };
-		using ( Zone( CompilePhase.CacheSave ) ) CompileCache.Save( CacheFolder, Paths( path ), slangDirectory, path, File.ReadAllText( path ), shader, layout: true );
+		using ( Zone( CompilePhase.CacheSave ) ) CompileCache.Save( CacheFolder, Paths( path ), slangDirectory, path, declaration.Text, shader, layout: true );
 		return layout;
 	}
 
@@ -863,17 +869,21 @@ public sealed partial class SlangCompiler
 	}
 
 	/// <summary>
-	/// The vertex hooks of a surface compiled earlier, from the instance file <see cref="InstanceFile"/> wrote for it (the
-	/// cache and offline formats keep that file, not the hooks): whether it places its vertices (<c>SurfaceStageVertex</c>)
-	/// or moves them (<c>SurfaceVertexDisplaced</c>, <c>SurfaceOutputDisplacedWith</c>). A fresh compile records every hook
-	/// from its declaration (<see cref="CompiledShader.Hooks"/>).
+	/// The vertex hooks of a surface compiled before compiles recorded their hooks (<see cref="CompiledShader.Hooks"/>), from
+	/// the instance file <see cref="InstanceFile"/> wrote for it: whether its vertex entry places its vertices (a call
+	/// <c>SurfaceStageVertex&lt;T&gt;( ... )</c>) or moves them (<c>SurfaceVertexDisplaced&lt;T&gt;( ... )</c>,
+	/// <c>SurfaceOutputDisplacedWith&lt;T&gt;( ... )</c>). Calls, not names: a struct named <c>SurfaceStageVertexPaint</c> is neither.
 	/// </summary>
 	internal static SurfaceHooks InstanceHooks( string instance )
 	{
 		if ( instance is null ) return SurfaceHooks.None;
-		if ( instance.Contains( "SurfaceStageVertex", StringComparison.Ordinal ) ) return SurfaceHooks.VertexStage;
-		return instance.Contains( "SurfaceVertexDisplaced", StringComparison.Ordinal ) || instance.Contains( "SurfaceOutputDisplacedWith", StringComparison.Ordinal ) ? SurfaceHooks.Displaces : SurfaceHooks.None;
+		var hooks = SurfaceHooks.None;
+		foreach ( Match m in InstanceCall().Matches( instance ) ) hooks |= m.Groups["call"].Value == "SurfaceStageVertex" ? SurfaceHooks.VertexStage : SurfaceHooks.Displaces;
+		return hooks.HasFlag( SurfaceHooks.VertexStage ) ? SurfaceHooks.VertexStage : hooks;
 	}
+
+	[GeneratedRegex( @"\b(?<call>SurfaceStageVertex|SurfaceVertexDisplaced|SurfaceOutputDisplacedWith)<\w+>\(" )]
+	private static partial Regex InstanceCall();
 
 	/// <summary>
 	/// The instance file for a <c>[Material]</c> struct: the engine's passes, named as entry points. Each pixel entry loads

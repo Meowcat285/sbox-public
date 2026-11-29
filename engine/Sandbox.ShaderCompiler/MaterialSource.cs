@@ -27,26 +27,26 @@ internal static partial class MaterialSource
 	private static partial Regex PackedField();
 
 	/// <summary>
-	/// The text Slang compiles for <paramref name="declaration"/>: its <c>[Material]</c> structs' fields rewritten, found
-	/// where the declaration found them (comments don't count). Use <see cref="ShaderDeclaration.Source"/>, made once.
+	/// The text Slang compiles for <paramref name="declaration"/>: its <c>[Material]</c> structs' fields rewritten, at the
+	/// heads the declaration found (comments and strings don't count). Use <see cref="ShaderDeclaration.Source"/>, made once.
 	/// </summary>
 	internal static string Rewrite( ShaderDeclaration declaration )
 	{
 		var text = declaration.Text;
 		var result = new System.Text.StringBuilder( text.Length );
 		var at = 0;
-		foreach ( Match m in ShaderDeclaration.MaterialStruct().Matches( declaration.Code ) )
+		foreach ( var material in declaration.Materials )
 		{
-			if ( m.Index < at ) continue;
-			var open = m.Index + m.Length - 1;
-			var close = MatchingBrace( text, open );
+			if ( material.HeadIndex < at ) continue;
+			var open = material.HeadIndex + material.HeadLength - 1;
+			var close = MatchingBrace( declaration.Bare, open );
 
 			// The struct's engine-bound fields become globals ahead of it, each on a line of its own in place of the field's
 			var globals = new System.Text.StringBuilder();
 			var body = Fields( text.Substring( open + 1, close - open - 1 ), globals );
-			result.Append( text, at, m.Index - at );
+			result.Append( text, at, material.HeadIndex - at );
 			result.Append( globals );
-			result.Append( text, m.Index, open + 1 - m.Index );
+			result.Append( text, material.HeadIndex, open + 1 - material.HeadIndex );
 			result.Append( body );
 			at = close;
 		}

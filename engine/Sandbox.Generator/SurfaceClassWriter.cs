@@ -24,51 +24,15 @@ public static class SurfaceClassWriter
 	/// <summary>The namespace the classes are in, under the project's root namespace.</summary>
 	public const string Namespace = "Surfaces";
 
-	sealed class Field
-	{
-		public string Name, SetName, Kind, Group, Min, Max;
-		public int Components;
-		public float[] Default;
-		public bool Srgb;
-	}
-
 	/// <summary>
 	/// The class's source for <paramref name="description"/>, in <c>{rootNamespace}.Surfaces</c>; null when it isn't a
 	/// description this reads (another version, or no valid type name).
 	/// </summary>
 	public static string Write( string description, string rootNamespace )
 	{
-		if ( description is null ) return null;
-		var lines = description.Replace( "\r", "" ).Split( '\n' );
-		if ( lines.Length == 0 || lines[0] != "sbox-surface\t1" ) return null;
-
-		string type = null, shader = null, file = null;
-		var fields = new List<Field>();
-		foreach ( var line in lines.Skip( 1 ) )
-		{
-			var parts = line.Split( '\t' );
-			switch ( parts[0] )
-			{
-				case "type" when parts.Length > 1: type = parts[1]; break;
-				case "shader" when parts.Length > 1: shader = parts[1]; break;
-				case "file" when parts.Length > 1: file = parts[1]; break;
-				case "field" when parts.Length >= 10:
-					if ( !int.TryParse( parts[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out var components ) ) continue;
-					fields.Add( new Field
-					{
-						Name = parts[1],
-						SetName = parts[2],
-						Kind = parts[3],
-						Components = components,
-						Default = parts[5].Length == 0 ? null : parts[5].Split( ',' ).Select( v => float.TryParse( v, NumberStyles.Float, CultureInfo.InvariantCulture, out var f ) ? f : 0 ).ToArray(),
-						Group = parts[6],
-						Min = parts[7],
-						Max = parts[8],
-						Srgb = parts[9] == "srgb",
-					} );
-					break;
-			}
-		}
+		if ( SurfaceDescription.Read( description ) is not { } read ) return null;
+		string type = read.Type, shader = read.Shader, file = read.File;
+		var fields = read.Fields;
 
 		if ( !IsIdentifier( type ) || !IsPlainText( shader ) ) return null;
 		var ns = string.IsNullOrEmpty( rootNamespace ) || !rootNamespace.Split( '.' ).All( IsIdentifier ) ? Namespace : $"{rootNamespace}.{Namespace}";
@@ -111,7 +75,7 @@ public static class SurfaceClassWriter
 			var csType = TypeOf( field );
 			var notes = new List<string>();
 			if ( IsPlainText( field.Group ) && field.Group.Length > 0 ) notes.Add( $"group \"{Xml( field.Group )}\"" );
-			if ( IsNumber( field.Min ) || IsNumber( field.Max ) ) notes.Add( $"range {(IsNumber( field.Min ) ? field.Min : "0")} to {(IsNumber( field.Max ) ? field.Max : "0")}" );
+			if ( field.Min is not null || field.Max is not null ) notes.Add( $"range {Number( field.Min ?? 0 )} to {Number( field.Max ?? 0 )}" );
 			if ( field.Srgb ) notes.Add( "sRGB" );
 
 			var name = Literal( field.SetName );
@@ -132,14 +96,14 @@ public static class SurfaceClassWriter
 	/// The C# type a field reads and writes as, as the engine's classes have it (<see cref="SurfaceFieldTypes"/>, shared with
 	/// them); textures as the game's texture; null where there's none.
 	/// </summary>
-	static string TypeOf( Field field ) => field.Kind == "texture" ? "global::Sandbox.Texture" : SurfaceFieldTypes.TypeOf( field.Kind, field.Components );
+	static string TypeOf( SurfaceDescriptionField field ) => field.Kind == "texture" ? "global::Sandbox.Texture" : SurfaceFieldTypes.TypeOf( field.Kind, field.Components );
 
 	/// <summary>
 	/// What a property reads: the material's value (<c>Material.GetVector4</c>, <c>GetTexture</c>), as the type's components;
 	/// an integer as <c>Material.Set</c> sets one, the float nearest it plus the rest in the second component, so every int
 	/// reads back exactly. With no material, the field's default.
 	/// </summary>
-	static string Getter( Field field, string name )
+	static string Getter( SurfaceDescriptionField field, string name )
 	{
 		if ( field.Kind == "texture" ) return $"Material?.GetTexture( {name} )";
 		var v = $"Material.GetVector4( {name} )";
@@ -157,9 +121,9 @@ public static class SurfaceClassWriter
 		return $"Material is null ? {DefaultOf( field ) ?? "default"} : {read}";
 	}
 
-	static string DefaultOf( Field field ) => field.Default is null || field.Kind == "texture" ? null : SurfaceFieldTypes.Literal( field.Kind, field.Components, field.Default );
+	static string DefaultOf( SurfaceDescriptionField field ) => field.Default is null || field.Kind == "texture" ? null : SurfaceFieldTypes.Literal( field.Kind, field.Components, field.Default );
 
-	static bool IsNumber( string text ) => !string.IsNullOrEmpty( text ) && float.TryParse( text, NumberStyles.Float, CultureInfo.InvariantCulture, out var f ) && !float.IsNaN( f ) && !float.IsInfinity( f );
+	static string Number( float value ) => value.ToString( "R", CultureInfo.InvariantCulture );
 
 	/// <summary>A C# identifier of letters, digits and underscores, not starting with a digit, and not a keyword.</summary>
 	static bool IsIdentifier( string text ) =>

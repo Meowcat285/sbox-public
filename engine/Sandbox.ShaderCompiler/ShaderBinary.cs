@@ -40,6 +40,27 @@ internal static class ShaderBinary
 			w.Write( vertex );
 			w.Write( pixel );
 		}
+
+		// Last, so a reader that doesn't know it stops before it, and one reading an entry made before it was written finds
+		// its end there (and reads the vertex hooks from the instance file instead)
+		w.Write( HooksTag );
+		w.Write( (int)shader.Hooks );
+	}
+
+	/// <summary>Marks the surface hooks written after a shader's passes ("HOOK").</summary>
+	const int HooksTag = 0x4B4F4F48;
+
+	/// <summary>The hooks written after a shader's passes, or null for an entry made before they were.</summary>
+	static SurfaceHooks? Hooks( BinaryReader r )
+	{
+		try
+		{
+			return r.ReadInt32() == HooksTag ? (SurfaceHooks)r.ReadInt32() : null;
+		}
+		catch ( EndOfStreamException )
+		{
+			return null;
+		}
 	}
 
 	public static CompiledShader ReadShader( BinaryReader r, string path, IReadOnlyList<string> dependencies, bool offline )
@@ -69,7 +90,7 @@ internal static class ShaderBinary
 			Material = layout,
 			Passes = passes,
 			Generated = generated,
-			Hooks = SlangCompiler.InstanceHooks( generated ),
+			Hooks = Hooks( r ) ?? SlangCompiler.InstanceHooks( generated ),
 			GpuDrivenError = gpuDrivenError,
 			Dependencies = dependencies,
 			FromCache = true,

@@ -713,9 +713,25 @@ public sealed partial class SurfaceShaders : IDisposable
 	/// </summary>
 	internal static string[] MountFiles( string folder )
 	{
-		var sources = ShaderFormat.SlangSources( folder );
-		var alone = ShaderFormat.CompiledAlone( folder ).Where( f => SlangOutput.At( f ) is not { Sources: [var module, ..] } || ShaderDeclaration.KindOf( module.Text ) != ShaderModuleKind.Pass );
+		// One rule for both: a loose source by its text, one compiled alone by the source it embeds
+		var sources = ShaderFormat.SlangSources( folder ).Where( f => !IsPassModule( ReadText( f ) ) );
+		var alone = ShaderFormat.CompiledAlone( folder ).Where( f => !IsPassModule( SlangOutput.At( f ) is { Sources: [var module, ..] } ? module.Text : null ) );
 		return sources.Concat( alone.Select( f => f[..^SlangOutput.Suffix.Length] ) ).ToArray();
+	}
+
+	/// <summary>Whether a module's text (null: unknown) is a pass module's, which compiles per variant where it draws, not as a surface.</summary>
+	static bool IsPassModule( string text ) => text is not null && ShaderDeclaration.KindOf( text ) == ShaderModuleKind.Pass;
+
+	static string ReadText( string file )
+	{
+		try
+		{
+			return File.ReadAllText( file );
+		}
+		catch ( Exception e ) when ( e is IOException or UnauthorizedAccessException )
+		{
+			return null;
+		}
 	}
 
 	/// <summary>Compile a shader by file name (or path) and keep it, waiting for it; null, after reporting, when it doesn't compile.</summary>

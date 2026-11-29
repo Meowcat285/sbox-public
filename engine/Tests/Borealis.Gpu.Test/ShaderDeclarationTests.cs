@@ -1,4 +1,5 @@
 using Borealis.Backend;
+using Borealis.Source2;
 using Sandbox.ShaderCompiler;
 using System.IO;
 
@@ -110,6 +111,80 @@ public class ShaderDeclarationTests
 		Assert.AreEqual( SurfaceHooks.Displaces, SlangCompiler.InstanceHooks( SlangCompiler.InstanceFile( "m", "T", true, false, interpolated: true ) ) );
 		Assert.AreEqual( SurfaceHooks.VertexStage, SlangCompiler.InstanceHooks( SlangCompiler.InstanceFile( "m", "T", false, false, stage: true, shaded: true, varyingFields: ["A"] ) ) );
 		Assert.AreEqual( SurfaceHooks.None, SlangCompiler.InstanceHooks( null ), "a raw module has none" );
+
+		// Calls, not names: a plain surface whose struct is named like one of the calls has no vertex hook
+		Assert.AreEqual( SurfaceHooks.None, SlangCompiler.InstanceHooks( SlangCompiler.InstanceFile( "m", "SurfaceStageVertexPaint", false, false ) ) );
+		Assert.AreEqual( SurfaceHooks.None, SlangCompiler.InstanceHooks( SlangCompiler.InstanceFile( "m", "SurfaceVertexDisplacedTint", false, true ) ) );
+		Assert.AreEqual( SurfaceHooks.Displaces, SlangCompiler.InstanceHooks( SlangCompiler.InstanceFile( "m", "SurfaceStageVertexPaint", true, false ) ) );
+	}
+
+	/// <summary>
+	/// A compiled shader's hooks are kept with it (<see cref="ShaderBinary"/>), every one, not only the vertex hooks; an
+	/// entry written before they were reads its vertex hooks from its instance file.
+	/// </summary>
+	[TestMethod]
+	public void HooksAreKeptWithTheCompiledShader()
+	{
+		var instance = SlangCompiler.InstanceFile( "m", "SurfaceStageVertexPaint", false, true );
+		var shader = new CompiledShader { Name = "SurfaceStageVertexPaint", Tier = ShaderTier.Surface, Material = Sandbox.ShaderCompiler.MaterialLayout.Create( "SurfaceStageVertexPaint", [] ), Passes = new Dictionary<string, CompiledPass>(), Generated = instance, Hooks = SurfaceHooks.Lit | SurfaceHooks.Shadow };
+
+		byte[] Written( bool hooks )
+		{
+			using var stream = new MemoryStream();
+			using ( var w = new BinaryWriter( stream, System.Text.Encoding.UTF8, leaveOpen: true ) ) ShaderBinary.WriteShader( w, shader );
+			var bytes = stream.ToArray();
+			// An entry from before hooks were written: the same without its last eight bytes
+			return hooks ? bytes : bytes[..^8];
+		}
+
+		CompiledShader Read( byte[] bytes )
+		{
+			using var r = new BinaryReader( new MemoryStream( bytes ) );
+			return ShaderBinary.ReadShader( r, "m.shader", [], false );
+		}
+
+		Assert.AreEqual( SurfaceHooks.Lit | SurfaceHooks.Shadow, Read( Written( true ) ).Hooks );
+		Assert.AreEqual( SurfaceHooks.None, Read( Written( false ) ).Hooks, "an older entry: no vertex hook in its instance file" );
+	}
+
+	/// <summary>
+	/// Declarations are read where they can be: not inside string literals (a group label can say anything), attributes
+	/// only in an attribute list, and a count too big for an int is a compile error, not an exception while reading.
+	/// </summary>
+	[TestMethod]
+	public void StringsDeclareNothing()
+	{
+		var labelled = ShaderDeclaration.Parse( "[Material]\nstruct S : ISurface\n{\n\t[Group( \"ClipDistances(2147483648)\" )] float A;\n\t[Group( \"try [shader(\" )] float B;\n\t[Group( \"[Material] struct Fake : ISurface {\" )] float C;\n\t[Group( \"Lighting(\\\"S_X\\\")\" )] float D;\n}\n" );
+		Assert.AreEqual( ShaderModuleKind.Surface, labelled.Kind, "a label naming a raw entry isn't one" );
+		Assert.AreEqual( 0, labelled.ClipDistances );
+		Assert.AreEqual( 1, labelled.Materials.Count );
+		Assert.AreEqual( 0, labelled.LightingDefines.Count );
+		StringAssert.Contains( labelled.Source, "public float A;" );
+
+		Assert.AreEqual( -1, ShaderDeclaration.Parse( "[Material, ClipDistances( 2147483648 )]\nstruct S : IVertexStageSurface\n{\n}\n" ).ClipDistances, "too big: reported by the compile" );
+		Assert.AreEqual( 0, ShaderDeclaration.Parse( "[Material]\nstruct S : ISurface\n{\n\tfloat f() { return ClipDistances( 3 ); }\n}\n" ).ClipDistances, "a call isn't the attribute" );
+		Assert.AreEqual( ShaderModuleKind.None, ShaderDeclaration.KindOf( "static const string Note = \"[Material] struct T : ISurface {\";\n" ), "a string naming a struct isn't one" );
+	}
+
+	/// <summary>
+	/// A text the compiler read differently before comments and strings stopped counting gets a key of its own, so its
+	/// compiles from then are stale; every other text keeps its key, so nothing else compiles again.
+	/// </summary>
+	[TestMethod]
+	public void TextsReadDifferentlyBeforeGetNewKeys()
+	{
+		const string surface = "import sbox.surface;\n[Material, Lighting( \"S_A\" )]\npublic struct S : ISurface\n{\n\t[Group( \"Color\" )] float A;\n}\n";
+		Assert.AreEqual( "", ShaderDeclaration.CacheSalt( surface ) );
+		Assert.AreEqual( "", ShaderDeclaration.CacheSalt( "// shading notes\n" + surface ), "a comment that names nothing the compiler acts on" );
+		Assert.AreEqual( "|declared", ShaderDeclaration.CacheSalt( "// [Lighting( \"S_DIFFUSE_TWO_SIDED\" )]\n" + surface ) );
+		Assert.AreEqual( "|declared", ShaderDeclaration.CacheSalt( surface.Replace( "\"Color\"", "\"ClipDistances( 2 )\"" ) ) );
+
+		// The engine's own Slang shaders keep their keys: none of their compiles goes stale
+		var core = ContentFiles.FindGame().Roots.FirstOrDefault( r => File.Exists( Path.Combine( r, "shaders", "sbox", "pass.slangh" ) ) );
+		if ( core is null ) Missing.Content( "No core shaders" );
+		var salted = Directory.EnumerateFiles( Path.Combine( core, "shaders" ), "*.shader", SearchOption.AllDirectories )
+			.Where( f => ShaderDeclaration.CacheSalt( File.ReadAllText( f ) ).Length > 0 ).ToList();
+		CollectionAssert.AreEqual( Array.Empty<string>(), salted );
 	}
 
 	/// <summary>
@@ -126,9 +201,12 @@ public class ShaderDeclarationTests
 			SlangOutput.Write( Path.Combine( folder, "noted.shader_c" ), "test", Notes + Surface, true, [], [], null, [("noted.shader", Notes + Surface)] );
 			const string pass = "#include \"sbox/pass.slangh\"\nMode( Default );\n";
 			SlangOutput.Write( Path.Combine( folder, "passes.shader_c" ), "test", pass, true, [], [], null, [("passes.shader", pass)] );
+			// Loose sources follow the same rule: a pass module isn't a surface to compile, a surface with notes is
+			File.WriteAllText( Path.Combine( folder, "loose_pass.shader" ), pass );
+			File.WriteAllText( Path.Combine( folder, "loose_noted.shader" ), Notes + Surface );
 
-			var names = SurfaceShaders.MountFiles( folder ).Select( Path.GetFileName ).ToArray();
-			CollectionAssert.AreEqual( new[] { "noted.shader" }, names );
+			var names = SurfaceShaders.MountFiles( folder ).Select( Path.GetFileName ).Order( StringComparer.Ordinal ).ToArray();
+			CollectionAssert.AreEqual( new[] { "loose_noted.shader", "noted.shader" }, names );
 		}
 		finally
 		{

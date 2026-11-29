@@ -55,7 +55,8 @@ public sealed partial class SlangCompiler
 		// before this was recorded, isn't a checked one, and a checked run compiles it again. One that never sets it (the
 		// engine's own shaders, always checked) keeps the identity it always had
 		var checking = Unvalidated is null ? "" : Unvalidated( source ) ? "|unchecked" : "|checked";
-		var identity = $"{CompileCache.Identity( slangDirectory )}|{(pass ? "pass" : raw ? "raw" : "surface")}{checking}";
+		// A text the compiler read differently before comments and strings stopped counting keeps no compile from then
+		var identity = $"{CompileCache.Identity( slangDirectory )}|{(pass ? "pass" : raw ? "raw" : "surface")}{checking}{ShaderDeclaration.CacheSalt( text )}";
 		if ( SlangOutput.At( output ) is { } existing && existing.Current( identity, text, paths ) ) return OfflineResult.UpToDate;
 
 		var entries = new ConcurrentDictionary<string, byte[]>( StringComparer.Ordinal );

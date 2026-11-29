@@ -153,7 +153,11 @@ public static class OfflineShaders
 	/// what they held then (<c>Dependencies</c>, <c>Fingerprint</c>), and for one that failed (a null <c>Description</c>) the
 	/// project's shader files as they were (<c>Folder</c>), as an include it looked for and didn't find may be made there.
 	/// </summary>
-	sealed record Described( string Key, IReadOnlyList<string> Dependencies, string Fingerprint, string Folder, string Description );
+	sealed record Described( string Key, IReadOnlyList<string> Dependencies, string Fingerprint, string Folder, string Description )
+	{
+		/// <summary>Its text is no surface or raw module (a pass module, a module others import): nothing to describe while it's unchanged.</summary>
+		public bool None { get; init; }
+	}
 
 	/// <summary>
 	/// The surfaces and raw modules under a game project's folder <paramref name="folder"/> (its assets), each described for
@@ -181,12 +185,11 @@ public static class OfflineShaders
 				continue;
 			}
 
-			// Surfaces and raw modules only: a [Material] struct, no pass declarations
-			if ( ShaderDeclaration.Parse( text ) is not { Kind: not ShaderModuleKind.Pass, HasMaterial: true } ) continue;
-
+			// What's known of this text first: an unchanged file is neither parsed nor reflected again
 			var key = $"{SlangCompiler.Version}|{Convert.ToHexString( System.Security.Cryptography.SHA256.HashData( System.Text.Encoding.UTF8.GetBytes( text ) ) )}";
 			Described known;
 			lock ( descriptions ) known = descriptions.GetValueOrDefault( source );
+			if ( known is { None: true } && known.Key == key ) continue;
 			if ( known is not null && known.Key == key && known.Fingerprint == SlangCompiler.DependencyFingerprint( known.Dependencies )
 				&& (known.Description is not null || known.Folder == (folderFingerprint ??= ShaderFilesFingerprint( folder ))) )
 			{
@@ -194,11 +197,20 @@ public static class OfflineShaders
 				continue;
 			}
 
+			// Surfaces and raw modules only: a [Material] struct, no pass declarations
+			var declaration = ShaderDeclaration.Parse( text );
+			if ( declaration is not { Kind: not ShaderModuleKind.Pass, HasMaterial: true } )
+			{
+				lock ( descriptions ) descriptions[source] = new Described( key, [], null, null, null ) { None = true };
+				continue;
+			}
+
 			string description = null;
 			IReadOnlyList<string> dependencies = [source];
 			try
 			{
-				var shader = compiler.ReflectAsync( source ).GetAwaiter().GetResult();
+				// The text read here, so the description is of the revision its key names
+				var shader = compiler.ReflectAsync( source, declaration ).GetAwaiter().GetResult();
 				dependencies = shader.Dependencies.Count > 0 ? shader.Dependencies : dependencies;
 				if ( shader.Material is not null ) description = MaterialClassWriter.Describe( shader, Path.ChangeExtension( relative, ".shader" ) );
 			}
