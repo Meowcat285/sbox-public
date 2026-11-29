@@ -331,6 +331,7 @@ internal static class PackageShaders
 					var flat = drawn.All( p => p.r == drawn[0].r && p.g == drawn[0].g && p.b == drawn[0].b );
 					var result = flat ? "blank" : mean < 0.5 ? (how == "post" ? "leaves the frame as it was" : how == "ui" ? "blank" : "as the error shader") : "draws";
 					row.Drawn = error is not null ? "error: " + Flat( error ) : how is null ? result : $"{result} ({how})";
+					if ( result != "draws" ) row.Notes = (row.Notes.Length > 0 ? row.Notes + "; " : "") + "modes " + string.Join( ' ', material.Shader.Modes.Select( m => $"{m.Name}>{m.Fallback}[{string.Join( ',', m.Settings.Select( s => $"{s.Item1}={s.Item2}" ) )}]" ) );
 				}
 				catch ( Exception e )
 				{
