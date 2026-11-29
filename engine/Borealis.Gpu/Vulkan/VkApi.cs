@@ -28,6 +28,8 @@ internal static unsafe class VkLoader
 		{
 			if ( library != 0 ) return true;
 
+			if ( OperatingSystem.IsLinux() ) PreferSleepingDriverWaits();
+
 			string[] names = OperatingSystem.IsWindows() ? ["vulkan-1.dll"]
 				: OperatingSystem.IsMacOS() ? ["libvulkan.1.dylib", "libvulkan.dylib", "libvulkan_kosmickrisp.dylib", "libMoltenVK.dylib"]
 				: ["libvulkan.so.1", "libvulkan.so"];
@@ -50,6 +52,32 @@ internal static unsafe class VkLoader
 			}
 
 			return false;
+		}
+	}
+
+	/// <summary>
+	/// NVIDIA's Linux driver waits for the GPU inside its calls by yielding the core in a loop (<c>__GL_YIELD</c> unset):
+	/// under an X11 present that kept the present thread spinning on the clock, ~0.35 ms of CPU a frame on Construct.
+	/// <c>__GL_YIELD=USLEEP</c> makes it sleep between looks instead, with the frame no slower. Set before the driver loads,
+	/// through libc (the runtime's own environment doesn't reach native code on Linux), and only when the user hasn't set it.
+	/// Other drivers don't read it.
+	/// </summary>
+	internal static void PreferSleepingDriverWaits()
+	{
+		if ( !NativeLibrary.TryLoad( "libc.so.6", out var libc ) ) return;
+		if ( !NativeLibrary.TryGetExport( libc, "getenv", out var getenv ) || !NativeLibrary.TryGetExport( libc, "setenv", out var setenv ) ) return;
+
+		var name = "__GL_YIELD"u8;
+		var value = "USLEEP"u8;
+		Span<byte> nameZ = stackalloc byte[name.Length + 1];
+		Span<byte> valueZ = stackalloc byte[value.Length + 1];
+		name.CopyTo( nameZ );
+		value.CopyTo( valueZ );
+		fixed ( byte* n = nameZ )
+		fixed ( byte* v = valueZ )
+		{
+			if ( ((delegate* unmanaged< byte*, byte* >)getenv)( n ) != null ) return;
+			((delegate* unmanaged< byte*, byte*, int, int >)setenv)( n, v, 0 );
 		}
 	}
 
