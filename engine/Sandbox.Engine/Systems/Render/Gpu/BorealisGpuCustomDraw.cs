@@ -23,6 +23,12 @@ internal static class BorealisGpuCustomDraw
 	/// <summary>Draw custom objects at all; off skips them, for measuring what they cost.</summary>
 	internal static bool Enabled { get; set; } = true;
 
+	/// <summary>
+	/// Do a run's objects' work before their draws first (<see cref="SceneCustomObject.PrepareRunDraw"/>); <c>-no-run-prepare</c>
+	/// turns it off (diagnostics).
+	/// </summary>
+	internal static bool PreparesRuns = !Environment.GetCommandLineArgs().Contains( "-no-run-prepare", StringComparer.OrdinalIgnoreCase );
+
 	/// <summary>Let go of the frame custom objects draw in and its stage textures, at shutdown (before the engine's leak check).</summary>
 	internal static void Shutdown()
 	{
@@ -137,6 +143,30 @@ internal static class BorealisGpuCustomDraw
 	{
 		var backend = (BorealisGpuRenderBackend)RenderBackend.Default;
 		var context = (BackendContext)runContext;
+
+		// First what each object writes for its draw to read (a line's vertices, its text's glyphs): their copies and dispatches
+		// end the render pass, once for the run this way rather than once an object
+		for ( int i = 0; i < run.Count && PreparesRuns; i++ )
+		{
+			if ( run[i].Object is not Sandbox.Rendering.BridgeCustomObject { Source: { } source } || !source.IsValid() || !source.PreparesRunDraw ) continue;
+			var attributes = source.PrepareAttributes ??= RunAttributes();
+			attributes.Managed.BeginRefill();
+			try
+			{
+				using var scope = new Graphics.AttributeScope( attributes );
+				view.Bind();
+				source.PrepareRunDraw();
+			}
+			catch ( System.Exception e )
+			{
+				if ( BorealisGpuErrors.ShouldLog( e ) ) Log.Error( e );
+			}
+			finally
+			{
+				attributes.Managed.EndRefill();
+			}
+		}
+
 		for ( int i = 0; i < run.Count; i++ )
 		{
 			var (custom, firstInstance) = run[i];

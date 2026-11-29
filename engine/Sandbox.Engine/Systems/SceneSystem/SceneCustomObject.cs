@@ -87,6 +87,25 @@ public class SceneCustomObject : SceneObject
 	/// </summary>
 	internal RenderAttributes RunAttributes;
 
+	/// <summary>
+	/// Whether it has work before its draw that writes what the draw reads (<see cref="PrepareRunDraw"/>). Not a game's drawing,
+	/// which replays what it recorded.
+	/// </summary>
+	internal virtual bool PreparesRunDraw => false;
+
+	/// <summary>
+	/// In a Borealis.Gpu run of custom objects (<c>BorealisGpuCustomDraw.DrawRun</c>), called for each object of the run before
+	/// any of them draws: the work that writes what its draw reads (a line's vertices, text's glyph instances), whose copies and
+	/// dispatches end the render pass they're recorded in. Done for the whole run first, the pass ends once for the run rather than
+	/// once an object. Its next draw doesn't do it again. What it sets on the graphics attributes goes in <see cref="PrepareAttributes"/>.
+	/// </summary>
+	internal virtual void PrepareRunDraw()
+	{
+	}
+
+	/// <summary>What <see cref="PrepareRunDraw"/> sets on the graphics attributes, kept apart from <see cref="RunAttributes"/>.</summary>
+	internal RenderAttributes PrepareAttributes;
+
 	internal void RenderInternal()
 	{
 		if ( !this.IsValid() )

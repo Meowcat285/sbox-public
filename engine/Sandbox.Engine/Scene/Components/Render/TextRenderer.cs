@@ -445,9 +445,22 @@ public sealed class TextRenderer : Renderer, Component.ExecuteInEditor, ISpriteR
 
 		static readonly Matrix PanelMatrix = Matrix.CreateRotation( Rotation.From( 0, -90, 90 ) );
 
+		// The block its list draws, whose glyph instances a run of custom objects appends to the frame's before drawing (PrepareRunDraw)
+		TextRendering.TextBlock _block;
+
+		internal override bool PreparesRunDraw => !IsGameDrawn;
+
+		// Appended for the frame before the run draws, the first text drawn uploads every block's at once: one upload, one
+		// break in the render pass, rather than one each
+		internal override void PrepareRunDraw()
+		{
+			if ( _block is { IsEmpty: false } block ) block.Upload();
+		}
+
 		public void BuildCommandList()
 		{
 			_commandList.Reset();
+			_block = null;
 
 			if ( string.IsNullOrWhiteSpace( TextScope.Text ) )
 				return;
@@ -460,6 +473,7 @@ public sealed class TextRenderer : Renderer, Component.ExecuteInEditor, ISpriteR
 			var block = TextRendering.GetOrCreateTextBlock( TextScope, TextFlags );
 			if ( block is null ) return;
 			block.PrepareInstances();
+			_block = block;
 			_commandList.DrawText( block, new Rect( 0 ), TextFlags );
 		}
 
