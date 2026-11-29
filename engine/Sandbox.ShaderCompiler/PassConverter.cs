@@ -191,6 +191,10 @@ public static partial class PassConverter
 			if ( programs.ContainsKey( "VFX_PROGRAM_" + program ) ) text.Append( DroppedNote( program ) );
 		}
 
+		// A post-processing pixel stage with no vertex stage (pp_caustics): its file has none to draw with, so nothing drew
+		// it. It reads only what a screen quad's vertex stage gives, so it gets Graphics.Blit's
+		if ( PostQuadVertexStage( programs ) is { } quad ) programs = new Dictionary<string, string>( programs ) { ["VFX_PROGRAM_VS"] = quad };
+
 		foreach ( var (key, program) in new[] { ("VFX_PROGRAM_VS", "VS"), ("VFX_PROGRAM_PS", "PS"), ("VFX_PROGRAM_CS", "CS") } )
 		{
 			if ( !programs.TryGetValue( key, out var source ) ) continue;
@@ -273,6 +277,43 @@ public static partial class PassConverter
 				""",
 		};
 	}
+
+	/// <summary>
+	/// A screen quad's vertex stage (clip-space position, the uv at <c>TEXCOORD0</c>) for a post-processing pixel stage that
+	/// has none and whose <c>MainPs</c> takes only <c>SV_Position</c> and a <c>float2</c> at <c>TEXCOORD0</c>; null otherwise.
+	/// </summary>
+	static string PostQuadVertexStage( IReadOnlyDictionary<string, string> programs )
+	{
+		if ( programs.ContainsKey( "VFX_PROGRAM_VS" ) || programs.ContainsKey( "VFX_PROGRAM_CS" ) || !programs.TryGetValue( "VFX_PROGRAM_PS", out var pixel ) ) return null;
+		if ( !pixel.Contains( "#include \"postprocess/", StringComparison.OrdinalIgnoreCase ) || PostQuadPixelEntry().Match( pixel ) is not { Success: true } entry ) return null;
+		var parameters = entry.Groups["parameters"].Value.Split( ',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries );
+		if ( !parameters.All( p => Regex.IsMatch( p, @"^float4\s+\w+\s*:\s*SV_Position$", RegexOptions.IgnoreCase ) || Regex.IsMatch( p, @"^float2\s+\w+\s*:\s*TEXCOORD0$", RegexOptions.IgnoreCase ) ) ) return null;
+
+		return NotePrefix + "it has no vertex stage: a screen quad's, as Graphics.Blit draws it\n" + """
+			#include "system.fxc"
+			struct VS_INPUT
+			{
+				float3 vPositionOs : POSITION < Semantic( PosXyz ); >;
+				float2 vTexCoord : TEXCOORD0 < Semantic( LowPrecisionUv ); >;
+			};
+			struct PS_INPUT
+			{
+				float4 vPositionPs : SV_Position;
+				float2 vTexCoord : TEXCOORD0;
+			};
+			PS_INPUT MainVs( VS_INPUT i )
+			{
+				PS_INPUT o;
+				o.vPositionPs = float4( i.vPositionOs.xy, 0.5, 1.0 );
+				o.vTexCoord = i.vTexCoord;
+				return o;
+			}
+
+			""";
+	}
+
+	[GeneratedRegex( @"\bMainPs\s*\((?<parameters>[^)]*)\)\s*:\s*SV_Target0?\b" )]
+	private static partial Regex PostQuadPixelEntry();
 
 	/// <summary><c>[shader( "stage" )]</c> before each definition of the program's entry point.</summary>
 	static string Entries( string body, string program )
