@@ -197,22 +197,29 @@ public sealed unsafe partial class Device
 				throw;
 			}
 
-			// Everything recorded has been sent; once the GPU has run it, nothing pending names the old memory
+			// Everything recorded has been sent; once the GPU has run it, nothing pending names the old memory. Not seen to
+			// finish (the device was lost while waiting): nothing moves, and the copies, which the GPU never saw, are freed
 			Flush();
-			WaitSubmitted( QueueWaitReason.Relocation );
+			if ( !WaitSubmitted( QueueWaitReason.Relocation ) )
+			{
+				ReleaseCopies( 0, 0 );
+				return;
+			}
+
 			Relocations++;
 			var waited = System.Diagnostics.Stopwatch.GetTimestamp();
 
 			// The copy runs and is waited for here, before the gate opens: nothing submitted after it, on either queue, can see
 			// the new memory before it holds the contents
 			var list = BeginCommandList( QueueType.Graphics, "Relocation" );
+			var copied = false;
 			try
 			{
 				list.Barrier( PipelineStage.AllCommands, MemoryAccess.MemoryWrite, PipelineStage.Transfer, MemoryAccess.TransferRead | MemoryAccess.TransferWrite );
 				foreach ( var (moving, copy) in bufferMoves ) MoveBuffer( moving, copy, list );
 				foreach ( var (moving, copy) in textureMoves ) MoveTexture( moving, copy, list );
 				list.Barrier( PipelineStage.Transfer, MemoryAccess.TransferWrite, PipelineStage.AllCommands, MemoryAccess.MemoryRead | MemoryAccess.MemoryWrite );
-				SubmitAndRecycle( list, QueueWaitReason.Relocation );
+				copied = SubmitAndRecycle( list, QueueWaitReason.Relocation );
 			}
 			catch
 			{
@@ -223,6 +230,10 @@ public sealed unsafe partial class Device
 				UndoMoves();
 				throw;
 			}
+
+			// The copy not seen to finish (the device was lost while waiting): it may still be running, reading the old memory
+			// the copies' handles hold now, so nothing more is written and the copies are kept
+			if ( !copied ) return;
 
 			// Views made of moved textures are made again over their new images, in their slots
 			if ( movedTextures.Count > 0 ) RemakeViews();

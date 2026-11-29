@@ -1680,13 +1680,16 @@ public sealed unsafe partial class Device
 
 	/// <summary>
 	/// Submit a list, wait for it, and recycle it at once rather than with its frame: a load that writes many textures
-	/// before the first frame would otherwise keep every write's upload memory until then.
+	/// before the first frame would otherwise keep every write's upload memory until then. Whether the GPU is seen to have
+	/// finished it: false once the device is lost while waiting, when it may still be running.
 	/// </summary>
-	void SubmitAndRecycle( CommandList list, QueueWaitReason reason = QueueWaitReason.Upload )
+	bool SubmitAndRecycle( CommandList list, QueueWaitReason reason = QueueWaitReason.Upload )
 	{
 		var point = Submit( list );
 		WaitFor( point, reason );
+		var done = !IsLost && IsComplete( point );
 		TryRecycle( list, point );
+		return done;
 	}
 
 	/// <summary>

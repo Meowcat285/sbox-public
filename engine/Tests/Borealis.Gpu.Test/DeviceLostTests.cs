@@ -127,6 +127,77 @@ public class DeviceLostTests : GpuTest
 	}
 
 	/// <summary>
+	/// A compute value taken as sent that only the host signals (<see cref="SignalStall"/>), and a graphics list waiting for
+	/// it that fills <paramref name="buffer"/>: work the GPU doesn't finish until then. Null without a separate compute queue.
+	/// </summary>
+	internal static (ulong Never, SyncPoint Stalled)? Stall( Device device, BufferHandle buffer )
+	{
+		var compute = device.QueueFor( QueueType.Compute );
+		if ( compute == device.QueueFor( QueueType.Graphics ) ) return null;
+
+		ulong never;
+		lock ( compute.SubmitLock )
+		{
+			never = compute.Next();
+			System.Threading.Volatile.Write( ref compute.Flushed, never );
+		}
+
+		var list = device.BeginCommandList( QueueType.Graphics, "Stalled" );
+		list.FillBuffer( buffer, 1 );
+		return (never, device.Submit( list, [new SyncPoint( QueueType.Compute, never )] ));
+	}
+
+	/// <summary>Signal what <see cref="Stall"/> took from the host, and wait for the stalled list to finish.</summary>
+	internal static unsafe void SignalStall( Device device, (ulong Never, SyncPoint Stalled) stall )
+	{
+		var info = new Borealis.Gpu.Vulkan.VkSemaphoreSignalInfo { sType = Borealis.Gpu.Vulkan.VkStructureType.SemaphoreSignalInfo, semaphore = device.QueueFor( QueueType.Compute ).Timeline, value = stall.Never };
+		Assert.AreEqual( 0, (int)device.Vk.vkSignalSemaphore( device.Vk.Device, &info ) );
+		var start = System.Diagnostics.Stopwatch.GetTimestamp();
+		while ( !device.IsComplete( stall.Stalled ) && System.Diagnostics.Stopwatch.GetElapsedTime( start ).TotalSeconds < 10 ) System.Threading.Thread.Sleep( 10 );
+		Assert.IsTrue( device.IsComplete( stall.Stalled ) );
+	}
+
+	/// <summary>
+	/// A replacement (<see cref="Device.Replace"/>) due while the GPU stops getting anywhere: the wait before the swap runs
+	/// into the host timeout, so nothing is swapped and no binding written. The texture keeps its image, the new image stays
+	/// waiting, and both are kept while the stalled work may still sample the old one.
+	/// </summary>
+	[TestMethod]
+	[Timeout( 60_000 )]
+	public void APendingReplacementWaitsThroughAHostTimeout()
+	{
+		var live = Device.CreateTexture( TextureInfo.Texture2D( 1, 1, Format.RGBA8Unorm, name: "Replaced" ) );
+		Device.WriteTexture( live, [255, 0, 0, 255] );
+		var image = Device.CreateTexture( TextureInfo.Texture2D( 2, 2, Format.RGBA8Unorm, name: "New" ) );
+		Device.WriteTexture( image, new byte[16] );
+		var oldImage = Device.Get( live ).Image;
+		var buffer = Device.CreateBuffer( new BufferInfo { Size = 256, Usage = BufferUsage.Storage, Name = "Used by the stalled list" } );
+
+		Device.HangSeconds = 1;
+		Device.ReplaceAfterFrames = 0;
+		var stall = Stall( Device, buffer );
+		if ( stall is null ) Assert.Inconclusive( "No separate compute queue" );
+		Device.Replace( live, image );
+
+		// The replacement is due: its wait for the GPU times out
+		Device.BeginFrame();
+		Assert.IsTrue( Device.IsHung );
+		Assert.AreEqual( 0, Device.ReplacementWaits, "the wait didn't see the GPU finish" );
+		Assert.AreEqual( 0, Device.TexturesReplaced );
+		Assert.IsTrue( Device.IsReplacing( live ), "the replacement is still waiting" );
+		Assert.AreEqual( oldImage, Device.Get( live ).Image, "the texture keeps its image" );
+		Assert.AreEqual( 1, Device.InfoOf( live ).Width );
+		Assert.IsTrue( Device.IsAlive( image ), "the new image is kept" );
+
+		SignalStall( Device, stall.Value );
+		for ( int i = 0; i < Device.FramesInFlight; i++ ) Device.BeginFrame();
+		Assert.AreEqual( oldImage, Device.Get( live ).Image, "nothing is swapped on a lost device" );
+
+		var errors = TakeValidationErrors();
+		CollectionAssert.AreEqual( new[] { "Borealis.Gpu.DeviceLost" }, errors, string.Join( ", ", errors ) );
+	}
+
+	/// <summary>
 	/// A submission Vulkan refuses leaves the queue as it was: the timeline value it took is given back, the lists held to go
 	/// with it are still held and go with the next submission, and the list's gate is let go so moves aren't wedged. A
 	/// submission thrown out because the device is lost lets its gate go as well.

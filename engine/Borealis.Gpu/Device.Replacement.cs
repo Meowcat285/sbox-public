@@ -132,9 +132,10 @@ public sealed unsafe partial class Device
 		if ( IsLost || !TryBeginMove() ) return;
 		try
 		{
-			// Everything recorded has been sent; once the GPU has run it, nothing pending reads the old images or the slots
+			// Everything recorded has been sent; once the GPU has run it, nothing pending reads the old images or the slots.
+			// Not seen to finish (the device was lost while waiting): the replacements stay waiting, old and new images kept
 			Flush();
-			WaitSubmitted( QueueWaitReason.Replacement );
+			if ( !WaitSubmitted( QueueWaitReason.Replacement ) ) return;
 			ReplacementWaits++;
 
 			lock ( replacements )

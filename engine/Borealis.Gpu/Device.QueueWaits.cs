@@ -63,11 +63,17 @@ public sealed partial class Device
 		Interlocked.Increment( ref queueWaitCounts[(int)reason] );
 	}
 
-	/// <summary>Wait for everything submitted to both queues, counted as <paramref name="reason"/>.</summary>
-	void WaitSubmitted( QueueWaitReason reason )
+	/// <summary>
+	/// Wait for everything submitted to both queues, counted as <paramref name="reason"/>. Whether the GPU is seen to have
+	/// finished it: false once the device is lost, by the driver or a host timeout (<see cref="IsHung"/>), when what was
+	/// submitted may still be running, so nothing it may read can change.
+	/// </summary>
+	bool WaitSubmitted( QueueWaitReason reason )
 	{
-		var ticks = graphicsQueue.Wait( graphicsQueue.Submitted );
-		if ( computeQueue != graphicsQueue ) ticks += computeQueue.Wait( computeQueue.Submitted );
+		var (graphics, compute) = (graphicsQueue.Submitted, computeQueue.Submitted);
+		var ticks = graphicsQueue.Wait( graphics );
+		if ( computeQueue != graphicsQueue ) ticks += computeQueue.Wait( compute );
 		Waited( reason, ticks );
+		return !IsLost && graphicsQueue.HasReached( graphics ) && computeQueue.HasReached( compute );
 	}
 }

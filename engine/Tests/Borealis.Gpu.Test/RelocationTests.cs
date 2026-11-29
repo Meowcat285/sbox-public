@@ -146,6 +146,45 @@ public class RelocationTests : GpuTest
 		CollectionAssert.AreEqual( Array.Empty<string>(), TakeValidationErrors() );
 	}
 
+	/// <summary>
+	/// A move due while the GPU stops getting anywhere: the wait before it runs into the host timeout, so nothing moves and
+	/// no binding is written. The buffer keeps its memory, which the stalled work still writes, and the copy made for it,
+	/// which the GPU never saw, is freed.
+	/// </summary>
+	[TestMethod]
+	[Timeout( 60_000 )]
+	public void AHostTimeoutStopsAMove()
+	{
+		var (kept, block, rest) = SparseBlock();
+		var layout = Device.CreateBindingLayout( [new BindingSlot( 0, BindingType.StorageBuffer, ShaderStages.Compute )] );
+		var set = Device.CreateBindingSet( layout, [Binding.Storage( 0, kept )] );
+		var memory = Device.Get( kept ).Buffer;
+
+		Device.HangSeconds = 1;
+		var stall = DeviceLostTests.Stall( Device, kept );
+		if ( stall is null ) Assert.Inconclusive( "No separate compute queue" );
+		Device.Allocator.Drain( block );
+		Device.BeginFrame();
+
+		Assert.IsTrue( Device.IsHung );
+		Assert.AreEqual( 0, Device.Relocations, "the wait didn't see the GPU finish" );
+		Assert.AreEqual( 0, Device.RelocatedBuffers );
+		Assert.AreEqual( 0, Device.RelocatedBindings );
+		Assert.AreEqual( memory, Device.Get( kept ).Buffer, "the buffer keeps its memory" );
+		Assert.AreSame( block, Device.Get( kept ).Memory.Block );
+		Assert.AreEqual( (ulong)Size, block.Used );
+
+		DeviceLostTests.SignalStall( Device, stall.Value );
+		for ( int i = 0; i <= Device.FramesInFlight; i++ ) Device.BeginFrame();
+		Assert.AreEqual( memory, Device.Get( kept ).Buffer, "nothing moves on a lost device" );
+
+		Device.Destroy( set );
+		Device.Destroy( kept );
+		foreach ( var buffer in rest ) Device.Destroy( buffer );
+		var errors = TakeValidationErrors();
+		CollectionAssert.AreEqual( new[] { "Borealis.Gpu.DeviceLost" }, errors, string.Join( ", ", errors ) );
+	}
+
 	/// <summary>While a load holds moves (<see cref="Device.HoldRelocation"/>) nothing moves; once it lets go, the block drains.</summary>
 	[TestMethod]
 	public void LoadsHoldMoves()
