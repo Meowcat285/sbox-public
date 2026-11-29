@@ -229,7 +229,11 @@ public static partial class ShaderUpgrade
 		}
 	}
 
-	/// <summary>The module's stages, each with its combos at their first values and each at its last in turn; the first error, or null.</summary>
+	/// <summary>
+	/// The module's stages, each compiled with the combinations <see cref="PassCombinations.ToCheck(PassModule, StageKind, int)"/>
+	/// gives (all of a few; else every pair of combos at every pair of values, so features that break only together are
+	/// found); the first error, after the stage and combination it's from, or null.
+	/// </summary>
 	public static string CompileModule( string path ) => CompileModule( path, SearchFolders( path ) );
 
 	static string CompileModule( string path, List<string> folders )
@@ -238,26 +242,26 @@ public static partial class ShaderUpgrade
 		{
 			var compiler = Compiler( folders );
 			var module = PassModule.Read( path, folders );
+			var compiles = new List<(StageKind Stage, Dictionary<string, int> Values, Task<CompiledPassStage> Task)>();
 			foreach ( var stage in new[] { StageKind.Vertex, StageKind.Pixel, StageKind.Compute } )
 			{
-				if ( !module.Has( stage ) ) continue;
-				var combos = module.Combos( stage );
-				var sets = new List<Dictionary<string, int>> { combos.ToDictionary( c => c.Name, c => c.Min ) };
-				foreach ( var combo in combos.Where( c => c.Max > c.Min ) )
-				{
-					var set = combos.ToDictionary( c => c.Name, c => c.Min );
-					set[combo.Name] = combo.Max;
-					sets.Add( set );
-				}
+				foreach ( var values in PassCombinations.ToCheck( module, stage ) ) compiles.Add( (stage, values, compiler.CompilePassAsync( module, stage, values )) );
+			}
 
-				foreach ( var values in sets )
+			string first = null;
+			foreach ( var (stage, values, task) in compiles )
+			{
+				try
 				{
-					if ( !module.Has( stage, values ) ) continue;
-					compiler.CompilePass( module, stage, values );
+					task.GetAwaiter().GetResult();
+				}
+				catch ( Sandbox.ShaderCompiler.ShaderCompileException e )
+				{
+					first ??= $"{stage} stage{(values.Count == 0 ? "" : $" with {string.Join( ' ', values.Select( v => $"{v.Key}={v.Value}" ) )}")}: {e.Errors}";
 				}
 			}
 
-			return null;
+			return first;
 		}
 		catch ( Sandbox.ShaderCompiler.ShaderCompileException e )
 		{

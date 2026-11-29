@@ -119,6 +119,26 @@ public class ShaderUpgradeCompileTests
 		StringAssert.Contains( result.Notes[0], "geometry stage" );
 	}
 
+	/// <summary>
+	/// Two features that only fail together (a combination neither breaks alone) fail the upgrade: the check compiles every
+	/// pair of combos at every pair of values, not each combo alone, and the error says which combination it was.
+	/// </summary>
+	[TestMethod]
+	public async Task FeaturesThatBreakOnlyTogetherFailTheUpgrade()
+	{
+		var text = Vfx.ReplaceLineEndings( "\n" )
+			.Replace( "MODES\n{", "FEATURES\n{\n\tFeature( F_FIRST, 0..1, \"Test\" );\n\tFeature( F_SECOND, 0..1, \"Test\" );\n}\n\nMODES\n{" )
+			.Replace( "\t#include \"common/pixel.hlsl\"\n", "\t#include \"common/pixel.hlsl\"\n\n\tStaticCombo( S_FIRST, F_FIRST, Sys( ALL ) );\n\tStaticCombo( S_SECOND, F_SECOND, Sys( ALL ) );\n" )
+			.Replace( "\t\treturn float4( i.vVertexColor.rgb, 1 );", "\t\t#if S_FIRST && S_SECOND\n\t\treturn g_vOnlyWhenBoth;\n\t\t#endif\n\t\treturn float4( i.vVertexColor.rgb, 1 );" );
+		Assert.IsTrue( text.Contains( "S_FIRST && S_SECOND", StringComparison.Ordinal ) && text.Contains( "StaticCombo( S_SECOND", StringComparison.Ordinal ), "the test shader's text has changed" );
+
+		var result = await Upgrade( "together.shader", text );
+		Assert.AreEqual( ShaderUpgrade.UpgradeKind.Failed, result.Kind, result.Message );
+		StringAssert.Contains( result.Errors, "S_FIRST=1" );
+		StringAssert.Contains( result.Errors, "S_SECOND=1" );
+		StringAssert.Contains( result.Errors, "g_vOnlyWhenBoth" );
+	}
+
 	[TestMethod]
 	public async Task ShaderThatDoesntCompileIsLeftAsItWas()
 	{

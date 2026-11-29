@@ -228,17 +228,7 @@ public static class ShaderCorpus
 			var stages = 0;
 			foreach ( var stage in new[] { StageKind.Vertex, StageKind.Pixel, StageKind.Compute } )
 			{
-				if ( !pass.Has( stage ) ) continue;
-				var combos = pass.Combos( stage );
-				var sets = new List<Dictionary<string, int>> { combos.ToDictionary( c => c.Name, c => c.Min ) };
-				foreach ( var combo in combos.Where( c => c.Max > c.Min ) )
-				{
-					var set = combos.ToDictionary( c => c.Name, c => c.Min );
-					set[combo.Name] = combo.Max;
-					sets.Add( set );
-				}
-
-				foreach ( var values in sets.Where( v => pass.Has( stage, v ) ) )
+				foreach ( var values in PassCombinations.ToCheck( pass, stage ) )
 				{
 					compiler.CompilePass( pass, stage, values );
 					stages++;
