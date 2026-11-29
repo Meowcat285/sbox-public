@@ -3707,9 +3707,10 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 
 	/// <summary>
 	/// A view's visibility resources, made the first time and remade when its depth target changes size; null while they're
-	/// made on a worker the first time (<see cref="MakeVisibilityAhead"/>).
+	/// made on a worker the first time (<see cref="MakeVisibilityAhead"/>). Without <paramref name="make"/> (a call that isn't
+	/// a depth prepass) only one a prepass made: a view no prepass clears can't use them.
 	/// </summary>
-	internal VisibilityView VisibilityFor( object view, TextureInfo depth )
+	internal VisibilityView VisibilityFor( object view, TextureInfo depth, bool make = true )
 	{
 		// Made already, for a depth target of this size: found without a lock, as every GPU-driven call of the view asks. One
 		// made before its ids were resolved (object motion asked for since) takes the lock once more for its calls' table
@@ -3718,6 +3719,8 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			made.UsedFrame = GpuDrivenFrame;
 			return made;
 		}
+
+		if ( !make && made is not { Ready: true } ) return null;
 
 		if ( MakeVisibilityAhead && AsyncModels && depth.Width != 0 && (made is null || !made.Ready) )
 		{

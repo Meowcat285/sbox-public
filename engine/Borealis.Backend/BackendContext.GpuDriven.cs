@@ -1778,7 +1778,9 @@ internal sealed partial class BackendContext
 		var r = recording;
 		var compact = !cull.KeepsOrder && device.GpuDrivenCompaction && device.SupportsDrawIndirectCount;
 		var shaders = compact && device.GpuDrivenVisibility && cull.View is not null && (cull.Ids || cull.Visibility) ? device.GpuDrivenVisibilityShaders : default;
-		var visibility = shaders.Mark is not null && shaders.Compact is not null && r.Depth is not null ? device.VisibilityFor( cull.View, Gpu.InfoOf( r.Depth.Handle ) ) : null;
+		// Only a prepass makes a view's state: a view without one (the 3D skybox's at Low) never clears it, so it was let go
+		// as idle and made again every few dozen frames
+		var visibility = shaders.Mark is not null && shaders.Compact is not null && r.Depth is not null ? device.VisibilityFor( cull.View, Gpu.InfoOf( r.Depth.Handle ), make: cull.Ids ) : null;
 		var ready = visibility is not null && visibility.ClearedFrame == device.GpuDrivenFrame;
 
 		// A prepass draws ids once the view's ids targets are there, which only prepasses that draw ids ask for

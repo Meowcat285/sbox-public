@@ -69,6 +69,29 @@ public class ViewLifetimeTests : GpuTest
 	}
 
 	/// <summary>
+	/// Only a depth prepass's calls make a view's set: a view whose frames have none (the 3D skybox's at Low) never clears it,
+	/// so a set its other calls made was let go as idle and made again every few dozen frames, holding ~40 MiB as it came and
+	/// went. Its other calls draw plainly; once a prepass has made the set, they use it.
+	/// </summary>
+	[TestMethod]
+	public void OnlyPrepassesMakeAViewsVisibility()
+	{
+		using var backend = new BackendDevice( Device );
+		backend.BeginFrame();
+		var view = new object();
+		var depth = TextureInfo.RenderTarget( 64, 32, Format.D32Float );
+		var buffers = Device.Buffers.Count;
+
+		Assert.IsNull( backend.VisibilityFor( view, depth, make: false ), "a call that isn't a prepass makes none" );
+		Assert.AreEqual( buffers, Device.Buffers.Count, "and no buffers" );
+
+		var made = backend.VisibilityFor( view, depth );
+		Assert.IsNotNull( made, "a prepass makes it" );
+		Assert.AreSame( made, backend.VisibilityFor( view, depth, make: false ), "the other calls find it" );
+		GC.KeepAlive( view );
+	}
+
+	/// <summary>
 	/// A view its frames still clear (the depth prepass does each frame) but no GPU-driven call asks for (its map was unloaded
 	/// under the camera) goes idle as one that stopped drawing does: Construct's main view kept ~130 MiB of prepass and
 	/// compaction buffers at the menu.
