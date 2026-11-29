@@ -3075,13 +3075,13 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		/// <summary>Every buffer it made.</summary>
 		public int Buffers( Span<BufferHandle> into )
 		{
-			ReadOnlySpan<BufferHandle> all = [Mask, Stamps, Compacted, PrepassCompacted, PrepassCompacted16, MeshletStamps, MeshletJobs, HiZVisible[0], HiZVisible[1], HiZ, IdsCalls, CompactLarge, Dirty];
+			ReadOnlySpan<BufferHandle> all = [Mask, Stamps, Compacted, PrepassCompacted, PrepassCompacted16, MeshletStamps, MeshletJobs, HiZVisible[0], HiZVisible[1], HiZ, IdsCalls, CompactLarge, Dirty, PrepassDemand];
 			all.CopyTo( into );
 			return all.Length;
 		}
 
 		/// <summary>How many <see cref="Buffers"/> gives.</summary>
-		public const int BufferCount = 13;
+		public const int BufferCount = 14;
 
 		/// <summary>
 		/// The ids target and the id prepass's scratch target, at <see cref="Width"/> by <see cref="Height"/>: made when a
@@ -3184,6 +3184,19 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		/// </summary>
 		public int PrepassCapacity;
 		public uint KeptCapacity;
+
+		/// <summary>
+		/// The prepass compacted buffers' cursors as each frame's clear found them (the indices the frame before asked for),
+		/// copied there before the clear: two words a frame for the last <see cref="PrepassDemandFrames"/> GPU-driven frames, the
+		/// frame each slot holds, and whether the cursors hold a frame's count yet (not in buffers just made). Read at a frame's
+		/// start to grow the buffers (<see cref="GrowPrepassBuffers"/>).
+		/// </summary>
+		public BufferHandle PrepassDemand;
+		public readonly uint[] PrepassDemandFrame = new uint[PrepassDemandFrames];
+		public bool PrepassCursorsSet;
+
+		/// <summary>Whether its prepass buffers were made for a small view (<see cref="SmallViewSamples"/>), which they grow no larger than.</summary>
+		public bool PrepassSmall;
 
 		/// <summary>
 		/// Two-phase Hi-Z occlusion (<see cref="HiZOcclusion"/>): a bit per visibility fragment, set by forward's compaction
@@ -3342,6 +3355,22 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// <summary>Kept triangles a view's prepass writes in a frame; a fragment without room is scanned whole.</summary>
 	internal const uint MeshletKeptCapacity = 6 << 20;
 
+	/// <summary>
+	/// Indices a view's prepass compacted buffers start with: they double while its prepass asks for more than three quarters
+	/// of them (<see cref="GrowPrepassBuffers"/>), up to <see cref="PrepassCompactedIndices"/>. Construct's spawn view asks
+	/// for ~0.5M, against the 12M its two buffers held (72 MiB a view).
+	/// </summary>
+	internal const int InitialPrepassIndices = 1 << 20;
+
+	/// <summary>Frames of prepass cursors a view keeps for the CPU (<see cref="VisibilityView.PrepassDemand"/>): the oldest is done on the GPU.</summary>
+	internal const int PrepassDemandFrames = 4;
+
+	/// <summary>Views' prepass compacted buffers grown (<see cref="GrowPrepassBuffers"/>), for tests and reports.</summary>
+	public int PrepassBuffersGrown { get; private set; }
+
+	/// <summary>Grow prepass buffers by what their views ask for; off keeps them at their largest from the start, for comparisons.</summary>
+	internal bool GrowPrepass { get; set; } = true;
+
 	/// <summary>Samples (pixels times samples) under which a view is small (a cube capture face) and gets smaller prepass buffers.</summary>
 	internal const long SmallViewSamples = 1 << 20;
 
@@ -3486,7 +3515,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		// kept unless another thread made them meanwhile. Room for task shaders' kept triangles only where they draw; less
 		// for small views
 		var small = state.Width > 0 && (long)state.Width * state.Height * Math.Max( state.Samples, 1 ) < SmallViewSamples;
-		var prepassCapacity = small ? SmallPrepassIndices : PrepassCompactedIndices;
+		var prepassCapacity = PrepassStart( small );
 		var keptCapacity = small ? SmallKeptCapacity : MeshletKeptCapacity;
 		var meshletKept = MeshletIds is not null;
 		var stampBytes = meshletKept ? MeshletKeptAt + 4 + keptCapacity * 4L : MeshletKeptAt;
@@ -3494,12 +3523,13 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		var jobs = Gpu.CreateBuffer( new BufferInfo { Size = 16 + MeshletJobCapacity * 16L, Usage = BufferUsage.Storage | BufferUsage.Indirect | BufferUsage.CopyDestination, Name = "Borealis meshlet copy jobs" } );
 		var compacted16 = Gpu.CreateBuffer( new BufferInfo { Size = prepassCapacity * 2L, Usage = BufferUsage.Index | BufferUsage.Storage | BufferUsage.CopyDestination, Name = "Borealis prepass meshlet triangles 16" } );
 		var buffer = Gpu.CreateBuffer( new BufferInfo { Size = prepassCapacity * 4L, Usage = BufferUsage.Index | BufferUsage.Storage | BufferUsage.CopyDestination, Name = "Borealis prepass meshlet triangles" } );
+		var demand = Gpu.CreateBuffer( new BufferInfo { Size = PrepassDemandFrames * 8L, Usage = BufferUsage.CopyDestination, Memory = MemoryLocation.Readback, Name = "Borealis prepass demand readback" } );
 
 		lock ( visibilityViews )
 		{
 			if ( state.PrepassCompacted.IsValid )
 			{
-				foreach ( var made in (BufferHandle[])[stamps, jobs, compacted16, buffer] ) Gpu.Destroy( made );
+				foreach ( var made in (BufferHandle[])[stamps, jobs, compacted16, buffer, demand] ) Gpu.Destroy( made );
 				return state.PrepassCompacted;
 			}
 
@@ -3508,6 +3538,9 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			visibilityBuffers.Add( jobs );
 			visibilityBuffers.Add( compacted16 );
 			visibilityBuffers.Add( stamps );
+			visibilityBuffers.Add( demand );
+			(state.PrepassDemand, state.PrepassCursorsSet, state.PrepassSmall) = (demand, false, small);
+			Array.Clear( state.PrepassDemandFrame );
 
 			// Freed with the view's other buffers (visibilityBuffers), not through the wrapper
 #pragma warning disable CA2000
@@ -3516,6 +3549,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			visibilityBuffers.Add( buffer );
 			var cleared = ClearMadeAfterClear( state, compacted: false, prepass: buffer );
 			state.PrepassCompacted = buffer;
+			if ( cleared ) state.PrepassCursorsSet = true;
 
 			// Said cleared only once every buffer is in place: recording threads read them without the lock once it's set
 			if ( cleared ) state.MeshletStampsCleared = true;
@@ -3635,7 +3669,8 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		}
 
 		state.Ready = false;
-		state.Mask = state.Stamps = state.PrepassCompacted = state.PrepassCompacted16 = state.MeshletStamps = state.MeshletJobs = state.HiZ = state.Dirty = default;
+		state.Mask = state.Stamps = state.PrepassCompacted = state.PrepassCompacted16 = state.MeshletStamps = state.MeshletJobs = state.HiZ = state.Dirty = state.PrepassDemand = default;
+		state.PrepassCursorsSet = false;
 		(state.DirtyCapacity, state.DirtyFrame, state.DirtyKept) = (0, 0, false);
 		state.HiZVisible.AsSpan().Clear();
 		state.HiZWidth = state.HiZHeight = state.HiZLevels = state.HiZCounter = 0;
@@ -3904,6 +3939,65 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		{
 			// Out of memory: the view keeps its smaller mask, and owners past it draw whole (the marks and culls stop at its bits)
 		}
+	}
+
+	/// <summary>Indices a view's prepass compacted buffers are made with, and the most they grow to.</summary>
+	int PrepassStart( bool small ) => GrowPrepass ? Math.Min( InitialPrepassIndices, PrepassMost( small ) ) : PrepassMost( small );
+
+	static int PrepassMost( bool small ) => small ? SmallPrepassIndices : PrepassCompactedIndices;
+
+	/// <summary>
+	/// At a frame's start: each view's prepass cursors from the frame the GPU surely finished (<see cref="VisibilityView.PrepassDemand"/>),
+	/// and its prepass compacted buffers made again, doubled until they ask for at most three quarters of them, where they
+	/// asked for more. Fragments without room drew whole meanwhile, as they always did past the buffers' end. The old
+	/// buffers go once the GPU is done with them.
+	/// </summary>
+	void GrowPrepassBuffers()
+	{
+		if ( !GrowPrepass || GpuDrivenFrame < PrepassDemandFrames ) return;
+		var frame = GpuDrivenFrame - (PrepassDemandFrames - 1);
+		var at = (int)(frame % PrepassDemandFrames);
+		lock ( visibilityViews )
+		{
+			foreach ( var weak in visibilityStates )
+			{
+				if ( !weak.TryGetTarget( out var state ) || !state.PrepassDemand.IsValid || !state.PrepassCompacted.IsValid || state.PrepassDemandFrame[at] != frame ) continue;
+				var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>( Gpu.Map( state.PrepassDemand ).Slice( at * 8, 8 ) );
+				var asked = (long)Math.Max( words[0], words[1] ) - VisibilityView.CompactedCursorIndices;
+				var most = PrepassMost( state.PrepassSmall );
+				if ( asked * 4 <= state.PrepassCapacity * 3L || state.PrepassCapacity >= most ) continue;
+
+				var capacity = (long)state.PrepassCapacity;
+				while ( capacity * 3 < asked * 4 && capacity < most ) capacity *= 2;
+				RemakePrepass( state, (int)Math.Min( capacity, most ) );
+			}
+		}
+	}
+
+	// Under the visibility lock: a view's prepass compacted buffers made again with room for capacity indices
+	void RemakePrepass( VisibilityView state, int capacity )
+	{
+		BufferHandle compacted = default, compacted16 = default;
+		try
+		{
+			compacted16 = Gpu.CreateBuffer( new BufferInfo { Size = capacity * 2L, Usage = BufferUsage.Index | BufferUsage.Storage | BufferUsage.CopyDestination, Name = "Borealis prepass meshlet triangles 16" } );
+			compacted = Gpu.CreateBuffer( new BufferInfo { Size = capacity * 4L, Usage = BufferUsage.Index | BufferUsage.Storage | BufferUsage.CopyDestination, Name = "Borealis prepass meshlet triangles" } );
+		}
+		catch ( GpuException )
+		{
+			// Out of memory: the view keeps its buffers, and fragments past them draw whole
+			if ( compacted16.IsValid ) Gpu.Destroy( compacted16 );
+			return;
+		}
+
+		if ( visibilityBuffers.Remove( state.PrepassCompacted ) ) Gpu.Destroy( state.PrepassCompacted );
+		if ( visibilityBuffers.Remove( state.PrepassCompacted16 ) ) Gpu.Destroy( state.PrepassCompacted16 );
+		visibilityBuffers.Add( compacted );
+		visibilityBuffers.Add( compacted16 );
+
+		// Before this frame's calls: its clear (BeginGpuDrivenView) sets their cursors, and its copy of them waits a frame
+		(state.PrepassCompacted, state.PrepassCompacted16, state.PrepassCapacity, state.PrepassCursorsSet) = (compacted, compacted16, capacity, false);
+		PrepassBuffersGrown++;
 	}
 
 	BufferHandle VisibilityStamps() => Gpu.CreateBuffer( new BufferInfo { Size = GpuDrivenTables.MaxVisibilityFragments * 4L, Usage = BufferUsage.Storage | BufferUsage.CopyDestination, Name = "Borealis visibility stamps" } );
@@ -4514,6 +4608,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			lodStore?.BeginFrame();
 			GpuDrivenFrame++;
 			TakeHiZCounts();
+			GrowPrepassBuffers();
 			LodFadeNow = ((uint)(long)((LodFadeClock ?? clock.Elapsed.TotalSeconds) * 256) & 0x3fffu) | (GpuDrivenFrame & 0x3ffu) << 14;
 			MakeLodFades();
 			loadFrame++;

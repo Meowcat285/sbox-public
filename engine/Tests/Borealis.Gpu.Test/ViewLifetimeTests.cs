@@ -206,6 +206,51 @@ public class ViewLifetimeTests : GpuTest
 	}
 
 	/// <summary>
+	/// A view's prepass compacted buffers start small and double, at a frame's start, while the indices its prepass asked
+	/// for (its cursors, read back from the frame the GPU surely finished) are over three quarters of them: Construct's
+	/// spawn view asks for ~0.5M of the 12M the buffers held from the start (72 MiB a view).
+	/// </summary>
+	[TestMethod]
+	public void PrepassBuffersGrowByWhatTheyAskFor()
+	{
+		using var backend = new BackendDevice( Device );
+		for ( int i = 0; i < BackendDevice.PrepassDemandFrames + 1; i++ ) backend.BeginFrame();
+		var view = new object();
+		var state = backend.VisibilityFor( view, TextureInfo.RenderTarget( 1024, 1024, Format.D32Float ) );
+		backend.PrepassCompactedFor( state );
+		Assert.AreEqual( BackendDevice.InitialPrepassIndices, state.PrepassCapacity );
+		Assert.AreEqual( BackendDevice.InitialPrepassIndices * 4L, Device.SizeOf( state.PrepassCompacted ) );
+
+		// Asked for as the next frame's start reads them: 3M indices (past the cursor's own words) in the 16-bit buffer
+		void Ask( uint indices )
+		{
+			var frame = backend.GpuDrivenFrame + 1 - (BackendDevice.PrepassDemandFrames - 1);
+			var at = (int)(frame % BackendDevice.PrepassDemandFrames);
+			var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>( Device.Map( state.PrepassDemand ) );
+			(words[at * 2], words[at * 2 + 1]) = (BackendDevice.VisibilityView.CompactedCursorIndices, indices + BackendDevice.VisibilityView.CompactedCursorIndices);
+			state.PrepassDemandFrame[at] = frame;
+			backend.BeginFrame();
+		}
+
+		var old = state.PrepassCompacted;
+		Ask( 3 << 20 );
+		Assert.AreEqual( 4 << 20, state.PrepassCapacity, "doubled until it asks for three quarters" );
+		Assert.AreEqual( (4L << 20) * 2, Device.SizeOf( state.PrepassCompacted16 ) );
+		Assert.AreNotEqual( old, state.PrepassCompacted );
+		Assert.IsFalse( state.PrepassCursorsSet, "the new buffers' cursors are set by the frame's clear before they're read" );
+		Assert.AreEqual( 1, backend.PrepassBuffersGrown );
+
+		// Asking for less keeps them; asking past the most grows them only to it
+		Ask( 1 << 20 );
+		Assert.AreEqual( 4 << 20, state.PrepassCapacity );
+		Ask( 64 << 20 );
+		Assert.AreEqual( BackendDevice.PrepassCompactedIndices, state.PrepassCapacity );
+		Assert.AreEqual( 2, backend.PrepassBuffersGrown );
+		Device.WaitIdle();
+		GC.KeepAlive( view );
+	}
+
+	/// <summary>
 	/// A view's prepass buffers made on one thread while another records with the view: once its meshlet stamps say they're
 	/// cleared, every prepass buffer is there. Recording threads read them without the lock, and a call that bound one
 	/// before it was made threw "No buffer (a default handle)" in the middle of its list.

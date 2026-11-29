@@ -2306,6 +2306,18 @@ internal sealed partial class BackendContext
 		var meshStages = device.Gpu.Capabilities.MeshShaders ? PipelineStage.TaskShader | PipelineStage.MeshShader : 0;
 		r.List.Barrier( PipelineStage.ComputeShader | PipelineStage.VertexInput | PipelineStage.Transfer | meshStages,
 			MemoryAccess.ShaderWrite | MemoryAccess.TransferWrite, PipelineStage.Transfer, MemoryAccess.TransferWrite );
+
+		// The indices the prepass asked for last frame, its cursors as they are, for the CPU to grow its buffers by
+		// (BackendDevice.GrowPrepassBuffers); before the clear below sets them back
+		if ( visibility.PrepassCursorsSet && visibility.PrepassDemand.IsValid && visibility.PrepassCompacted.IsValid )
+		{
+			r.List.Barrier( PipelineStage.ComputeShader | PipelineStage.Transfer, MemoryAccess.ShaderWrite | MemoryAccess.TransferWrite, PipelineStage.Transfer, MemoryAccess.TransferRead );
+			var at = (int)(frame % BackendDevice.PrepassDemandFrames);
+			r.List.CopyBuffer( visibility.PrepassCompacted, 0, visibility.PrepassDemand, at * 8L, 4 );
+			r.List.CopyBuffer( visibility.PrepassCompacted16, 0, visibility.PrepassDemand, at * 8L + 4, 4 );
+			visibility.PrepassDemandFrame[at] = frame;
+			r.List.Barrier( PipelineStage.Transfer, MemoryAccess.TransferRead, PipelineStage.Transfer, MemoryAccess.TransferWrite );
+		}
 		// The owners' bits and this frame's mesh draws': only the words last frame's marks set (its dirty list), where they all
 		// kept theirs there; else every word in use
 		if ( !ClearDirtyWords( visibility ) )
@@ -2362,6 +2374,7 @@ internal sealed partial class BackendContext
 		{
 			r.List.FillBuffer( visibility.PrepassCompacted, BackendDevice.VisibilityView.CompactedCursorIndices, 0, 4 );
 			r.List.FillBuffer( visibility.PrepassCompacted16, BackendDevice.VisibilityView.CompactedCursorIndices, 0, 4 );
+			visibility.PrepassCursorsSet = true;
 			if ( !visibility.MeshletStampsCleared )
 			{
 				r.List.FillBuffer( visibility.MeshletStamps, 0 );
