@@ -118,6 +118,19 @@ public sealed class ShaderAttributes
 	/// <summary>Another view of a texture: one mip, say. Its layout is the caller's to arrange.</summary>
 	public void Set( string name, TextureViewHandle view ) => Put( AttributeIds.Of( name ), Box( viewBoxes, view ) );
 
+	/// <summary>
+	/// A texture a dispatch reaches by bindless index: an integer constant of this name reads its slot (sampled or storage),
+	/// and the dispatch puts <paramref name="mipCount"/> mips from <paramref name="firstMip"/> (0 for the rest) in the layout
+	/// <paramref name="access"/> wants. A dispatch that samples one texture and writes another by index needs this to tell
+	/// them apart: a texture set with <see cref="Set(string, TextureHandle)"/> that the shader doesn't bind by name can only
+	/// be guessed at from which bindless arrays the shader uses.
+	/// </summary>
+	public void SetBindless( string name, TextureHandle texture, BindlessAccess access, int firstMip = 0, int mipCount = 0 )
+	{
+		if ( firstMip < 0 || mipCount < 0 ) throw new ArgumentOutOfRangeException( firstMip < 0 ? nameof( firstMip ) : nameof( mipCount ) );
+		Put( AttributeIds.Of( name ), Box( bindlessBoxes, new BindlessTexture( texture, access, firstMip, mipCount ) ) );
+	}
+
 	/// <summary>A constant buffer's bytes.</summary>
 	public void SetData( string name, byte[] data ) => SetDataById( AttributeIds.Of( name ), data );
 
@@ -160,6 +173,7 @@ public sealed class ShaderAttributes
 	readonly Dictionary<TextureHandle, object> textureBoxes = new();
 	readonly Dictionary<TextureViewHandle, object> viewBoxes = new();
 	readonly Dictionary<BufferHandle, object> bufferBoxes = new();
+	readonly Dictionary<BindlessTexture, object> bindlessBoxes = new();
 
 	static object Box<T>( Dictionary<T, object> boxes, T value ) where T : struct
 	{
@@ -1848,7 +1862,12 @@ public sealed partial class ShaderDrawer : IDisposable
 					(given[0], given[1]) = (1 / viewport.Z, 1 / viewport.W);
 					break;
 				case VariableSource.Attribute:
-					given = string.IsNullOrEmpty( variable.Attribute ) ? null : attributes.Get( variable.BindingId ) as float[];
+					given = string.IsNullOrEmpty( variable.Attribute ) ? null : attributes.Get( variable.BindingId ) switch
+					{
+						float[] floats => floats,
+						BindlessTexture bindless => SlotOf( bindless ),
+						_ => null,
+					};
 					break;
 				default:
 					// A texture's size can change with no change to the attributes
@@ -1866,6 +1885,13 @@ public sealed partial class ShaderDrawer : IDisposable
 	}
 
 	readonly float[] scratch4 = new float[4], scratch2 = new float[2], scratch1 = new float[1];
+
+	// A bindless texture's slot as an integer constant reads it: its sampled slot, or its storage one
+	float[] SlotOf( BindlessTexture bindless )
+	{
+		scratch1[0] = bindless.Access == BindlessAccess.Storage ? gpu.StorageIndex( bindless.Texture ) : gpu.BindlessIndex( bindless.Texture );
+		return scratch1;
+	}
 
 	/// <summary>
 	/// A stage's material constants with a material, apart from the draw's own variables (<see cref="PerDraw"/>, left at their

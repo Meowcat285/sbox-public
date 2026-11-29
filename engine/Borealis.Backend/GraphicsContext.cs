@@ -600,9 +600,11 @@ public sealed class GraphicsContext
 	/// <see cref="ImageLayout.General"/>, which it may both read and write, and those it only samples in
 	/// <see cref="ImageLayout.ShaderRead"/>. A texture it's given a mip of (a view) is put in General too, with the mips it
 	/// samples in ShaderRead for the dispatch, as sampled views are bound, and back in General after it (screen-space
-	/// reflections read one mip of a texture and write another). Other textures among the attributes it can only reach by
-	/// bindless index: they're made readable where its shader samples bindless textures, writable (General) where it uses
-	/// bindless storage textures, and left alone where it does neither.
+	/// reflections read one mip of a texture and write another). Textures it reaches by bindless index carry their access and
+	/// mips where they're set with <see cref="ShaderAttributes.SetBindless"/>, and go to the layout that access wants; once any
+	/// is, other textures among the attributes are left alone. Without any, other textures among the attributes it can only
+	/// reach by bindless index are guessed at: made readable where its shader samples bindless textures, writable (General)
+	/// where it uses bindless storage textures, and left alone where it does neither.
 	/// </summary>
 	public bool Dispatch( ShaderFile shader, ShaderAttributes attributes, int x, int y, int z )
 	{
@@ -664,9 +666,24 @@ public sealed class GraphicsContext
 			else if ( resource.Kind == ShaderResourceKind.Texture && dispatchLayouts.GetValueOrDefault( texture ) != ImageLayout.General ) dispatchLayouts[texture] = ImageLayout.ShaderRead;
 		}
 
-		// The rest of its textures it can only reach through the bindless set, by an index it's given: sampled ones want
-		// ShaderRead, as their bindless descriptors name it, and storage ones General. One that uses neither reaches none
-		if ( variant.UsesBindlessStorageTextures || variant.ReadsBindlessTextures )
+		// Textures it's told it reaches by bindless index, and how (ShaderAttributes.SetBindless): written ones in General,
+		// sampled ones in ShaderRead, as their bindless descriptors name it, whatever else the shader reaches. One it both
+		// samples and writes (or writes through a binding) is in General, with the mips it samples in ShaderRead for the dispatch
+		var declared = false;
+		foreach ( var (_, value) in attributes.Values )
+		{
+			if ( value is not BindlessTexture bindless ) continue;
+			declared = true;
+			if ( bindless.Access == BindlessAccess.Storage ) dispatchLayouts[bindless.Texture] = ImageLayout.General;
+			else if ( dispatchLayouts.GetValueOrDefault( bindless.Texture ) != ImageLayout.General ) dispatchLayouts[bindless.Texture] = ImageLayout.ShaderRead;
+		}
+
+		if ( declared ) SampledBindlessMips( attributes );
+
+		// The rest of its textures it can only reach through the bindless set, by an index it's given, with no word of how:
+		// guessed from the arrays its shader uses. Sampled ones want ShaderRead and storage ones General; a shader that uses
+		// both arrays puts them all in General. One that uses neither reaches none, and one told what it reaches reaches no more
+		if ( !declared && (variant.UsesBindlessStorageTextures || variant.ReadsBindlessTextures) )
 		{
 			var reached = variant.UsesBindlessStorageTextures ? ImageLayout.General : ImageLayout.ShaderRead;
 			foreach ( var (_, value) in attributes.Values )
@@ -682,15 +699,60 @@ public sealed class GraphicsContext
 		}
 
 		foreach ( var (texture, mip) in sampledMips ) List.Barrier( MipBarrier( texture, mip, ImageLayout.General, ImageLayout.ShaderRead ) );
+		foreach ( var range in sampledRanges ) List.Barrier( RangeBarrier( range, ImageLayout.General, ImageLayout.ShaderRead ) );
 		dispatchLayouts.Clear();
+	}
+
+	/// <summary>
+	/// The mips sampled by bindless index of textures a dispatch also writes (each in General by now), for ShaderRead during
+	/// it. Mips it's also told it writes by index stay in General: the write's layout wins, as it did before accesses were told.
+	/// </summary>
+	void SampledBindlessMips( ShaderAttributes attributes )
+	{
+		foreach ( var (name, value) in attributes.Values )
+		{
+			if ( value is not BindlessTexture { Access: BindlessAccess.Sampled } sampled || dispatchLayouts.GetValueOrDefault( sampled.Texture ) != ImageLayout.General ) continue;
+
+			var mips = gpu.InfoOf( sampled.Texture ).Mips;
+			var overlapped = false;
+			foreach ( var (_, other) in attributes.Values )
+			{
+				if ( other is BindlessTexture { Access: BindlessAccess.Storage } written && written.Texture == sampled.Texture && written.Overlaps( sampled, mips ) ) overlapped = true;
+			}
+
+			if ( !overlapped ) sampledRanges.Add( sampled );
+			else if ( warnedOverlaps.Add( name ) ) Warn?.Invoke( $"Borealis.Gpu: bindless texture '{name}' is sampled and written in the same mips by one dispatch; it stays in General, which its sampled descriptor doesn't name" );
+		}
 	}
 
 	/// <summary>The mips a dispatch sampled back in General with the rest of their textures.</summary>
 	void EndDispatch()
 	{
 		foreach ( var (texture, mip) in sampledMips ) List.Barrier( MipBarrier( texture, mip, ImageLayout.ShaderRead, ImageLayout.General ) );
+		foreach ( var range in sampledRanges ) List.Barrier( RangeBarrier( range, ImageLayout.ShaderRead, ImageLayout.General ) );
 		sampledMips.Clear();
+		sampledRanges.Clear();
 	}
+
+	// Mips sampled by bindless index of textures the dispatch writes, in ShaderRead for it alone
+	readonly List<BindlessTexture> sampledRanges = new();
+
+	// Names warned of once: a texture sampled and written in the same mips by index
+	readonly HashSet<string> warnedOverlaps = new();
+
+	static TextureBarrier RangeBarrier( BindlessTexture range, ImageLayout from, ImageLayout to ) => new()
+	{
+		Texture = range.Texture,
+		OldLayout = from,
+		NewLayout = to,
+		SourceStage = PipelineStage.AllCommands,
+		SourceAccess = MemoryAccess.MemoryWrite,
+		DestinationStage = PipelineStage.AllCommands,
+		DestinationAccess = MemoryAccess.MemoryRead | MemoryAccess.MemoryWrite,
+		BaseMip = range.FirstMip,
+		MipCount = range.MipCount,
+		LayerCount = 0,
+	};
 
 	readonly List<(TextureHandle Texture, int Mip)> sampledMips = new();
 

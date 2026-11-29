@@ -257,6 +257,94 @@ public class GraphicsContextTests : GpuTest
 		Device.Destroy( normals );
 	}
 
+	// A compute module that samples one texture and writes another, both by bindless index
+	const string BindlessCopy = """
+		#include "sbox/pass.slangh"
+		Mode( Default );
+		#include "sbox/system.slangh"
+		#if ( PROGRAM == VFX_PROGRAM_CS )
+		#include "sbox/classes/bindless.slangh"
+		int SourceIndex < Attribute( "SourceIndex" ); >;
+		int TargetIndex < Attribute( "TargetIndex" ); >;
+		[numthreads( 8, 8, 1 )]
+		[shader( "compute" )] void MainCs( uint3 id : SV_DispatchThreadID )
+		{
+			Bindless::GetRWTexture2D( TargetIndex )[id.xy] = Bindless::GetTexture2D( SourceIndex ).Load( int3( id.xy, 0 ) );
+		}
+		#endif
+		""";
+
+	/// <summary>
+	/// Each texture a dispatch reaches by bindless index carries its own access (<see cref="ShaderAttributes.SetBindless"/>):
+	/// one that samples A and writes B puts A in <see cref="ImageLayout.ShaderRead"/>, as its sampled descriptor names, and B
+	/// in <see cref="ImageLayout.General"/>, though the shader uses both bindless arrays. A texture among its attributes with
+	/// no access told (C) is left alone once any is told. It used to put every texture among its attributes in General.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void BindlessTexturesCarryTheirOwnAccess()
+	{
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-bindless-access-{Guid.NewGuid():N}" );
+		System.IO.Directory.CreateDirectory( System.IO.Path.Combine( folder, "shaders" ) );
+		try
+		{
+			System.IO.File.WriteAllText( System.IO.Path.Combine( folder, "shaders", "bindless_copy_test.shader" ), BindlessCopy );
+			using var compiling = new BackendDevice( Device );
+			compiling.Passes.CacheFolder = System.IO.Path.Combine( folder, "cache" );
+			compiling.Passes.UseOffline = false;
+			compiling.Content.Add( folder );
+			using var compute = new ShaderDrawer( compiling );
+			var shader = compiling.Shaders.Load( "shaders/bindless_copy_test.shader" );
+			Assert.IsNotNull( shader, "the test module loads" );
+
+			var list = Device.BeginCommandList( QueueType.Graphics, "Bindless access" );
+			var context = new GraphicsContext( Device, compute, list );
+			var usage = TextureUsage.Sampled | TextureUsage.Storage | TextureUsage.CopyDestination | TextureUsage.CopySource;
+			var a = Device.CreateTexture( TextureInfo.Texture2D( 16, 16, Format.RGBA8Unorm, name: "A" ) with { Usage = usage } );
+			var b = Device.CreateTexture( TextureInfo.Texture2D( 16, 16, Format.RGBA8Unorm, name: "B" ) with { Usage = usage } );
+			var c = Device.CreateTexture( TextureInfo.Texture2D( 16, 16, Format.RGBA8Unorm, name: "C" ) with { Usage = usage } );
+			Assert.IsTrue( Device.StorageIndex( b ) >= 0, "B has a bindless storage slot" );
+
+			var colour = new byte[16 * 16 * 4];
+			for ( int i = 0; i < colour.Length; i += 4 ) (colour[i], colour[i + 1], colour[i + 2], colour[i + 3]) = (10, 200, 30, 255);
+			list.Barrier( TextureBarrier.Transition( a, ImageLayout.Undefined, ImageLayout.CopyDestination, PipelineStage.None, MemoryAccess.None, PipelineStage.Transfer, MemoryAccess.TransferWrite ) );
+			list.UpdateTexture( a, colour, 0, 0, 16, 16 );
+			context.Track( a, ImageLayout.CopyDestination );
+			context.Track( b, ImageLayout.Undefined );
+			list.Barrier( TextureBarrier.Transition( c, ImageLayout.Undefined, ImageLayout.CopyDestination, PipelineStage.None, MemoryAccess.None, PipelineStage.Transfer, MemoryAccess.TransferWrite ) );
+			context.Track( c, ImageLayout.CopyDestination );
+
+			var attributes = new ShaderAttributes();
+			attributes.SetBindless( "SourceIndex", a, BindlessAccess.Sampled );
+			attributes.SetBindless( "TargetIndex", b, BindlessAccess.Storage );
+			attributes.Set( "Unrelated", c );
+			var variant = compute.Variant( shader, attributes );
+			Assert.IsTrue( variant.ReadsBindlessTextures && variant.UsesBindlessStorageTextures, "the shader uses both bindless arrays" );
+
+			Assert.IsTrue( context.Dispatch( shader, attributes, 2, 2, 1 ) );
+			Assert.AreEqual( ImageLayout.ShaderRead, context.LayoutOf( a ), "sampled by index: as its descriptor names" );
+			Assert.AreEqual( ImageLayout.General, context.LayoutOf( b ), "written by index" );
+			Assert.AreEqual( ImageLayout.CopyDestination, context.LayoutOf( c ), "no access told: left alone" );
+
+			var readback = Device.CreateBuffer( new BufferInfo { Size = 16 * 16 * 4, Memory = MemoryLocation.Readback, Name = "B" } );
+			list.Barrier( TextureBarrier.Transition( b, ImageLayout.General, ImageLayout.CopySource, PipelineStage.AllCommands, MemoryAccess.MemoryWrite, PipelineStage.Transfer, MemoryAccess.TransferRead ) );
+			list.CopyTextureToBuffer( b, 0, 0, readback );
+			list.Barrier( new BufferBarrier { Buffer = readback, SourceStage = PipelineStage.Transfer, SourceAccess = MemoryAccess.TransferWrite, DestinationStage = PipelineStage.Host, DestinationAccess = MemoryAccess.HostRead } );
+			Device.Wait( Device.Submit( list ) );
+			Assert.AreEqual( ((byte)10, (byte)200, (byte)30, (byte)255), Pixel( Device.Map( readback ).ToArray(), 16, 9, 9 ), "B holds what was sampled from A" );
+
+			context.Release();
+			Device.Destroy( readback );
+			Device.Destroy( a );
+			Device.Destroy( b );
+			Device.Destroy( c );
+		}
+		finally
+		{
+			System.IO.Directory.Delete( folder, true );
+		}
+	}
+
 	/// <summary>
 	/// Reflection says which bindless arrays a compute variant reaches, as only what its code uses is reflected: screen-space
 	/// reflections' intersect pass samples last frame's colour by bindless index, and its other textures are bound.
