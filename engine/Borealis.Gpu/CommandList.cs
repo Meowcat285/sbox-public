@@ -130,6 +130,9 @@ public sealed unsafe class CommandList
 	readonly ulong[] layouts = new ulong[2];
 	readonly PipelineSetLayouts[] layoutSets = new PipelineSetLayouts[2];
 	readonly int[] dirty = new int[2];
+
+	// The device's bindless epoch each bind point last bound the bindless set at (Device.BindlessEpoch)
+	readonly int[] bindlessEpochs = new int[2];
 	// Last pipeline bound: draws in a row often share one
 	readonly ulong[] boundPipelines = new ulong[2];
 
@@ -1561,8 +1564,13 @@ public sealed unsafe class CommandList
 		var layout = layouts[bindPoint];
 		if ( layout == 0 ) throw new InvalidOperationException( bindPoint == 0 ? "No graphics pipeline is bound" : "No compute pipeline is bound" );
 
+		// A raw buffer slot written since this point bound the bindless set, without update-after-bind: bind it again
+		var epoch = Volatile.Read( ref device.BindlessEpoch );
+		if ( epoch != bindlessEpochs[bindPoint] ) dirty[bindPoint] |= 1 << ShaderAbi.BindlessSet;
+
 		var mask = dirty[bindPoint];
 		if ( mask == 0 ) return;
+		if ( (mask & (1 << ShaderAbi.BindlessSet)) != 0 ) bindlessEpochs[bindPoint] = epoch;
 
 		// Each stretch of consecutive sets to bind goes in one call, their dynamic offsets in set order: a pipeline change
 		// dirties sets 0 to 5 together, and every call costs the driver as much as a set more in it

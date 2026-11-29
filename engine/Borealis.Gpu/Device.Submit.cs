@@ -1795,6 +1795,12 @@ public sealed unsafe partial class Device
 	/// </summary>
 	public int BindlessIndex( BufferHandle buffer ) => TryBindlessIndex( buffer, out var slot ) ? slot : throw new GpuException( $"The bindless table is out of raw buffer slots ({BindlessTable.BufferCount})" );
 
+	/// <summary>
+	/// Bumped as a raw buffer slot is written on a device without update-after-bind for storage buffers: a list binds the
+	/// bindless set again before its next draw or dispatch once it moves (<see cref="CommandList"/>).
+	/// </summary>
+	internal int BindlessEpoch;
+
 	/// <summary>How many slots the bindless raw buffer array has.</summary>
 	public int RawBufferSlots => BindlessTable.BufferCount;
 
@@ -1818,6 +1824,10 @@ public sealed unsafe partial class Device
 				if ( slot >= 0 ) return true;
 				if ( !Bindless.TryAddBuffer( record.Buffer, 0, (ulong)record.Size, out slot, reserve ) ) return false;
 				record.BindlessSlot = slot + 1;
+
+				// Without update-after-bind a bound table's descriptors may be read as it's bound: lists bind it again
+				// before their next draw or dispatch, so what they record next sees the new slot
+				if ( !Bindless.BuffersUpdateAfterBind ) Interlocked.Increment( ref BindlessEpoch );
 				return true;
 			}
 		}

@@ -429,6 +429,15 @@ public sealed unsafe partial class Device : IDisposable
 				continue;
 			}
 
+			var indexing = new VkPhysicalDeviceDescriptorIndexingProperties { sType = VkStructureType.PhysicalDeviceDescriptorIndexingProperties };
+			var properties2 = new VkPhysicalDeviceProperties2 { sType = VkStructureType.PhysicalDeviceProperties2, pNext = &indexing };
+			Instance.vkGetPhysicalDeviceProperties2( device, &properties2 );
+			if ( BindlessLimitProblem( indexing ) is { } limit )
+			{
+				rejected.Append( $" {name}: {limit}." );
+				continue;
+			}
+
 			var score = properties.deviceType switch { 2 => 300, 1 => 200, 3 => 100, _ => 0 };
 			if ( preferred is not null && name.Contains( preferred, StringComparison.OrdinalIgnoreCase ) ) score += 1000;
 			if ( score > bestScore )
@@ -441,6 +450,22 @@ public sealed unsafe partial class Device : IDisposable
 
 		if ( best == 0 ) throw new GpuException( $"No GPU supports what Borealis.Gpu needs.{rejected}" );
 		return best;
+	}
+
+	/// <summary>
+	/// What the bindless set's fixed layout needs that a device's update-after-bind limits don't allow, or null: its raw
+	/// buffer array (<see cref="BindlessTable.BufferCount"/>) and its two single buffers in every stage, and the samplers
+	/// s&amp;box's shaders declare (<c>g_bindless_Sampler[2048]</c>). The set's layout is an update-after-bind pool's, so these
+	/// limits apply whether or not its buffer bindings update after bind.
+	/// </summary>
+	internal static string BindlessLimitProblem( in VkPhysicalDeviceDescriptorIndexingProperties indexing )
+	{
+		const uint StorageBuffers = BindlessTable.BufferCount + 2, Samplers = 2048;
+		var buffers = Math.Min( indexing.maxPerStageDescriptorUpdateAfterBindStorageBuffers, indexing.maxDescriptorSetUpdateAfterBindStorageBuffers );
+		if ( buffers < StorageBuffers ) return $"binds {buffers} storage buffers in its bindless set, which needs {StorageBuffers}";
+		var samplers = Math.Min( indexing.maxPerStageDescriptorUpdateAfterBindSamplers, indexing.maxDescriptorSetUpdateAfterBindSamplers );
+		if ( samplers < Samplers ) return $"binds {samplers} samplers in its bindless set, which s&box's shaders declare {Samplers} of";
+		return null;
 	}
 
 	bool HasRequiredFeatures( nint device )

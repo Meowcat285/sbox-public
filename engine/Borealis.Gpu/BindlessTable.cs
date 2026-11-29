@@ -277,9 +277,9 @@ internal sealed unsafe class BindlessTable : IDisposable
 
 	public void RemoveBuffer( int slot )
 	{
-		// Without update-after-bind for storage buffers the slot can't be written while recorded or pending work may still
-		// read it (only unused descriptors update while pending): it keeps the freed buffer's descriptor until handed out again
-		if ( defaultBuffer != 0 && buffersUpdateAfterBind )
+		// Called as the buffer is retired, once no submitted work can read it: the slot is unused, so it's written either way
+		// (without update-after-bind, as an unused descriptor), and a stale index reads the default, not a destroyed buffer
+		if ( defaultBuffer != 0 )
 		{
 			var info = new VkDescriptorBufferInfo { buffer = defaultBuffer, range = defaultBufferSize };
 			Write( ShaderAbi.BindlessBuffers, (uint)slot, VkDescriptorType.StorageBuffer, null, &info );
