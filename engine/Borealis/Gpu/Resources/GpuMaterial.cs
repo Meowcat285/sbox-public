@@ -116,6 +116,15 @@ public abstract class GpuMaterial : IDisposable
 	public virtual bool? AnimatesVertices => false;
 
 	/// <summary>
+	/// Whether its shader reads the sun's shadow maps away from the surfaces a view's depth holds (a post-process or compute
+	/// effect that ray-marches light shafts or fog), as it declares with <c>BoolAttribute( ReadsSunShadowsOffSurfaces, true )</c>.
+	/// A dispatch or full-screen draw of it tells the device (<see cref="GpuDevice.NoteUse"/>), and for a few frames after the sun
+	/// shadow views' receiver masks keep every caster (<see cref="Shadows.ShadowReceiverMasks.EffectsReadSunShadows"/>), as they
+	/// do for the built-in volumetric fog.
+	/// </summary>
+	internal virtual bool ReadsSunShadowsOffSurfaces => false;
+
+	/// <summary>
 	/// Whether it's lit from a light probe when its object isn't lightmapped.
 	/// </summary>
 	public abstract bool NeedsLightProbe { get; }

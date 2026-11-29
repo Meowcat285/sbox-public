@@ -24,7 +24,8 @@ internal sealed class ShadowLayer : MeshLayer
 		foreach ( var pass in frame.System.ShadowMaps.Drawn )
 			if ( !frame.System.CanRecordOffMainThread( pass, this ) ) return FrameResources.Untracked;
 
-		return FrameResources.None;
+		// Its casters culled by the main view's receiver masks
+		return frame.System.ShadowMaps.ReceiverMasks is { Count: > 0 } ? FrameResources.ShadowReceivers : FrameResources.None;
 	}
 
 	public override FrameResources Writes => FrameResources.ShadowMaps;

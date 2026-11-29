@@ -464,11 +464,15 @@ internal sealed class HeadlessContext : GpuContext
 	public override void Dispatch( GpuMaterial computeShader, ShaderParameters parameters, int x, int y, int z )
 	{
 		Invalidate();
+		device.NoteUse( computeShader );
 		Record( Command( GpuOp.Dispatch ) with { Material = computeShader, Parameters = parameters, Threads = (x, y, z) } );
 	}
 
 	public override void DrawFullscreen( GpuMaterial material, ShaderParameters parameters, StringToken shaderMode )
-		=> Record( Command( GpuOp.DrawFullscreen ) with { Material = material, Parameters = parameters, Mode = shaderMode, Texture = bound.Color, Depth = bound.Depth } );
+	{
+		device.NoteUse( material );
+		Record( Command( GpuOp.DrawFullscreen ) with { Material = material, Parameters = parameters, Mode = shaderMode, Texture = bound.Color, Depth = bound.Depth } );
+	}
 
 	public override void DrawIndexedInstanced( in RenderMesh.Draw draw, int instanceCount )
 		=> Record( Command( GpuOp.DrawIndexed ) with { Count = instanceCount, Texture = bound.Color, Depth = bound.Depth } );

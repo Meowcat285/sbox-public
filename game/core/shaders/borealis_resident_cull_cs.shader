@@ -20,6 +20,7 @@ Mode( Default );
 #include "sbox/record_offsets.slangh"
 #include "sbox/lod_fade.slangh"
 #include "sbox/gpu_driven_cull.slangh"
+#include "sbox/receiver_mask.slangh"
 
 // The visibility-driven forward pass: each fragment's frame stamp, written where a prepass view draws ids and read by its
 // forward view in the next dispatch
@@ -468,6 +469,18 @@ void Squeeze( uint nGroup, uint nThread )
 			vPlanes[p] = asfloat( frame.Load4( vView.x + CullViewRecord_Planes + p * CullViewRecord_PlanesStride ) );
 		float4 vCamera = asfloat( frame.Load4( vView.x + CullViewRecord_CameraAndThreshold ) );
 		bKept = bKept && BoundsKept( vPlanes, vCamera, !bMeshes || ( vViewFlags.y & 1 ) == 0, vCenter, vExtents );
+
+		// A sun shadow view's receiver mask (sbox/receiver_mask.slangh): a caster whose shadow reaches no receiver of its map
+		uint2 vReceivers = uint2( frame.Load( vView.x + CullViewRecord_ReceiverMask ), frame.Load( vView.x + CullViewRecord_ReceiverMaskAt ) );
+		bool bMaskCulled = false;
+		if ( bKept && vReceivers.x != None )
+		{
+			bKept = ReceiverMaskKeeps( g_bindless_VertexBuffers[ vReceivers.x ], vReceivers.y, vCenter, vExtents );
+			bMaskCulled = !bKept;
+		}
+		uint nMaskCulled = WaveActiveSum( bMaskCulled ? vDraw.y / 3 : 0u );
+		if ( nMaskCulled != 0 && ( vViewFlags.x & 16 ) != 0 && WaveIsFirstLane() )
+			CountMaskCulled( nMaskCulled );
 
 		// No lane in this wave can contribute a draw, an LOD update or a counter for this view.
 		if ( !WaveActiveAnyTrue( bKept ) )

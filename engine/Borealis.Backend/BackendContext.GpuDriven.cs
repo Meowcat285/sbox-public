@@ -54,7 +54,10 @@ internal sealed partial class BackendContext
 		/// This frame's stamp for LOD fades: time in ticks of 1/256 s (bits 0-13) and frame (bits 14-23) (<see cref="BackendDevice.LodFadeNow"/>);
 		/// a fade's length, in ticks (<see cref="BackendDevice.LodFades"/>).
 		/// </summary>
-		public uint LodFadeNow, LodFadeTicks, Pad0;
+		public uint LodFadeNow, LodFadeTicks;
+
+		/// <summary>The frame's transforms' bindless slot, for a mesh draw's instances tested against a receiver mask; none otherwise.</summary>
+		public uint Transforms;
 	}
 
 	/// <summary><c>borealis_meshlet_cull_cs</c>'s <c>BorealisMeshletCull_t</c> (<see cref="HandFilledConstants"/>).</summary>
@@ -796,6 +799,9 @@ internal sealed partial class BackendContext
 	}
 
 	const int CullViewBytes = CullViewRecord.Size;
+
+	/// <summary>The words of a mesh draw's model box (centre, extents, each padded to four) before its instances' slots, under a receiver mask.</summary>
+	const int InstanceBoxWords = 8;
 	const int CullBatchBytes = BatchRecord.Size;
 
 	/// <summary>
@@ -846,12 +852,15 @@ internal sealed partial class BackendContext
 		// A plan's buckets have its records; the rest have their batches
 		var batchCount = plan is not null ? plan.BatchRecords.Length / (CullBatchBytes / 4) : 0;
 		var instanceFragments = 0;
+
+		// A sun shadow view's receiver mask: a mesh draw's instances are tested by their draw's model box, written before their slots
+		var masked = ReceiverMaskSlot( cull ) >= 0;
 		for ( int b = plan is not null ? prefixBuckets : 0; b < gpuDrivenBucketCount; b++ )
 		{
 			batchCount += gpuDrivenBuckets[b].Batches.Count;
 			foreach ( var (_, index) in gpuDrivenBuckets[b].Batches )
 			{
-				if ( batches[index].Instances ) instanceFragments += batches[index].Count;
+				if ( batches[index].Instances ) instanceFragments += batches[index].Count + (masked ? InstanceBoxWords : 0);
 			}
 		}
 
@@ -1073,6 +1082,17 @@ internal sealed partial class BackendContext
 						var (vertexMaterial, pixelMaterial) = Records( tables, bucket, material, geometry.UncompressedTangentFrame, vertexAttributes, pixelAttributes );
 						fragmentCount = batch.Count;
 						cullBatch.First = tables.Draw( pooled.GeometryRecord, vertexMaterial, pixelMaterial, flags, pooled.FirstIndex + (uint)batch.Draw.StartIndex, (uint)batch.Draw.IndexCount, geometry.BaseVertex, pooled.IndexPageSlot );
+						if ( masked )
+						{
+							var bounds = batch.Mesh.Bounds;
+							var center = bounds.Center;
+							var extents = bounds.Size * 0.5f;
+							var box = transformSlots.Slice( slotsWritten, InstanceBoxWords );
+							(box[0], box[1], box[2], box[3]) = (BitConverter.SingleToUInt32Bits( center.x ), BitConverter.SingleToUInt32Bits( center.y ), BitConverter.SingleToUInt32Bits( center.z ), 0);
+							(box[4], box[5], box[6], box[7]) = (BitConverter.SingleToUInt32Bits( extents.x ), BitConverter.SingleToUInt32Bits( extents.y ), BitConverter.SingleToUInt32Bits( extents.z ), 0);
+							slotsWritten += InstanceBoxWords;
+						}
+
 						cullBatch.Transform = (uint)(frameOffset + transformSlotsOffset + slotsWritten * 4);
 						for ( int k = 0; k < fragmentCount; k++ ) transformSlots[slotsWritten++] = (uint)transforms.InstanceSlot( batch.FirstInstance + k );
 
@@ -1246,7 +1266,7 @@ internal sealed partial class BackendContext
 
 		// The view record, with the Hi-Z tail's candidates where the prepass is culled in two phases
 		var hizOffsets = !hiz ? default : deviceRegion ? WriteHiZTail( data.Slice( headBytes + tailBytes, hizHeadBytes ), 0, runs, hizFirstSlot, hizTail ) : WriteHiZTail( data, hizTail, runs, hizFirstSlot );
-		WriteCullView( cull, data, r.Color is null, hiz ? HiZBitsSlot( visibility ) : uint.MaxValue, hiz ? (uint)(frameOffset + hizOffsets.Candidates) : 0 );
+		WriteCullView( cull, data, r.Color is null, hiz ? HiZBitsSlot( visibility ) : uint.MaxValue, hiz ? (uint)(frameOffset + hizOffsets.Candidates) : 0, receivers: true );
 
 		if ( deviceRegion )
 		{
@@ -1341,6 +1361,7 @@ internal sealed partial class BackendContext
 				Corners = lists && device.MeshletStore is { } cornerStore ? (uint)cornerStore.CornerSlotCovering( tables.DrawRecords ) : uint.MaxValue,
 				LodFadeNow = device.LodFadeNow,
 				LodFadeTicks = fades.Ticks,
+				Transforms = ReceiverMaskSlot( cull ) >= 0 && attributes.Get( TransformBufferName ) is GpuBuffer { Resource: BackendBuffer { Live: true } transformBuffer } ? (uint)Gpu.BindlessIndex( transformBuffer.Handle ) : uint.MaxValue,
 			} );
 			cullAttributes.Clear();
 			cullAttributes.SetById( CullAttribute.Frame, frameBuffer );

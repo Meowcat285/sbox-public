@@ -74,7 +74,7 @@ cbuffer BorealisGpuDrivenCull_t
 	uint g_nCullCorners;		// bindless slot of the meshlet store's corner runs (16 bytes per draw record: in its last two words the lowest first corner and how many values from it, 0 until known), or None
 	uint g_nCullLodFadeNow;
 	uint g_nCullLodFadeTicks;
-	uint g_nCullPad0;
+	uint g_nCullTransforms;
 };
 
 static const uint None = 0xffffffffu;

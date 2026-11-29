@@ -1720,6 +1720,7 @@ internal sealed partial class BackendContext : GpuContext
 	{
 		if ( recording is null || computeShader is not BackendMaterial { Shader: { } shader } m ) return;
 		if ( shader[ShaderProgramType.Compute] is null || shader.Modes.Count == 0 ) return;
+		device.NoteUse( m );
 
 		var variant = Variant( m, shader.Modes[0].Name );
 		if ( variant?.Compute?.Bytecode is null ) return;
@@ -1759,6 +1760,7 @@ internal sealed partial class BackendContext : GpuContext
 	bool Fullscreen( GpuMaterial material, ShaderParameters parameters, StringToken shaderMode, int instances = 1 )
 	{
 		if ( recording is null || material is not BackendMaterial { Shader: { } shader } || shader.Modes.Count == 0 ) return false;
+		device.NoteUse( material );
 
 		// The mode's name is looked up once per shader: the lookup walks the shader's modes, whose enumerator is an allocation
 		var mode = CachedModeName( shader, shaderMode ) is null ? Token( shader.Modes[0].Name ) : shaderMode;

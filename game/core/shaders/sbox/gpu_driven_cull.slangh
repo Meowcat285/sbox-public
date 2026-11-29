@@ -53,6 +53,16 @@ void CountSurvivors( uint nViewFlags, uint nBatches, uint nSurvivors, uint nTria
 		g_Stats.InterlockedAdd( nAt + 12, 1, nOld );
 }
 
+// The triangles receiver masks leave out (sbox/receiver_mask.slangh), in slot 0's first two words (low, high), which no
+// view's counts use
+void CountMaskCulled( uint nTriangles )
+{
+	uint nOld;
+	g_Stats.InterlockedAdd( 0, nTriangles, nOld );
+	if ( nOld + nTriangles < nOld )
+		g_Stats.InterlockedAdd( 4, 1, nOld );
+}
+
 bool Inside( float4 vPlane, float3 vCenter, float3 vExtents )
 {
 	return dot( vPlane.xyz, vCenter ) + vPlane.w + dot( vExtents, abs( vPlane.xyz ) ) >= 0;

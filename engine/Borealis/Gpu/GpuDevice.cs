@@ -1,3 +1,5 @@
+using System.Threading;
+
 namespace Borealis;
 
 /// <summary>
@@ -294,6 +296,29 @@ public abstract class GpuDevice
 
 	/// <summary>A slot for a render system to count what the GPU culls let through (<see cref="CullCounts"/>), 0 when the device counts none.</summary>
 	internal virtual int AcquireCullStats() => 0;
+
+	/// <summary>
+	/// The triangles the shadow views' receiver masks left out (<see cref="Shadows.ShadowReceiverMasks"/>) in a frame a few back,
+	/// from the culls' counters; -1 where the device doesn't count them.
+	/// </summary>
+	internal virtual long ReceiverMaskCulledTriangles => -1;
+
+	long offSurfaceSunReads;
+
+	/// <summary>
+	/// How many dispatches and full-screen draws so far used a material that reads the sun's shadows off surfaces
+	/// (<see cref="GpuMaterial.ReadsSunShadowsOffSurfaces"/>): a count that moves while such an effect runs.
+	/// </summary>
+	internal long OffSurfaceSunReads => Interlocked.Read( ref offSurfaceSunReads );
+
+	/// <summary>
+	/// A context dispatched or drew <paramref name="material"/> full screen: count it in <see cref="OffSurfaceSunReads"/> if it
+	/// reads the sun's shadows off surfaces. Any recording thread.
+	/// </summary>
+	internal void NoteUse( GpuMaterial material )
+	{
+		if ( material is { ReadsSunShadowsOffSurfaces: true } ) Interlocked.Increment( ref offSurfaceSunReads );
+	}
 
 	/// <summary>Give back a slot from <see cref="AcquireCullStats"/>.</summary>
 	internal virtual void ReleaseCullStats( int slot ) { }

@@ -37,6 +37,7 @@ internal sealed partial class BackendContext
 	{
 		if ( recording is null || computeShader is not BackendMaterial { Shader: { } shader } ) return;
 		if ( shader[ShaderProgramType.Compute] is null || shader.Modes.Count == 0 ) return;
+		device.NoteUse( computeShader );
 		var given = parameters as BackendParameters;
 
 		object Value( StringToken token ) => given?.Get( token ) ?? Lookup( token );

@@ -1285,6 +1285,29 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 
 	long animatesVertices;
 
+	/// <summary>
+	/// Whether its shader declares <c>BoolAttribute( ReadsSunShadowsOffSurfaces, true )</c>: an effect that reads the sun's shadows
+	/// away from the depth's surfaces. Read from its first mode when it has no forward one (a compute or post-process shader).
+	/// Worked out once per load.
+	/// </summary>
+	internal override bool ReadsSunShadowsOffSurfaces
+	{
+		get
+		{
+			if ( Shader is null ) return false;
+			var known = Volatile.Read( ref readsSunShadows );
+			if ( (known & 3) == 0 || (int)(known >> 2) != loads )
+			{
+				known = ((long)loads << 2) | (Attribute( "ReadsSunShadowsOffSurfaces", false, anyMode: true ) ? 2L : 1L);
+				Volatile.Write( ref readsSunShadows, known );
+			}
+
+			return (known & 3) == 2;
+		}
+	}
+
+	long readsSunShadows;
+
 	public override bool NeedsLightProbe
 	{
 		get
@@ -1300,14 +1323,17 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 
 	/// <summary>
 	/// A bool attribute of the material as native's <c>GetBoolAttributeOrDefault</c> reads it: the compiled material's,
-	/// else what its shader's forward static combos export (<c>BoolAttribute( NeedsLightProbe, ... )</c>).
+	/// else what its shader's forward static combos export (<c>BoolAttribute( NeedsLightProbe, ... )</c>). With
+	/// <paramref name="anyMode"/>, a shader with no forward mode is read in its first, its compute stage's combos too.
 	/// </summary>
-	internal bool Attribute( string name, bool fallback )
+	internal bool Attribute( string name, bool fallback, bool anyMode = false )
 	{
 		if ( File?.IntAttributes is { } own && own.TryGetValue( name, out var set ) ) return set != 0;
-		if ( Shader is not { } shader || (shader.Mode( "Forward" ) ?? shader.Mode( "VrForward" )) is not { } mode ) return fallback;
+		if ( Shader is not { } shader ) return fallback;
+		var mode = shader.Mode( "Forward" ) ?? shader.Mode( "VrForward" ) ?? (anyMode && shader.Modes.Count > 0 ? shader.Modes[0] : null);
+		if ( mode is null ) return fallback;
 
-		foreach ( var type in (ReadOnlySpan<ShaderProgramType>)[ShaderProgramType.Features, ShaderProgramType.Vertex, ShaderProgramType.Pixel] )
+		foreach ( var type in (ReadOnlySpan<ShaderProgramType>)[ShaderProgramType.Features, ShaderProgramType.Vertex, ShaderProgramType.Pixel, ShaderProgramType.Compute] )
 		{
 			if ( shader[type] is not { } program ) continue;
 			var id = shader.StaticComboId( program, mode, Features );

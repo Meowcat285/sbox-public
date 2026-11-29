@@ -393,6 +393,12 @@ public abstract class SurfaceMaterial : GpuMaterial, IStreamDependent
 	public override bool? AnimatesVertices => Program is { Stale: false } ? Attribute( "AnimatesVertices", false ) : null;
 
 	/// <summary>
+	/// Once its program has compiled: whether its module declares <c>BoolAttribute( ReadsSunShadowsOffSurfaces, true )</c>
+	/// (<see cref="GpuMaterial.ReadsSunShadowsOffSurfaces"/>).
+	/// </summary>
+	internal override bool ReadsSunShadowsOffSurfaces => Program is { Stale: false } && Attribute( "ReadsSunShadowsOffSurfaces", false );
+
+	/// <summary>
 	/// Always: a surface lights through the engine's lighting, which reads a probe volume's baked light and occlusion
 	/// when its object isn't lightmapped, as today's lit shaders declare (<c>NeedsLightProbe</c>,
 	/// <c>UsesBakedLightingFromProbe</c>).

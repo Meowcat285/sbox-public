@@ -10,7 +10,7 @@ namespace Borealis.Backend;
 /// <summary>The record definitions these structs were generated from: the hash of sbox/records.slangh.</summary>
 internal static class RecordDefinitionsHash
 {
-	public const string Value = "26B9F0B1E004CD08";
+	public const string Value = "8FEF4E588B5C08A8";
 }
 
 /// <summary>A GPU-driven draw: what a fragment draws with, made once (GpuDrivenTables.Draw).</summary>
@@ -239,7 +239,7 @@ internal partial struct LightingRecord
 internal partial struct CullViewRecord
 {
 	/// <summary>Bytes of one record.</summary>
-	public const int Size = 160;
+	public const int Size = 176;
 
 	/// <summary>Byte offset of <see cref="Planes"/> in the record.</summary>
 	public const int PlanesOffset = 0;
@@ -311,6 +311,68 @@ internal partial struct CullViewRecord
 	public const int LodUnitsOffset = 156;
 	/// <summary>The generated levels' error units: pixels per unit at distance 1, or texels per unit, over the limit.</summary>
 	public float LodUnits;
+
+	/// <summary>Byte offset of <see cref="ReceiverMask"/> in the record.</summary>
+	public const int ReceiverMaskOffset = 160;
+	/// <summary>A sun shadow view's receiver mask (ShadowReceiverMasks): the bindless slot of the buffer holding it, or 0xffffffff for none.</summary>
+	public uint ReceiverMask;
+
+	/// <summary>Byte offset of <see cref="ReceiverMaskAt"/> in the record.</summary>
+	public const int ReceiverMaskAtOffset = 164;
+	/// <summary>The byte offset of its mask (a ReceiverMaskHeader, then its bits) in that buffer.</summary>
+	public uint ReceiverMaskAt;
+
+	/// <summary>Byte offset of <see cref="Reserved0"/> in the record.</summary>
+	public const int Reserved0Offset = 168;
+	/// <summary>Unused: the record stays a multiple of 16 bytes.</summary>
+	public uint Reserved0;
+
+	/// <summary>Byte offset of <see cref="Reserved1"/> in the record.</summary>
+	public const int Reserved1Offset = 172;
+	public uint Reserved1;
+}
+
+/// <summary>Where a sun shadow view's shadows can be read (borealis_shadow_receivers_cs): a grid of ReceiverMaskCells by ReceiverMaskCells cells over its map, a bit each, after this header. A caster whose box misses every set cell shadows no pixel through the map.</summary>
+[StructLayout( LayoutKind.Sequential, Pack = 4 )]
+internal partial struct ReceiverMaskHeader
+{
+	/// <summary>Bytes of one record.</summary>
+	public const int Size = 80;
+
+	/// <summary>Byte offset of <see cref="RowX"/> in the record.</summary>
+	public const int RowXOffset = 0;
+	/// <summary>World to the map's clip x and y (its projection's first two rows).</summary>
+	public System.Numerics.Vector4 RowX;
+
+	/// <summary>Byte offset of <see cref="RowY"/> in the record.</summary>
+	public const int RowYOffset = 16;
+	public System.Numerics.Vector4 RowY;
+
+	/// <summary>Byte offset of <see cref="Sphere0"/> in the record.</summary>
+	public const int Sphere0Offset = 32;
+	/// <summary>The cascade's selection sphere and the one before it (xyz, radius widened by the margin): only points within either mark the mask. A negative radius: every point does.</summary>
+	public System.Numerics.Vector4 Sphere0;
+
+	/// <summary>Byte offset of <see cref="Sphere1"/> in the record.</summary>
+	public const int Sphere1Offset = 48;
+	public System.Numerics.Vector4 Sphere1;
+
+	/// <summary>Byte offset of <see cref="Margin"/> in the record.</summary>
+	public const int MarginOffset = 64;
+	/// <summary>The margin in clip units (filter and normal offset), and whether the mask culls (non-zero).</summary>
+	public float Margin;
+
+	/// <summary>Byte offset of <see cref="Culls"/> in the record.</summary>
+	public const int CullsOffset = 68;
+	public uint Culls;
+
+	/// <summary>Byte offset of <see cref="Reserved0"/> in the record.</summary>
+	public const int Reserved0Offset = 72;
+	public uint Reserved0;
+
+	/// <summary>Byte offset of <see cref="Reserved1"/> in the record.</summary>
+	public const int Reserved1Offset = 76;
+	public uint Reserved1;
 }
 
 /// <summary>A fragment in the fragment table: a piece of an aggregate the GPU culls on its own (BackendContext.WriteFragments).</summary>

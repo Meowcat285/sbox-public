@@ -194,6 +194,8 @@ internal sealed class HeadlessMaterial( string name, string shader ) : GpuMateri
 	public bool LightProbe { get; init; } = true;
 	public bool Stencil { get; init; }
 	public override bool NeedsStencil => Stencil;
+	public bool SunShadowsOffSurfaces { get; init; }
+	internal override bool ReadsSunShadowsOffSurfaces => SunShadowsOffSurfaces;
 
 	public override void Dispose() => Disposed = true;
 }
