@@ -23,8 +23,7 @@ public sealed class BindingChecks
 {
 	readonly Device gpu;
 
-	// Variants checked with an attribute set: each pair once, forgotten wholesale past a bound
-	readonly HashSet<(ShaderVariant, ShaderAttributes)> checkedPairs = new();
+	// Pairs remembered (lastValues), forgotten wholesale past a bound
 	const int CheckedKept = 8192;
 
 	// What was said, so it's said once in the process (each context has a drawer of its own)
@@ -48,30 +47,63 @@ public sealed class BindingChecks
 	/// </summary>
 	public static void Describe( byte[] data, Type type )
 	{
-		if ( data is null || type is null || described.TryGetValue( data, out var known ) && known == type ) return;
+		if ( data is null ) return;
+		if ( type is null )
+		{
+			described.Remove( data );
+			return;
+		}
+
+		if ( described.TryGetValue( data, out var known ) && known == type ) return;
 		described.AddOrUpdate( data, type );
 	}
 
-	/// <summary>Check a variant's bindings with <paramref name="attributes"/>, the first time this pair is bound.</summary>
+	/// <summary>Say that <paramref name="copy"/> holds what <paramref name="source"/> does: a copy of the bytes keeps their struct, an untagged source clears it.</summary>
+	public static void CopyDescription( byte[] source, byte[] copy )
+	{
+		if ( source is null || copy is null || ReferenceEquals( source, copy ) ) return;
+		Describe( copy, described.TryGetValue( source, out var type ) ? type : null );
+	}
+
+	/// <summary>The struct <paramref name="data"/> was said to hold (<see cref="Describe"/>), or null.</summary>
+	public static Type DescriptionOf( byte[] data ) => data is not null && described.TryGetValue( data, out var type ) ? type : null;
+
+	/// <summary>
+	/// Check a variant's bindings with <paramref name="attributes"/>: each binding again whenever its value (or the struct
+	/// its bytes hold) changes from what this pair last had, inherited values included, so a set reused from draw to draw
+	/// is checked as it changes and costs a comparison a binding while it doesn't.
+	/// </summary>
 	internal void Check( ShaderVariant variant, ShaderAttributes attributes )
 	{
 		if ( variant is null || attributes is null ) return;
-		lock ( checkedPairs )
+		var resources = variant.ResourceSpan;
+		(object Value, Type Type)[] last;
+		lock ( lastValues )
 		{
-			if ( checkedPairs.Count >= CheckedKept ) checkedPairs.Clear();
-			if ( !checkedPairs.Add( (variant, attributes) ) ) return;
+			if ( !lastValues.TryGetValue( (variant, attributes), out last ) )
+			{
+				if ( lastValues.Count >= CheckedKept ) lastValues.Clear();
+				lastValues[(variant, attributes)] = last = new (object, Type)[resources.Length + 1];
+				Array.Fill( last, (Unchecked, null) );
+			}
 		}
 
 		var shader = variant.Shader?.Name ?? "a shader";
-		foreach ( ref readonly var resource in variant.ResourceSpan )
+		for ( int i = 0; i < resources.Length; i++ )
 		{
+			ref readonly var resource = ref resources[i];
+
 			// What a draw's attributes fill: resources named by attribute, and constant buffers by name (a module's
 			// cbuffer reflects as a material variable, and binds from the attributes all the same)
 			if ( resource.Variable is not { } variable || string.IsNullOrEmpty( resource.Name ) ) continue;
 			if ( variable.Source != VariableSource.Attribute && resource.Kind != ShaderResourceKind.ConstantBuffer ) continue;
 			if ( resource.Kind is ShaderResourceKind.MaterialConstants or ShaderResourceKind.Counter ) continue;
-			var where = $"{shader}: binding {resource.Set}.{resource.Binding} '{resource.Name}'";
 			var value = attributes.Get( variable.BindingId );
+			var type = value is byte[] bytes ? DescriptionOf( bytes ) : null;
+			if ( ReferenceEquals( last[i].Value, value ) && last[i].Type == type ) continue;
+			last[i] = (value, type);
+
+			var where = $"{shader}: binding {resource.Set}.{resource.Binding} '{resource.Name}'";
 			if ( value is null )
 			{
 				if ( NearName( resource.Name, attributes, variant ) is { } near ) Say( $"{where} was given nothing, so it reads a placeholder; the attributes have '{near}': misspelled?" );
@@ -88,8 +120,17 @@ public sealed class BindingChecks
 			if ( resource.Kind == ShaderResourceKind.ConstantBuffer && value is byte[] data ) CheckConstants( variant, resource, data, where );
 		}
 
-		if ( variant.UsesViewSet ) CheckViewOwned( shader, attributes );
+		// The view set's names, again whenever the set's values change
+		if ( !variant.UsesViewSet ) return;
+		var version = (object)attributes.ValuesVersion;
+		if ( last[^1].Value is int seen && seen == (int)version ) return;
+		last[^1] = (version, null);
+		CheckViewOwned( shader, attributes );
 	}
+
+	// What each variant and attribute set last had at each binding, and (last) the set's version as its view-owned names were checked
+	readonly Dictionary<(ShaderVariant, ShaderAttributes), (object Value, Type Type)[]> lastValues = new();
+	static readonly object Unchecked = new();
 
 	void CheckStride( ShaderVariant variant, in ShaderResource resource, BufferHandle buffer, string where )
 	{
@@ -99,7 +140,9 @@ public sealed class BindingChecks
 		{
 			foreach ( var binding in stage.Reflection.Bindings )
 			{
-				if ( binding.Set != resource.Set || binding.Binding != resource.Binding || binding.ElementStride == 0 ) continue;
+				// 4 bytes: a byte-address buffer reads words of whatever it's given (it reflects as a uint array), so only
+				// a structured buffer of larger elements says what it was made with
+				if ( binding.Set != resource.Set || binding.Binding != resource.Binding || binding.ElementStride <= 4 ) continue;
 				if ( binding.ElementStride != given ) Say( $"{where} reads {binding.ElementStride}-byte elements, and was given '{gpu.NameOf( buffer )}' of {given}-byte elements: its struct doesn't match the shader's" );
 				return;
 			}
@@ -114,7 +157,7 @@ public sealed class BindingChecks
 			foreach ( var layout in stage.Program?.ConstantBuffers ?? [] )
 			{
 				if ( !string.Equals( layout.Name, name, StringComparison.OrdinalIgnoreCase ) && !string.Equals( layout.Name, resource.Name, StringComparison.OrdinalIgnoreCase ) ) continue;
-				if ( data.Length < layout.Size ) Say( $"{where} is {layout.Size} bytes, and was given {data.Length}: the rest reads zeros" );
+				if ( data.Length < layout.Size ) Say( $"{where} is {layout.Size} bytes, and was given {data.Length}: the rest is bound as zeros" );
 				if ( described.TryGetValue( data, out var type ) ) CompareFields( type, layout, Members( stage, layout, resource ), data.Length, where );
 				return;
 			}
@@ -132,17 +175,53 @@ public sealed class BindingChecks
 	void CompareFields( Type type, ConstantBufferLayout layout, IEnumerable<(string Name, int Offset)> members, int bytes, string where )
 	{
 		if ( bytes < layout.Size ) Say( $"{where} is {layout.Size} bytes, and was given a {type.Name} of {bytes}" );
-		foreach ( var field in type.GetFields( System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance ) )
+		if ( FieldOffsets( type ) is not { } fields )
+		{
+			Say( $"{where} was given a {type.Name}, whose layout in memory isn't declared (sequential or explicit with only plain fields): its fields can't be checked against the shader's" );
+			return;
+		}
+
+		foreach ( var (fieldName, offset) in fields )
 		{
 			foreach ( var member in members )
 			{
-				if ( !SameMember( member.Name, field.Name ) ) continue;
-				var offset = (int)Marshal.OffsetOf( type, field.Name );
-				if ( offset != member.Offset ) Say( $"{where}: {member.Name} is at byte {member.Offset}, and {type.Name}.{field.Name} at {offset}: the shader reads another field there" );
+				if ( !SameMember( member.Name, fieldName ) ) continue;
+				if ( offset != member.Offset ) Say( $"{where}: {member.Name} is at byte {member.Offset}, and {type.Name}.{fieldName} at {offset}: the shader reads another field there" );
 				break;
 			}
 		}
 	}
+
+	/// <summary>
+	/// A struct's fields and where they are in the bytes <c>SetData&lt;T&gt;</c> uploads (its memory, as
+	/// <c>MemoryMarshal.AsBytes</c> reads it), or null where that isn't fixed: an auto layout (a tuple), or fields whose
+	/// marshalled layout isn't their memory's (a bool, a char). Found once a type.
+	/// </summary>
+	internal static (string Name, int Offset)[] FieldOffsets( Type type ) => fieldOffsets.GetValue( type, static type =>
+	{
+		if ( !type.IsLayoutSequential && !type.IsExplicitLayout ) return null;
+		var fields = type.GetFields( System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance );
+		var offsets = new (string, int)[fields.Length];
+		try
+		{
+			for ( int i = 0; i < fields.Length; i++ )
+			{
+				if ( fields[i].FieldType == typeof( bool ) || fields[i].FieldType == typeof( char ) ) return null;
+				offsets[i] = (fields[i].Name, (int)Marshal.OffsetOf( type, fields[i].Name ));
+			}
+
+			return Marshal.SizeOf( type ) == SizeOfManaged( type ) ? offsets : null;
+		}
+		catch ( ArgumentException )
+		{
+			return null;
+		}
+	} );
+
+	static readonly ConditionalWeakTable<Type, (string Name, int Offset)[]> fieldOffsets = new();
+
+	// The size the struct's memory has (what's uploaded), against its marshalled size: different, and offsets can't be trusted
+	static int SizeOfManaged( Type type ) => (int)typeof( System.Runtime.CompilerServices.Unsafe ).GetMethod( nameof( System.Runtime.CompilerServices.Unsafe.SizeOf ) ).MakeGenericMethod( type ).Invoke( null, null );
 
 	static readonly HashSet<string> viewOwned = ViewOwnedNames();
 
@@ -151,6 +230,7 @@ public sealed class BindingChecks
 		var names = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
 		foreach ( var (_, _, attribute) in ShaderAbi.ViewSetBindings ) names.Add( attribute );
 		foreach ( var (attribute, _, _) in ShaderAbi.ViewEnvironmentBlocks ) names.Add( attribute );
+		foreach ( var lookup in ShaderAbi.ViewEnvironmentLookups ) names.Add( lookup );
 		return names;
 	}
 
@@ -183,6 +263,16 @@ public sealed class BindingChecks
 		}
 
 		Report?.Invoke( message );
+	}
+
+	/// <summary>
+	/// A scene draw's texture of another shape than the shader's binding (a cube for a <c>Texture2D</c>, multisampled for
+	/// one that isn't), which binds the placeholder instead: said once, in development builds, by the binding's name.
+	/// </summary>
+	internal static void WrongShape( string binding, TextureDimension expected, bool multisampled, BackendTexture texture )
+	{
+		if ( !ShaderDrawer.CheckBindingsByDefault ) return;
+		SayOnce( $"binding '{binding}' is a {expected}{(multisampled ? " (multisampled)" : "")} and was given '{texture.Name}', a {texture.Dimension}{(texture.Samples > 1 ? $" of {texture.Samples} samples" : "")}, which it can't bind; it reads a placeholder" );
 	}
 
 	/// <summary>Say a binding problem found elsewhere (the view set's blocks) through <see cref="DefaultReport"/>, once in the process.</summary>
@@ -262,7 +352,7 @@ public sealed class BindingChecks
 	static string Plain( string name ) => name.Replace( "_", "" ).ToLowerInvariant();
 
 	// Shader members are often the field's name with a g_ and a type letter or two before it (g_vTint for Tint)
-	static bool SameMember( string member, string field )
+	internal static bool SameMember( string member, string field )
 	{
 		if ( string.IsNullOrEmpty( member ) ) return false;
 		var m = member.StartsWith( "g_", StringComparison.Ordinal ) ? member[2..] : member;

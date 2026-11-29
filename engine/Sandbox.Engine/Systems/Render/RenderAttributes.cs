@@ -323,11 +323,8 @@ public partial class RenderAttributes
 		if ( !SandboxedUnsafe.IsAcceptablePod<T>() )
 			throw new ArgumentException( $"{nameof( T )} must be a POD type" );
 
-		var set = Managed ?? Shadow;
-		set?.SetBytes( k, MemoryMarshal.AsBytes( new ReadOnlySpan<T>( in value ) ) );
-
 		// Development builds check the struct's fields against the shader's members where it's bound (BindingChecks)
-		if ( Borealis.Backend.ShaderDrawer.CheckBindingsByDefault && set?.Get( k ) is byte[] bytes ) Borealis.Backend.BindingChecks.Describe( bytes, typeof( T ) );
+		(Managed ?? Shadow)?.SetBytes( k, MemoryMarshal.AsBytes( new ReadOnlySpan<T>( in value ) ), typeof( T ) );
 		if ( !attributes.IsValid ) return;
 		int actualSize = Unsafe.SizeOf<T>();
 		if ( actualSize <= 0 ) return;

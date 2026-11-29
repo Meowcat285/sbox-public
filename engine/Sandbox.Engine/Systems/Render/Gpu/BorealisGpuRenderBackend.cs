@@ -790,6 +790,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 #if !RETAIL
 		// Development builds check what draws and dispatches bind against their shaders, once a variant and attribute set
 		ShaderDrawer.CheckBindingsByDefault = true;
+		StringToken.KeepLiteralNames = true;
 		BindingChecks.DefaultReport = message => Log.Warning( $"Borealis.Gpu: {message}" );
 #endif
 		drawer = new ShaderDrawer( services );

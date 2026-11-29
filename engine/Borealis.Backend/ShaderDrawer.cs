@@ -119,9 +119,11 @@ public sealed class ShaderAttributes
 	public void Set( string name, TextureViewHandle view ) => Put( AttributeIds.Of( name ), Box( viewBoxes, view ) );
 
 	/// <summary>
-	/// A texture a dispatch reaches by bindless index: an integer constant of this name reads its slot (sampled or storage),
-	/// and the dispatch puts <paramref name="mipCount"/> mips from <paramref name="firstMip"/> (0 for the rest) in the layout
-	/// <paramref name="access"/> wants. A dispatch that samples one texture and writes another by index needs this to tell
+	/// A texture a dispatch reaches by bindless index: sampled, <paramref name="mipCount"/> mips from
+	/// <paramref name="firstMip"/> (0 for the rest); written, the one mip <paramref name="firstMip"/>. The dispatch puts those
+	/// mips in the layout <paramref name="access"/> wants, and an integer constant of this name reads the slot of a view of
+	/// exactly them (<see cref="BindlessTexture"/>). A dispatch that names mips it both reads and writes, or mips the texture
+	/// doesn't have, is skipped with a warning. A dispatch that samples one texture and writes another by index needs this to tell
 	/// them apart: a texture set with <see cref="Set(string, TextureHandle)"/> that the shader doesn't bind by name can only
 	/// be guessed at from which bindless arrays the shader uses.
 	/// </summary>
@@ -129,6 +131,14 @@ public sealed class ShaderAttributes
 	{
 		if ( firstMip < 0 || mipCount < 0 ) throw new ArgumentOutOfRangeException( firstMip < 0 ? nameof( firstMip ) : nameof( mipCount ) );
 		Put( AttributeIds.Of( name ), Box( bindlessBoxes, new BindlessTexture( texture, access, firstMip, mipCount ) ) );
+	}
+
+	/// <summary>Give a bindless declaration set under <paramref name="name"/> the view whose slot its shader reads (the dispatch's).</summary>
+	internal void SetBindlessView( string name, TextureViewHandle view )
+	{
+		var id = AttributeIds.Of( name );
+		if ( Get( id ) is not BindlessTexture bindless || bindless.View == view ) return;
+		Put( id, Box( bindlessBoxes, bindless with { View = view } ) );
 	}
 
 	/// <summary>A constant buffer's bytes.</summary>
@@ -1905,7 +1915,9 @@ public sealed partial class ShaderDrawer : IDisposable
 	// A bindless texture's slot as an integer constant reads it: its sampled slot, or its storage one
 	float[] SlotOf( BindlessTexture bindless )
 	{
-		scratch1[0] = bindless.Access == BindlessAccess.Storage ? gpu.StorageIndex( bindless.Texture ) : gpu.BindlessIndex( bindless.Texture );
+		var storage = bindless.Access == BindlessAccess.Storage;
+		scratch1[0] = bindless.View.IsValid ? (storage ? gpu.StorageIndex( bindless.View ) : gpu.BindlessIndex( bindless.View ))
+			: storage ? gpu.StorageIndex( bindless.Texture ) : gpu.BindlessIndex( bindless.Texture );
 		return scratch1;
 	}
 
@@ -2042,10 +2054,39 @@ public sealed partial class ShaderDrawer : IDisposable
 		return size;
 	}
 
+	/// <summary>
+	/// Bytes of a stage's constant buffer as it was compiled (by name, else the SPIR-V block at the binding), rounded to 16:
+	/// what's bound is never less, the rest zeros, so a buffer set with too few bytes reads zeros past them rather than past
+	/// the end of its range. 0 where it isn't known.
+	/// </summary>
+	internal static int ReflectedSize( ShaderStage stage, int binding, string name )
+	{
+		if ( stage is null ) return 0;
+		return reflectedSizes.GetValue( stage, static _ => new() ).GetOrAdd( (binding, name), static ( key, stage ) =>
+		{
+			var (binding, name) = key;
+			foreach ( var layout in stage.Program?.ConstantBuffers ?? [] )
+			{
+				if ( string.Equals( layout.Name, name, StringComparison.OrdinalIgnoreCase ) ) return (layout.Size + 15) & ~15;
+			}
+
+			foreach ( var block in stage.Reflection?.Blocks ?? [] )
+			{
+				if ( block.Binding != binding || block.Set >= ShaderAbi.BindlessSet || block.Members.Length == 0 ) continue;
+				return (block.Members.Max( m => m.Offset + m.Size ) + 15) & ~15;
+			}
+
+			return 0;
+		}, stage );
+	}
+
+	// By stage, forgotten with it
+	static readonly ConditionalWeakTable<ShaderStage, System.Collections.Concurrent.ConcurrentDictionary<(int, string), int>> reflectedSizes = new();
+
 	Binding ConstantBuffer( CommandList list, int binding, byte[] data, ShaderStage stage, string name )
 	{
 		HandFilledConstants.CheckSize( stage, name, data.Length );
-		var size = (data.Length + 15) & ~15;
+		var size = Math.Max( (data.Length + 15) & ~15, ReflectedSize( stage, binding, name ) );
 		var allocation = list.AllocateUpload( size, gpu.Capabilities.UniformAlignment );
 		allocation.Data.Clear();
 		data.CopyTo( allocation.Data );
@@ -2086,7 +2127,7 @@ public sealed partial class ShaderDrawer : IDisposable
 				case ShaderResourceKind.ConstantBuffer when value is byte[] data:
 					{
 						HandFilledConstants.CheckSize( stage, resource.Name, data.Length );
-						var size = (data.Length + 15) & ~15;
+						var size = Math.Max( (data.Length + 15) & ~15, ReflectedSize( stage, resource.Binding, resource.Name ) );
 						Span<byte> target = dynamic ? Space( size, out dynamicOffset ) : new byte[size];
 						target.Clear();
 						data.CopyTo( target );

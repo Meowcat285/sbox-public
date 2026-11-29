@@ -155,6 +155,9 @@ internal sealed class ManagedRenderAttributes
 		{
 			var array = Array<T>( k, source.Length );
 			source.AsSpan().CopyTo( array );
+
+			// The struct a constant buffer's bytes hold goes with them (BindingChecks), in development builds
+			if ( typeof( T ) == typeof( byte ) && Borealis.Backend.ShaderDrawer.CheckBindingsByDefault ) Borealis.Backend.BindingChecks.CopyDescription( Unsafe.As<byte[]>( source ), Unsafe.As<byte[]>( array ) );
 			return array;
 		}
 
@@ -361,9 +364,28 @@ internal sealed class ManagedRenderAttributes
 	}
 
 	/// <summary>A constant buffer's bytes, copied.</summary>
-	public void SetBytes( StringToken k, ReadOnlySpan<byte> data )
+	public void SetBytes( StringToken k, ReadOnlySpan<byte> data ) => SetBytes( k, data, null );
+
+	/// <summary>
+	/// A constant buffer's bytes, copied, and the struct they hold where the writer knows it (<c>SetData&lt;T&gt;</c>), which
+	/// development builds check against the shader's members (<see cref="Borealis.Backend.BindingChecks"/>); untyped bytes
+	/// clear what was said before.
+	/// </summary>
+	public void SetBytes( StringToken k, ReadOnlySpan<byte> data, Type type )
 	{
 		var store = Writing();
+		if ( Borealis.Backend.ShaderDrawer.CheckBindingsByDefault )
+		{
+			SetBytesUntagged( store, k, data );
+			if ( store.Values.TryGetValue( k.Value, out var written ) && IsBytes( written.Value ) ) Borealis.Backend.BindingChecks.Describe( Unsafe.As<byte[]>( written.Value ), type );
+			return;
+		}
+
+		SetBytesUntagged( store, k, data );
+	}
+
+	void SetBytesUntagged( Store store, StringToken k, ReadOnlySpan<byte> data )
+	{
 
 		// The same bytes again into a copy of the set's own change nothing, as numbers
 		if ( store.Values.TryGetValue( k.Value, out var held ) && IsBytes( held.Value ) && !store.Borrowed.Contains( k.Value ) && Unsafe.As<byte[]>( held.Value ).AsSpan().SequenceEqual( data ) )
