@@ -134,6 +134,7 @@ public sealed partial class PassModules
 					{
 						failed[key] = e;
 						running.Remove( key );
+						runningSince.Remove( key );
 					}
 
 					bool first;

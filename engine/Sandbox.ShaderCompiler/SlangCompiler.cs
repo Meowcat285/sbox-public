@@ -201,10 +201,15 @@ public sealed partial class SlangCompiler
 	internal static IDisposable Zone( CompilePhase phase ) => Profile?.Invoke( phase );
 
 	/// <summary>
-	/// A shader source changed on disk (a watcher saw it): the next cache check reads every file's time again rather than
-	/// trusting the last look, which is kept for up to <see cref="PassModule.IncludeCheckMs"/>.
+	/// A shader source changed on disk (a watcher saw it, or a device was told a shader file was written): the next cache
+	/// check reads every file's time again rather than trusting the last look, which is kept for up to
+	/// <see cref="PassModule.IncludeCheckMs"/>, and modules are preprocessed again (one may include a file that wasn't there).
 	/// </summary>
-	public static void SourceChanged() => PassCache.Recheck();
+	public static void SourceChanged()
+	{
+		PassCache.Recheck();
+		PassModule.Recheck();
+	}
 
 	/// <summary>
 	/// What <paramref name="files"/> (a compile's <see cref="CompiledShader.Dependencies"/>) hold now, as one hash: the same

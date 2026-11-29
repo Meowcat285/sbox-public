@@ -24,8 +24,22 @@ public sealed partial class PassModules : IShaderModules
 	// no source was there is a guess, kept with the shader files' generation it was made in and worked out again once that moves
 	readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Path, long Guessed)> slangPaths = new( StringComparer.OrdinalIgnoreCase );
 
-	/// <summary>The shader files' generation (<see cref="ShaderLibrary.FilesGeneration"/>): moves when one is written.</summary>
-	long FilesGeneration => device.Shaders?.FilesGeneration ?? 0;
+	/// <summary>
+	/// The shader files' generation (<see cref="ShaderLibrary.FilesGeneration"/>): moves when one is written. The first to see
+	/// it move tells the compiler (<see cref="SlangCompiler.SourceChanged"/>), so its caches look at the files again rather
+	/// than trusting a look from under a second ago (an include that wasn't there).
+	/// </summary>
+	long FilesGeneration
+	{
+		get
+		{
+			var generation = device.Shaders?.FilesGeneration ?? 0;
+			if ( System.Threading.Interlocked.Exchange( ref seenGeneration, generation ) != generation ) SlangCompiler.SourceChanged();
+			return generation;
+		}
+	}
+
+	long seenGeneration;
 
 	string SlangPathOf( string compiledPath )
 	{
@@ -56,6 +70,9 @@ public sealed partial class PassModules : IShaderModules
 	readonly HashSet<string> reported = new( StringComparer.Ordinal );
 	readonly Dictionary<string, ShaderCompileException> failed = new( StringComparer.Ordinal );
 	readonly Dictionary<string, Task<CompiledPassStage>> running = new( StringComparer.Ordinal );
+
+	// The shader files' generation each running stage started in
+	readonly Dictionary<string, long> runningSince = new( StringComparer.Ordinal );
 	SlangCompiler compiler;
 
 	internal PassModules( BackendDevice device )
@@ -855,19 +872,33 @@ public sealed partial class PassModules : IShaderModules
 	{
 		var key = StageKey( module, kind, values );
 		if ( asked ) Remember( key, module, kind, values );
+		var generation = FilesGeneration;
 		lock ( stages )
 		{
 			if ( stages.ContainsKey( key ) || failed.ContainsKey( key ) ) return null;
 			if ( running.TryGetValue( key, out var known ) )
 			{
-				if ( asked && priorities.TryGetValue( known, out var queued ) ) queued.Urgent = true;
-				return known;
+				// One that failed before a shader file was written (a stage started beside another that failed first, never
+				// waited for) compiles again rather than giving its old failure
+				if ( !(known.IsFaulted && runningSince.GetValueOrDefault( key ) != generation) )
+				{
+					if ( asked && priorities.TryGetValue( known, out var queued ) ) queued.Urgent = true;
+					return known;
+				}
+
+				running.Remove( key );
+				runningSince.Remove( key );
 			}
 		}
 
 		var task = Compiler().CompilePassAsync( module, kind, values, priority );
 		if ( priority is not null ) priorities.AddOrUpdate( task, priority );
-		lock ( stages ) return running.TryAdd( key, task ) ? task : running[key];
+		lock ( stages )
+		{
+			if ( !running.TryAdd( key, task ) ) return running[key];
+			runningSince[key] = generation;
+			return task;
+		}
 	}
 
 	// A background compile's priority, by its task, for a draw that comes to want it to raise
@@ -907,6 +938,7 @@ public sealed partial class PassModules : IShaderModules
 				{
 					failed[key] = e;
 					running.Remove( key );
+					runningSince.Remove( key );
 				}
 
 				throw;
@@ -915,6 +947,7 @@ public sealed partial class PassModules : IShaderModules
 			lock ( stages )
 			{
 				running.Remove( key );
+				runningSince.Remove( key );
 				if ( compiled is null )
 				{
 					// Another caller recorded it meanwhile

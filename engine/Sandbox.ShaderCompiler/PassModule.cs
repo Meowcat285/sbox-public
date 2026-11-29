@@ -471,9 +471,21 @@ public sealed partial class PassModule
 	[ThreadStatic]
 	static Dictionary<string, int> scratchValues;
 
-	/// <summary>Whether an entry's includes are as they were, looked at again at most every <see cref="IncludeCheckMs"/>.</summary>
+	static int rechecks;
+
+	/// <summary>
+	/// A shader source was written (<see cref="SlangCompiler.SourceChanged"/>): what was preprocessed before isn't trusted
+	/// without a look, and is preprocessed again (an include it didn't find may be there now).
+	/// </summary>
+	internal static void Recheck() => System.Threading.Interlocked.Increment( ref rechecks );
+
+	/// <summary>
+	/// Whether an entry's includes are as they were, looked at again at most every <see cref="IncludeCheckMs"/>; never one
+	/// preprocessed before the last <see cref="Recheck"/>.
+	/// </summary>
 	static bool Current( Preprocessed known )
 	{
+		if ( known.Rechecks != System.Threading.Volatile.Read( ref rechecks ) ) return false;
 		var now = Environment.TickCount64;
 		if ( now - System.Threading.Volatile.Read( ref known.CheckedAt ) < IncludeCheckMs ) return true;
 		if ( !known.Includes.TrueForAll( i => PassCache.FileHash( i.Path ) == i.Hash ) ) return false;
@@ -540,6 +552,7 @@ public sealed partial class PassModule
 		public List<string> Lines { get; } = lines;
 		public List<(string Path, string Hash)> Includes { get; } = includes;
 		public long CheckedAt = Environment.TickCount64;
+		public readonly int Rechecks = System.Threading.Volatile.Read( ref rechecks );
 
 		readonly System.Collections.Concurrent.ConcurrentDictionary<string, object> read = new( StringComparer.Ordinal );
 
