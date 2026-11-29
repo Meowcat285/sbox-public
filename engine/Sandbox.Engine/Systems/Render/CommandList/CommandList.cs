@@ -265,6 +265,10 @@ public sealed unsafe partial class CommandList
 	// Read while the entry executes, from the set being replayed
 	T ReadPayload<T>( in Entry entry ) where T : unmanaged => MemoryMarshal.Read<T>( (_playing ?? _recorded).Payload.AsSpan( entry.Count ) );
 
+	// Values copied with AddEntryBytes, read while the entry executes, from the set being replayed
+	Span<T> ReadPayloadSpan<T>( in Entry entry, int count ) where T : unmanaged
+		=> MemoryMarshal.Cast<byte, T>( (_playing ?? _recorded).Payload.AsSpan( entry.Count, count * Unsafe.SizeOf<T>() ) );
+
 	// A setup payload of an executing entry, from the set being replayed
 	ViewSetup PlayedViewSetup( in Entry entry ) => (_playing ?? _recorded).ViewSetups[entry.Count];
 	ReflectionSetup PlayedReflectionSetup( in Entry entry ) => (_playing ?? _recorded).ReflectionSetups[entry.Count];
@@ -584,11 +588,11 @@ public sealed unsafe partial class CommandList
 	{
 		static void Execute( ref Entry entry, CommandList commandList )
 		{
-			Graphics.DrawModelInstanced( (Model)entry.Object1, ((Transform[])entry.Object5).AsSpan(), entry.Count, (RenderAttributes)entry.Object2 );
+			Graphics.DrawModelInstanced( (Model)entry.Object1, commandList.ReadPayloadSpan<Transform>( entry, entry.Ints2.X ), entry.Ints2.Y, (RenderAttributes)entry.Object2 );
 		}
 
-		var transformsCopy = transforms.ToArray();
-		AddEntry( &Execute, new Entry { Object1 = model, Object5 = transformsCopy, Count = lodLevel, Object2 = attributes } );
+		// Copied into the list's payload, which Reset keeps, so a list recorded every frame allocates nothing for them
+		AddEntryBytes( &Execute, new Entry { Object1 = model, Object2 = attributes, Ints2 = (transforms.Length, lodLevel, 0, 0) }, MemoryMarshal.AsBytes( transforms ) );
 	}
 
 	/// <summary>
@@ -605,13 +609,12 @@ public sealed unsafe partial class CommandList
 	{
 		static void Execute( ref Entry entry, CommandList commandList )
 		{
-			Graphics.DrawModelInstanced( (Model)entry.Object1, ((Transform[])entry.Object5).AsSpan(), (RenderAttributes)entry.Object2 );
+			Graphics.DrawModelInstanced( (Model)entry.Object1, commandList.ReadPayloadSpan<Transform>( entry, entry.Ints2.X ), (RenderAttributes)entry.Object2 );
 		}
 
-		// We need to copy the transforms to the heap to make sure they still exist when the action is executed.
-		// We also discussed using a list/array as parameter, but that could lead to issues if the list/array is modified after the call.
-		var transformsCopy = transforms.ToArray();
-		AddEntry( &Execute, new Entry { Object1 = model, Object5 = transformsCopy, Object2 = attributes } );
+		// Copied, as the caller may change its transforms after the call: into the list's payload, which Reset keeps, so a list
+		// recorded every frame allocates nothing for them
+		AddEntryBytes( &Execute, new Entry { Object1 = model, Object2 = attributes, Ints2 = (transforms.Length, 0, 0, 0) }, MemoryMarshal.AsBytes( transforms ) );
 	}
 
 	/// <summary>

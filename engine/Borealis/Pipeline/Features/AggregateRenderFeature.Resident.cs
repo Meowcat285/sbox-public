@@ -597,12 +597,15 @@ internal sealed partial class AggregateRenderFeature
 		// Whether swaying casters cast (ShadowSettings.AnimatedCasters) decides which members cast
 		var animatedCasters = RenderHost.Current?.Shadows.AnimatedCasters ?? true;
 
-		if ( !ReferenceEquals( world, residentWorld ) || world.MeshStructure != residentStructure || meshesWanted != residentMeshes || overlaysWanted != residentOverlays || volumesKey != residentVolumesKey
-			|| meshesLeftChanged || overlaysStale || settled || programs != residentPrograms || animatedCasters != residentAnimatedCasters )
+		var sameWorld = ReferenceEquals( world, residentWorld ) && meshesWanted == residentMeshes && overlaysWanted == residentOverlays && volumesKey == residentVolumesKey
+			&& !meshesLeftChanged && !overlaysStale && !settled && programs == residentPrograms && animatedCasters == residentAnimatedCasters;
+		if ( !sameWorld || world.MeshStructure != residentStructure )
 		{
 			residentPrograms = programs;
 			residentAnimatedCasters = animatedCasters;
-			Rescan( world );
+
+			// Only objects came or went: the lists stay as they are when the same members are found at the same places
+			Rescan( world, sameWorld ? transforms.Generation : -1 );
 		}
 
 		// The resident prefix keeps its place and is rewritten only when its contents changed.
@@ -1155,10 +1158,16 @@ internal sealed partial class AggregateRenderFeature
 	/// </summary>
 	readonly List<(int Index, int Class, bool After)> overlayBlockers = new();
 
-	/// <summary>Find every aggregate of the world again, its tag class and its arguments' place.</summary>
-	void Rescan( RenderWorld world )
+	/// <summary>
+	/// Find every aggregate of the world again, its tag class and its arguments' place. With <paramref name="structureFrame"/>
+	/// (the transforms' generation, when only objects came or went), a mesh that isn't static and wasn't found before waits
+	/// <see cref="SettleFrames"/> before it's resident, as one that moved does (a spawned prop falls, then settles, which
+	/// would make the lists again each time), and finding the same members at the same places as before keeps the lists.
+	/// </summary>
+	void Rescan( RenderWorld world, int structureFrame = -1 )
 	{
 		using var zone = Zones.ResidentRescan.Start();
+		var keeps = structureFrame >= 0 && KeepMembers();
 		residentWorld = world;
 		residentStructure = world.MeshStructure;
 		quietChanges = -1;
@@ -1255,7 +1264,8 @@ internal sealed partial class AggregateRenderFeature
 				}
 
 				ref var known = ref candidates[i];
-				if ( !ReferenceEquals( known.Mesh, mesh ) || known.DrawVersion != drawVersions[i] || known.EntryVersion != entryVersions[i] || known.Volumes != residentVolumesKey )
+				var unseen = !ReferenceEquals( known.Mesh, mesh );
+				if ( unseen || known.DrawVersion != drawVersions[i] || known.EntryVersion != entryVersions[i] || known.Volumes != residentVolumesKey )
 				{
 					known = default;
 					ResidentCandidatesChecked++;
@@ -1266,6 +1276,13 @@ internal sealed partial class AggregateRenderFeature
 					}
 
 					known = (mesh, drawVersions[i], entryVersions[i], residentVolumesKey, MeshRenderFeature.ResidentProbe( mesh, volumes, residentVolumesKey, centers[i], extents[i] ));
+				}
+
+				if ( unseen && structureFrame >= 0 && !mesh.IsStatic )
+				{
+					restless[mesh] = (structureFrame, entryVersions[i], drawVersions[i]);
+					if ( overlay ) BlockOverlay( mesh, i );
+					continue;
 				}
 
 				lock ( meshesLeft )
@@ -1301,8 +1318,99 @@ internal sealed partial class AggregateRenderFeature
 			}
 		}
 
+		if ( keeps && SameMembers() )
+		{
+			// Nothing the lists hold moved: they, and what the members kept between frames, stay
+			RestoreMembers();
+			return;
+		}
+
 		DropResidentLists();
 	}
+
+	// The members before a rescan that may keep the lists (Rescan's structureFrame), kept between rescans
+	Member[] keptMembers = [];
+	MeshMember[] keptMeshMembers = [];
+	InstancedMember[] keptInstancedMembers = [];
+	readonly List<ClassKey> keptClasses = new();
+	readonly List<(int Index, int Class, bool After)> keptBlockers = new();
+	int keptMemberCount, keptMeshMemberCount, keptInstancedMemberCount, keptArgCount, keptArgsVersion;
+
+	/// <summary>Hold the members as they are before a rescan, to compare with what it finds; false while there are no lists to keep.</summary>
+	bool KeepMembers()
+	{
+		if ( residentLists.Count == 0 ) return false;
+		if ( keptMembers.Length < memberCount ) keptMembers = new Member[Math.Max( memberCount, keptMembers.Length * 2 )];
+		if ( keptMeshMembers.Length < meshMemberCount ) keptMeshMembers = new MeshMember[Math.Max( meshMemberCount, keptMeshMembers.Length * 2 )];
+		if ( keptInstancedMembers.Length < instancedMemberCount ) keptInstancedMembers = new InstancedMember[Math.Max( instancedMemberCount, keptInstancedMembers.Length * 2 )];
+		members.AsSpan( 0, memberCount ).CopyTo( keptMembers );
+		meshMembers.AsSpan( 0, meshMemberCount ).CopyTo( keptMeshMembers );
+		instancedMembers.AsSpan( 0, instancedMemberCount ).CopyTo( keptInstancedMembers );
+		(keptMemberCount, keptMeshMemberCount, keptInstancedMemberCount) = (memberCount, meshMemberCount, instancedMemberCount);
+		(keptArgCount, keptArgsVersion) = (residentArgCount, residentArgsVersion);
+		keptClasses.Clear();
+		foreach ( var key in residentClasses ) keptClasses.Add( key );
+		keptBlockers.Clear();
+		foreach ( var blocker in overlayBlockers ) keptBlockers.Add( blocker );
+		return true;
+	}
+
+	/// <summary>Whether a rescan found what <see cref="KeepMembers"/> held: the same objects at the same places, drawn alike.</summary>
+	bool SameMembers()
+	{
+		if ( memberCount != keptMemberCount || meshMemberCount != keptMeshMemberCount || instancedMemberCount != keptInstancedMemberCount || residentArgCount != keptArgCount ) return false;
+		if ( residentClasses.Count != keptClasses.Count || overlayBlockers.Count != keptBlockers.Count ) return false;
+		for ( int c = 0; c < residentClasses.Count; c++ )
+		{
+			if ( residentClasses[c] != keptClasses[c] ) return false;
+		}
+
+		for ( int b = 0; b < overlayBlockers.Count; b++ )
+		{
+			if ( overlayBlockers[b] != keptBlockers[b] ) return false;
+		}
+
+		for ( int m = 0; m < memberCount; m++ )
+		{
+			ref readonly var a = ref members[m];
+			ref readonly var b = ref keptMembers[m];
+			if ( !ReferenceEquals( a.Aggregate, b.Aggregate ) || a.Index != b.Index || a.DrawVersion != b.DrawVersion || a.Visible != b.Visible || a.GameLayers != b.GameLayers
+				|| a.CastShadows != b.CastShadows || a.IsStatic != b.IsStatic || a.IsWorld != b.IsWorld || a.HiddenInCaptures != b.HiddenInCaptures || a.Overlay != b.Overlay
+				|| a.Lightmapped != b.Lightmapped || a.LayerMatch != b.LayerMatch || !ReferenceEquals( a.Tags, b.Tags ) || a.SubWorld != b.SubWorld
+				|| !ReferenceEquals( a.LightmapAttributes, b.LightmapAttributes ) || a.Class != b.Class || a.FirstArg != b.FirstArg ) return false;
+		}
+
+		for ( int m = 0; m < meshMemberCount; m++ )
+		{
+			ref readonly var a = ref meshMembers[m];
+			ref readonly var b = ref keptMeshMembers[m];
+			if ( !ReferenceEquals( a.Mesh, b.Mesh ) || a.Index != b.Index || a.DrawVersion != b.DrawVersion || a.EntryVersion != b.EntryVersion || a.Class != b.Class
+				|| !ReferenceEquals( a.Probe, b.Probe ) || a.Overlay != b.Overlay ) return false;
+		}
+
+		for ( int m = 0; m < instancedMemberCount; m++ )
+		{
+			ref readonly var a = ref instancedMembers[m];
+			ref readonly var b = ref keptInstancedMembers[m];
+			if ( !ReferenceEquals( a.Object, b.Object ) || a.Index != b.Index || a.DrawVersion != b.DrawVersion || a.EntryVersion != b.EntryVersion || a.Class != b.Class
+				|| a.CastShadows != b.CastShadows || a.GameLayers != b.GameLayers || a.IsStatic != b.IsStatic ) return false;
+		}
+
+		return true;
+	}
+
+	/// <summary>Put back the members <see cref="KeepMembers"/> held, with what they kept between frames (slots, instances, moved stamps).</summary>
+	void RestoreMembers()
+	{
+		keptMembers.AsSpan( 0, memberCount ).CopyTo( members );
+		keptMeshMembers.AsSpan( 0, meshMemberCount ).CopyTo( meshMembers );
+		keptInstancedMembers.AsSpan( 0, instancedMemberCount ).CopyTo( instancedMembers );
+		residentArgsVersion = keptArgsVersion;
+		ResidentListsKept++;
+	}
+
+	/// <summary>Rescans that found the same members and kept the lists, for the tests.</summary>
+	internal int ResidentListsKept { get; private set; }
 
 	void BlockOverlay( MeshObject mesh, int index, bool after = false ) => overlayBlockers.Add( (index, ClassOf( new ClassKey( mesh.Tags, mesh.IsWorld, residentWorld.SubWorlds[index], mesh.HiddenInCaptures, false ) ), after) );
 
