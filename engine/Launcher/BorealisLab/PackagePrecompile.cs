@@ -11,8 +11,10 @@ namespace Sandbox.BorealisLab;
 /// <c>-package-precompile "rootA;rootB" -package-precompile-out folder</c>: compile every package <c>.shader_c</c> an older engine
 /// made under the roots offline, as publishing or a build service would (<see cref="PassModules.CompileEmbeddedOfflineAsync"/>):
 /// each one's module and its offline compile, every stage and combination, into the folder. That folder as a device's
-/// <c>.source2/borealisembedded</c> draws them with no Slang compile at run time. Unchecked, as the device compiles them
-/// (<see cref="SlangCompiler.Unvalidated"/>). Prints a line per file and the totals. Nothing of the engine starts.
+/// <c>.source2/borealisembedded</c> draws them with no Slang compile at run time. With Slang's uniformity check, which the
+/// device leaves out when it compiles them itself (<see cref="SlangCompiler.Unvalidated"/>): it's paid here, before play, and
+/// gives the same SPIR-V. <c>-package-precompile-unchecked</c> leaves it out as the device does. Prints a line per file and
+/// the totals. Nothing of the engine starts.
 /// </summary>
 internal static class PackagePrecompile
 {
@@ -25,7 +27,8 @@ internal static class PackagePrecompile
 		var shaders = Path.Combine( core, "shaders" );
 		var native = EngineFolders.NativeIn( Path.GetDirectoryName( core ) );
 		var output = Path.GetFullPath( Args.String( "-package-precompile-out" ) ?? "package-precompiled" );
-		var compiler = new SlangCompiler( native, [shaders] ) { CacheFolder = null, UseOffline = false, Unvalidated = _ => true };
+		var skipCheck = Args.Has( "-package-precompile-unchecked" );
+		var compiler = new SlangCompiler( native, [shaders] ) { CacheFolder = null, UseOffline = false, Unvalidated = skipCheck ? _ => true : null };
 
 		var files = Args.String( "-package-precompile" ).Split( ';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries )
 			.SelectMany( root => Directory.EnumerateFiles( root, "*.shader_c", SearchOption.AllDirectories ).Order( StringComparer.OrdinalIgnoreCase ) ).ToList();
@@ -41,7 +44,7 @@ internal static class PackagePrecompile
 		} ) ).GetAwaiter().GetResult();
 
 		var made = Directory.EnumerateFiles( output, "*.shader_c" ).Sum( f => new FileInfo( f ).Length );
-		Console.WriteLine( $"Package precompile: {files.Count} files, {results.Count( r => r == OfflineResult.Compiled )} compiled, {results.Count( r => r == OfflineResult.UpToDate )} up to date, "
+		Console.WriteLine( $"Package precompile ({(skipCheck ? "unchecked" : "uniformity checked")}): {files.Count} files, {results.Count( r => r == OfflineResult.Compiled )} compiled, {results.Count( r => r == OfflineResult.UpToDate )} up to date, "
 			+ $"{results.Count( r => r == OfflineResult.Failed )} failed, {results.Count( r => r is null )} without a module; {made / 1024} KiB written in {clock.Elapsed.TotalSeconds:F1} s" );
 		return results.Any( r => r == OfflineResult.Failed ) ? 1 : 0;
 	}
