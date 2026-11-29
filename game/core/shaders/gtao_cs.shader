@@ -724,11 +724,13 @@ Mode( Forward );
         [branch]
         if ( all( AoViewportSize() * 2 == g_vViewportSize.xy ) && g_nIdsNormals == 0 )
         {
-            const CoarseTaps taps = LoadCoarseTaps( p0, consts );
+            // The normals before the taps, and the four pixels one after another: loaded together and unrolled, the 12
+            // positions, the taps and four pixels' upsample were live at once (97 VGPRs, 84 like this)
             float3 n[4];
             ReconstructNormalsQuad( p0, n[0], n[1], n[2], n[3] );
+            const CoarseTaps taps = LoadCoarseTaps( p0, consts );
 
-            [unroll]
+            [loop]
             for ( int i = 0; i < 4; i++ )
             {
                 const int2 p = p0 + offsets[i];

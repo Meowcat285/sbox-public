@@ -321,27 +321,6 @@ Mode( Default );
         const uint3 clusterCoord = min( vThreadId, counts - 1 );
         ClusterBox clusterBox = ClusterBox::From( space, clusterCoord, clusterCoord );
 
-        // The cluster's pixels for the envmaps' box test: a pixel takes its quad's top-left pixel's tile (Cluster::ComputeIndex),
-        // so two pixels wider each way, and its own depth slice, a percent deeper each way for the logarithm's rounding
-        ClusterBox pixelBox;
-        {
-            float2 pad = 2.0f * ClusterScreenParams.zw;
-            float2 uvMin = float2( clusterCoord.xy ) * ClusterInvCounts.xy - pad;
-            float2 uvMax = float2( clusterCoord.xy + 1 ) * ClusterInvCounts.xy + pad;
-            space.Bounds( uvMin, uvMax, Cluster::SliceToDepth( clusterCoord.z ) * 0.99f, Cluster::SliceToDepth( clusterCoord.z + 1 ) * 1.01f, pixelBox.Min, pixelBox.Max );
-            pixelBox.Sphere = 0;
-        }
-
-        // The group's, padded the same: it holds every cluster's pixel box, so an envmap it misses no cluster of the group takes
-        ClusterBox groupPixelBox;
-        {
-            float2 pad = 2.0f * ClusterScreenParams.zw;
-            float2 uvMin = float2( groupFirst.xy ) * ClusterInvCounts.xy - pad;
-            float2 uvMax = float2( groupLast.xy + 1 ) * ClusterInvCounts.xy + pad;
-            space.Bounds( uvMin, uvMax, Cluster::SliceToDepth( groupFirst.z ) * 0.99f, Cluster::SliceToDepth( groupLast.z + 1 ) * 1.01f, groupPixelBox.Min, groupPixelBox.Max );
-            groupPixelBox.Sphere = 0;
-        }
-
         if ( nGroupIndex < 2 )
             SharedMask[0][nGroupIndex] = 0;
         GroupMemoryBarrierWithGroupSync();
@@ -441,6 +420,28 @@ Mode( Default );
         // each cluster's sphere and then its pixels' box, lowest index first so the list stays sorted
         //
         {
+            // Made here, not with the other boxes: live through the lights and decals they cost 19 VGPRs (96 to 77 on RDNA 2).
+            // The cluster's pixels for the envmaps' box test: a pixel takes its quad's top-left pixel's tile (Cluster::ComputeIndex),
+            // so two pixels wider each way, and its own depth slice, a percent deeper each way for the logarithm's rounding
+            ClusterBox pixelBox;
+            {
+                float2 pad = 2.0f * ClusterScreenParams.zw;
+                float2 uvMin = float2( clusterCoord.xy ) * ClusterInvCounts.xy - pad;
+                float2 uvMax = float2( clusterCoord.xy + 1 ) * ClusterInvCounts.xy + pad;
+                space.Bounds( uvMin, uvMax, Cluster::SliceToDepth( clusterCoord.z ) * 0.99f, Cluster::SliceToDepth( clusterCoord.z + 1 ) * 1.01f, pixelBox.Min, pixelBox.Max );
+                pixelBox.Sphere = 0;
+            }
+
+            // The group's, padded the same: it holds every cluster's pixel box, so an envmap it misses no cluster of the group takes
+            ClusterBox groupPixelBox;
+            {
+                float2 pad = 2.0f * ClusterScreenParams.zw;
+                float2 uvMin = float2( groupFirst.xy ) * ClusterInvCounts.xy - pad;
+                float2 uvMax = float2( groupLast.xy + 1 ) * ClusterInvCounts.xy + pad;
+                space.Bounds( uvMin, uvMax, Cluster::SliceToDepth( groupFirst.z ) * 0.99f, Cluster::SliceToDepth( groupLast.z + 1 ) * 1.01f, groupPixelBox.Min, groupPixelBox.Max );
+                groupPixelBox.Sphere = 0;
+            }
+
             const uint itemCount = NumEnvironmentMaps;
             const bool boxTest = ClusterCapacitiesVec.w != 0;
             const uint capacity = Cluster::Capacity( ClusterItemType_EnvMap );
