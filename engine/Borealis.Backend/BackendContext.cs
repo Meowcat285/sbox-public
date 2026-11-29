@@ -1242,7 +1242,7 @@ internal sealed partial class BackendContext : GpuContext
 	/// with <c>VrForward</c>, else with <c>Default</c>, as the material system's mode fallback does (blendable.shader has only
 	/// <c>VrForward</c>, many package shaders only <c>Default</c>), and the error shader every mode with its one.
 	/// </summary>
-	static string ModeName( ShaderFile shader, StringToken mode )
+	internal static string ModeName( ShaderFile shader, StringToken mode )
 	{
 		foreach ( var candidate in shader.Modes )
 		{

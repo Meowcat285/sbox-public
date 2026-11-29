@@ -510,4 +510,24 @@ public class BackendTests : RenderGpuTest
 			[new Borealis.Source2.Shaders.ShaderCombo { Name = "F_RENDER_BACKFACES", Min = 0, Max = 1 }], [] );
 		Assert.IsTrue( Borealis.Backend.BackendMaterial.TwoSidedValue( declared, File( 0 ), null, [1] ), "a declared feature's value is the one" );
 	}
+
+	/// <summary>
+	/// A shader with neither <c>Forward</c> nor <c>VrForward</c> draws the forward pass with its <c>Default</c> mode (package
+	/// shaders that declare only <c>Default()</c>); <c>VrForward</c> comes before it, a mode it has is its own, and one with
+	/// none of them doesn't draw the pass.
+	/// </summary>
+	[TestMethod]
+	public void ForwardFallsBackToDefaultMode()
+	{
+		static Borealis.Source2.Shaders.ShaderFile With( params string[] modes ) => Borealis.Source2.Shaders.ShaderFile.FromModule( "shaders/modes_for_test.shader",
+			[.. modes.Select( m => new Borealis.Source2.Shaders.ShaderMode { Name = m, Fallback = "", Settings = [] } )], [], [] );
+
+		var forward = new StringToken( "Forward" );
+		Assert.AreEqual( "Default", Borealis.Backend.BackendContext.ModeName( With( "Default" ), forward ), "only Default: forward draws with it" );
+		Assert.AreEqual( "VrForward", Borealis.Backend.BackendContext.ModeName( With( "Default", "VrForward" ), forward ), "VrForward before Default" );
+		Assert.AreEqual( "Forward", Borealis.Backend.BackendContext.ModeName( With( "Default", "Forward" ), forward ), "its own Forward first" );
+		Assert.AreEqual( "Default", Borealis.Backend.BackendContext.ModeName( With( "Default", "Depth" ), new StringToken( "Default" ) ), "Default by name" );
+		Assert.IsNull( Borealis.Backend.BackendContext.ModeName( With( "Depth" ), forward ), "no forward mode and no Default: not drawn" );
+		Assert.IsNull( Borealis.Backend.BackendContext.ModeName( With( "Default" ), new StringToken( "Depth" ) ), "only the forward pass falls back to Default" );
+	}
 }
