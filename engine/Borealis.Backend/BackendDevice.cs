@@ -3963,7 +3963,8 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 				(state.Mask, state.MaskBits, state.Stamps) = (mask, maskBits, stamps);
 				visibilityBuffers.Add( mask );
 				// Made before this frame's room grew: as big as it now, before the frame records with it
-				if ( maskBits < (gpuDrivenTables?.MaskBits ?? maskBits) ) GrowMask( state );
+				// (where that fails, the next frame's start tries again)
+				if ( maskBits < (gpuDrivenTables?.MaskBits ?? maskBits) && !GrowMask( state ) ) Volatile.Write( ref masksGrownTo, 0 );
 				visibilityBuffers.Add( stamps );
 				state.Compacted = buffer;
 				visibilityBuffers.Add( buffer );
@@ -4008,7 +4009,8 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// <summary>
 	/// At a frame's start, before it records: when the tables' owners' room grew (<see cref="GpuDrivenTables.MaskBits"/>), every
 	/// view's mask smaller than it is made again at its size; the old one goes once the GPU is done with it. The next clear is
-	/// whole (the dirty list names the old mask's words). Nothing to do on other frames.
+	/// whole (the dirty list names the old mask's words). Views whose growth failed are tried again next frame; nothing to do
+	/// on other frames.
 	/// </summary>
 	void GrowVisibilityMasks()
 	{
@@ -4016,20 +4018,23 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		var bits = tables.MaskBits;
 		if ( bits <= masksGrownTo ) return;
 
+		var grown = true;
 		lock ( visibilityViews )
 		{
 			foreach ( var weak in visibilityStates )
 			{
 				if ( !weak.TryGetTarget( out var state ) || !state.Mask.IsValid || state.MaskBits >= bits ) continue;
-				GrowMask( state );
+				grown &= GrowMask( state );
 			}
 		}
 
-		masksGrownTo = bits;
+		if ( grown ) masksGrownTo = bits;
 	}
 
-	// Under the visibility lock: a view's mask made again at the tables' size, its old one freed once the GPU is done with it
-	void GrowMask( VisibilityView state )
+	// Under the visibility lock: a view's mask made again at the tables' size, its old one freed once the GPU is done with it.
+	// False when it couldn't be made: the view keeps its smaller mask, owners past it draw whole (the marks and culls stop at
+	// its bits) and its clears stay inside it (MaskRange)
+	bool GrowMask( VisibilityView state )
 	{
 		try
 		{
@@ -4039,11 +4044,22 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			visibilityBuffers.Add( mask );
 			(state.DirtyFrame, state.DirtyKept) = (0, false);
 			VisibilityMasksGrown++;
+			return true;
 		}
 		catch ( GpuException )
 		{
-			// Out of memory: the view keeps its smaller mask, and owners past it draw whole (the marks and culls stop at its bits)
+			return false;
 		}
+	}
+
+	/// <summary>
+	/// A clear of <paramref name="size"/> bytes at <paramref name="offset"/> of a view's mask, cut to the mask's
+	/// <paramref name="maskBits"/> in whole words: no bytes where it starts past the end.
+	/// </summary>
+	internal static (long Offset, long Size) MaskRange( long maskBits, long offset, long size )
+	{
+		var room = (maskBits / 8 - offset) & ~3L;
+		return (offset, Math.Max( 0, Math.Min( size, room ) ));
 	}
 
 	/// <summary>Indices a view's prepass compacted buffers are made with, and the most they grow to.</summary>

@@ -19,6 +19,23 @@ namespace BorealisGpuTests;
 [DoNotParallelize]
 public class GpuDrivenTests : RenderGpuTest
 {
+	/// <summary>
+	/// A view's whole-mask clear stays inside its mask: one left at its first size by a failed growth (8 MiB, owners' and
+	/// this frame's meshes' 4 MiB each) clears its owners' words up to its end and none of the meshes' run, which the grown
+	/// tables put past it.
+	/// </summary>
+	[TestMethod]
+	public void MaskClearsStayInsideAMaskThatDidntGrow()
+	{
+		var maskBits = GpuDrivenTables.FirstOwnerVisibilityBits + GpuDrivenTables.FrameMeshVisibilityBits;
+		var grownBase = 2 * GpuDrivenTables.FirstOwnerVisibilityBits;
+		Assert.AreEqual( (0L, 1024L), Borealis.Backend.BackendDevice.MaskRange( maskBits, 0, 1024 ), "a clear inside it is kept" );
+		Assert.AreEqual( (0L, maskBits / 8), Borealis.Backend.BackendDevice.MaskRange( maskBits, 0, grownBase / 8 ), "owners' words up to its end" );
+		Assert.AreEqual( 0L, Borealis.Backend.BackendDevice.MaskRange( maskBits, grownBase / 8, 1 << 16 ).Size, "the meshes' run starts past its end" );
+		Assert.AreEqual( 0L, Borealis.Backend.BackendDevice.MaskRange( maskBits, maskBits / 8, 4 ).Size, "nothing at its end" );
+		Assert.AreEqual( (maskBits / 8 - 8, 8L), Borealis.Backend.BackendDevice.MaskRange( maskBits, maskBits / 8 - 8, 64 ), "cut at its end" );
+	}
+
 	const int Width = 480, Height = 300;
 	const int Rows = 3;
 

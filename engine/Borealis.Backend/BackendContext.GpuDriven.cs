@@ -2363,12 +2363,14 @@ internal sealed partial class BackendContext
 			r.List.Barrier( PipelineStage.Transfer, MemoryAccess.TransferRead, PipelineStage.Transfer | PipelineStage.ComputeShader, MemoryAccess.TransferWrite | MemoryAccess.ShaderWrite );
 		}
 		// The owners' bits and this frame's mesh draws': only the words last frame's marks set (its dirty list), where they all
-		// kept theirs there; else every word in use
+		// kept theirs there; else every word in use, within the view's mask (smaller than the tables' room where its growth failed)
 		if ( !ClearDirtyWords( visibility ) )
 		{
-			r.List.FillBuffer( visibility.Mask, 0, 0, Math.Max( (tables.VisibilityBits / 8 + 3) & ~3L, 4 ) );
 			var meshBits = Math.Max( tables.LastFrameVisibilityBits, 1L << 16 );
-			r.List.FillBuffer( visibility.Mask, 0, tables.FrameBitBase / 8, Math.Min( (meshBits / 8 + 4) & ~3L, GpuDrivenTables.FrameMeshVisibilityBits / 8 ) );
+			var (owners, ownersSize) = BackendDevice.MaskRange( visibility.MaskBits, 0, Math.Max( (tables.VisibilityBits / 8 + 3) & ~3L, 4 ) );
+			var (meshes, meshesSize) = BackendDevice.MaskRange( visibility.MaskBits, tables.FrameBitBase / 8, Math.Min( (meshBits / 8 + 4) & ~3L, GpuDrivenTables.FrameMeshVisibilityBits / 8 ) );
+			if ( ownersSize > 0 ) r.List.FillBuffer( visibility.Mask, 0, owners, ownersSize );
+			if ( meshesSize > 0 ) r.List.FillBuffer( visibility.Mask, 0, meshes, meshesSize );
 		}
 
 		// The list empty for this frame's marks: no groups yet (of 1 by 1), no words
