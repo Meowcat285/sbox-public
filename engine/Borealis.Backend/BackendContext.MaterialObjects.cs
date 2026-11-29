@@ -222,7 +222,7 @@ internal sealed partial class BackendContext
 	MaterialObject lastObject;
 	readonly Dictionary<(ShaderFile Shader, uint Mode), string> modeNames = new();
 	Func<string, int?> comboLookup, specializationLookup;
-	readonly Dictionary<ShaderFile, (long Epoch, string Layer, string Key)> comboKeys = new( ReferenceEqualityComparer.Instance );
+	readonly Dictionary<BackendMaterial.ShaderInputs, (long Epoch, string Layer, string Key)> comboKeys = new( ReferenceEqualityComparer.Instance );
 
 	/// <summary>An attribute's texture for a pass binding, readable where this context records, else the default.</summary>
 	Binding AttributeTexture( in ShaderResource resource, StringToken token )
@@ -358,10 +358,10 @@ internal sealed partial class BackendContext
 	string ComboKey( BackendMaterial material, string mode )
 	{
 		var inputs = material.Inputs;
-		if ( comboKeys.TryGetValue( inputs.Shader, out var cached ) && cached.Epoch == passEpoch && ReferenceEquals( cached.Layer, layerCombos ) && cached.Key.StartsWith( mode, StringComparison.Ordinal ) && (cached.Key.Length == mode.Length || cached.Key[mode.Length] == ';') ) return cached.Key;
+		if ( comboKeys.TryGetValue( inputs, out var cached ) && cached.Epoch == passEpoch && ReferenceEquals( cached.Layer, layerCombos ) && cached.Key.StartsWith( mode, StringComparison.Ordinal ) && (cached.Key.Length == mode.Length || cached.Key[mode.Length] == ';') ) return cached.Key;
 
 		var made = ComboKeyByValue( inputs, mode );
-		comboKeys[inputs.Shader] = (passEpoch, layerCombos, made);
+		comboKeys[inputs] = (passEpoch, layerCombos, made);
 		return made;
 	}
 
@@ -373,7 +373,7 @@ internal sealed partial class BackendContext
 	{
 		if ( !ComboBits( inputs, out var combos, out var specialization ) ) return BuildComboKey( inputs, mode );
 
-		var known = (inputs.Shader, mode, combos, specialization);
+		var known = (inputs, mode, combos, specialization);
 		if ( !comboKeysByValue.TryGetValue( known, out var key ) )
 		{
 			if ( comboKeysByValue.Count >= 4096 ) comboKeysByValue.Clear();
@@ -383,7 +383,7 @@ internal sealed partial class BackendContext
 		return key;
 	}
 
-	readonly Dictionary<(ShaderFile Shader, string Mode, ulong Combos, ulong Specialization), string> comboKeysByValue = new();
+	readonly Dictionary<(BackendMaterial.ShaderInputs Inputs, string Mode, ulong Combos, ulong Specialization), string> comboKeysByValue = new();
 
 	/// <summary>
 	/// The values <see cref="BuildComboKey"/> reads, a byte each: the shader's dynamic combos, then its specialization

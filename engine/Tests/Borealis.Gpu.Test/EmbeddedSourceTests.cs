@@ -56,6 +56,54 @@ public class EmbeddedSourceTests : GpuTest
 	}
 
 	/// <summary>
+	/// A material's variants are told apart by every attribute a stage from its embedded source specializes on, also one the
+	/// file's compiled programs don't list (an older compiler's, as Little Railways' floor has no <c>DDGI_Enabled</c>): the
+	/// first variant made widens the key, so a value set later makes its own variant instead of finding the first one's.
+	/// </summary>
+	[TestMethod]
+	public void EmbeddedSpecializationKeysTheMaterialsVariants()
+	{
+		var folder = Folder();
+		try
+		{
+			using var backend = Backend( folder, out var current );
+			var errors = new List<string>();
+			backend.Passes.Error = errors.Add;
+
+			const string sample = "o.vColor = i.vColor.rgba * g_tColor.Sample( g_sDefault, vTexCoord.xy );";
+			var source = File.ReadAllText( Source() ).Replace( "\r\n", "\n" );
+			Assert.IsTrue( source.Contains( sample, StringComparison.Ordinal ) && source.Contains( "\t// Main ---", StringComparison.Ordinal ), "unlit's source has changed" );
+			source = source.Replace( "\t// Main ---", "\tint g_nTestSpecialized < Attribute( \"TestSpecialized\" ); Default( 0 ); SpecializedConstant(); >;\n\t// Main ---", StringComparison.Ordinal )
+				.Replace( sample, sample + "\n\t\tif ( g_nTestSpecialized != 0 ) o.vColor.rgb = 0;", StringComparison.Ordinal );
+			Write( folder, Outdated( current, Embedded( source ) ) );
+			var shader = backend.Shaders.Load( "shaders/package_vignette.shader" );
+			Assert.IsNotNull( shader?.Outdated );
+
+			using var material = new BackendMaterial( "Specialized test", shader, null, null );
+			Assert.IsFalse( Keyed( material ), "unlit's compiled programs don't list it" );
+
+			static bool Keyed( BackendMaterial material ) => material.Inputs.Specialization.Any( s => s.Name == "TestSpecialized" );
+			var value = 1;
+			ShaderVariant Make( string key ) => material.Variant( backend.Shaders, "Default", key, static _ => null, name => name == "TestSpecialized" ? value : null );
+			Assert.IsTrue( Make( "Default" ) is { FromModule: true }, string.Join( "\n", errors ) );
+			Assert.IsTrue( Keyed( material ), "the stage's specialization keys the material's variants" );
+
+			value = 0;
+			var off = Make( "Default" );
+			value = 1;
+			var on = Make( "Default;#TestSpecialized=1" );
+			Assert.AreNotSame( off, on );
+			Assert.AreSame( off, Make( "Default" ), "kept under its key" );
+			Assert.IsFalse( off.Pixel.Constants.SequenceEqual( on.Pixel.Constants ), "each made with its value" );
+			Assert.AreEqual( 0, errors.Count, string.Join( "\n", errors ) );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
 	/// A package's outdated shaders compile as it mounts (<see cref="PassModules.CompileMounted"/>): each mode's first stages,
 	/// on the compile threads, so the first draw finds them made and compiles nothing; a shader whose source doesn't compile
 	/// is told once, by package, and a file that isn't outdated or has no source is left alone.

@@ -694,8 +694,11 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 
 	static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ShaderFile, ShaderInputs> shaderInputs = new();
 
-	/// <summary>The names and tokens used to choose a variant, in shader key order.</summary>
-	internal sealed class ShaderInputs( ShaderFile shader )
+	/// <summary>
+	/// The names and tokens used to choose a variant, in shader key order. The specialization attributes are the compiled
+	/// programs' (<paramref name="specialization"/> when given: those and the module stages' too, <see cref="Widen"/>).
+	/// </summary>
+	internal sealed class ShaderInputs( ShaderFile shader, IEnumerable<string> specialization = null )
 	{
 		public readonly ShaderFile Shader = shader;
 
@@ -703,11 +706,22 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 			.SelectMany( t => shader[t]?.DynamicCombos ?? [] )
 			.Select( c => (c.Name, BackendContext.Token( c.Name )) ).ToArray();
 
-		public readonly (string Name, StringToken Token)[] Specialization = new[] { ShaderProgramType.Vertex, ShaderProgramType.Pixel, ShaderProgramType.Compute }
+		public readonly (string Name, StringToken Token)[] Specialization = (specialization ?? new[] { ShaderProgramType.Vertex, ShaderProgramType.Pixel, ShaderProgramType.Compute }
 			.SelectMany( t => shader[t]?.Variables ?? [] )
 			.Where( v => v.Register == RegisterType.Specialization && v.Source == VariableSource.Attribute && !string.IsNullOrEmpty( v.Attribute ) )
-			.Select( v => v.Attribute ).Distinct( StringComparer.Ordinal )
+			.Select( v => v.Attribute )).Distinct( StringComparer.Ordinal )
 			.Select( name => (name, BackendContext.Token( name )) ).ToArray();
+
+		/// <summary>Whether a variant's choice reads this attribute.</summary>
+		public bool Keys( string attribute )
+		{
+			foreach ( var (name, _) in Specialization )
+			{
+				if ( string.Equals( name, attribute, StringComparison.Ordinal ) ) return true;
+			}
+
+			return false;
+		}
 	}
 
 	internal ShaderInputs Inputs { get; private set; }
@@ -1033,17 +1047,73 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 		int[] features;
 		int loaded;
 		bool twoSided;
-		lock ( variantsGate ) (shader, features, loaded, twoSided) = (Shader, Features, loads, drawsTwoSided);
+		ShaderInputs inputs;
+		lock ( variantsGate ) (shader, features, loaded, twoSided, inputs) = (Shader, Features, loads, drawsTwoSided, Inputs);
 
 		// Made outside the lock: making one loads the shader's combos and reads the attributes, which take locks of their own.
 		// Not kept while its module compiles: its programs draw until then. A two-sided material's is two-sided whatever its
 		// shader's state says
 		ShaderVariant variant;
 		bool pending;
-		using ( Zones.VariantLoad.Start() ) variant = library.Variant( shader, mode, features, combos, attributes, false, out pending );
+		var asked = new AskedAttributes( inputs, attributes );
+		using ( Zones.VariantLoad.Start() ) variant = library.Variant( shader, mode, features, combos, attributes is null ? null : asked.Lookup, false, out pending );
 		if ( twoSided ) variant = variant?.TwoSided;
 		if ( pending && variant is null ) compilingOnThisThread = true;
+		if ( Widen( inputs, asked.Missing ) ) return variant;
 		return pending ? variant : Keep( ref variants, key, variant, loaded );
+	}
+
+	/// <summary>
+	/// The attributes a variant's making read that its material's key doesn't (<see cref="ShaderInputs.Specialization"/>):
+	/// the <c>SpecializedConstant()</c> slots of a stage compiled from a module, which the shader's compiled programs, made by
+	/// an older compiler, may not list (Little Railways' floor's has no <c>DDGI_Enabled</c>).
+	/// </summary>
+	sealed class AskedAttributes( ShaderInputs inputs, Func<string, int?> attributes )
+	{
+		public List<string> Missing;
+
+		public int? Lookup( string name )
+		{
+			if ( inputs is not null && !inputs.Keys( name ) && !(Missing ??= []).Contains( name ) ) Missing.Add( name );
+			return attributes?.Invoke( name );
+		}
+	}
+
+	/// <summary>
+	/// Key the material's variants on attributes a variant read that its key didn't (<see cref="AskedAttributes"/>), for every
+	/// material of its shader: a variant made with them isn't kept under a key that doesn't tell their values apart, and those
+	/// made before are dropped. True when it widened, so the variant just made isn't kept.
+	/// </summary>
+	bool Widen( ShaderInputs inputs, List<string> missing )
+	{
+		if ( missing is null || inputs is null ) return false;
+
+		lock ( variantsGate )
+		{
+			if ( !ReferenceEquals( Inputs, inputs ) ) return true;
+
+			// Another material of the shader may have widened it already
+			ShaderInputs widened;
+			lock ( shaderInputs )
+			{
+				if ( !shaderInputs.TryGetValue( inputs.Shader, out widened ) || ReferenceEquals( widened, inputs ) || !missing.TrueForAll( widened.Keys ) )
+				{
+					widened = new ShaderInputs( inputs.Shader, inputs.Specialization.Select( s => s.Name ).Concat( missing ) );
+					shaderInputs.AddOrUpdate( inputs.Shader, widened );
+				}
+			}
+
+			Inputs = widened;
+			Volatile.Write( ref variants, new() );
+			Volatile.Write( ref gpuDrivenVariants, new() );
+			Volatile.Write( ref needsStencil, -1 );
+			loads++;
+		}
+
+		Interlocked.Increment( ref layoutVersion );
+		Interlocked.Increment( ref version );
+		Restamp();
+		return true;
 	}
 
 	[ThreadStatic] static bool compilingOnThisThread;
@@ -1086,13 +1156,15 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 		int[] features;
 		int loaded;
 		bool twoSided;
-		lock ( variantsGate ) (shader, features, loaded, twoSided) = (Shader, Features, loads, drawsTwoSided);
+		ShaderInputs inputs;
+		lock ( variantsGate ) (shader, features, loaded, twoSided, inputs) = (Shader, Features, loads, drawsTwoSided, Inputs);
 
 		// Made outside the lock, as Variant's are; two-sided as they are
 		ShaderVariant variant;
+		var asked = new AskedAttributes( inputs, attributes );
 		try
 		{
-			variant = library.Variant( shader, mode, features, combos, attributes, gpuDriven: true );
+			variant = library.Variant( shader, mode, features, combos, attributes is null ? null : asked.Lookup, gpuDriven: true );
 			if ( twoSided ) variant = variant?.TwoSided;
 		}
 		catch ( System.IO.InvalidDataException )
@@ -1100,6 +1172,7 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 			variant = null;
 		}
 
+		if ( Widen( inputs, asked.Missing ) ) return variant;
 		return Keep( ref gpuDrivenVariants, key, variant, loaded );
 	}
 
