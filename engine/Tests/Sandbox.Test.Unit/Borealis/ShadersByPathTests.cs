@@ -37,7 +37,8 @@ public class ShadersByPathTests
 	[TestMethod]
 	public void AMaterialsMissIsResolvedAgainOnceAShaderFileIsWritten()
 	{
-		var unlit = ShaderFile.Read( Borealis.Source2.ContentFiles.FindGame().Read( "shaders/unlit.shader" ), "shaders/dropped.shader" );
+		// Any shader will do: what is cached by path is the object, so it needs no compiled file
+		var unlit = ShaderFile.FromModule( "shaders/dropped.shader", [], [], [] );
 		var shaders = new ShadersByPath();
 		var material = new Material();
 		var other = new Material();

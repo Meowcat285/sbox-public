@@ -12,6 +12,10 @@ public class ManagedTextureTests
 	[TestMethod]
 	public void LoadedTextureIsDescribedByItsFile()
 	{
+		// Compiled textures load only where something draws (Texture.TryToLoad): SBOX_TEST_GRAPHICS=1
+		if ( !Graphics.IsAvailable )
+			Missing.Gpu( "Requires SBOX_TEST_GRAPHICS=1." );
+
 		var texture = Texture.Load( "dev/env_cubemap_black.vtex" );
 
 		Assert.IsNotNull( texture );
@@ -26,6 +30,10 @@ public class ManagedTextureTests
 	[TestMethod]
 	public void MissingTextureIsAnError()
 	{
+		// Compiled textures load only where something draws (Texture.TryToLoad): SBOX_TEST_GRAPHICS=1
+		if ( !Graphics.IsAvailable )
+			Missing.Gpu( "Requires SBOX_TEST_GRAPHICS=1." );
+
 		var texture = Texture.Load( $"textures/missing_{Guid.NewGuid():N}.vtex", false );
 
 		Assert.IsNotNull( texture, "an error texture, as Source 2 gave" );
