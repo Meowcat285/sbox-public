@@ -1246,6 +1246,8 @@ internal sealed partial class AggregateRenderFeature
 				// A static overlay that isn't resident keeps its render order out of the lists
 				var overlay = mesh.LayerMatch == LayerMatch.StaticOverlay;
 				if ( overlay && !residentOverlays ) continue;
+				// Resident or blocking its order, the lists hold it by index from here
+				if ( overlay ) mesh.MayBeResident = true;
 				if ( restless.ContainsKey( mesh ) )
 				{
 					if ( overlay ) BlockOverlay( mesh, i );
@@ -1283,6 +1285,7 @@ internal sealed partial class AggregateRenderFeature
 				}
 
 				if ( meshMemberCount == meshMembers.Length ) Array.Resize( ref meshMembers, Math.Max( 64, meshMembers.Length * 2 ) );
+				mesh.MayBeResident = true;
 				meshMembers[meshMemberCount++] = new MeshMember
 				{
 					Mesh = mesh,

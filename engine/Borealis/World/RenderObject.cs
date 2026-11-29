@@ -16,6 +16,14 @@ public abstract class RenderObject
 	/// </summary>
 	internal int Index { get; set; } = -1;
 
+	/// <summary>
+	/// Whether resident lists may hold this by its index, so adding, removing or moving it makes them look again
+	/// (<see cref="RenderWorld.MeshStructure"/>): set when it's added, or later given a model, as something that may be
+	/// resident (<see cref="RenderWorld.CouldBeResident"/>), and by a rescan that takes it whatever it was. Never cleared, so
+	/// a list never keeps an index that moved without knowing.
+	/// </summary>
+	internal bool MayBeResident;
+
 	// The worlds that hold this as one of a sub-world's objects, and its slot in each
 	(RenderWorld World, int Index)[] hosts = [];
 	int hostCount;
@@ -116,8 +124,21 @@ public abstract class RenderObject
 	/// </summary>
 	private protected void Changed( WorldNote note )
 	{
-		if ( World is { } world ) Note( world, note );
-		for ( int i = 0; i < hostCount; i++ ) Note( hosts[i].World, note );
+		// A mesh given its model after it was added (the engine adds scene models empty), or that stopped being skinned: the
+		// resident lists may take it from now, so every world holding it looks again
+		var candidate = note == WorldNote.Draw && !MayBeResident && World is not null && RenderWorld.CouldBeResident( this );
+		if ( candidate ) MayBeResident = true;
+		if ( World is { } world )
+		{
+			Note( world, note );
+			if ( candidate ) world.BecameResidentCandidate( this );
+		}
+
+		for ( int i = 0; i < hostCount; i++ )
+		{
+			Note( hosts[i].World, note );
+			if ( candidate ) hosts[i].World.BecameResidentCandidate( this );
+		}
 	}
 
 	void Note( RenderWorld world, WorldNote note )

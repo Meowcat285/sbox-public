@@ -176,6 +176,22 @@ public class AggregateTests
 			Assert.AreEqual( made, feature.ResidentListsMade, "no list made again for lights" );
 			Assert.AreEqual( 0, feature.BatchesFor( system.MainPass ).Count, "the view still prepares none of its own" );
 
+			// So do skinned meshes, which are never resident (a character's clothes a game turns off and on every frame), even
+			// when a remove moves one into another's place. The engine adds scene models empty and sets their model after
+			var shoe = new MeshObject( null, new Transform( new Vector3( 20, 0, 0 ) ) );
+			var otherShoe = new MeshObject( null, new Transform( new Vector3( 20, 5, 0 ) ) );
+			world.Add( shoe );
+			world.Add( otherShoe );
+			shoe.Mesh = TestScenes.TestSkinnedMesh( 1 );
+			otherShoe.Mesh = TestScenes.TestSkinnedMesh( 1 );
+			CollectAndPrepare( system, world, view );
+			world.Remove( shoe );
+			CollectAndPrepare( system, world, view );
+			world.Remove( otherShoe );
+			CollectAndPrepare( system, world, view );
+			Assert.AreSame( list, feature.ResidentFor( system.MainPass ), "the same list after skinned meshes came and went" );
+			Assert.AreEqual( made, feature.ResidentListsMade, "no list made again for skinned meshes" );
+
 			// A view hiding the tag: the other class only
 			var hiding = LookingDownX();
 			hiding.ExcludeTags = tagged.Tags;
