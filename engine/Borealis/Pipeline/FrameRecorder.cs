@@ -291,16 +291,70 @@ internal sealed partial class FrameRecorder : IDisposable
 	/// <summary>A worker segment's expected recording time: its shape's last times, or its draws' until it has some.</summary>
 	double ExpectedMs( in Segment segment ) => recordedMs.TryGetValue( segment.Shape, out var ms ) ? ms : segment.Weight * UntimedMsPerDraw;
 
-	/// <summary>Learn the worker segments' recording times by shape, for <see cref="ExpectedMs"/>.</summary>
+	/// <summary>
+	/// Learn the segments' recording times by shape, for <see cref="ExpectedMs"/>: the workers' to order their claims, this
+	/// thread's for how many workers keep up with it (<see cref="ExpectedMainMs"/>).
+	/// </summary>
 	internal void LearnRecordedMs()
 	{
 		if ( recordedMs.Count > RecordedShapesKept ) recordedMs.Clear();
 		for ( int i = 0; i < segmentCount; i++ )
 		{
 			ref var segment = ref segments[i];
-			if ( segment.OnMainThread ) continue;
 			recordedMs[segment.Shape] = recordedMs.TryGetValue( segment.Shape, out var ms ) ? (ms + segment.Ms) * 0.5 : segment.Ms;
 		}
+	}
+
+	/// <summary>What this thread's own segments are expected to take to record before it can help the workers.</summary>
+	double ExpectedMainMs()
+	{
+		var ms = 0.0;
+		for ( int i = 0; i < segmentCount; i++ )
+			if ( !Parallel || segments[i].OnMainThread ) ms += ExpectedMs( segments[i] );
+		return ms;
+	}
+
+	/// <summary>How many workers the last <see cref="BeginRecording"/> woke (<see cref="RecordThreadsFor"/>).</summary>
+	public int RecordThreadsUsed { get; private set; }
+
+	/// <summary>
+	/// How many of up to <paramref name="max"/> workers to record segments expected to take <paramref name="costs"/>
+	/// milliseconds (longest first) on, beside this thread, whose own segments take <paramref name="mainMs"/> before it joins
+	/// in: the fewest whose schedule - each claim to the first free thread, as the workers claim them - ends no later than
+	/// every worker's. A worker records its first segments with cold caches, so each one woken costs CPU time beyond the
+	/// segments' own (on 18 cores, eight record half as much CPU time again as one); one that wouldn't bring the end forward
+	/// is left asleep. The times are those recorded with the workers woken before, which fewer workers record faster, so
+	/// the recording ends no later than with every worker.
+	/// </summary>
+	internal static int RecordThreadsFor( ReadOnlySpan<double> costs, double mainMs, int max )
+	{
+		max = Math.Min( max, costs.Length );
+		if ( max <= 1 ) return max;
+
+		var all = Makespan( costs, mainMs, max );
+		for ( int threads = 1; threads < max; threads++ )
+			if ( Makespan( costs, mainMs, threads ) <= all + 0.001 ) return threads;
+
+		return max;
+	}
+
+	/// <summary>When the last of <paramref name="costs"/> ends with each claimed by the first free of <paramref name="workers"/> or this thread.</summary>
+	static double Makespan( ReadOnlySpan<double> costs, double mainMs, int workers )
+	{
+		Span<double> ends = stackalloc double[workers + 1];
+		ends.Clear();
+		ends[workers] = mainMs;
+		foreach ( var cost in costs )
+		{
+			var first = 0;
+			for ( int t = 1; t <= workers; t++ )
+				if ( ends[t] < ends[first] ) first = t;
+			ends[first] += cost;
+		}
+
+		var last = 0.0;
+		foreach ( var end in ends ) last = Math.Max( last, end );
+		return last;
 	}
 
 	/// <summary>
@@ -851,12 +905,13 @@ internal sealed partial class FrameRecorder : IDisposable
 		Array.Clear( segmentStates, 0, segmentCount );
 		segmentFailed = false;
 
-		// Longest expected first, one at a time, on up to MaxRecordThreads workers beside this thread
+		// Longest expected first, one at a time, on as many workers beside this thread as bring the end forward
+		RecordThreadsUsed = RecordThreadsFor( workerCosts.AsSpan( 0, workers ), ExpectedMainMs(), MaxRecordThreads );
 		recording = JobDispatcher.Begin( workers, this, static ( recorder, claim ) =>
 		{
 			using var rendering = RenderHost.Rendering( recorder.host );
 			recorder.RecordClaimed( recorder.workerSegments[claim] );
-		}, itemsPerBatch: 1, maxDegreeOfParallelism: MaxRecordThreads + 1 );
+		}, itemsPerBatch: 1, maxDegreeOfParallelism: RecordThreadsUsed + 1 );
 		recordStart = start;
 		mainDone = start;
 		Recording = true;
