@@ -47,7 +47,14 @@ static partial class MapSceneImporter
 				? source.Get( "physicsSimplificationError", 0f ) : 0.1f );
 	}
 
-	static PolygonMesh ReadPolygonData( Element source, string materialOverride, ref float angle, Dictionary<HalfEdgeMesh.HalfEdgeHandle, TileCornerPaint> sourcePaint, out bool indexedSecondaryBlend, out string[] tileMaterials )
+	/// <summary>A <c>CMapMesh</c>'s polygons as the importer reads them, with or without its subdivision baked.</summary>
+	internal static PolygonMesh ReadVmapPolygons( Element source, bool bakeSubdivision = true )
+	{
+		float angle = source.Get( "smoothingAngle", 40f );
+		return ReadPolygonData( source, null, ref angle, null, out _, out _, bakeSubdivision );
+	}
+
+	static PolygonMesh ReadPolygonData( Element source, string materialOverride, ref float angle, Dictionary<HalfEdgeMesh.HalfEdgeHandle, TileCornerPaint> sourcePaint, out bool indexedSecondaryBlend, out string[] tileMaterials, bool bakeSubdivision = true )
 	{
 		var data = source.Get<Element>( "meshData" );
 		ReadOnlySpan<T> Stream<T>( string domain, string semantic, int index = 0 ) where T : unmanaged
@@ -130,7 +137,7 @@ static partial class MapSceneImporter
 			mesh.SetSmoothingAngle( angle );
 			mesh.SetIndexedCornerNormals( normals, cornerData );
 		}
-		BakeSubdivision( mesh, data, colors, blends, secondary, sourcePaint );
+		if ( bakeSubdivision ) BakeSubdivision( mesh, data, colors, blends, secondary, sourcePaint );
 		return mesh;
 	}
 

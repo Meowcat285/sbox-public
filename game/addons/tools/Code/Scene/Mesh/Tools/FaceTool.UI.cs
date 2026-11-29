@@ -123,6 +123,34 @@ partial class FaceTool
 			}
 
 			{
+				var group = AddGroup( "Subdivision", collapsible: true );
+
+				var row = new Widget { Layout = Layout.Row() };
+				row.Layout.Spacing = 4;
+
+				var toolSo = tool.GetSerialized();
+				var level = ControlWidget.Create( toolSo.GetProperty( nameof( SubdivisionLevel ) ) );
+				level.FixedHeight = Theme.ControlHeight;
+				level.FixedWidth = 48;
+				level.ToolTip = $"Subdivision Level (1 to {SubdivisionEditing.MaxLevel})";
+				row.Layout.Add( level );
+
+				_subdivisionCount = new Label { MinimumWidth = 72 };
+				row.Layout.Add( _subdivisionCount );
+				UpdateSubdivisionCount();
+				toolSo.OnPropertyChanged = _ => UpdateSubdivisionCount();
+
+				row.Layout.AddStretchCell();
+
+				var subdivide = new Button( "Subdivide" ) { Enabled = _faces.Length > 0, ToolTip = "Bake the level into the selected faces" };
+				subdivide.FixedHeight = Theme.ControlHeight;
+				subdivide.Clicked = Subdivide;
+				row.Layout.Add( subdivide );
+
+				group.Add( row );
+			}
+
+			{
 				var group = AddGroup( "Tools", collapsible: true );
 
 				var grid = Layout.Row();
@@ -826,6 +854,46 @@ partial class FaceTool
 				}
 
 				_faceTool.ResetNumCuts();
+			}
+		}
+
+		Label _subdivisionCount;
+
+		void UpdateSubdivisionCount()
+		{
+			if ( !_subdivisionCount.IsValid() )
+				return;
+
+			int quads = 0;
+			foreach ( var group in _faceGroups )
+				quads += SubdivisionEditing.QuadCount( group.Key.Mesh, group.Select( x => x.Handle ), _faceTool.SubdivisionLevel );
+
+			_subdivisionCount.Text = $"{quads:N0} quads";
+		}
+
+		[Shortcut( "mesh.subdivide", "ALT+D", typeof( SceneViewWidget ) )]
+		private void Subdivide()
+		{
+			if ( _faces.Length == 0 )
+				return;
+
+			using var scope = SceneEditorSession.Scope();
+
+			using ( SceneEditorSession.Active.UndoScope( $"Subdivide (Level {_faceTool.SubdivisionLevel})" )
+				.WithComponentChanges( _components )
+				.Push() )
+			{
+				var selection = SceneEditorSession.Active.Selection;
+				selection.Clear();
+
+				foreach ( var group in _faceGroups )
+				{
+					var quads = SubdivisionEditing.Subdivide( group.Key.Mesh, [.. group.Select( x => x.Handle )], _faceTool.SubdivisionLevel );
+					foreach ( var hFace in quads )
+						selection.Add( new MeshFace( group.Key, hFace ) );
+				}
+
+				_faceTool.HideSubdivisionPreview();
 			}
 		}
 
