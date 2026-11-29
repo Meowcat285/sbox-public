@@ -463,6 +463,30 @@ public class EmbeddedCompatibilityTests
 	}
 
 	/// <summary>
+	/// A package or library that ships a header known not to ship (<c>tonemap_exempt.hlsl</c>) keeps its own: the stand-in is
+	/// only for an include that isn't there, and says so in a note, so the substitution shows in the module's notes.
+	/// </summary>
+	[TestMethod]
+	public void PackagesOwnHeaderWinsOverItsStandIn()
+	{
+		const string pixel = """
+			#include "system.fxc"
+			#include "environmentsystems/shaders/tonemap_exempt.hlsl"
+			float4 MainPs() : SV_Target0 { return MarkTonemapExempt( float4( 1, 1, 1, 1 ), 1 ); }
+			""";
+		var substituted = EmbeddedCompatibility.Apply( pixel );
+		Assert.IsTrue( substituted.Contains( "#include \"sbox/standins/tonemap_exempt.slangh\"", StringComparison.Ordinal ), substituted );
+		var notes = Sandbox.ShaderCompiler.PassConverter.Notes( substituted ).ToList();
+		Assert.AreEqual( 1, notes.Count, substituted );
+		StringAssert.Contains( notes[0], "environmentsystems/shaders/tonemap_exempt.hlsl isn't there" );
+
+		var own = EmbeddedCompatibility.Apply( pixel, include => include == "environmentsystems/shaders/tonemap_exempt.hlsl" );
+		Assert.IsTrue( own.Contains( "#include \"environmentsystems/shaders/tonemap_exempt.hlsl\"", StringComparison.Ordinal ), own );
+		Assert.IsFalse( own.Contains( "sbox/standins/", StringComparison.Ordinal ), own );
+		Assert.AreEqual( 0, Sandbox.ShaderCompiler.PassConverter.Notes( own ).Count() );
+	}
+
+	/// <summary>
 	/// Includes no package ships (a library's <c>tonemap_exempt.hlsl</c>, Mouse Fishing's materials; retro_shader's own
 	/// <c>void_infection.hlsl</c>) are their stand-ins, so the shaders compile.
 	/// </summary>

@@ -251,7 +251,7 @@ public sealed partial class PassModules : IShaderModules
 			text = "";
 		}
 
-		var module = ShaderDeclaration.KindOf( text ) == ShaderModuleKind.Pass ? Kept( PassModule.FromText( info.FullName, text, [Path.Combine( Core, "shaders" ), .. SlangCompiler.ContentFolders( SlangCompiler.ContentRoots )] ) ) : null;
+		var module = ShaderDeclaration.KindOf( text ) == ShaderModuleKind.Pass ? Kept( PassModule.FromText( info.FullName, text, IncludeFolders() ) ) : null;
 		ReportNotes( Path.GetFileName( path ), text );
 		module?.ReadDerived();
 		lock ( modules ) modules[path] = (info.LastWriteTimeUtc, now, generation, module);
@@ -413,12 +413,12 @@ public sealed partial class PassModules : IShaderModules
 	/// by its contents) in <see cref="EmbeddedFolder"/>: where the device compiles it, and where an offline compile of it
 	/// (<see cref="CompileEmbeddedOfflineAsync"/>, <c>stem.hash.shader_c</c> beside it) is read from first.
 	/// </summary>
-	public static (string FileName, string Text) EmbeddedModuleFile( ShaderFile shader, IReadOnlyDictionary<string, string> source )
+	public static (string FileName, string Text) EmbeddedModuleFile( ShaderFile shader, IReadOnlyDictionary<string, string> source, IReadOnlyList<string> includeFolders = null )
 	{
 		// A package's file is name.hash.shader_c
 		var stem = System.Text.RegularExpressions.Regex.Replace( Path.GetFileName( shader.Name ).Split( '.' )[0], "[^a-zA-Z0-9_]", "_" );
 		var features = (shader.Features?.StaticCombos ?? []).Select( c => (c.Name, c.Min, c.Max) );
-		var text = PassConverter.FromEmbedded( source, features, stem );
+		var text = PassConverter.FromEmbedded( source, features, stem, Found( includeFolders ) );
 		var hash = Convert.ToHexString( System.Security.Cryptography.SHA256.HashData( System.Text.Encoding.UTF8.GetBytes( text ) ), 0, 8 ).ToLowerInvariant();
 		return ($"{stem}.{hash}.shader", text);
 	}
@@ -457,9 +457,25 @@ public sealed partial class PassModules : IShaderModules
 		return await compiler.CompileOfflineAsync( path, log: log ).ConfigureAwait( false );
 	}
 
+	/// <summary>Whether an include is in one of <paramref name="folders"/>; null (nothing is) without any.</summary>
+	internal static Func<string, bool> Found( IReadOnlyList<string> folders ) =>
+		folders is not { Count: > 0 } ? null : include => folders.Any( f => File.Exists( Path.Combine( f, include ) ) );
+
+	/// <summary>
+	/// Where the includes of a module made here are read from: the core shaders, then the content's (a package's or library's
+	/// headers, <see cref="SlangCompiler.ContentFolders"/>), as the compiler finds them.
+	/// </summary>
+	internal IReadOnlyList<string> IncludeFolders()
+	{
+		// The compiler sets the content roots from the device's content when nothing else has
+		Compiler();
+		return [Path.Combine( Core, "shaders" ), .. SlangCompiler.ContentFolders( SlangCompiler.ContentRoots )];
+	}
+
 	PassModule MakeEmbedded( ShaderFile shader, IReadOnlyDictionary<string, string> source )
 	{
-		var (name, text) = EmbeddedModuleFile( shader, source );
+		var folders = IncludeFolders();
+		var (name, text) = EmbeddedModuleFile( shader, source, folders );
 		var folder = EmbeddedFolder ?? Path.Combine( Path.GetDirectoryName( Core ), ".source2", "borealisembedded" );
 		var path = Path.Combine( folder, name );
 
@@ -483,7 +499,7 @@ public sealed partial class PassModules : IShaderModules
 		}
 
 		ReportNotes( Path.GetFileName( shader.Name ), text );
-		var module = Kept( PassModule.FromText( path, text, [Path.Combine( Core, "shaders" )] ) );
+		var module = Kept( PassModule.FromText( path, text, folders ) );
 		lock ( embeddedPaths ) embeddedModules[path] = new( module );
 		return module;
 	}

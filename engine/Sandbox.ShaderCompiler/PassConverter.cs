@@ -175,9 +175,9 @@ public static partial class PassConverter
 	/// programs' blocks blanked, its own includes expanded, as the compiler embeds it in a package's <c>.shader_c</c>) in
 	/// its <c>#if ( PROGRAM == ... )</c> with <c>[shader]</c> on its entry point, and the shader's features (from the
 	/// compiled file: the FEATURES block isn't in any program's text) declared first, so static combos that follow them
-	/// get their ranges.
+	/// get their ranges. <paramref name="found"/> says whether an include is there to read (<see cref="EmbeddedCompatibility.Apply(string, Func{string, bool})"/>).
 	/// </summary>
-	public static string FromEmbedded( IReadOnlyDictionary<string, string> programs, IEnumerable<(string Name, int Min, int Max)> features, string name )
+	public static string FromEmbedded( IReadOnlyDictionary<string, string> programs, IEnumerable<(string Name, int Min, int Max)> features, string name, Func<string, bool> found = null )
 	{
 		var text = new StringBuilder();
 		text.Append( "// " ).Append( name ).Append( " from the source embedded in its compiled file, as a pass module (docs/reference/borealis-pass-modules.md)\n" );
@@ -201,7 +201,7 @@ public static partial class PassConverter
 			text.Append( "\n#if ( PROGRAM == " ).Append( key ).Append( " )\n" );
 			// #line names the .shader, which isn't here: includes are found from the module's folder, and the lines stay
 			var body = LineDirective().Replace( source.Replace( "\r\n", "\n" ), "" );
-			text.Append( Entries( EmbeddedCompatibility.Apply( body ), program ) );
+			text.Append( Entries( EmbeddedCompatibility.Apply( body, found ), program ) );
 			text.Append( "\n#endif // " ).Append( program ).Append( '\n' );
 		}
 

@@ -39,7 +39,8 @@ public static partial class EmbeddedCompatibility
 	/// <summary>
 	/// Includes a package's text keeps that no package ships (a library's file its author had, or the package's own file left
 	/// out of it), by path, with the stand-in in <c>sbox/standins</c> for each: what the package reads from it, doing
-	/// nothing. Without one the shader compiles nowhere.
+	/// nothing. Without one the shader compiles nowhere. A package or library that does ship the file keeps its own
+	/// (<see cref="Apply(string, Func{string, bool})"/>).
 	/// </summary>
 	static readonly Dictionary<string, string> StandIns = new( StringComparer.OrdinalIgnoreCase )
 	{
@@ -47,13 +48,23 @@ public static partial class EmbeddedCompatibility
 		["materials/shaders/void_infection.hlsl"] = "void_infection.slangh",
 	};
 
-	/// <summary>One program's text adjusted to compile against today's includes.</summary>
-	public static string Apply( string body )
+	/// <summary>
+	/// One program's text adjusted to compile against today's includes. <paramref name="found"/> says whether an include is
+	/// there to read (in the package's content or the engine's); an include known not to ship (<see cref="StandIns"/>) is its
+	/// stand-in only when it isn't, with a <see cref="PassConverter.NotePrefix"/> note saying so. Without
+	/// <paramref name="found"/>, none is there.
+	/// </summary>
+	public static string Apply( string body, Func<string, bool> found = null )
 	{
 		body = EngineCbuffersOnce( body );
 
-		// An include no package ships is its stand-in
-		body = IncludeLine().Replace( body, m => StandIns.TryGetValue( m.Groups["path"].Value.Replace( '\\', '/' ), out var standIn ) ? $"{m.Groups["lead"].Value}#include \"sbox/standins/{standIn}\"" : m.Value );
+		// An include no package ships is its stand-in, unless this one ships it
+		body = IncludeLine().Replace( body, m =>
+		{
+			var path = m.Groups["path"].Value.Replace( '\\', '/' );
+			if ( !StandIns.TryGetValue( path, out var standIn ) || found?.Invoke( path ) == true ) return m.Value;
+			return $"{PassConverter.NotePrefix}{path} isn't there: a stand-in that reads as it does and does nothing (sbox/standins/{standIn})\n{m.Groups["lead"].Value}#include \"sbox/standins/{standIn}\"";
+		} );
 
 		// common.fxc's descriptor sets, which a package's own copy of an older system header declares too (vfx's parser takes
 		// each once): the engine's include declares them, where the package did

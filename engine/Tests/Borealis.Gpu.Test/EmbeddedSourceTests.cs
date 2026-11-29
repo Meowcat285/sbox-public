@@ -243,6 +243,45 @@ public class EmbeddedSourceTests : GpuTest
 	}
 
 	/// <summary>
+	/// A module made from a package's embedded source reads its includes from the content as the compiler does (a library's
+	/// header in a content root's <c>shaders</c> folder), not only the core shaders: a combo the package's header declares is
+	/// the module's, and a header the package ships stands for itself rather than a stand-in.
+	/// </summary>
+	[TestMethod]
+	public void EmbeddedModuleReadsTheContentsHeaders()
+	{
+		var folder = Folder();
+		var roots = Sandbox.ShaderCompiler.SlangCompiler.ContentRoots;
+		try
+		{
+			Directory.CreateDirectory( Path.Combine( folder, "shaders", "packagelib" ) );
+			File.WriteAllText( Path.Combine( folder, "shaders", "packagelib", "test_combo.hlsl" ), "DynamicCombo( D_PACKAGE_TEST, 0..1, Sys( ALL ) );\n" );
+			Directory.CreateDirectory( Path.Combine( folder, "environmentsystems", "shaders" ) );
+			File.WriteAllText( Path.Combine( folder, "environmentsystems", "shaders", "tonemap_exempt.hlsl" ), "float4 MarkTonemapExempt( float4 c, float e ) { return c; }\n" );
+			Sandbox.ShaderCompiler.SlangCompiler.ContentRoots = [folder];
+
+			using var backend = Backend( folder, out var current );
+			backend.Passes.UseOffline = false;
+			backend.Passes.StandIns = false;
+			var source = Embedded( File.ReadAllText( Source() ) );
+			source["VFX_PROGRAM_PS"] = Regex.Replace( source["VFX_PROGRAM_PS"], @"(?m)^(\s*)PS_OUTPUT MainPs\(", "$1#include \"packagelib/test_combo.hlsl\"\n$1#include \"environmentsystems/shaders/tonemap_exempt.hlsl\"\n$1PS_OUTPUT MainPs(", RegexOptions.None, TimeSpan.FromSeconds( 1 ) );
+			Assert.IsTrue( source["VFX_PROGRAM_PS"].Contains( "packagelib/test_combo.hlsl", StringComparison.Ordinal ), "unlit's source has changed" );
+			Write( folder, Outdated( current, source ) );
+
+			var shader = backend.Shaders.Load( "shaders/package_vignette.shader" );
+			var module = backend.Passes.ModuleOf( shader );
+			Assert.IsNotNull( module );
+			Assert.IsTrue( module.Combos( Sandbox.ShaderCompiler.StageKind.Pixel ).Any( c => c.Name == "D_PACKAGE_TEST" ), string.Join( ", ", module.Combos( Sandbox.ShaderCompiler.StageKind.Pixel ).Select( c => c.Name ) ) );
+			Assert.IsFalse( module.Text.Contains( "sbox/standins/", StringComparison.Ordinal ), "the package's own header, not the stand-in" );
+		}
+		finally
+		{
+			Sandbox.ShaderCompiler.SlangCompiler.ContentRoots = roots;
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
 	/// A package shader compiled offline from its <c>.shader_c</c> (<see cref="PassModules.CompileEmbeddedOfflineAsync"/>, as
 	/// publishing or a backend job could for every package): the module made from its embedded source and its offline compile
 	/// beside it, in the device's embedded folder, are read like any <c>_c</c>: the package mounts and draws with no compile at
