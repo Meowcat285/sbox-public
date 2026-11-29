@@ -24,6 +24,13 @@ public sealed class CompiledShader
 	/// <summary>The instance file the compiler wrote for a surface (null for a raw module), for diagnostics.</summary>
 	public string Generated { get; init; }
 
+	/// <summary>
+	/// The hooks a surface's struct takes over (<see cref="MaterialDeclaration.Hooks"/>): whether it moves or places its
+	/// vertices, lights or shades itself. None for a raw module. Read back from the cache or an offline compile, only the
+	/// vertex hooks are known (<see cref="SlangCompiler.InstanceHooks"/>).
+	/// </summary>
+	public SurfaceHooks Hooks { get; init; }
+
 	/// <summary>Why a surface has no GPU-driven passes (its GPU-driven compile's errors); null when it has them.</summary>
 	public string GpuDrivenError { get; init; }
 

@@ -69,6 +69,7 @@ internal static class ShaderBinary
 			Material = layout,
 			Passes = passes,
 			Generated = generated,
+			Hooks = SlangCompiler.InstanceHooks( generated ),
 			GpuDrivenError = gpuDrivenError,
 			Dependencies = dependencies,
 			FromCache = true,

@@ -182,7 +182,7 @@ public static class OfflineShaders
 			}
 
 			// Surfaces and raw modules only: a [Material] struct, no pass declarations
-			if ( text.Contains( "sbox/pass.slangh", StringComparison.Ordinal ) || !System.Text.RegularExpressions.Regex.IsMatch( text, @"\[\s*Material\b" ) ) continue;
+			if ( ShaderDeclaration.Parse( text ) is not { Kind: not ShaderModuleKind.Pass, HasMaterial: true } ) continue;
 
 			var key = $"{SlangCompiler.Version}|{Convert.ToHexString( System.Security.Cryptography.SHA256.HashData( System.Text.Encoding.UTF8.GetBytes( text ) ) )}";
 			Described known;
@@ -314,13 +314,14 @@ public static class OfflineShaders
 
 			var text = File.ReadAllText( source );
 			var name = Path.GetRelativePath( game, path ).Replace( '\\', '/' );
-			if ( text.Contains( "sbox/pass.slangh", StringComparison.Ordinal ) )
+			var kind = ShaderDeclaration.KindOf( text );
+			if ( kind == ShaderModuleKind.Pass )
 			{
 				failed += DumpPassModule( compiler, source, shaders, name, spirvFolder, programFolder, log );
 				continue;
 			}
 
-			if ( SlangCompiler.IsRaw( text ) || !System.Text.RegularExpressions.Regex.IsMatch( text, @"\[\s*Material\b" ) ) continue;
+			if ( kind != ShaderModuleKind.Surface ) continue;
 
 			CompiledShader shader;
 			try

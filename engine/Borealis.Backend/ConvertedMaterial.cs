@@ -390,7 +390,7 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 		}
 
 		var text = System.IO.File.ReadAllText( path );
-		var module = MaterialInputs.SurfaceText( text ) ? PassModule.FromText( Path.GetFullPath( path ), text, [Path.GetDirectoryName( Path.GetFullPath( path ) )] ) : null;
+		var module = ShaderDeclaration.Parse( text ).HasMaterial ? PassModule.FromText( Path.GetFullPath( path ), text, [Path.GetDirectoryName( Path.GetFullPath( path ) )] ) : null;
 		if ( module is not null ) module.DerivedCacheFolder = KeptReadsFolder();
 		lock ( modules ) modules[path] = (written, module);
 		return module;

@@ -224,7 +224,7 @@ public sealed partial class SurfaceShaders : IDisposable
 		try
 		{
 			var text = File.ReadAllText( path );
-			if ( !ShaderFormat.IsVfxSource( text ) && !text.Contains( "sbox/pass.slangh", StringComparison.Ordinal ) && MaterialStruct().IsMatch( text ) ) surface = path;
+			if ( !ShaderFormat.IsVfxSource( text ) && ShaderDeclaration.Parse( text ) is { Kind: not ShaderModuleKind.Pass, HasMaterial: true } ) surface = path;
 		}
 		catch ( Exception e ) when ( e is IOException or UnauthorizedAccessException )
 		{
@@ -235,9 +235,6 @@ public sealed partial class SurfaceShaders : IDisposable
 		lock ( gameSurfaces ) gameSurfaces[path] = surface;
 		return surface;
 	}
-
-	[System.Text.RegularExpressions.GeneratedRegex( @"\[\s*Material\b" )]
-	private static partial System.Text.RegularExpressions.Regex MaterialStruct();
 
 	/// <summary>
 	/// Whether package shaders (a <c>.shader_c</c> an older engine compiled, with its source embedded) draw as the surface
@@ -774,7 +771,7 @@ public sealed partial class SurfaceShaders : IDisposable
 	internal static string[] MountFiles( string folder )
 	{
 		var sources = ShaderFormat.SlangSources( folder );
-		var alone = ShaderFormat.CompiledAlone( folder ).Where( f => SlangOutput.At( f ) is not { Sources: [var module, ..] } || !module.Text.Contains( "sbox/pass.slangh", StringComparison.Ordinal ) );
+		var alone = ShaderFormat.CompiledAlone( folder ).Where( f => SlangOutput.At( f ) is not { Sources: [var module, ..] } || ShaderDeclaration.KindOf( module.Text ) != ShaderModuleKind.Pass );
 		return sources.Concat( alone.Select( f => f[..^SlangOutput.Suffix.Length] ) ).ToArray();
 	}
 
@@ -946,7 +943,7 @@ public sealed partial class SurfaceShaders : IDisposable
 				}
 				else
 				{
-					var raw = SlangCompiler.IsRaw( File.ReadAllText( path ) );
+					var raw = ShaderDeclaration.KindOf( File.ReadAllText( path ) ) == ShaderModuleKind.Raw;
 					var compiled = await (raw ? compiler.CompileRawAsync( path, priority ) : compiler.CompileSurfaceAsync( path, priority )).ConfigureAwait( false );
 					program = new SurfaceProgram( device, compiled ) { SourceFile = file };
 					if ( Manifest?.Take( file, program ) is { Count: > 0 } requests ) program.Prewarm( requests );
@@ -1191,8 +1188,8 @@ internal sealed class SurfaceProgram : IDisposable
 		this.device = device;
 		Compiled = compiled;
 		LayoutHash = MaterialClassWriter.Hash( compiled.Material );
-		PlacesVertices = compiled.Generated is { } source && source.Contains( "SurfaceStageVertex", StringComparison.Ordinal );
-		Displaces = PlacesVertices || compiled.Generated is { } generated && (generated.Contains( "SurfaceVertexDisplaced", StringComparison.Ordinal ) || generated.Contains( "SurfaceOutputDisplacedWith", StringComparison.Ordinal ));
+		PlacesVertices = compiled.Hooks.HasFlag( SurfaceHooks.VertexStage );
+		Displaces = PlacesVertices || compiled.Hooks.HasFlag( SurfaceHooks.Displaces );
 
 		ShaderHandle Module( CompiledStage stage )
 		{

@@ -152,11 +152,13 @@ public class SurfaceTests : GpuTest
 	public void MaterialStructTexturesBecomeSlots()
 	{
 		var source = "Texture2D Outside;\n[Material]\npublic struct Leaf : ISurface\n{\n\t[Group( \"Color\" ), Srgb] Texture2D Color;\n\tTexture2D<float4> Mask;\n\tfloat3 Tint;\n\tMaterial Evaluate( SurfaceInput i ) { Texture2D t; return {}; }\n}\n";
-		var text = MaterialSource.Rewrite( source, out var materials );
+		var declaration = ShaderDeclaration.Parse( source );
+		var materials = declaration.Materials;
+		var text = declaration.Source;
 
 		Assert.AreEqual( 1, materials.Count );
 		Assert.AreEqual( "Leaf", materials[0].Name );
-		CollectionAssert.AreEqual( new[] { "ISurface" }, materials[0].Interfaces );
+		CollectionAssert.AreEqual( new[] { "ISurface" }, materials[0].Interfaces.ToArray() );
 		StringAssert.Contains( text, "[Group( \"Color\" ), Srgb] public MaterialTexture2D Color;" );
 		StringAssert.Contains( text, "\tpublic MaterialTexture2D Mask;" );
 		StringAssert.Contains( text, "\tpublic float3 Tint;" );
@@ -170,7 +172,7 @@ public class SurfaceTests : GpuTest
 	public void MaterialStructCubesBecomeSlots()
 	{
 		var source = "TextureCube Outside;\n[Material]\npublic struct Shiny : ISurface\n{\n\t[Group( \"Sky\" ), Srgb] TextureCube Sky;\n\tTextureCube<float4> Glow;\n\tMaterial Evaluate( SurfaceInput i ) { return {}; }\n}\n";
-		var text = MaterialSource.Rewrite( source, out _ );
+		var text = ShaderDeclaration.Parse( source ).Source;
 
 		StringAssert.Contains( text, "[Group( \"Sky\" ), Srgb] public MaterialTextureCube Sky;" );
 		StringAssert.Contains( text, "\tpublic MaterialTextureCube Glow;" );
@@ -912,6 +914,46 @@ public class SurfaceTests : GpuTest
 
 			File.WriteAllText( header, "typealias DescribeGloss = float2;\n" );
 			Assert.AreEqual( vector, Description(), "fixing the header brings it back" );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// A surface whose comments name the pass header, a raw entry point and an old <c>[Material]</c> struct is the surface it
+	/// declares to every reader (<see cref="ShaderDeclaration"/>): it compiles as one, offline too, and is described for
+	/// game code's typed class.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void CommentsDontChangeWhatASurfaceIs()
+	{
+		Compiler();
+		var folder = Path.Combine( Path.GetTempPath(), "borealis-noted-test-" + Guid.NewGuid().ToString( "N" ) );
+		var shaders = Path.Combine( folder, "shaders" );
+		Directory.CreateDirectory( shaders );
+		try
+		{
+			var path = Path.Combine( shaders, "noted.shader" );
+			File.WriteAllText( path, "// Not a pass module: those #include \"sbox/pass.slangh\" and declare modes.\n"
+				+ "/* A raw module would declare [shader( \"pixel\" )] float4 MainPs() itself. The old version:\n[Material]\npublic struct OldNoted : ISurface\n{\n}\n*/\n"
+				+ "import sbox.surface;\n\n[Material]\npublic struct Noted : ISurface\n{\n\t[Group( \"Color\" )] float Glow;\n\n\tpublic Material Evaluate( SurfaceInput i )\n\t{\n\t\tMaterial m = {};\n\t\tm.Albedo = float3( 1, 1, 1 );\n\t\tm.Opacity = 1;\n\t\tm.Roughness = 0.5;\n\t\treturn m;\n\t}\n}\n" );
+			var game = Path.GetDirectoryName( Core );
+			var bin = EngineFolders.NativeIn( game );
+
+			var compiled = new SlangCompiler( bin, [shaders, Path.Combine( Core, "shaders" )] ) { CacheFolder = Path.Combine( folder, "cache1" ), UseOffline = false }.CompileSurface( path );
+			Assert.AreEqual( "Noted", compiled.Name );
+			Assert.IsTrue( compiled.Passes.ContainsKey( ShaderPasses.Forward ) );
+
+			var log = new List<string>();
+			var offline = new SlangCompiler( bin, [shaders, Path.Combine( Core, "shaders" )] ) { CacheFolder = Path.Combine( folder, "cache2" ), UseOffline = false };
+			Assert.AreEqual( OfflineResult.Compiled, offline.CompileOfflineAsync( path, log: log.Add ).GetAwaiter().GetResult(), string.Join( "\n", log ) );
+
+			var description = OfflineShaders.DescribeGameSurfaces( game, folder ).Where( d => d.Path == "shaders/noted.shader" ).Select( d => d.Description ).SingleOrDefault();
+			Assert.IsNotNull( description, "the editor describes it" );
+			StringAssert.Contains( description, "type\tNoted\n" );
 		}
 		finally
 		{

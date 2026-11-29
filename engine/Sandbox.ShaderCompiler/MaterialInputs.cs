@@ -495,10 +495,7 @@ public sealed partial class MaterialInputs
 	}
 
 	/// <summary>Whether a module is a surface (a <c>[Material]</c> struct), whose block is read with its pixel stage's lines alone.</summary>
-	internal static bool IsSurface( PassModule module ) => SurfaceStruct().IsMatch( module.Text );
-
-	/// <summary>Whether a module's text is a surface's (a <c>[Material]</c> struct).</summary>
-	public static bool SurfaceText( string text ) => SurfaceStruct().IsMatch( text );
+	internal static bool IsSurface( PassModule module ) => module.Declaration.HasMaterial;
 
 	/// <summary>
 	/// The FEATURES lines the material editor reads: every one but the rules naming a feature the lines don't declare (the
@@ -599,9 +596,6 @@ public sealed partial class MaterialInputs
 
 	[GeneratedRegex( @"\bF_\w+" )]
 	private static partial Regex MaterialFeatureName();
-
-	[GeneratedRegex( @"\[\s*Material\b" )]
-	private static partial Regex SurfaceStruct();
 
 	[GeneratedRegex( @"\b(?:Attribute|Source)\s*\(" )]
 	private static partial Regex BoundByEngine();

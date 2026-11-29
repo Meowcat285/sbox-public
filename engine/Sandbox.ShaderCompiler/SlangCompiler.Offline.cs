@@ -45,13 +45,10 @@ public sealed partial class SlangCompiler
 			return OfflineResult.Failed;
 		}
 
-		var pass = text.Contains( "sbox/pass.slangh", StringComparison.Ordinal );
-		var raw = !pass && IsRaw( text );
-		if ( !pass && !raw )
-		{
-			MaterialSource.Rewrite( text, out var declared );
-			if ( declared.Count == 0 ) return OfflineResult.Skipped;
-		}
+		var kind = ShaderDeclaration.KindOf( text );
+		if ( kind == ShaderModuleKind.None ) return OfflineResult.Skipped;
+		var pass = kind == ShaderModuleKind.Pass;
+		var raw = kind == ShaderModuleKind.Raw;
 
 		var paths = Paths( source );
 		var identity = $"{CompileCache.Identity( slangDirectory )}|{(pass ? "pass" : raw ? "raw" : "surface")}";

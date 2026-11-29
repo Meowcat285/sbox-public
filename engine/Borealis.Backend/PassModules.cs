@@ -250,7 +250,7 @@ public sealed partial class PassModules : IShaderModules
 			text = "";
 		}
 
-		var module = text.Contains( "sbox/pass.slangh", StringComparison.Ordinal ) ? Kept( PassModule.FromText( info.FullName, text, [Path.Combine( Core, "shaders" ), .. SlangCompiler.ContentFolders( SlangCompiler.ContentRoots )] ) ) : null;
+		var module = ShaderDeclaration.KindOf( text ) == ShaderModuleKind.Pass ? Kept( PassModule.FromText( info.FullName, text, [Path.Combine( Core, "shaders" ), .. SlangCompiler.ContentFolders( SlangCompiler.ContentRoots )] ) ) : null;
 		ReportNotes( Path.GetFileName( path ), text );
 		module?.ReadDerived();
 		lock ( modules ) modules[path] = (info.LastWriteTimeUtc, now, generation, module);

@@ -12,9 +12,6 @@ namespace Sandbox.ShaderCompiler;
 /// </summary>
 internal static partial class MaterialSource
 {
-	[GeneratedRegex( @"\[\s*Material\s*(?:,[^\]]*)?\][^{;]*?\bstruct\s+(?<name>\w+)\s*(?::\s*(?<bases>[^{]*))?\{" )]
-	private static partial Regex MaterialStruct();
-
 	// A field declaration of a texture type at the start of a line: optional attributes (or the end of a list that began on
 	// the line before), Texture2D or Texture2D<...>
 	[GeneratedRegex( @"^(?<lead>[ \t]*(?:[^\r\n]*\][ \t]*)?)Texture2D(?:[ \t]*<[^>\r\n]*>)?(?=[ \t]+\w+[ \t]*;)", RegexOptions.Multiline )]
@@ -29,24 +26,20 @@ internal static partial class MaterialSource
 	[GeneratedRegex( @"^(?<lead>[ \t]*(?:[^\r\n]*\][ \t]*)?)(?<type>Rma)(?=[ \t]+\w+[ \t]*;)", RegexOptions.Multiline )]
 	private static partial Regex PackedField();
 
-	/// <summary>A <c>[Material]</c> struct: its name and the interfaces it implements.</summary>
-	public readonly record struct Declared( string Name, string[] Interfaces );
-
-	/// <summary>Rewrite <paramref name="text"/>'s <c>[Material]</c> structs and say which there are.</summary>
-	public static string Rewrite( string text, out List<Declared> materials )
+	/// <summary>
+	/// The text Slang compiles for <paramref name="declaration"/>: its <c>[Material]</c> structs' fields rewritten, found
+	/// where the declaration found them (comments don't count). Use <see cref="ShaderDeclaration.Source"/>, made once.
+	/// </summary>
+	internal static string Rewrite( ShaderDeclaration declaration )
 	{
-		materials = new List<Declared>();
+		var text = declaration.Text;
 		var result = new System.Text.StringBuilder( text.Length );
 		var at = 0;
-		foreach ( Match m in MaterialStruct().Matches( text ) )
+		foreach ( Match m in ShaderDeclaration.MaterialStruct().Matches( declaration.Code ) )
 		{
 			if ( m.Index < at ) continue;
 			var open = m.Index + m.Length - 1;
 			var close = MatchingBrace( text, open );
-			var interfaces = m.Groups["bases"].Success
-				? m.Groups["bases"].Value.Split( ',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries )
-				: [];
-			materials.Add( new Declared( m.Groups["name"].Value, interfaces ) );
 
 			// The struct's engine-bound fields become globals ahead of it, each on a line of its own in place of the field's
 			var globals = new System.Text.StringBuilder();
@@ -59,7 +52,7 @@ internal static partial class MaterialSource
 		}
 
 		result.Append( text, at, text.Length - at );
-		return PublicVaryings( EngineGlobals( result.ToString() ) );
+		return PublicVaryings( EngineGlobals( result.ToString() ), declaration.VaryingsType );
 	}
 
 	/// <summary>
@@ -92,17 +85,15 @@ internal static partial class MaterialSource
 		return string.Join( '\n', lines );
 	}
 
-	[GeneratedRegex( @"\btypealias\s+Varyings\s*=\s*(?<type>\w+)\s*;" )]
-	private static partial Regex VaryingsAlias();
-
 	/// <summary>
-	/// The struct a surface names as its Varyings (<c>typealias Varyings = X;</c>) with every field public, as a [Material]
-	/// struct's are: the generated entries read them for their derivatives.
+	/// The struct a surface names as its Varyings (<c>typealias Varyings = X;</c>, <paramref name="varyings"/>) with every
+	/// field public, as a [Material] struct's are: the generated entries read them for their derivatives. A nested name
+	/// (<c>Water.Varyings</c>) is the struct's own and already public.
 	/// </summary>
-	static string PublicVaryings( string text )
+	static string PublicVaryings( string text, string varyings )
 	{
-		if ( VaryingsAlias().Match( text ) is not { Success: true } alias ) return text;
-		var declaration = new Regex( $@"\bstruct\s+{Regex.Escape( alias.Groups["type"].Value )}\s*\{{" ).Match( text );
+		if ( varyings is null || varyings.Contains( '.' ) ) return text;
+		var declaration = new Regex( $@"\bstruct\s+{Regex.Escape( varyings )}\s*\{{" ).Match( text );
 		if ( !declaration.Success ) return text;
 		var open = declaration.Index + declaration.Length - 1;
 		var close = MatchingBrace( text, open );

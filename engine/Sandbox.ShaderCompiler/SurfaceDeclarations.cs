@@ -35,16 +35,18 @@ public static partial class SurfaceDeclarations
 	/// </summary>
 	public static string Append( string path, string text, IReadOnlyList<string> searchPaths )
 	{
-		if ( !MaterialInputs.SurfaceText( text ) || text.Contains( BlockDefine, StringComparison.Ordinal ) ) return text;
+		if ( text.Contains( BlockDefine, StringComparison.Ordinal ) ) return text;
+		var declaration = ShaderDeclaration.Parse( text );
+		if ( !declaration.HasMaterial ) return text;
 
 		var key = path + "\n" + string.Join( "\n", searchPaths ?? [] ) + "\n" + Hash( text );
-		var block = generated.GetOrAdd( key, _ => new Lazy<string>( () => Block( path, text, searchPaths ) ) ).Value;
+		var block = generated.GetOrAdd( key, _ => new Lazy<string>( () => Block( path, declaration, searchPaths ) ) ).Value;
 		return block is null ? text : text + "\n#if " + BlockDefine + "\n" + block + "#endif\n";
 	}
 
 	static string Hash( string text ) => Convert.ToHexString( System.Security.Cryptography.SHA256.HashData( Encoding.UTF8.GetBytes( text ) ) );
 
-	static string Block( string path, string text, IReadOnlyList<string> searchPaths )
+	static string Block( string path, ShaderDeclaration declaration, IReadOnlyList<string> searchPaths )
 	{
 		var directory = SlangDirectory ?? FindSlang( Path.GetDirectoryName( Path.GetFullPath( path ) ) ) ?? FindSlang( AppContext.BaseDirectory );
 		if ( directory is null ) return null;
@@ -56,7 +58,7 @@ public static partial class SurfaceDeclarations
 		paths = [.. paths.Distinct( StringComparer.OrdinalIgnoreCase )];
 
 		var compiler = compilers.GetOrAdd( directory + "|" + string.Join( "|", paths ), _ => new SlangCompiler( directory, paths ) );
-		var layout = compiler.ReflectLayout( path, text );
+		var layout = compiler.ReflectLayout( path, declaration );
 		if ( layout is null ) return null;
 		// The block is vfx-flavoured text on the legacy names (common/features.hlsl), which only the legacy include set has
 		var includes = LegacyShaders.With( paths );

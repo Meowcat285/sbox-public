@@ -186,7 +186,7 @@ public sealed partial class SlangCompiler
 			+ "CreateTexture2D( g_tColor ) < Attribute( \"Color\" ); SrgbRead( true ); Filter( MIN_MAG_MIP_LINEAR ); >;\n"
 			+ "[Material] public struct Material : ISurface { [Default( 1, 1, 1 )] float3 Tint; Texture2D Color; float4 Shade( SurfaceInput i ) { return 1; } };\n"
 			+ "struct V\n{\n\tfloat2 A;\n\tnointerpolation uint B;\n};\n[Material] public struct Staged : IVertexStageSurface\n{\n\ttypealias Varyings = V;\n\tfloat X;\n};\n";
-		text.Append( VfxIncludes.Rewrite( sample, new() ) ).Append( MaterialSource.Rewrite( sample, out _ ) );
+		text.Append( VfxIncludes.Rewrite( sample, new() ) ).Append( ShaderDeclaration.Parse( sample ).Source );
 		foreach ( var header in SlangHeaders.Replaced.Keys.Order( StringComparer.OrdinalIgnoreCase ) ) text.Append( VfxIncludes.Rewrite( $"#include \"{header}\"\n", new() ) );
 		text.Append( ForwardNormalsEntry( "[shader( \"pixel\" )] float4 MainPs( PixelInput i, bool front : SV_IsFrontFace ) : SV_Target0 { return ShadingModelStandard::Shade( i, m ); }\n" ) );
 		return Convert.ToHexString( System.Security.Cryptography.SHA256.HashData( Encoding.UTF8.GetBytes( text.ToString() ) ) )[..16];
@@ -431,12 +431,6 @@ public sealed partial class SlangCompiler
 		return compiled;
 	}
 
-	/// <summary>Whether a module's text is a raw module's (it declares <c>[shader( ... )]</c> entry points) rather than a surface's.</summary>
-	public static bool IsRaw( string text ) => RawEntry().IsMatch( text );
-
-	[GeneratedRegex( @"\[\s*shader\s*\(" )]
-	private static partial Regex RawEntry();
-
 	/// <summary>
 	/// A surface's or raw module's name and material layout as its compile gives them, without its stages (no passes): from
 	/// the cache's layout entry when it's there, else one Slang request on a compile thread. For loading materials while
@@ -446,13 +440,14 @@ public sealed partial class SlangCompiler
 	{
 		path = Path.GetFullPath( path );
 		var text = File.ReadAllText( path );
-		var tier = IsRaw( text ) ? ShaderTier.Raw : ShaderTier.Surface;
+		var declaration = ShaderDeclaration.Parse( text );
+		var tier = declaration.Kind == ShaderModuleKind.Raw ? ShaderTier.Raw : ShaderTier.Surface;
 		using ( Zone( CompilePhase.CacheLoad ) )
 		{
 			if ( CompileCache.Load( CacheFolder, Offline( path ), Paths( path ), slangDirectory, tier, path, text, layout: true ) is { } cached ) return Task.FromResult( cached );
 		}
 
-		var source = MaterialSource.Rewrite( text, out var declared );
+		var declared = declaration.Materials;
 		if ( tier == ShaderTier.Surface ? declared.Count != 1 : declared.Count > 1 )
 			return Task.FromException<CompiledShader>( new ShaderCompileException( path, $"A {(tier == ShaderTier.Surface ? "surface" : "raw")} module declares {(tier == ShaderTier.Surface ? "one" : "at most one")} [Material] struct; this one declares {declared.Count}" ) );
 
@@ -465,7 +460,7 @@ public sealed partial class SlangCompiler
 			MaterialLayout layout;
 			try
 			{
-				layout = Reflected( path, source, name, tier, read );
+				layout = Reflected( path, declaration.Source, name, tier, read );
 			}
 			catch ( ShaderCompileException e ) when ( e.Dependencies.Count == 0 )
 			{
@@ -498,7 +493,7 @@ public sealed partial class SlangCompiler
 	static string Rewrite( string path, string text, Dictionary<string, Annotations> annotations )
 	{
 		if ( path.EndsWith( ".slang", StringComparison.OrdinalIgnoreCase ) || (path.EndsWith( ".shader", StringComparison.OrdinalIgnoreCase ) && !ShaderFormat.IsVfxSource( text )) )
-			return VfxIncludes.Rewrite( MaterialSource.Rewrite( text, out _ ), annotations );
+			return VfxIncludes.Rewrite( ShaderDeclaration.Parse( text ).Source, annotations );
 		return VfxIncludes.Rewrite( text, annotations );
 	}
 
@@ -570,60 +565,39 @@ public sealed partial class SlangCompiler
 	{
 		Interlocked.Increment( ref surfaces );
 		var clock = Stopwatch.StartNew();
-		var source = MaterialSource.Rewrite( File.ReadAllText( path ), out var declared );
+		var declaration = ShaderDeclaration.Parse( File.ReadAllText( path ) );
+		var declared = declaration.Materials;
 		if ( declared.Count != 1 ) throw new ShaderCompileException( path, $"A surface module declares one [Material] struct; this one declares {declared.Count}" );
 
 		var material = declared[0];
+		material.Validate( path );
+		var source = declaration.Source;
 		var directory = Path.GetDirectoryName( path );
 		var module = Path.GetFileNameWithoutExtension( path );
 
 		{
 			var read = new ReadFiles( path );
-			// A surface that owns its vertex stage gets its Varyings' derivatives: their float fields, by reflection
-			var varyingFields = material.Interfaces.Contains( "IVertexStageSurface" ) ? new List<string>() : null;
-			var varyingsType = varyingFields is null ? null : VaryingsAlias().Match( source ) is { Success: true } alias ? alias.Groups["type"].Value : $"{material.Name}.Varyings";
-			var layout = await SlangWorkers.Run( () => Reflected( path, source, material.Name, ShaderTier.Surface, read, varyingsType, varyingFields ), priority ).ConfigureAwait( false );
-			var interpolatedDisplaces = material.Interfaces.Contains( "IInterpolatedVertexSurface" );
-			var displaces = interpolatedDisplaces || material.Interfaces.Contains( "IVertexSurface" );
-			var lit = material.Interfaces.Contains( "ILitSurface" );
-			var interpolatedLayered = material.Interfaces.Contains( "IInterpolatedLayeredSurface" );
-			var interpolatedCombiner = interpolatedLayered || material.Interfaces.Contains( "IInterpolatedCombinerSurface" );
-			var interpolated = interpolatedCombiner || interpolatedDisplaces || material.Interfaces.Contains( "IInterpolatedSurface" );
-			var sunLit = material.Interfaces.Contains( "ISunLitSurface" );
-			var composite = material.Interfaces.Contains( "ICompositeSurface" );
-			var layered = interpolatedLayered || material.Interfaces.Contains( "ILayeredSurface" );
-			var combiner = layered || interpolatedCombiner || material.Interfaces.Contains( "ICombinerSurface" );
-			var stage = material.Interfaces.Contains( "IVertexStageSurface" );
-			var stageShaded = material.Interfaces.Contains( "IShadedVertexStageSurface" );
-			var shaded = stageShaded || material.Interfaces.Contains( "IShadedSurface" );
-			var shadow = material.Interfaces.Contains( "IShadowSurface" );
-			if ( !displaces && !lit && !interpolated && !sunLit && !composite && !combiner && !stage && !shaded && !material.Interfaces.Contains( "ISurface" ) )
-				throw new ShaderCompileException( path, $"{material.Name} is a [Material] struct but implements none of ISurface, IInterpolatedSurface, IVertexSurface, ILitSurface, ISunLitSurface, ICompositeSurface, ICombinerSurface, IInterpolatedCombinerSurface, ILayeredSurface, IInterpolatedLayeredSurface, IVertexStageSurface, IShadedSurface or IShadedVertexStageSurface" );
-			if ( stageShaded && !stage )
-				throw new ShaderCompileException( path, $"{material.Name}: an IShadedVertexStageSurface is also an IVertexStageSurface, for its vertex stage" );
-			if ( stage && material.Interfaces.Contains( "IShadedSurface" ) )
-				throw new ShaderCompileException( path, $"{material.Name}: a surface that owns its vertex stage shades itself as an IShadedVertexStageSurface, not an IShadedSurface" );
-			if ( (stage || shaded) && (displaces || lit || interpolated || sunLit || composite || combiner) )
-				throw new ShaderCompileException( path, $"{material.Name}: an IVertexStageSurface or IShadedSurface can't also be an IVertexSurface, IInterpolatedSurface, ILitSurface, ISunLitSurface, ICompositeSurface or a combiner surface" );
-			if ( shadow && stage )
-				throw new ShaderCompileException( path, $"{material.Name}: an IShadowSurface can't own its vertex stage (IVertexStageSurface) yet" );
-			if ( interpolatedLayered && !material.Interfaces.Contains( "IInterpolatedSurface" ) && !interpolatedDisplaces )
-				throw new ShaderCompileException( path, $"{material.Name}: an IInterpolatedLayeredSurface is also an IInterpolatedSurface or IInterpolatedVertexSurface, for its vertex stage" );
-			if ( layered && interpolated && !interpolatedLayered )
-				throw new ShaderCompileException( path, $"{material.Name}: an ILayeredSurface can't also be an IInterpolatedSurface (it's an IInterpolatedLayeredSurface)" );
-			if ( combiner && (lit || sunLit || composite || (interpolated && !interpolatedCombiner)) )
-				throw new ShaderCompileException( path, $"{material.Name}: an ICombinerSurface can't also be an ILitSurface, ISunLitSurface, ICompositeSurface or IInterpolatedSurface yet (an IInterpolatedCombinerSurface is both)" );
-			if ( interpolated && ((displaces && !interpolatedDisplaces) || lit || sunLit || composite) )
-				throw new ShaderCompileException( path, $"{material.Name}: an IInterpolatedSurface can't also be an IVertexSurface (it displaces as an IInterpolatedVertexSurface), ILitSurface, ISunLitSurface or ICompositeSurface yet" );
-			if ( lit && sunLit )
-				throw new ShaderCompileException( path, $"{material.Name}: a surface is an ILitSurface (every light) or an ISunLitSurface (the sun alone), not both" );
-			if ( composite && (lit || sunLit) )
-				throw new ShaderCompileException( path, $"{material.Name}: an ICompositeSurface can't also be an ILitSurface or ISunLitSurface yet" );
+			// The hooks the struct's interfaces take over, as the declaration records them
+			var displaces = material.Has( SurfaceHooks.Displaces );
+			var interpolated = material.Has( SurfaceHooks.Interpolated );
+			var lit = material.Has( SurfaceHooks.Lit );
+			var sunLit = material.Has( SurfaceHooks.SunLit );
+			var composite = material.Has( SurfaceHooks.Composite );
+			var combiner = material.Has( SurfaceHooks.Combiner );
+			var layered = material.Has( SurfaceHooks.Layered );
+			var stage = material.Has( SurfaceHooks.VertexStage );
+			var shaded = material.Has( SurfaceHooks.Shaded );
+			var shadow = material.Has( SurfaceHooks.Shadow );
 
-			var defines = CombinerDefines( source );
+			// A surface that owns its vertex stage gets its Varyings' derivatives: their float fields, by reflection
+			var varyingFields = stage ? new List<string>() : null;
+			var varyingsType = varyingFields is null ? null : declaration.VaryingsType ?? $"{material.Name}.Varyings";
+			var layout = await SlangWorkers.Run( () => Reflected( path, source, material.Name, ShaderTier.Surface, read, varyingsType, varyingFields ), priority ).ConfigureAwait( false );
+
+			var defines = declaration.CombinerDefines.ToList();
 			if ( defines.Count > 0 && !combiner ) throw new ShaderCompileException( path, $"{material.Name}: [Combiner( ... )] is for an ICombinerSurface or IInterpolatedCombinerSurface" );
-			defines.AddRange( LightingDefines( source ) );
-			var clipDistances = ClipDistances( source );
+			defines.AddRange( declaration.LightingDefines );
+			var clipDistances = declaration.ClipDistances;
 			if ( clipDistances is < 0 or > 4 ) throw new ShaderCompileException( path, $"{material.Name}: [ClipDistances( n )] takes 1 to 4" );
 			if ( clipDistances > 0 && !stage ) throw new ShaderCompileException( path, $"{material.Name}: [ClipDistances( n )] is for an IVertexStageSurface" );
 			var instance = InstanceFile( module, material.Name, displaces, lit, layout.Fields.FirstOrDefault( f => f.Opacity )?.Name, interpolated, sunLit, composite, combiner, defines, layout.Features, layered, stage, shaded, varyingFields, clipDistances, shadow );
@@ -724,6 +698,7 @@ public sealed partial class SlangCompiler
 				Passes = passes,
 				GpuDrivenError = gpuDrivenError,
 				Generated = instance,
+				Hooks = material.Hooks,
 				Milliseconds = clock.Elapsed.TotalMilliseconds,
 				Dependencies = read.Sorted(),
 			};
@@ -744,12 +719,12 @@ public sealed partial class SlangCompiler
 	{
 		Interlocked.Increment( ref surfaces );
 		var clock = Stopwatch.StartNew();
-		var original = File.ReadAllText( path );
-		var source = MaterialSource.Rewrite( original, out var declared );
+		var declaration = ShaderDeclaration.Parse( File.ReadAllText( path ) );
+		var declared = declaration.Materials;
 		if ( declared.Count > 1 ) throw new ShaderCompileException( path, $"A raw module declares at most one [Material] struct; this one declares {declared.Count}" );
 
-		var entries = EntryPoints().Matches( original ).Select( m => (Stage: m.Groups["stage"].Value, Name: m.Groups["name"].Value) ).ToList();
-		bool Has( string name, string stage ) => entries.Exists( e => e.Name == name && e.Stage == stage );
+		var source = declaration.Source;
+		bool Has( string name, string stage ) => declaration.Entries.Contains( (stage, name) );
 		if ( !Has( "MainVs", "vertex" ) || !Has( "MainPs", "pixel" ) ) throw new ShaderCompileException( path, "A raw module has [shader(\"vertex\")] MainVs and [shader(\"pixel\")] MainPs" );
 
 		var directory = Path.GetDirectoryName( path );
@@ -786,65 +761,8 @@ public sealed partial class SlangCompiler
 		}
 	}
 
-	/// <summary>
-	/// A combiner surface's <c>[Combiner( "A, B = C" )]</c>: the final combiner's compile-time features it lights with, each
-	/// a define before the engine's includes (a name alone is 1).
-	/// </summary>
-	internal static List<(string Name, string Value)> CombinerDefines( string source )
-	{
-		var defines = new List<(string, string)>();
-		foreach ( Match m in CombinerAttribute().Matches( source ) )
-		{
-			foreach ( var entry in m.Groups["defines"].Value.Split( ',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries ) )
-			{
-				var parts = entry.Split( '=', 2, StringSplitOptions.TrimEntries );
-				defines.Add( (parts[0], parts.Length > 1 ? parts[1] : "1") );
-			}
-		}
-
-		return defines;
-	}
-
-	[GeneratedRegex( @"\bCombiner\s*\(\s*""(?<defines>[^""]*)""\s*\)" )]
-	private static partial Regex CombinerAttribute();
-
-	/// <summary>
-	/// A surface's <c>[Lighting( "A, B = C" )]</c>: defines before the engine's includes, as a .shader's COMMON block sets
-	/// them for its lighting (<c>S_DIFFUSE_TWO_SIDED</c>); a name alone is 1.
-	/// </summary>
-	internal static List<(string Name, string Value)> LightingDefines( string source )
-	{
-		var defines = new List<(string, string)>();
-		foreach ( Match m in LightingAttribute().Matches( source ) )
-		{
-			foreach ( var entry in m.Groups["defines"].Value.Split( ',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries ) )
-			{
-				var parts = entry.Split( '=', 2, StringSplitOptions.TrimEntries );
-				defines.Add( (parts[0], parts.Length > 1 ? parts[1] : "1") );
-			}
-		}
-
-		return defines;
-	}
-
-	[GeneratedRegex( @"\bLighting\s*\(\s*""(?<defines>[^""]*)""\s*\)" )]
-	private static partial Regex LightingAttribute();
-
-	/// <summary>A vertex-stage surface's <c>[ClipDistances( n )]</c>: how many clip distances it writes, 0 without one.</summary>
-	internal static int ClipDistances( string source ) => ClipDistancesAttribute().Match( source ) is { Success: true } m ? int.Parse( m.Groups["count"].Value, System.Globalization.CultureInfo.InvariantCulture ) : 0;
-
-	[GeneratedRegex( @"\bClipDistances\s*\(\s*(?<count>-?\d+)\s*\)" )]
-	private static partial Regex ClipDistancesAttribute();
-
-	/// <summary>An IVertexStageSurface's <c>typealias Varyings = X;</c>: the struct its derivatives are taken of.</summary>
-	[GeneratedRegex( @"\btypealias\s+Varyings\s*=\s*(?<type>[\w.]+)\s*;" )]
-	private static partial Regex VaryingsAlias();
-
 	[GeneratedRegex( @"^[A-Za-z_][A-Za-z0-9_]*$" )]
 	private static partial Regex ModuleName();
-
-	[GeneratedRegex( @"\[\s*shader\s*\(\s*""(?<stage>\w+)""\s*\)\s*\][^(]*?\b(?<name>\w+)\s*\(" )]
-	private static partial Regex EntryPoints();
 
 	/// <summary>
 	/// <see cref="ReflectMaterial"/> as a compile's first step, its layout entry written at once (<see cref="ReflectAsync"/>),
@@ -861,15 +779,14 @@ public sealed partial class SlangCompiler
 	}
 
 	/// <summary>
-	/// The <c>[Material]</c> struct of a surface's <paramref name="text"/>, reflected without caching, waited for: what its
+	/// The <c>[Material]</c> struct of a surface's <paramref name="declaration"/>, reflected without caching, waited for: what its
 	/// material inputs are generated from (<see cref="SurfaceDeclarations"/>). Null when it declares no single struct.
 	/// </summary>
-	internal MaterialLayout ReflectLayout( string path, string text )
+	internal MaterialLayout ReflectLayout( string path, ShaderDeclaration declaration )
 	{
-		var source = MaterialSource.Rewrite( text, out var declared );
-		if ( declared.Count != 1 ) return null;
+		if ( declaration.Material is not { } material ) return null;
 		var read = new ReadFiles( path );
-		return SlangWorkers.Run( () => ReflectMaterial( path, source, declared[0].Name, Path.GetDirectoryName( path ), read ), null ).GetAwaiter().GetResult();
+		return SlangWorkers.Run( () => ReflectMaterial( path, declaration.Source, material.Name, Path.GetDirectoryName( path ), read ), null ).GetAwaiter().GetResult();
 	}
 
 	/// <summary>Phase 1: the module alone, to reflect its <c>[Material]</c> struct's fields.</summary>
@@ -940,6 +857,19 @@ public sealed partial class SlangCompiler
 		if ( stage == StageKind.Pixel ) spirv = Spirv.MoveSet( spirv, 0, 1 );
 
 		using ( Zone( CompilePhase.Describe ) ) return StageReflection.Describe( stage, entry, spirv, request.ReflectionJson(), request.Annotations );
+	}
+
+	/// <summary>
+	/// The vertex hooks of a surface compiled earlier, from the instance file <see cref="InstanceFile"/> wrote for it (the
+	/// cache and offline formats keep that file, not the hooks): whether it places its vertices (<c>SurfaceStageVertex</c>)
+	/// or moves them (<c>SurfaceVertexDisplaced</c>, <c>SurfaceOutputDisplacedWith</c>). A fresh compile records every hook
+	/// from its declaration (<see cref="CompiledShader.Hooks"/>).
+	/// </summary>
+	internal static SurfaceHooks InstanceHooks( string instance )
+	{
+		if ( instance is null ) return SurfaceHooks.None;
+		if ( instance.Contains( "SurfaceStageVertex", StringComparison.Ordinal ) ) return SurfaceHooks.VertexStage;
+		return instance.Contains( "SurfaceVertexDisplaced", StringComparison.Ordinal ) || instance.Contains( "SurfaceOutputDisplacedWith", StringComparison.Ordinal ) ? SurfaceHooks.Displaces : SurfaceHooks.None;
 	}
 
 	/// <summary>

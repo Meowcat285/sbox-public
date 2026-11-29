@@ -19,6 +19,11 @@ public sealed partial class PassModule
 	/// <summary>Its text.</summary>
 	public string Text { get; }
 
+	ShaderDeclaration declaration;
+
+	/// <summary>What its text declares (<see cref="ShaderDeclaration"/>), read once.</summary>
+	public ShaderDeclaration Declaration => declaration ??= ShaderDeclaration.Parse( Text );
+
 	/// <summary>Its features (<c>Feature( F_X, 0..1 )</c>), which static combos can follow.</summary>
 	public IReadOnlyList<PassCombo> Features { get; private set; }
 
