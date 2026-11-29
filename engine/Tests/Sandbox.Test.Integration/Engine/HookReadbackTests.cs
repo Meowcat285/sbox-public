@@ -17,6 +17,7 @@ public class HookReadbackTests
 	{
 		public Type Thrown;
 		public uint[] Read;
+		public readonly ManualResetEventSlim Done = new( false );
 
 		public void Run()
 		{
@@ -31,7 +32,11 @@ public class HookReadbackTests
 				Thrown = e.GetType();
 			}
 
-			buffer.GetDataAsync<uint>( d => Read = d.ToArray() );
+			buffer.GetDataAsync<uint>( d =>
+			{
+				Read = d.ToArray();
+				Done.Set();
+			} );
 		}
 	}
 
@@ -51,7 +56,7 @@ public class HookReadbackTests
 			// Inline: the hook runs in the block
 			var inline = new Hook( buffer, 7 );
 			using ( Graphics.Scope.CreateOn( borealis ) ) inline.Run();
-			WaitFor( borealis, () => inline.Read is not null );
+			WaitFor( borealis, inline.Done );
 
 			// Captured: recorded as the extract records a custom object's drawing, then replayed in a block
 			var captured = new Hook( buffer, 9 );
@@ -71,14 +76,22 @@ public class HookReadbackTests
 				}
 			}
 
-			Assert.IsNull( captured.Read, "nothing read back before the replay" );
+			// Captured, nothing ran: the buffer still holds the inline write, and no callback came
+			borealis.WaitIdle();
+			borealis.PollReadbacks();
+			Assert.IsFalse( captured.Done.IsSet, "nothing read back before the replay" );
+			var between = new uint[4];
+			buffer.GetData<uint>( between );
+			CollectionAssert.AreEqual( new uint[] { 7, 7, 7, 7 }, between, "the recorded write hasn't reached the device before the replay" );
+
 			using ( Graphics.Scope.CreateOn( borealis ) ) recording.Replay();
-			WaitFor( borealis, () => captured.Read is not null );
+			WaitFor( borealis, captured.Done );
 
 			Assert.AreEqual( typeof( NotSupportedException ), inline.Thrown, "a synchronous read in a block throws" );
 			Assert.AreEqual( typeof( NotSupportedException ), captured.Thrown, "and in a recorded drawing" );
-			CollectionAssert.AreEqual( new uint[] { 7, 7, 7, 7 }, inline.Read, "the callback sees the block's write" );
-			CollectionAssert.AreEqual( new uint[] { 9, 9, 9, 9 }, captured.Read, "and the recording's" );
+			Assert.IsTrue( inline.Done.IsSet && captured.Done.IsSet, "both callbacks came" );
+			CollectionAssert.AreEqual( new uint[] { 7, 7, 7, 7 }, Volatile.Read( ref inline.Read ), "the callback sees the block's write" );
+			CollectionAssert.AreEqual( new uint[] { 9, 9, 9, 9 }, Volatile.Read( ref captured.Read ), "and the recording's" );
 			Assert.AreEqual( 0, borealis.ValidationErrors );
 		}
 		finally
@@ -87,9 +100,41 @@ public class HookReadbackTests
 		}
 	}
 
-	static void WaitFor( BorealisGpuRenderBackend borealis, Func<bool> done )
+	/// <summary>
+	/// A buffer written on one device (the default) and first used inside another device's block: its contents are read from
+	/// the device that has them, which that block doesn't stop, and the second device draws with them. Before, the read went
+	/// through <see cref="GpuBuffer.GetData{T}(Span{T})"/>, which throws inside a block, after the empty copy was kept.
+	/// </summary>
+	[TestMethod]
+	public void ABufferWrittenOnOneDeviceIsFirstUsedInAnothersBlock()
 	{
-		for ( int i = 0; i < 200 && !done(); i++ )
+		TestGraphics.Require();
+		ThreadSafe.MarkMainThread();
+		using var first = BorealisGpuRenderBackend.Create( validation: true );
+		using var second = BorealisGpuRenderBackend.Create( validation: true );
+		var previous = RenderBackend.Default;
+		RenderBackend.SetDefault( first );
+		try
+		{
+			using var buffer = new GpuBuffer<uint>( 4 );
+			buffer.SetData( [3u, 4, 5, 6] );
+
+			using ( Graphics.Scope.CreateOn( second ) ) second.BufferOf( buffer );
+
+			var read = new uint[4];
+			second.ReadBuffer( buffer, System.Runtime.InteropServices.MemoryMarshal.AsBytes( read.AsSpan() ), 0 );
+			CollectionAssert.AreEqual( new uint[] { 3, 4, 5, 6 }, read, "the second device's copy has what the first had" );
+			Assert.AreEqual( 0, first.ValidationErrors + second.ValidationErrors );
+		}
+		finally
+		{
+			RenderBackend.SetDefault( previous );
+		}
+	}
+
+	static void WaitFor( BorealisGpuRenderBackend borealis, ManualResetEventSlim done )
+	{
+		for ( int i = 0; i < 200 && !done.IsSet; i++ )
 		{
 			borealis.WaitIdle();
 			borealis.PollReadbacks();

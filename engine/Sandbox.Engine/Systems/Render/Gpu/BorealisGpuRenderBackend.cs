@@ -2256,16 +2256,26 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 			Stride = buffer.ElementSize,
 		} );
 
-		buffers.Add( buffer, new Backing<BufferHandle>( handle ) { Collected = collectedBuffers } );
-		ownedBuffers.Add( handle );
-
-		if ( buffer.Origin != this && buffer.Origin is not Rendering.RecordingRenderBackend )
+		// Made on another device: its contents read from that device, which this device's block doesn't stop (GpuBuffer.GetData
+		// would, inside one). Kept only once they're copied, so a read that throws leaves the next use to try again rather than
+		// draw with an empty copy
+		if ( buffer.Origin is { } origin && origin != this && origin is not Rendering.RecordingRenderBackend )
 		{
-			var bytes = new byte[buffer.ElementCount * buffer.ElementSize];
-			buffer.GetData<byte>( bytes );
-			gpu.WriteBuffer( handle, bytes );
+			try
+			{
+				var bytes = new byte[buffer.ElementCount * buffer.ElementSize];
+				origin.ReadBuffer( buffer, bytes, 0 );
+				gpu.WriteBuffer( handle, bytes );
+			}
+			catch
+			{
+				gpu.Destroy( handle );
+				throw;
+			}
 		}
 
+		buffers.Add( buffer, new Backing<BufferHandle>( handle ) { Collected = collectedBuffers } );
+		ownedBuffers.Add( handle );
 		return handle;
 	}
 
