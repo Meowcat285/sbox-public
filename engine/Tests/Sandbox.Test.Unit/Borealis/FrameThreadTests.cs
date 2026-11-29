@@ -254,4 +254,26 @@ public class FrameThreadTests
 			thread.Dispose();
 		}
 	}
+
+	/// <summary>
+	/// The thread's wait for the next hand-over and the main thread's join sleep without spinning: the first lasts most of a
+	/// frame and the second rarely waits, so a spin only burned a core.
+	/// </summary>
+	[TestMethod]
+	public void HandOverEventsDontSpin()
+	{
+		var thread = new Sandbox.BorealisGpuFrameThread( () => { }, timed: false );
+		try
+		{
+			foreach ( var name in new[] { "go", "done" } )
+			{
+				var signal = (ManualResetEventSlim)typeof( Sandbox.BorealisGpuFrameThread ).GetField( name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic ).GetValue( thread );
+				Assert.AreEqual( 0, signal.SpinCount, name );
+			}
+		}
+		finally
+		{
+			thread.Dispose();
+		}
+	}
 }

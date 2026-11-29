@@ -35,9 +35,11 @@ internal sealed class BorealisGpuFrameThread : IDisposable
 	readonly Thread thread;
 	readonly bool timed, markRenderThread;
 
-	// Kept events: waiting on them allocates nothing once each has blocked once
-	readonly ManualResetEventSlim go = new( false, 64 );
-	readonly ManualResetEventSlim done = new( true, 64 );
+	// Kept events: waiting on them allocates nothing once each has blocked once. Neither spins before it sleeps: the thread
+	// waits most of a frame for the next hand-over, and the main thread's join rarely waits at all, so spinning (64 rounds,
+	// yields and sleeps among them) only burned a core each frame
+	readonly ManualResetEventSlim go = new( false, 0 );
+	readonly ManualResetEventSlim done = new( true, 0 );
 	volatile bool stopping;
 	ExceptionDispatchInfo error;
 
