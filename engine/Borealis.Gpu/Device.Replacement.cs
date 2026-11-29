@@ -35,8 +35,32 @@ public sealed unsafe partial class Device
 	readonly List<(TextureHandle Live, TextureHandle Image)> replacing = new();
 	ulong replaceSince;
 	long replaceSinceTicks;
-	long replaceBytes;
+	long replaceBytes, replacedBytes;
 	bool replaceNow;
+
+	/// <summary>
+	/// Bytes of new images waiting to be swapped in (<see cref="Replace"/>): made and written, but nothing samples them yet,
+	/// while the images they replace still take their memory.
+	/// </summary>
+	public long ReplacingBytes
+	{
+		get
+		{
+			lock ( replacements ) return replaceBytes;
+		}
+	}
+
+	/// <summary>
+	/// Bytes of the images waiting replacements will replace: in use until the swap, then destroyed with the frame
+	/// (<see cref="RetiringBytes"/> until the GPU is done with them).
+	/// </summary>
+	public long ReplacedBytes
+	{
+		get
+		{
+			lock ( replacements ) return replacedBytes;
+		}
+	}
 
 	/// <summary>Whether <paramref name="texture"/> is waiting for a new image (<see cref="Replace"/>).</summary>
 	public bool IsReplacing( TextureHandle texture )
@@ -64,13 +88,19 @@ public sealed unsafe partial class Device
 		}
 
 		var bytes = (long)next.Memory.Size;
+		var leaving = (long)live.Memory.Size;
 		TextureHandle superseded;
 		var had = false;
 		lock ( replacements )
 		{
 			had = replacements.Remove( texture, out superseded );
 			if ( had ) replaceBytes -= (long)Get( superseded ).Memory.Size;
-			else if ( replacements.Count == 0 ) (replaceSince, replaceSinceTicks) = (FrameNumber, System.Diagnostics.Stopwatch.GetTimestamp());
+			else
+			{
+				if ( replacements.Count == 0 ) (replaceSince, replaceSinceTicks) = (FrameNumber, System.Diagnostics.Stopwatch.GetTimestamp());
+				replacedBytes += leaving;
+			}
+
 			replacements[texture] = image;
 			replaceBytes += bytes;
 		}
@@ -104,8 +134,7 @@ public sealed unsafe partial class Device
 		{
 			// Everything recorded has been sent; once the GPU has run it, nothing pending reads the old images or the slots
 			Flush();
-			graphicsQueue.Wait( graphicsQueue.Submitted );
-			computeQueue.Wait( computeQueue.Submitted );
+			WaitSubmitted( QueueWaitReason.Replacement );
 			ReplacementWaits++;
 
 			lock ( replacements )
@@ -113,6 +142,7 @@ public sealed unsafe partial class Device
 				foreach ( var (live, image) in replacements ) replacing.Add( (live, image) );
 				replacements.Clear();
 				replaceBytes = 0;
+				replacedBytes = 0;
 				replaceNow = false;
 			}
 

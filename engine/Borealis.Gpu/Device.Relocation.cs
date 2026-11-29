@@ -199,8 +199,7 @@ public sealed unsafe partial class Device
 
 			// Everything recorded has been sent; once the GPU has run it, nothing pending names the old memory
 			Flush();
-			graphicsQueue.Wait( graphicsQueue.Submitted );
-			computeQueue.Wait( computeQueue.Submitted );
+			WaitSubmitted( QueueWaitReason.Relocation );
 			Relocations++;
 			var waited = System.Diagnostics.Stopwatch.GetTimestamp();
 
@@ -213,7 +212,7 @@ public sealed unsafe partial class Device
 				foreach ( var (moving, copy) in bufferMoves ) MoveBuffer( moving, copy, list );
 				foreach ( var (moving, copy) in textureMoves ) MoveTexture( moving, copy, list );
 				list.Barrier( PipelineStage.Transfer, MemoryAccess.TransferWrite, PipelineStage.AllCommands, MemoryAccess.MemoryRead | MemoryAccess.MemoryWrite );
-				SubmitAndRecycle( list );
+				SubmitAndRecycle( list, QueueWaitReason.Relocation );
 			}
 			catch
 			{

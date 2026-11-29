@@ -106,16 +106,19 @@ internal sealed unsafe class DeviceQueue : IDisposable
 
 	/// <summary>
 	/// Wait on the CPU until the GPU reaches <paramref name="value"/>, which must have been submitted. Returns at once when the
-	/// device is lost, and takes it as lost if the GPU stops getting anywhere (<see cref="Device.HangSeconds"/>).
+	/// device is lost, and takes it as lost if the GPU stops getting anywhere (<see cref="Device.HangSeconds"/>). The
+	/// <see cref="Stopwatch"/> ticks it waited: 0 when the GPU was there already.
 	/// </summary>
-	public void Wait( ulong value )
+	public long Wait( ulong value )
 	{
-		if ( device.IsLost || HasReached( value ) ) return;
+		if ( device.IsLost || HasReached( value ) ) return 0;
 
 		// A value nothing will signal would be waited for forever
 		if ( value > Volatile.Read( ref Flushed ) ) throw new InvalidOperationException( $"{Type} {value} hasn't been submitted to the GPU (flushed {Volatile.Read( ref Flushed )}, submitted {Submitted})" );
 
+		var start = Stopwatch.GetTimestamp();
 		device.WaitForTimeline( this, value );
+		return Stopwatch.GetTimestamp() - start;
 	}
 
 	public void Dispose() => vk.vkDestroySemaphore( vk.Device, Timeline, null );
@@ -1474,11 +1477,14 @@ public sealed unsafe partial class Device
 	long submissions;
 
 	/// <summary>Wait on the CPU until the GPU reaches <paramref name="point"/>.</summary>
-	public void Wait( SyncPoint point )
+	public void Wait( SyncPoint point ) => WaitFor( point, QueueWaitReason.Caller );
+
+	// As Wait, counted as reason (QueueWaitTicksFor)
+	internal void WaitFor( SyncPoint point, QueueWaitReason reason )
 	{
 		var queue = QueueFor( point.Queue );
 		if ( point.Value > Volatile.Read( ref queue.Flushed ) ) Flush( queue );
-		queue.Wait( point.Value );
+		Waited( reason, queue.Wait( point.Value ) );
 	}
 
 	/// <summary>Whether the GPU has reached <paramref name="point"/>.</summary>
@@ -1676,10 +1682,10 @@ public sealed unsafe partial class Device
 	/// Submit a list, wait for it, and recycle it at once rather than with its frame: a load that writes many textures
 	/// before the first frame would otherwise keep every write's upload memory until then.
 	/// </summary>
-	void SubmitAndRecycle( CommandList list )
+	void SubmitAndRecycle( CommandList list, QueueWaitReason reason = QueueWaitReason.Upload )
 	{
 		var point = Submit( list );
-		Wait( point );
+		WaitFor( point, reason );
 		TryRecycle( list, point );
 	}
 

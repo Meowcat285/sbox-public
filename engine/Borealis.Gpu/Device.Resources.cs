@@ -1286,6 +1286,16 @@ public sealed unsafe partial class Device
 
 		/// <summary>This, tagged with the queues' values it waits for.</summary>
 		public Garbage Tagged( ulong graphics, ulong compute ) => new( this, graphics, compute );
+
+		/// <summary>The video memory a buffer or texture holds (not mapped memory, which is the CPU's to write); 0 for anything else.</summary>
+		public long MemoryBytes => Kind switch
+		{
+			GarbageKind.Buffer => VideoBytes( Buffer.Memory ),
+			GarbageKind.Texture => VideoBytes( Texture.Memory ),
+			_ => 0,
+		};
+
+		static long VideoBytes( in Allocation memory ) => memory.Block is { Mapped: 0 } ? (long)memory.Size : 0;
 	}
 
 	readonly List<Garbage> garbage = new();
@@ -1309,8 +1319,18 @@ public sealed unsafe partial class Device
 	// As Defer, a resource by its record
 	void Defer( in Garbage item )
 	{
+		var bytes = item.MemoryBytes;
+		if ( bytes > 0 ) Interlocked.Add( ref retiringBytes, bytes );
 		lock ( garbage ) destroyedThisFrame.Add( item );
 	}
+
+	long retiringBytes;
+
+	/// <summary>
+	/// Bytes of video memory (not mapped) held by buffers and textures destroyed and not freed yet: waiting for the GPU to
+	/// finish the frames that may use them. Memory a load or a stream's swap has let go of but can't reuse yet.
+	/// </summary>
+	public long RetiringBytes => Interlocked.Read( ref retiringBytes );
 
 	/// <summary>Return a persistent binding set to its layout's free list once the GPU is done with it, as <see cref="Defer(Action)"/>.</summary>
 	void DeferSet( in BindingSetRecord set )
@@ -1362,8 +1382,10 @@ public sealed unsafe partial class Device
 				garbage.RemoveRange( kept, garbage.Count - kept );
 			}
 
+			long freed = 0;
 			foreach ( ref readonly var item in System.Runtime.InteropServices.CollectionsMarshal.AsSpan( due ) )
 			{
+				freed += item.MemoryBytes;
 				switch ( item.Kind )
 				{
 					case GarbageKind.Callback: item.Free(); break;
@@ -1376,6 +1398,7 @@ public sealed unsafe partial class Device
 			}
 
 			due.Clear();
+			if ( freed > 0 ) Interlocked.Add( ref retiringBytes, -freed );
 		}
 	}
 

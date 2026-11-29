@@ -563,7 +563,7 @@ public sealed unsafe class SwapChain : IDisposable
 	{
 		var waitFirst = PresentWaitsForGpu && drawn.IsValid && ++presentsSinceProbe < PresentWaitProbe;
 		if ( !waitFirst ) presentsSinceProbe = 0;
-		if ( waitFirst ) device.Wait( drawn );
+		if ( waitFirst ) device.WaitFor( drawn, QueueWaitReason.Present );
 		var drawnBefore = !drawn.IsValid || waitFirst || device.IsComplete( drawn );
 
 		var semaphore = presentSemaphores[imageIndex];
