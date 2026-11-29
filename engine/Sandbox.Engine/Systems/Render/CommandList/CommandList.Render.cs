@@ -21,7 +21,7 @@ public sealed unsafe partial class CommandList
 			renderer.RenderSceneObject( commandList.PlayedRendererSetup( entry ) );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = renderer }, RendererSetupStore, rendererSetup );
+		AddEntry( &Execute, new Entry { Object1 = renderer }, RendererSetupStore, rendererSetup, StageInputs.None );
 	}
 
 	/// <summary>
@@ -47,7 +47,7 @@ public sealed unsafe partial class CommandList
 			commandList.state.views[entry.ViewId] = result;
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = camera, Object5 = target.Name, ViewId = view.Id }, ViewSetupStore, viewSetup );
+		AddEntry( &Execute, new Entry { Object1 = camera, Object5 = target.Name, ViewId = view.Id }, ViewSetupStore, viewSetup, StageInputs.None );
 		return view;
 	}
 
@@ -82,7 +82,7 @@ public sealed unsafe partial class CommandList
 			commandList.state.views[entry.ViewId] = result;
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = camera, ViewId = view.Id, Object5 = target.Name, Data1 = new Vector4( plane.Normal.x, plane.Normal.y, plane.Normal.z, 0 ), Data2 = new Vector4( plane.Distance, 0, 0, 0 ) }, ReflectionSetupStore, reflectionSetup );
+		AddEntry( &Execute, new Entry { Object1 = camera, ViewId = view.Id, Object5 = target.Name, Data1 = new Vector4( plane.Normal.x, plane.Normal.y, plane.Normal.z, 0 ), Data2 = new Vector4( plane.Distance, 0, 0, 0 ) }, ReflectionSetupStore, reflectionSetup, StageInputs.None );
 		return view;
 	}
 
@@ -164,7 +164,7 @@ public sealed unsafe partial class CommandList
 			commandList.state.views[entry.ViewId] = result;
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = camera, ViewId = view.Id, Object5 = target.Name, Data1 = new Vector4( plane.Normal.x, plane.Normal.y, plane.Normal.z, 0 ), Data2 = new Vector4( plane.Distance, 0, 0, 0 ) }, RefractionSetupStore, refractionSetup );
+		AddEntry( &Execute, new Entry { Object1 = camera, ViewId = view.Id, Object5 = target.Name, Data1 = new Vector4( plane.Normal.x, plane.Normal.y, plane.Normal.z, 0 ), Data2 = new Vector4( plane.Distance, 0, 0, 0 ) }, RefractionSetupStore, refractionSetup, StageInputs.None );
 		return view;
 	}
 

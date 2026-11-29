@@ -2822,6 +2822,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		{
 			if ( surface is not null ) context.DrawSurfaceVertices( surface, lowered, bytes, layout, vertexCount, Topology( primitiveType ) );
 			else context.DrawVertices( shader, lowered, bytes, layout, vertexCount, Topology( primitiveType ) );
+			NoteDepthUse( material );
 			return;
 		}
 
@@ -2854,6 +2855,31 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		pendingShader = PrepareDraw( material ).Shader;
 		pendingAttributes = attributes;
 		return true;
+	}
+
+	/// <summary>
+	/// While a view's stages draw (<see cref="NotesDepthUse"/>): whether their draws' materials test or write depth, which
+	/// a recorded blit reads in the view's <see cref="Sandbox.Rendering.StagePlan"/> (<see cref="Sandbox.Rendering.MaterialDepthUse"/>).
+	/// A draw is told even with no depth bound, so a material that starts using depth is planned with it from the next frame.
+	/// </summary>
+	internal bool NotesDepthUse
+	{
+		get => context.NotesDepthUse;
+		set => context.NotesDepthUse = value;
+	}
+
+	// The last material told, and what it showed: most stages blit the same few
+	Material notedMaterial;
+	bool notedUses;
+	int notedVersion;
+
+	void NoteDepthUse( Material material )
+	{
+		if ( !context.NotesDepthUse || material is null ) return;
+		var uses = context.LastDrawUsesDepth;
+		if ( ReferenceEquals( material, notedMaterial ) && notedUses == uses && notedVersion == material.ShaderVersion ) return;
+		(notedMaterial, notedUses, notedVersion) = (material, uses, material.ShaderVersion);
+		Sandbox.Rendering.MaterialDepthUse.Observe( material, uses );
 	}
 
 	public override void DrawIndexedInstanced( GpuBuffer indexBuffer, Graphics.PrimitiveType primitiveType, int instanceCount ) => DrawPending( new GeometryDraw

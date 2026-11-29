@@ -32,9 +32,11 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 	}
 
 	/// <summary>
-	/// Whether this camera's command lists may read the depth-normals prepass's G-buffer.
+	/// Whether this camera's drawing may read the depth-normals prepass's G-buffer: the scene asks, or a post processing layer
+	/// or custom command list reads normals (<see cref="StageInputs.Normals"/>, which a list whose entries can't all be told
+	/// does). A colour-only effect (a frame grab and a blit) doesn't.
 	/// </summary>
-	bool WantsDepthNormals( SceneCamera camera ) => Scene.RenderAttributes.GetBool( "NeedsDepthNormals" ) || DrawnPostProcess.HasLayers || HasCustomCommandLists( camera );
+	bool WantsDepthNormals( SceneCamera camera ) => Scene.RenderAttributes.GetBool( "NeedsDepthNormals" ) || ((DrawnPostProcess.Inputs | CustomCommandListInputs( camera )) & StageInputs.Normals) != 0;
 
 	/// <summary>
 	/// Whether independent post processing can run ahead of <paramref name="stage"/> on <paramref name="queue"/>.
@@ -56,21 +58,19 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 	}
 
 	/// <summary>
-	/// Whether the tonemap is drawn by the output copy this frame (<see cref="PostProcessLayers.DeferTonemap"/>): when its
-	/// stage would draw it and nothing else draws in its stage after it (no command lists there). On the render thread, in the
-	/// frame's block, before the Tonemapping stage.
+	/// The tonemap layer the output copy can draw this frame (<see cref="PostProcessLayers.DeferTonemap"/>): when its stage would
+	/// draw it and nothing else draws in its stage after it (no command lists there). For the view's <see cref="StagePlan"/>,
+	/// on the render thread before the frame's block.
 	/// </summary>
-	bool DeferTonemap( SceneCamera camera, bool allowed )
+	PostProcessLayer DeferTonemap( SceneCamera camera, bool allowed )
 		=> DrawnPostProcess.DeferTonemap( allowed && PostProcessSystem.UberOutput && PostProcessSystem.DrawsStage( Stage.Tonemapping ) && !HasCommandLists( camera, Stage.Tonemapping ) );
 
 	/// <summary>
-	/// What the output copy draws with the uber post shader (<see cref="PostProcessLayers.OutputPostProcess"/>), the first run
-	/// after post processing with it when its stage would draw it. On the render thread, in the output's block.
+	/// The first run after post processing the output copy can draw with the uber post shader, when its stage would draw it
+	/// (<see cref="PostProcessLayers.OutputRun"/>). For the view's plan, on the render thread before the output.
 	/// </summary>
-	UberPostEffect OutputPostProcess( bool withRun, RenderAttributes into )
-		=> DrawnPostProcess.OutputPostProcess( withRun && PostProcessSystem.UberOutput && PostProcessSystem.DrawsStage( Stage.AfterPostProcess ), into );
-
-	void EndOutputPostProcess() => DrawnPostProcess.EndOutputPostProcess();
+	PostProcessLayer OutputRun( bool allowed )
+		=> DrawnPostProcess.OutputRun( allowed && PostProcessSystem.UberOutput && PostProcessSystem.DrawsStage( Stage.AfterPostProcess ) );
 
 	/// <summary>
 	/// Enable or disable post processing for this camera.

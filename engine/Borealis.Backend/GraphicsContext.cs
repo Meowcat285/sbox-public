@@ -1367,6 +1367,18 @@ public sealed class GraphicsContext
 	}
 
 	/// <summary>
+	/// Whether a draw's shader variant is looked up even with no depth bound, so <see cref="LastDrawUsesDepth"/> says whether it
+	/// would test or write depth (for what learns which draws use depth). Off, a draw without depth looks up none.
+	/// </summary>
+	public bool NotesDepthUse;
+
+	/// <summary>
+	/// Whether the last draw's render state tests or writes depth, with depth bound (or <see cref="NotesDepthUse"/>); false
+	/// for one without depth bound whose variant wasn't looked up.
+	/// </summary>
+	public bool LastDrawUsesDepth { get; private set; }
+
+	/// <summary>
 	/// Make every texture a draw samples readable, then open a scope on the target - with the bound depth when the shader
 	/// tests or writes depth, read-only when it only tests; always with it when it's bound alone. Returns the depth format the
 	/// draw's pipeline needs.
@@ -1376,9 +1388,11 @@ public sealed class GraphicsContext
 		if ( !Target.IsValid && !Depth.IsValid ) throw new InvalidOperationException( "No target is bound." );
 		sampledTargets.Clear();
 
-		var variant = Depth.IsValid ? drawer.Variant( shader, attributes, mode ) : null;
-		var depth = variant?.State is { } state && (state.DepthTest || state.DepthWrite) ? (state.DepthWrite ? DepthUse.Write : DepthUse.ReadOnly) : DepthUse.None;
-		return BeginScope( depth, attributes, shader, mode, variant );
+		var variant = Depth.IsValid || NotesDepthUse ? drawer.Variant( shader, attributes, mode ) : null;
+		var uses = variant?.State is { } state && (state.DepthTest || state.DepthWrite);
+		LastDrawUsesDepth = uses;
+		var depth = Depth.IsValid && uses ? (variant.State.DepthWrite ? DepthUse.Write : DepthUse.ReadOnly) : DepthUse.None;
+		return BeginScope( depth, attributes, shader, mode, Depth.IsValid ? variant : null );
 	}
 
 	/// <summary>
@@ -1390,6 +1404,7 @@ public sealed class GraphicsContext
 	{
 		if ( !Target.IsValid && !Depth.IsValid ) throw new InvalidOperationException( "No target is bound." );
 		var state = material.RenderState;
+		LastDrawUsesDepth = state.DepthTest || state.DepthWrite;
 		var depth = !Depth.IsValid ? DepthUse.None : !Target.IsValid ? DepthUse.Write : state.DepthTest || state.DepthWrite ? (state.DepthWrite ? DepthUse.Write : DepthUse.ReadOnly) : DepthUse.None;
 		return BeginScope( depth, attributes, null, null, null );
 	}

@@ -222,4 +222,48 @@ public class CameraCommandListHandOverTests
 			scene.Destroy();
 		}
 	}
+
+	/// <summary>
+	/// What a view's stage plan reads (<see cref="IStageContents.InputsAt"/>) comes from the registrations the view was
+	/// prepared with, as what it runs does: a colour-only list removed and a geometry list added in update N+1 while frame N
+	/// draws change frame N+1's inputs, not frame N's.
+	/// </summary>
+	[TestMethod]
+	public void AFrameHandedOverPlansTheInputsItWasPreparedWith()
+	{
+		ThreadSafe.MarkMainThread();
+		var scene = new Scene();
+		using var sceneScope = scene.Push();
+		try
+		{
+			var camera = scene.CreateObject().Components.Create<CameraComponent>();
+			camera.EnablePostProcessing = false;
+
+			var grab = new CommandList( "colour only" );
+			grab.Attributes.GrabFrameTexture( "ColorBuffer" );
+			var geometry = new CommandList( "geometry" );
+			geometry.InsertList( new CommandList( "inserted" ) );
+			camera.AddCommandList( grab, Stage.AfterTransparent );
+
+			camera.InitializeRendering();
+			var view = camera.SceneCamera;
+			IStageContents contents = view;
+			Assert.AreEqual( StageInputs.Color, contents.InputsAt( Stage.AfterTransparent, null ) );
+
+			RenderSync.RenderThreadDrawing = true;
+			camera.RemoveCommandList( grab );
+			camera.AddCommandList( geometry, Stage.AfterTransparent );
+			camera.InitializeRendering();
+			Assert.AreEqual( StageInputs.Color, contents.InputsAt( Stage.AfterTransparent, null ), "frame N plans the list it was prepared with" );
+
+			RenderSync.RenderThreadDrawing = false;
+			camera.InitializeRendering();
+			Assert.AreEqual( StageInputs.Unknown, contents.InputsAt( Stage.AfterTransparent, null ), "frame N+1 plans the list the update added" );
+		}
+		finally
+		{
+			RenderSync.RenderThreadDrawing = false;
+			scene.Destroy();
+		}
+	}
 }

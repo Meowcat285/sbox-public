@@ -219,16 +219,25 @@ public sealed partial class PostProcessSystem : GameObjectSystem<PostProcessSyst
 	/// <summary>
 	/// Called whenever a camera is rendering a specific stage. This is called on the render thread.
 	/// </summary>
-	void Component.IRenderThread.OnRenderStage( CameraComponent camera, Sandbox.Rendering.Stage stage )
+	void Component.IRenderThread.OnRenderStage( CameraComponent camera, Sandbox.Rendering.Stage stage ) => ((Component.IRenderThread)this).OnRenderStage( camera, stage, null );
+
+	/// <summary>
+	/// The layers at <paramref name="stage"/>, without what the output copy of the view <paramref name="plan"/> is of draws.
+	/// </summary>
+	void Component.IRenderThread.OnRenderStage( CameraComponent camera, Sandbox.Rendering.Stage stage, Sandbox.Rendering.StagePlan plan )
 	{
 		if ( !DrawsStage( stage ) )
 			return;
 
-		camera.DrawnPostProcess.OnRenderStage( stage );
+		camera.DrawnPostProcess.OnRenderStage( stage, plan );
 	}
 
 	// The view's own switches (DrawsStage) are only known inside its block: a layer left to draw is enough to say it may
 	bool Component.IRenderThread.DrawsAt( CameraComponent camera, Sandbox.Rendering.Stage stage ) => EnablePostProcess && camera.DrawnPostProcess.DrawsAt( stage );
+
+	bool Component.IRenderThread.DrawsAt( CameraComponent camera, Sandbox.Rendering.Stage stage, Sandbox.Rendering.StagePlan plan ) => EnablePostProcess && camera.DrawnPostProcess.DrawsAt( stage, plan );
+
+	Sandbox.Rendering.StageInputs Component.IRenderThread.InputsAt( CameraComponent camera, Sandbox.Rendering.Stage stage, Sandbox.Rendering.StagePlan plan ) => camera.DrawnPostProcess.InputsAt( stage, plan );
 
 	void Component.IRenderThread.SkippedStage( CameraComponent camera, Sandbox.Rendering.Stage stage ) => camera.DrawnPostProcess.SkippedStage( stage );
 

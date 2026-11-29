@@ -1352,7 +1352,7 @@ public class PostProcessingComponentTest
 	/// <summary>
 	/// The tonemap is left to the camera's output copy when its run is the last thing to draw in its stage, and the first
 	/// run after post processing joins it when nothing draws before it there and it doesn't read pixelate's mips. The
-	/// output's draw has both runs' parameters; ending the output gives the layers back to their stages.
+	/// output's draw has both runs' parameters. The view's plan holds what it took.
 	/// </summary>
 	[TestMethod]
 	public void OutputCopyDrawsTheTonemapAndTheFirstRunAfterIt()
@@ -1376,35 +1376,33 @@ public class PostProcessingComponentTest
 
 			var layers = cam.PostProcess;
 			var into = RenderAttributes.CreateManaged();
+			var plan = new StagePlan();
 
 			// Only the tonemap
-			Assert.IsTrue( layers.DeferTonemap( true ) );
-			Assert.AreEqual( UberPostEffect.Tonemap, layers.OutputPostProcess( false, into ) );
+			Assert.IsNotNull( plan.OutputTonemap = layers.DeferTonemap( true ) );
+			Assert.AreEqual( UberPostEffect.Tonemap, Output( plan, layers, false, into ) );
 			Assert.AreEqual( (int)Tonemapping.TonemappingMode.ACES, into.GetInt( "UberTonemap" ) );
-			layers.EndOutputPostProcess();
 
 			// With the first run after it: chromatic aberration and the colour adjustments
 			into.Clear();
-			Assert.IsTrue( layers.DeferTonemap( true ) );
-			var effects = layers.OutputPostProcess( true, into );
+			Assert.IsNotNull( plan.OutputTonemap = layers.DeferTonemap( true ) );
+			var effects = Output( plan, layers, true, into );
 			Assert.AreEqual( UberPostEffect.Tonemap | UberPostEffect.ChromaticAberration | UberPostEffect.ColorAdjustments, effects );
 			Assert.AreEqual( 1.5f, into.GetFloat( "ColorSaturation" ), 0.0001f, "The run's parameters with the tonemap's" );
 			Assert.AreEqual( (int)Tonemapping.TonemappingMode.ACES, into.GetInt( "UberTonemap" ) );
-			layers.EndOutputPostProcess();
 
 			// Not allowed: the tonemap keeps its pass, and the run can still join a plain copy
 			into.Clear();
-			Assert.IsFalse( layers.DeferTonemap( false ) );
-			Assert.AreEqual( UberPostEffect.None, layers.OutputPostProcess( false, into ) );
-			Assert.AreEqual( UberPostEffect.ChromaticAberration | UberPostEffect.ColorAdjustments, layers.OutputPostProcess( true, into ), "The run joins a plain copy" );
-			layers.EndOutputPostProcess();
+			Assert.IsNull( plan.OutputTonemap = layers.DeferTonemap( false ) );
+			Assert.AreEqual( UberPostEffect.None, Output( plan, layers, false, into ) );
+			Assert.AreEqual( UberPostEffect.ChromaticAberration | UberPostEffect.ColorAdjustments, Output( plan, layers, true, into ), "The run joins a plain copy" );
 
 			// A game's effect after the tonemap in its stage reads the tonemapped frame: the tonemap keeps its pass
 			var late = camGo.Components.Create<CustomAfterPostEffect>();
 			late.Stage = Stage.Tonemapping;
 			late.Order = 10;
 			scene.GameTick();
-			Assert.IsFalse( cam.PostProcess.DeferTonemap( true ) );
+			Assert.IsNull( cam.PostProcess.DeferTonemap( true ) );
 			late.Destroy();
 
 			// A game's effect first after post processing draws over the copy before the run: the run keeps its pass
@@ -1413,9 +1411,8 @@ public class PostProcessingComponentTest
 			scene.GameTick();
 			layers = cam.PostProcess;
 			into.Clear();
-			Assert.IsTrue( layers.DeferTonemap( true ) );
-			Assert.AreEqual( UberPostEffect.Tonemap, layers.OutputPostProcess( true, into ) );
-			layers.EndOutputPostProcess();
+			Assert.IsNotNull( plan.OutputTonemap = layers.DeferTonemap( true ) );
+			Assert.AreEqual( UberPostEffect.Tonemap, Output( plan, layers, true, into ) );
 			first.Destroy();
 
 			// Pixelate reads the output's mips, so its run can't be drawn from the frame
@@ -1425,14 +1422,20 @@ public class PostProcessingComponentTest
 			scene.GameTick();
 			layers = cam.PostProcess;
 			into.Clear();
-			Assert.IsTrue( layers.DeferTonemap( true ) );
-			Assert.AreEqual( UberPostEffect.Tonemap, layers.OutputPostProcess( true, into ) );
-			layers.EndOutputPostProcess();
+			Assert.IsNotNull( plan.OutputTonemap = layers.DeferTonemap( true ) );
+			Assert.AreEqual( UberPostEffect.Tonemap, Output( plan, layers, true, into ) );
 		}
 		finally
 		{
 			PostProcessSystem.EnablePostProcess = oldEnable;
 		}
+	}
+
+	// What the output copy draws, with the first AfterPostProcess run when withRun, as a view's plan gives it the layers
+	static UberPostEffect Output( StagePlan plan, PostProcessLayers layers, bool withRun, RenderAttributes into )
+	{
+		plan.OutputRun = layers.OutputRun( withRun );
+		return PostProcessLayers.OutputPostProcess( plan, into );
 	}
 
 	/// <summary>

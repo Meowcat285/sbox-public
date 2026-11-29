@@ -58,9 +58,10 @@ internal partial class PostProcessLayers
 	}
 
 	/// <summary>
-	/// Called for each stage during this camera's render. This is called on the render thread.
+	/// Called for each stage during this camera's render, with the plan of the view being drawn (<paramref name="plan"/>: what
+	/// its output copy took, which the stage skips). This is called on the render thread.
 	/// </summary>
-	public void OnRenderStage( Stage stage )
+	public void OnRenderStage( Stage stage, StagePlan plan = null )
 	{
 		if ( !Layers.TryGetValue( stage, out var list ) )
 			return;
@@ -76,27 +77,57 @@ internal partial class PostProcessLayers
 				continue;
 			}
 
-			// Drawn by the camera's output copy this frame (DeferTonemap, OutputPostProcess)
-			if ( entry == _outputTonemap || entry == _outputRun ) continue;
+			// Drawn by the camera's output copy this frame (StagePlan.OutputTonemap, OutputRun)
+			if ( plan is not null && plan.TakenByOutput( entry ) ) continue;
 
 			entry.Render();
 		}
 	}
 
 	/// <summary>
-	/// Whether <see cref="OnRenderStage"/> would draw a layer at <paramref name="stage"/>: one that hasn't run early and isn't
-	/// the output copy's. On the render thread, before the stage.
+	/// Whether <see cref="OnRenderStage"/> would draw a layer at <paramref name="stage"/>: one that hasn't run early, has
+	/// something to draw (not folded into the uber run before it) and isn't <paramref name="plan"/>'s output copy's. On the
+	/// render thread, before the stage.
 	/// </summary>
-	public bool DrawsAt( Stage stage )
+	public bool DrawsAt( Stage stage, StagePlan plan = null )
 	{
 		if ( !Layers.TryGetValue( stage, out var list ) ) return false;
 
 		foreach ( var entry in list )
 		{
-			if ( !entry.RanEarly && entry != _outputTonemap && entry != _outputRun ) return true;
+			if ( !entry.RanEarly && entry.CommandList is not null && (plan is null || !plan.TakenByOutput( entry )) ) return true;
 		}
 
 		return false;
+	}
+
+	/// <summary>
+	/// What the layers that would draw at <paramref name="stage"/> read (<see cref="CommandList.Inputs"/>), with the output
+	/// copy's left out (<paramref name="plan"/>). On the render thread, before the stage.
+	/// </summary>
+	public StageInputs InputsAt( Stage stage, StagePlan plan = null )
+	{
+		var inputs = StageInputs.None;
+		if ( !Layers.TryGetValue( stage, out var list ) ) return inputs;
+
+		foreach ( var entry in list )
+		{
+			if ( entry.CommandList is null || (plan is not null && plan.TakenByOutput( entry )) ) continue;
+			inputs |= entry.CommandList.Inputs;
+		}
+
+		return inputs;
+	}
+
+	/// <summary>What every layer built reads, at any stage (<see cref="InputsAt"/>).</summary>
+	public StageInputs Inputs
+	{
+		get
+		{
+			var inputs = StageInputs.None;
+			foreach ( var stage in Layers.Keys ) inputs |= InputsAt( stage );
+			return inputs;
+		}
 	}
 
 	/// <summary>The stage wasn't run (nothing drew there): the layers that ran early are ready to again, as running it leaves them.</summary>

@@ -25,7 +25,23 @@ internal sealed class ManagedFramePlan
 	/// </summary>
 	const double Interval = 0.1;
 
-	static double publishedAt;
+	static double publishedAt, stagesAt;
+
+	/// <summary>Whether to publish the window camera's stage plan (<see cref="PublishStages"/>): one is wanted, and the last is <see cref="Interval"/> old.</summary>
+	public static bool StagesDue => Wanted && RealTime.Now - stagesAt >= Interval;
+
+	/// <summary>The window camera's stage plan as the renderer last ran it (<see cref="StagePlan"/>), or none.</summary>
+	public static PublishedStages Stages { get; private set; }
+
+	/// <summary>A camera's published stage plan: written by the render thread, read whole by the dev tools.</summary>
+	public sealed record PublishedStages( string Camera, StageStep[] Steps );
+
+	/// <summary>Publish the window camera's stage plan, a copy of its steps (<see cref="StagePlan.Snapshot"/>).</summary>
+	public static void PublishStages( string camera, StageStep[] steps )
+	{
+		stagesAt = RealTime.Now;
+		Stages = new PublishedStages( camera, steps );
+	}
 
 	/// <summary>
 	/// Whether to make a plan of this frame: one is wanted, and the last is <see cref="Interval"/> old.

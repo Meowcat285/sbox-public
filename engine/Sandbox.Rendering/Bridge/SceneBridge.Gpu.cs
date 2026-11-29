@@ -29,6 +29,9 @@ internal sealed partial class SceneBridge
 		public RenderView UIOnlyView;
 		public RenderAttributes CopyAttributes;
 		public RenderAttributes UberAttributes;
+
+		/// <summary>The plan of a camera's output with no frame (UI only).</summary>
+		public StagePlan FramelessPlan;
 		public Texture BitmapTarget;
 		public Texture LentTexture;
 		public (SceneCamera Camera, BorealisGpuFrame Frame, bool Ui, RenderView Overlay) WindowOutput;
@@ -174,8 +177,7 @@ internal sealed partial class SceneBridge
 		RenderScene( backend, camera, part ? viewport.Size : size, samples, setup, out _, upscale: !Application.IsEditor && !camera.ToolsView,
 			destination: Sandbox.Engine.GameWindow.Current?.Borealis, fullTarget: part )?.Release();
 
-		// Never drawn: its tonemap, which the output would have drawn, draws in its stage again next time
-		camera.EndOutputPostProcess();
+		// Never drawn: what its plan gave the output copy is planned again with its next frame
 	}
 
 	/// <summary>
@@ -219,38 +221,97 @@ internal sealed partial class SceneBridge
 
 	/// <summary>
 	/// A camera's output in the block being recorded, its target bound: the frame copied in (or the background, without one),
-	/// then the stages that draw over the finished frame. <paramref name="encode"/> is for an 8-bit target, bound through a
-	/// linear view: the copy and the UI write gamma-encoded output into it, so the UI blends in gamma space like a browser.
+	/// then the stages that draw over the finished frame, as the view's <see cref="StagePlan"/> orders them. <paramref name="encode"/>
+	/// is for an 8-bit target, bound through a linear view: the copy and the UI write gamma-encoded output into it, so the UI
+	/// blends in gamma space like a browser.
 	/// </summary>
 	void DrawOutput( SceneCamera camera, BorealisGpuFrame frame, bool ui, bool encode, bool flipX, bool flipY, RenderView overlay )
 	{
+		var plan = PlanOutput( camera, frame, ui, encode, flipX, flipY, overlay );
+
 		// A depth grab over the output (a game's own post processing at AfterPostProcess) takes the frame's depth, which the
-		// output's target doesn't have
+		// output's target doesn't have: given when a step over the output reads it
 		var backend = Gpu;
 		var previousDepth = backend?.OutputDepth;
-		if ( backend is not null && frame is not null )
+		if ( backend is not null && frame is not null && (plan.OutputInputs & StageInputs.Depth) != 0 )
 		{
 			// One sample, as the grab's target has (made for the stages after the scene already, or now, binding its own target)
 			backend.OutputDepth = frame.ResolvedDepth();
 			if ( frame.Multisampled ) gpuView.Bind();
 		}
 
+		var outerPlan = camera.StagePlan;
+		camera.StagePlan = plan;
+		var notes = backend?.NotesDepthUse ?? false;
+		if ( backend is not null ) backend.NotesDepthUse = true;
 		try
 		{
-			DrawOutputStages( camera, frame, ui, encode, flipX, flipY, overlay );
+			DrawOutputStages( camera, frame, plan, encode, flipX, flipY, overlay );
 		}
 		finally
 		{
-			if ( backend is not null ) backend.OutputDepth = previousDepth;
-			camera.EndOutputPostProcess();
+			camera.StagePlan = outerPlan;
+			if ( backend is not null )
+			{
+				backend.OutputDepth = previousDepth;
+				backend.NotesDepthUse = notes;
+			}
 		}
+
+		PublishStagePlan( camera, plan );
 	}
 
-	void DrawOutputStages( SceneCamera camera, BorealisGpuFrame frame, bool ui, bool encode, bool flipX, bool flipY, RenderView overlay )
+	/// <summary>
+	/// The output's steps of the camera's plan (<see cref="StagePlan.ResolveOutput"/>), with what the output copy takes: the
+	/// first run after post processing, when it would read the frame's pixels where the copy puts them (unmirrored, the frame
+	/// the output's size and filling it), nothing is drawn between them (early UI), and the camera's frame is all of the
+	/// output (not blended over the cameras before it). A camera with no frame (UI only) gets a plan of its own.
+	/// </summary>
+	StagePlan PlanOutput( SceneCamera camera, BorealisGpuFrame frame, bool ui, bool encode, bool flipX, bool flipY, RenderView overlay )
+	{
+		var plan = frame?.Plan;
+		if ( plan is null )
+		{
+			plan = Output.FramelessPlan ??= new StagePlan();
+			plan.ResolveFrame( default, camera );
+		}
+
+		var setup = new StagePlan.OutputSetup
+		{
+			Frame = frame is not null,
+			UI = ui,
+			EarlyUI = camera.Attributes.GetBool( "enableEarlyUI" ),
+			Encode = encode,
+			BlendsOver = (camera.ClearFlags & ClearFlags.Color) == 0,
+		};
+
+		if ( frame is not null )
+		{
+			var output = gpuView.Target?.ColorTarget;
+			var viewport = gpuView.Viewport;
+			var targetSize = output is null ? viewport.Size : new Vector2( output.Width, output.Height );
+			var color = frame.Color;
+			setup.CopyFits = uberMaterial is not null && !flipX && !flipY && viewport.Left == 0 && viewport.Top == 0
+				&& viewport.Width == targetSize.x && viewport.Height == targetSize.y
+				&& color.Width == (int)targetSize.x && color.Height == (int)targetSize.y;
+			setup.Overlays = overlay is not null && BorealisGpuCustomDraw.HasOverlays( overlay, out setup.OverlaysWithDepth );
+		}
+
+		plan.ResolveOutput( setup, camera );
+		return plan;
+	}
+
+	/// <summary>The window camera's plan, for the dev tools's frame plan while it shows one (<see cref="ManagedFramePlan.Wanted"/>).</summary>
+	void PublishStagePlan( SceneCamera camera, StagePlan plan )
+	{
+		if ( !ManagedFramePlan.StagesDue || Output.WindowOutput.Camera != camera ) return;
+		ManagedFramePlan.PublishStages( camera.Name, plan.Snapshot() );
+	}
+
+	void DrawOutputStages( SceneCamera camera, BorealisGpuFrame frame, StagePlan plan, bool encode, bool flipX, bool flipY, RenderView overlay )
 	{
 		// The view's lookup tables, as the scene's blocks have them: film grain reads the blue noise
 		BorealisGpuFrame.SetViewTextures( Graphics.Attributes );
-		var earlyUI = ui && camera.Attributes.GetBool( "enableEarlyUI" );
 
 		if ( frame is not null )
 		{
@@ -260,56 +321,48 @@ internal sealed partial class SceneBridge
 			var viewport = gpuView.Viewport;
 			var targetSize = output is null ? viewport.Size : new Vector2( output.Width, output.Height );
 			frame.SetOutputConstants( viewport, targetSize );
-
-			// The first run after post processing joins the copy when it would read the frame's pixels where the copy puts
-			// them: unmirrored, the frame the output's size and filling it, with nothing drawn between them (early UI), and
-			// the frame all of the output: not a camera's blended over the cameras' before it (a view model's), whose run
-			// reads what they drew too
-			var color = frame.Color;
-			var withRun = !flipX && !flipY && !earlyUI && (camera.ClearFlags & ClearFlags.Color) != 0 && viewport.Left == 0 && viewport.Top == 0
-				&& viewport.Width == targetSize.x && viewport.Height == targetSize.y
-				&& color.Width == (int)targetSize.x && color.Height == (int)targetSize.y;
-			CopyFrame( camera, frame, encode, flipX, flipY, withRun );
 		}
-		// A window shows opaque whatever its background's alpha: some drivers present a window's alpha
-		else if ( (camera.ClearFlags & ClearFlags.Color) != 0 ) Graphics.Clear( encode ? camera.BackgroundColor.WithAlpha( 1 ) : camera.BackgroundColor, true, false, false );
 
-		// Early UI draws here too, over the finished frame, not before post processing
-		Graphics.Attributes.Set( UIGammaOutput, encode );
-		if ( earlyUI ) RunStage( camera, Stage.EarlyUI );
-
-		// Post processing over the output reads and writes it as on Source 2's sRGB targets: an 8-bit target bound linear for
-		// the UI is written through its sRGB view meanwhile, so the effects' linear results are encoded
-		Graphics.Attributes.Set( UIGammaOutput, false );
+		// Each step writes the colour its plan says: the UI (and the copy, into an 8-bit target bound linear) gamma-encoded;
+		// post processing and what draws after the UI linear, as on Source 2's sRGB targets, so an 8-bit target is written
+		// through its sRGB view meanwhile and their linear results are encoded (a game's own compositing at AfterUI, RUN IT
+		// AGAIN's glare)
 		var srgbWrite = gpuView.SrgbWrite;
-		if ( encode )
+		foreach ( ref readonly var step in plan.OutputSteps )
 		{
-			gpuView.SrgbWrite = true;
-			gpuView.Bind();
+			if ( !step.Runs ) continue;
+
+			Graphics.Attributes.Set( UIGammaOutput, step.Colour == StageColour.Gamma );
+			var srgb = encode ? step.Colour == StageColour.Linear : srgbWrite;
+			if ( gpuView.SrgbWrite != srgb )
+			{
+				gpuView.SrgbWrite = srgb;
+				gpuView.Bind();
+			}
+
+			switch ( step.Kind )
+			{
+				case StageStepKind.OutputCopy:
+					CopyFrame( camera, frame, plan, encode, flipX, flipY );
+					break;
+
+				// A window shows opaque whatever its background's alpha: some drivers present a window's alpha
+				case StageStepKind.Background:
+					if ( (camera.ClearFlags & ClearFlags.Color) != 0 ) Graphics.Clear( encode ? camera.BackgroundColor.WithAlpha( 1 ) : camera.BackgroundColor, true, false, false );
+					break;
+
+				case StageStepKind.Overlays:
+					DrawOverlays( frame, overlay );
+					break;
+
+				case StageStepKind.Stage:
+					RunStage( camera, step.Stage );
+					break;
+			}
 		}
 
-		RunStage( camera, Stage.AfterPostProcess );
-		if ( frame is not null && overlay is not null ) DrawOverlays( frame, overlay );
-		if ( encode )
-		{
-			gpuView.SrgbWrite = srgbWrite;
-			gpuView.Bind();
-		}
-
-		Graphics.Attributes.Set( UIGammaOutput, encode );
-		if ( ui ) RunStage( camera, Stage.UI );
-
-		// After the UI as native's hook layer draws over its sRGB target: through the sRGB view again, the shaders' linear
-		// results encoded (a game's own compositing at AfterUI, RUN IT AGAIN's glare), not gamma-encoded by the UI's
 		Graphics.Attributes.Set( UIGammaOutput, false );
-		if ( encode )
-		{
-			gpuView.SrgbWrite = true;
-			gpuView.Bind();
-		}
-
-		RunStage( camera, Stage.AfterUI );
-		if ( encode )
+		if ( gpuView.SrgbWrite != srgbWrite )
 		{
 			gpuView.SrgbWrite = srgbWrite;
 			gpuView.Bind();
@@ -418,31 +471,68 @@ internal sealed partial class SceneBridge
 		gpuView.LayerType = SceneLayerType.Translucent;
 		if ( upscaling ) gpuView.Viewport = state.View.Viewport;
 
+		// The view's stage plan: what draws after the scene, in order, what it reads, and what the output copy takes (the
+		// tonemap, when its run is the last thing to draw in its stage: the frame keeps its HDR colour). The frame's block runs
+		// its steps; a multisampled frame resolves its depth only when one of them reads it. Not under the reactive mask's
+		// debug view, drawn over the tonemapped frame
+		var reactiveMask = upscaling && gpuView.ToolsVisMode == (int)SceneCameraDebugMode.ReactiveMask;
+		var plan = frame.Plan ??= new StagePlan();
+
 		using var _ = PostTiming.Scope();
-		using ( frame.Begin( gpuView ) )
+		var outerPlan = camera.StagePlan;
+		camera.StagePlan = plan;
+		try
 		{
-			RunStage( camera, Stage.AfterTransparent );
-			RunStage( camera, Stage.AfterViewmodel );
-
-			// Upscaled before post processing, as native's: the stages after draw at the display size, unjittered
-			if ( upscaling ) Upscale( upscaler, frame, state.View, displayViewport );
-			gpuView.DisplayViewport = null;
-
-			RunStage( camera, Stage.BeforePostProcess );
-			if ( exposure is not null && exposureBucket >= 0 )
+			// The stages' draws tell which of their materials use depth (MaterialDepthUse), which the next frame's plan reads
+			backend.NotesDepthUse = true;
+			using ( frame.Begin( gpuView, depth: false ) )
 			{
-				var timed = backend.BeginTimed( "Exposure count" );
-				frame.CountExposure( exposure, exposureBucket );
-				backend.EndTimed( timed );
+				// In the block: what draws there follows the view's switches (post processing, debug views)
+				plan.ResolveFrame( new StagePlan.FrameSetup
+				{
+					Upscaling = upscaling,
+					Exposure = exposure is not null && exposureBucket >= 0,
+					ReactiveMask = reactiveMask,
+					FoldTonemap = uberMaterial is not null && !reactiveMask,
+				}, camera );
+				if ( (plan.FrameInputs & StageInputs.Depth) != 0 ) frame.BindDepth( gpuView );
+
+				foreach ( ref readonly var step in plan.FrameSteps )
+				{
+					if ( !step.Runs ) continue;
+					switch ( step.Kind )
+					{
+						case StageStepKind.Stage:
+							// The stages after the upscale draw at the display size, unjittered
+							if ( step.Stage == Stage.BeforePostProcess ) gpuView.DisplayViewport = null;
+							RunStage( camera, step.Stage );
+							break;
+
+						// Upscaled before post processing, as native's
+						case StageStepKind.Upscale:
+							Upscale( upscaler, frame, state.View, displayViewport );
+							break;
+
+						case StageStepKind.Exposure:
+							var timed = backend.BeginTimed( "Exposure count" );
+							frame.CountExposure( exposure, exposureBucket );
+							backend.EndTimed( timed );
+							break;
+
+						// Native's debug view of the reactive mask, over the frame
+						case StageStepKind.ReactiveMask:
+							upscaler.DrawReactiveMask( displayViewport );
+							break;
+					}
+				}
+
+				gpuView.DisplayViewport = null;
 			}
-
-			// The tonemap drawn by the output copy when nothing after it in the frame reads the frame (CopyFrame): the frame
-			// keeps its HDR colour. Not under the reactive mask's debug view, drawn over the tonemapped frame below
-			camera.DeferTonemap( allowed: uberMaterial is not null && !(upscaling && gpuView.ToolsVisMode == (int)SceneCameraDebugMode.ReactiveMask) );
-			RunStage( camera, Stage.Tonemapping );
-
-			// Native's debug view of the reactive mask, over the frame
-			if ( upscaling && gpuView.ToolsVisMode == (int)SceneCameraDebugMode.ReactiveMask ) upscaler.DrawReactiveMask( displayViewport );
+		}
+		finally
+		{
+			backend.NotesDepthUse = false;
+			camera.StagePlan = outerPlan;
 		}
 
 		frame.End();
@@ -628,12 +718,12 @@ internal sealed partial class SceneBridge
 
 	/// <summary>
 	/// The frame's colour into the bound target's viewport (<c>copytexture.shader</c>), encoded to sRGB when
-	/// <paramref name="encode"/>, mirrored as asked. When the camera's tonemap was left to it (<see cref="SceneCamera.DeferTonemap"/>),
-	/// or <paramref name="withRun"/> and the first run after post processing can join it, the copy is the uber post shader's
+	/// <paramref name="encode"/>, mirrored as asked. When the view's <paramref name="plan"/> gave it the camera's tonemap
+	/// (<see cref="StagePlan.OutputTonemap"/>) or the first run after post processing (<see cref="StagePlan.OutputRun"/>), the copy is the uber post shader's
 	/// draw of those effects from the frame (<c>pp_uber</c>'s output mode), and their own passes are skipped: the tonemap's
 	/// copy and draw of the HDR frame, the run's of the output.
 	/// </summary>
-	void CopyFrame( SceneCamera camera, BorealisGpuFrame frame, bool encode, bool flipX, bool flipY, bool withRun )
+	void CopyFrame( SceneCamera camera, BorealisGpuFrame frame, StagePlan plan, bool encode, bool flipX, bool flipY )
 	{
 		var output = Output;
 
@@ -642,7 +732,8 @@ internal sealed partial class SceneBridge
 		var over = (camera.ClearFlags & ClearFlags.Color) == 0 ? 1 : 0;
 		var uberAttributes = output.UberAttributes ??= RenderAttributes.CreateManaged();
 		uberAttributes.Clear();
-		var effects = uberMaterial is null ? UberPostEffect.None : camera.OutputPostProcess( withRun, uberAttributes );
+		var effects = uberMaterial is null ? UberPostEffect.None : SceneCamera.OutputPostProcess( plan, uberAttributes );
+		plan.OutputEffects = effects;
 		if ( effects != UberPostEffect.None )
 		{
 			effects |= UberPostEffect.Output;

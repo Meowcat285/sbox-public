@@ -11,7 +11,7 @@ public sealed unsafe partial class CommandList
 		if ( sampler is null )
 			return default;
 
-		AddEntry( &ExecuteBeginScope, new Entry { Object1 = sampler } );
+		AddEntry( &ExecuteBeginScope, new Entry { Object1 = sampler }, StageInputs.None );
 
 		return new ProfilingScope( this );
 	}
@@ -33,7 +33,7 @@ public sealed unsafe partial class CommandList
 			if ( _list is null )
 				return;
 
-			_list.AddEntry( &ExecuteEndScope, default );
+			_list.AddEntry( &ExecuteEndScope, default, StageInputs.None );
 			_list = null;
 		}
 	}

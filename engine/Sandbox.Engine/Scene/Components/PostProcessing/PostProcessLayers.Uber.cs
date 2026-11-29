@@ -112,23 +112,16 @@ internal partial class PostProcessLayers
 		head.CommandList = cl;
 	}
 
-	// The layers the output copy draws in the frame this thread is recording, which their stages skip: the tonemap, and the
-	// first run after it. Per thread: a thread records a camera's frame and its output in turn, and the editor can record two
-	// frames at once (main and render threads) whose cameras can share a camera component's layers
-	[ThreadStatic] static PostProcessLayer _outputTonemap, _outputRun;
-
 	/// <summary>
-	/// Whether the tonemap can be drawn by the camera's output copy (<see cref="OutputPostProcess"/>) instead of its own pass,
-	/// which reads the HDR frame and writes it back: when its run is the last thing to draw in its stage, so nothing after it
-	/// in the frame reads the frame tonemapped. Then the stage skips it, and the frame keeps its HDR colour. Each call
-	/// decides again; with <paramref name="allowed"/> false the tonemap draws in its stage. On the render thread, before the
-	/// Tonemapping stage.
+	/// The tonemap layer the camera's output copy can draw (<see cref="OutputPostProcess"/>) instead of its own pass, which reads
+	/// the HDR frame and writes it back: when its run is the last thing to draw in its stage, so nothing after it in the frame
+	/// reads the frame tonemapped. The view's <see cref="StagePlan"/> keeps it (<see cref="StagePlan.OutputTonemap"/>), so the
+	/// stage skips it and the frame keeps its HDR colour. Null with <paramref name="allowed"/> false: the tonemap draws in its
+	/// stage. On the render thread, before the frame's block.
 	/// </summary>
-	public bool DeferTonemap( bool allowed )
+	public PostProcessLayer DeferTonemap( bool allowed )
 	{
-		_outputTonemap = null;
-		_outputRun = null;
-		if ( !allowed || !Layers.TryGetValue( Stage.Tonemapping, out var list ) ) return false;
+		if ( !allowed || !Layers.TryGetValue( Stage.Tonemapping, out var list ) ) return null;
 
 		list.Sort();
 		PostProcessLayer last = null;
@@ -137,43 +130,38 @@ internal partial class PostProcessLayers
 			if ( layer.CommandList is not null ) last = layer;
 		}
 
-		if ( last is null || last.UberRun != UberPostEffect.Tonemap || last.EarlyQueue is not null || last.UberPrefix is not null ) return false;
-
-		_outputTonemap = last;
-		return true;
+		if ( last is null || last.UberRun != UberPostEffect.Tonemap || last.EarlyQueue is not null || last.UberPrefix is not null ) return null;
+		return last;
 	}
 
 	/// <summary>
-	/// What the camera's output copy draws with the uber post shader, its parameters merged into <paramref name="into"/>: the
-	/// tonemap when <see cref="DeferTonemap"/> took it, and with <paramref name="withRun"/> the first run of the AfterPostProcess
-	/// stage when it's the first thing to draw there and reads only the frame's pixels or a fixed few around them (not
-	/// pixelate's mips), which its stage then skips. None: a plain copy. On the render thread, in the output's block.
+	/// The first run of the AfterPostProcess stage the camera's output copy can draw instead of its stage, when it's the first
+	/// thing to draw there and reads only the frame's pixels or a fixed few around them (not pixelate's mips); null with
+	/// <paramref name="allowed"/> false. The view's plan keeps it (<see cref="StagePlan.OutputRun"/>). On the render thread.
 	/// </summary>
-	public UberPostEffect OutputPostProcess( bool withRun, RenderAttributes into )
+	public PostProcessLayer OutputRun( bool allowed ) => allowed ? FirstRun( Stage.AfterPostProcess ) : null;
+
+	/// <summary>
+	/// What the camera's output copy draws with the uber post shader, its parameters merged into <paramref name="into"/>: the
+	/// tonemap and the first AfterPostProcess run <paramref name="plan"/> gave it. None: a plain copy. On the render thread, in
+	/// the output's block.
+	/// </summary>
+	public static UberPostEffect OutputPostProcess( StagePlan plan, RenderAttributes into )
 	{
 		var effects = UberPostEffect.None;
-		if ( _outputTonemap is { } tonemap )
+		if ( plan?.OutputTonemap is { } tonemap )
 		{
 			tonemap.UberAttributes.MergeTo( into );
 			effects |= UberPostEffect.Tonemap;
 		}
 
-		_outputRun = null;
-		if ( withRun && FirstRun( Stage.AfterPostProcess ) is { } run )
+		if ( plan?.OutputRun is { } run )
 		{
 			run.UberAttributes.MergeTo( into );
 			effects |= run.UberRun;
-			_outputRun = run;
 		}
 
 		return effects;
-	}
-
-	/// <summary>The output is drawn: the layers it took draw in their stages again.</summary>
-	public void EndOutputPostProcess()
-	{
-		_outputTonemap = null;
-		_outputRun = null;
 	}
 
 	// The stage's first layer to draw, when it's an uber run that can be drawn from the frame's pixels

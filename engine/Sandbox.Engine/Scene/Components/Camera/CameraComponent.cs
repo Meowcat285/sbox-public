@@ -402,12 +402,12 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 	Func<Stage, PostProcessQueue, bool> hasEarlyPostProcessHook;
 	Func<SceneCamera, Stage, bool> hasCommandListsHook;
 	Func<SceneCamera, Stage, bool> trySkipStageHook;
-	Func<SceneCamera, Stage, bool> mayDrawAtHook;
+	Func<SceneCamera, Stage, StagePlan, bool> mayDrawAtHook;
+	Func<SceneCamera, Stage, StagePlan, StageInputs> inputsAtHook;
 	Func<bool> readsMotionVectorsHook;
 	Action<Stage, PostProcessQueue> renderEarlyPostProcessHook;
-	Func<SceneCamera, bool, bool> deferTonemapHook;
-	Func<bool, RenderAttributes, UberPostEffect> outputPostProcessHook;
-	Action endOutputPostProcessHook;
+	Func<SceneCamera, bool, PostProcessLayer> deferTonemapHook;
+	Func<bool, PostProcessLayer> outputRunHook;
 
 	public void UpdateSceneCamera( SceneCamera camera, bool includeTags = true )
 	{
@@ -534,11 +534,11 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 		camera.HasCommandListsHook = hasCommandListsHook ??= HasCommandLists;
 		camera.TrySkipStageHook = trySkipStageHook ??= TrySkipStage;
 		camera.MayDrawAtHook = mayDrawAtHook ??= MayDrawAt;
+		camera.InputsAtHook = inputsAtHook ??= InputsAt;
 		camera.ReadsMotionVectorsHook = readsMotionVectorsHook ??= ReadsMotionVectors;
 		camera.RenderEarlyPostProcessHook = renderEarlyPostProcessHook ??= RenderEarlyPostProcess;
 		camera.DeferTonemapHook = deferTonemapHook ??= DeferTonemap;
-		camera.OutputPostProcessHook = outputPostProcessHook ??= OutputPostProcess;
-		camera.EndOutputPostProcessHook = endOutputPostProcessHook ??= EndOutputPostProcess;
+		camera.OutputRunHook = outputRunHook ??= OutputRun;
 	}
 
 	/// <summary>

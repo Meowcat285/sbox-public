@@ -18,7 +18,7 @@ public sealed partial class CommandList
 			draw.Clear( false );
 			Graphics.Attributes.MergeTo( draw );
 		}
-		AddEntry( &Execute, default );
+		AddEntry( &Execute, default, StageInputs.None );
 		return drawAttributeAccess;
 	}
 
@@ -36,7 +36,7 @@ public sealed partial class CommandList
 			Data2 = new Vector4( color.r, color.g, color.b, color.a ),
 			Object1 = material,
 			Object2 = attributes
-		} );
+		}, MaterialDepthUse.Of( material ) );
 	}
 
 	internal unsafe void DrawIndexedInstanced( GpuBuffer indices, Material material, int count, AttributeAccess attributes )
@@ -74,7 +74,7 @@ public sealed partial class CommandList
 				var attrAccess = (AttributeAccess)entry.Object1;
 				attrAccess.attributes.Clear();
 			}
-			list.AddEntry( &Execute, new Entry { Object1 = this } );
+			list.AddEntry( &Execute, new Entry { Object1 = this }, StageInputs.None );
 		}
 
 		public void Set( StringToken token, float f )
@@ -84,7 +84,7 @@ public sealed partial class CommandList
 				var attrAccess = (AttributeAccess)entry.Object4;
 				attrAccess.attributes.Set( entry.Token, entry.Data1.x );
 			}
-			list.AddEntry( &Execute, new Entry { Token = token, Object4 = this, Data1 = new Vector4( f, 0, 0, 0 ) } );
+			list.AddEntry( &Execute, new Entry { Token = token, Object4 = this, Data1 = new Vector4( f, 0, 0, 0 ) }, StageInputs.None );
 		}
 
 		public void Set( StringToken token, double f ) => Set( token, (float)f );
@@ -96,7 +96,7 @@ public sealed partial class CommandList
 				var attrAccess = (AttributeAccess)entry.Object4;
 				attrAccess.attributes.Set( entry.Token, new Vector2( entry.Data1.x, entry.Data1.y ) );
 			}
-			list.AddEntry( &Execute, new Entry { Token = token, Object4 = this, Data1 = new Vector4( vector2.x, vector2.y, 0, 0 ) } );
+			list.AddEntry( &Execute, new Entry { Token = token, Object4 = this, Data1 = new Vector4( vector2.x, vector2.y, 0, 0 ) }, StageInputs.None );
 		}
 
 		public void Set( StringToken token, Vector3 vector3 )
@@ -106,7 +106,7 @@ public sealed partial class CommandList
 				var attrAccess = (AttributeAccess)entry.Object4;
 				attrAccess.attributes.Set( entry.Token, new Vector3( entry.Data1.x, entry.Data1.y, entry.Data1.z ) );
 			}
-			list.AddEntry( &Execute, new Entry { Token = token, Object4 = this, Data1 = new Vector4( vector3.x, vector3.y, vector3.z, 0 ) } );
+			list.AddEntry( &Execute, new Entry { Token = token, Object4 = this, Data1 = new Vector4( vector3.x, vector3.y, vector3.z, 0 ) }, StageInputs.None );
 		}
 
 		public void Set( StringToken token, Vector4 vector4 )
@@ -116,7 +116,7 @@ public sealed partial class CommandList
 				var attrAccess = (AttributeAccess)entry.Object4;
 				attrAccess.attributes.Set( entry.Token, entry.Data1 );
 			}
-			list.AddEntry( &Execute, new Entry { Token = token, Object4 = this, Data1 = vector4 } );
+			list.AddEntry( &Execute, new Entry { Token = token, Object4 = this, Data1 = vector4 }, StageInputs.None );
 		}
 
 		public void Set( StringToken token, int i )
@@ -126,7 +126,7 @@ public sealed partial class CommandList
 				var attrAccess = (AttributeAccess)entry.Object4;
 				attrAccess.attributes.Set( entry.Token, entry.Count );
 			}
-			list.AddEntry( &Execute, new Entry { Token = token, Object4 = this, Count = i } );
+			list.AddEntry( &Execute, new Entry { Token = token, Object4 = this, Count = i }, StageInputs.None );
 		}
 
 		public void Set( StringToken token, bool b )
@@ -136,7 +136,7 @@ public sealed partial class CommandList
 				var attrAccess = (AttributeAccess)entry.Object4;
 				attrAccess.attributes.Set( entry.Token, (int)entry.Data1.x != 0 );
 			}
-			list.AddEntry( &Execute, new Entry { Token = token, Object4 = this, Data1 = new Vector4( b ? 1 : 0, 0, 0, 0 ) } );
+			list.AddEntry( &Execute, new Entry { Token = token, Object4 = this, Data1 = new Vector4( b ? 1 : 0, 0, 0, 0 ) }, StageInputs.None );
 		}
 
 		public void Set( StringToken token, Matrix matrix )
@@ -148,7 +148,7 @@ public sealed partial class CommandList
 			}
 			var e = new Entry { Token = token, Object4 = this };
 			Unsafe.As<Vector4, Matrix>( ref e.Data1 ) = matrix;
-			list.AddEntry( &Execute, e );
+			list.AddEntry( &Execute, e, StageInputs.None );
 		}
 
 		public void Set( StringToken token, GpuBuffer buffer )
@@ -158,7 +158,7 @@ public sealed partial class CommandList
 				var attrAccess = (AttributeAccess)entry.Object4;
 				attrAccess.attributes.Set( entry.Token, (GpuBuffer)entry.Object2 );
 			}
-			list.AddEntry( &Execute, new Entry { Token = token, Object2 = buffer, Object4 = this } );
+			list.AddEntry( &Execute, new Entry { Token = token, Object2 = buffer, Object4 = this }, StageInputs.None );
 		}
 
 		public void Set( StringToken token, Texture texture, int mip = -1 )
@@ -168,7 +168,7 @@ public sealed partial class CommandList
 				var attrAccess = (AttributeAccess)entry.Object4;
 				attrAccess.attributes.Set( entry.Token, (Texture)entry.Object2, entry.Count );
 			}
-			list.AddEntry( &Execute, new Entry { Token = token, Object2 = texture, Object4 = this, Count = mip } );
+			list.AddEntry( &Execute, new Entry { Token = token, Object2 = texture, Object4 = this, Count = mip }, StageInputs.None );
 		}
 
 		/// <summary>
@@ -184,7 +184,7 @@ public sealed partial class CommandList
 				var attrAccess = (AttributeAccess)entry.Object4;
 				attrAccess.attributes.Set( entry.Token, texture.Index );
 			}
-			list.AddEntry( &Execute, new Entry { Token = token, Object2 = texture, Object4 = this } );
+			list.AddEntry( &Execute, new Entry { Token = token, Object2 = texture, Object4 = this }, StageInputs.None );
 		}
 
 		public void Set( StringToken token, SamplerState samplerState )
@@ -194,7 +194,7 @@ public sealed partial class CommandList
 				var attrAccess = (AttributeAccess)entry.Object4;
 				attrAccess.attributes.Set( entry.Token, (SamplerState)entry.Object2 );
 			}
-			list.AddEntry( &Execute, new Entry { Token = token, Object2 = samplerState, Object4 = this } );
+			list.AddEntry( &Execute, new Entry { Token = token, Object2 = samplerState, Object4 = this }, StageInputs.None );
 		}
 
 		public void SetCombo( StringToken token, int value )
@@ -204,7 +204,7 @@ public sealed partial class CommandList
 				var attrAccess = (AttributeAccess)entry.Object4;
 				attrAccess.attributes.SetCombo( entry.Token, entry.Count );
 			}
-			list.AddEntry( &Execute, new Entry { Token = token, Object4 = this, Count = value } );
+			list.AddEntry( &Execute, new Entry { Token = token, Object4 = this, Count = value }, StageInputs.None );
 		}
 
 		public void SetCombo( StringToken token, bool value )
@@ -229,7 +229,7 @@ public sealed partial class CommandList
 				var attrAccess = (AttributeAccess)entry.Object4;
 				attrAccess.attributes.SetData( entry.Token, commandList.ReadPayload<T>( entry ) );
 			}
-			list.AddEntry( &Execute, new Entry { Token = token, Object4 = this }, data );
+			list.AddEntry( &Execute, new Entry { Token = token, Object4 = this }, data, StageInputs.None );
 		}
 
 		/// <summary>
@@ -248,7 +248,7 @@ public sealed partial class CommandList
 							var texture = (RenderValue)entry.Count == RenderValue.ColorTarget ? Graphics.BoundColorTexture : Graphics.BoundDepthTexture;
 							attrAccess.attributes.Set( entry.Token, texture );
 						}
-						list.AddEntry( &Execute, new Entry { Token = token, Object4 = this, Count = (int)value } );
+						list.AddEntry( &Execute, new Entry { Token = token, Object4 = this, Count = (int)value }, value == RenderValue.ColorTarget ? StageInputs.Color : StageInputs.Depth );
 					}
 					break;
 
@@ -259,7 +259,7 @@ public sealed partial class CommandList
 							var attrAccess = (AttributeAccess)entry.Object4;
 							attrAccess.attributes.SetCombo( entry.Token, Graphics.IdealMsaaLevel != MultisampleAmount.MultisampleNone ? 1 : 0 );
 						}
-						list.AddEntry( &Execute, new Entry { Token = token, Object4 = this } );
+						list.AddEntry( &Execute, new Entry { Token = token, Object4 = this }, StageInputs.None );
 					}
 					break;
 			}
@@ -283,7 +283,7 @@ public sealed partial class CommandList
 				attrAccess.attributes.Set( entry.Token, target.ColorTarget, Math.Min( entry.Count, target.ColorTarget.Mips - 1 ) );
 			}
 
-			list.AddEntry( &Execute, new Entry { Token = token, Object5 = buffer.Name, Object4 = this, Count = mip } );
+			list.AddEntry( &Execute, new Entry { Token = token, Object5 = buffer.Name, Object4 = this, Count = mip }, StageInputs.None );
 		}
 
 		/// <summary>
@@ -303,7 +303,7 @@ public sealed partial class CommandList
 				attrAccess.attributes.Set( entry.Token, target.DepthTarget, entry.Count );
 			}
 
-			list.AddEntry( &Execute, new Entry { Token = token, Object5 = buffer.Name, Object4 = this, Count = mip } );
+			list.AddEntry( &Execute, new Entry { Token = token, Object5 = buffer.Name, Object4 = this, Count = mip }, StageInputs.None );
 		}
 
 		/// <summary>
@@ -323,7 +323,7 @@ public sealed partial class CommandList
 				attrAccess.attributes.Set( entry.Token, target.ColorTarget.Index );
 			}
 
-			list.AddEntry( &Execute, new Entry { Token = token, Object5 = buffer.Name, Object4 = this } );
+			list.AddEntry( &Execute, new Entry { Token = token, Object5 = buffer.Name, Object4 = this }, StageInputs.None );
 		}
 
 		/// <summary>
@@ -344,7 +344,7 @@ public sealed partial class CommandList
 				attrAccess.attributes.Set( entry.Token, entry.Ints.Y != 0 ? new Vector2( 1.0f / s.x, 1.0f / s.y ) : s );
 			}
 
-			list.AddEntry( &Execute, new Entry { Token = token, Object5 = size.Name, Object4 = this, Count = size.Divisor, Ints = (size.IsViewport ? 1 : 0, inverse ? 1 : 0, 0, 0) } );
+			list.AddEntry( &Execute, new Entry { Token = token, Object5 = size.Name, Object4 = this, Count = size.Divisor, Ints = (size.IsViewport ? 1 : 0, inverse ? 1 : 0, 0, 0) }, StageInputs.None );
 		}
 
 		/// <summary>Set the allocated color mip's exact dimensions as a shader int2.</summary>
@@ -358,7 +358,7 @@ public sealed partial class CommandList
 					new Vector2Int( Math.Max( color.Width >> mip, 1 ), Math.Max( color.Height >> mip, 1 ) ) );
 			}
 
-			list.AddEntry( &Execute, new Entry { Token = token, Object5 = texture.Name, Object4 = this, Count = mip } );
+			list.AddEntry( &Execute, new Entry { Token = token, Object5 = texture.Name, Object4 = this, Count = mip }, StageInputs.None );
 		}
 
 		/// <summary>
@@ -393,7 +393,7 @@ public sealed partial class CommandList
 
 			lock ( list._lock )
 			{
-				list.AddEntry( &Execute, new Entry { Object5 = token, Object2 = this, Data1 = new Vector4( (int)downsampleMethod, maxMips, engineOwned ? 1 : 0, 0 ) } );
+				list.AddEntry( &Execute, new Entry { Object5 = token, Object2 = this, Data1 = new Vector4( (int)downsampleMethod, maxMips, engineOwned ? 1 : 0, 0 ) }, StageInputs.Color );
 				entry = list._recorded.Entries.Count - 1;
 			}
 
@@ -427,7 +427,7 @@ public sealed partial class CommandList
 				attrAccess._renderTargets[(string)entry.Object5] = temp;
 			}
 
-			list.AddEntry( &Execute, new Entry { Object5 = token, Object2 = this } );
+			list.AddEntry( &Execute, new Entry { Object5 = token, Object2 = this }, StageInputs.Depth );
 
 			return new RenderTargetHandle { Name = token };
 		}

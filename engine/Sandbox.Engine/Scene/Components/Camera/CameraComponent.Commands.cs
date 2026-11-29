@@ -191,16 +191,18 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 	}
 
 	/// <summary>Whether a command list or something that reacts to render stages may draw at <paramref name="stage"/>.</summary>
-	bool MayDrawAt( SceneCamera camera, Stage stage ) => HasCommandLists( camera, stage ) || Scene.RenderThreadEventDrawsAt( this, stage );
+	bool MayDrawAt( SceneCamera camera, Stage stage ) => MayDrawAt( camera, stage, null );
 
 	static readonly ProfileScope _executeCommandList = new( "Camera.ExecuteCommandList" );
 
 	/// <summary>
-	/// Custom command lists may read the normals G-buffer without declaring it. Keep it for those cameras.
-	/// The built-in HUD and overlay commands don't read it.
+	/// What the custom command lists the view drawn with <paramref name="camera"/> runs read (<see cref="CommandList.Inputs"/>):
+	/// its copy's registrations, or the registrations as they are for a view this component never prepared. The built-in HUD
+	/// and overlay commands read none of the frame.
 	/// </summary>
-	bool HasCustomCommandLists( SceneCamera camera )
+	StageInputs CustomCommandListInputs( SceneCamera camera )
 	{
+		var inputs = StageInputs.None;
 		if ( TakenFor( camera ) is { } taken )
 		{
 			foreach ( var list in taken.Stages.Values )
@@ -208,11 +210,11 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 				foreach ( var entry in list )
 				{
 					if ( entry.List != _hudCommandList && entry.List != _overlayCommandList )
-						return true;
+						inputs |= entry.List.Inputs;
 				}
 			}
 
-			return false;
+			return inputs;
 		}
 
 		lock ( _commandListLock )
@@ -222,20 +224,53 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 				foreach ( var entry in list )
 				{
 					if ( entry.List != _hudCommandList && entry.List != _overlayCommandList )
-						return true;
+						inputs |= entry.List.Inputs;
 				}
 			}
 		}
 
-		return false;
+		return inputs;
 	}
+
+	/// <summary>
+	/// What the drawing at <paramref name="stage"/> in the view drawn with <paramref name="camera"/> reads, for the view's
+	/// <see cref="StagePlan"/> (<paramref name="plan"/>, which says what its output copy took): its command lists' (the view's
+	/// copy, as <see cref="HasCommandLists"/> reads) and what reacts to render stages there. On the render thread.
+	/// </summary>
+	StageInputs InputsAt( SceneCamera camera, Stage stage, StagePlan plan )
+	{
+		var inputs = Scene.RenderThreadEventInputsAt( this, stage, plan );
+		if ( TakenFor( camera ) is { } taken )
+		{
+			// The view's copy: written only while nothing draws, so read without the lock
+			if ( taken.Stages.TryGetValue( stage, out var lists ) )
+			{
+				foreach ( var entry in lists ) inputs |= entry.List.Inputs;
+			}
+
+			return inputs;
+		}
+
+		lock ( _commandListLock )
+		{
+			if ( commandlists.TryGetValue( stage, out var list ) )
+			{
+				foreach ( var entry in list ) inputs |= entry.List.Inputs;
+			}
+		}
+
+		return inputs;
+	}
+
+	/// <summary>Whether a command list or something that reacts to render stages may draw at <paramref name="stage"/> in the view drawn with <paramref name="camera"/>, of <paramref name="plan"/>.</summary>
+	bool MayDrawAt( SceneCamera camera, Stage stage, StagePlan plan ) => HasCommandLists( camera, stage ) || Scene.RenderThreadEventDrawsAt( this, stage, plan );
 
 	/// <summary>
 	/// Called during the render pipeline on a worker thread.
 	/// </summary>
 	private void ExecuteCommandLists( Stage stage, SceneCamera currentCamera )
 	{
-		Scene.RunRenderThreadEvent( this, stage );
+		Scene.RunRenderThreadEvent( this, stage, currentCamera.StagePlan );
 
 		if ( TakenFor( currentCamera ) is { } taken )
 		{

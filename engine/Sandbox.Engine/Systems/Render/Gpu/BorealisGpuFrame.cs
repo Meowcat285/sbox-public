@@ -618,11 +618,22 @@ internal sealed class BorealisGpuFrame : IDisposable
 	// The frame's targets as the block binds them; the textures are the frame's, so nothing to dispose
 	RenderTarget frameTarget;
 
+	/// <summary>The plan of the view this frame is of: what its block and its output draw, in order (<see cref="Sandbox.Rendering.StagePlan"/>).</summary>
+	internal Sandbox.Rendering.StagePlan Plan { get; set; }
+
 	/// <summary>
 	/// A render block on the frame as <see cref="Begin()"/>'s, which a camera's stages draw in: <paramref name="view"/> is
 	/// what they ask about the frame, and drawing into a render target of their own goes back to the frame's targets after.
 	/// </summary>
-	public Graphics.Scope Begin( BorealisGpuView view )
+	public Graphics.Scope Begin( BorealisGpuView view ) => Begin( view, depth: true );
+
+	/// <summary>
+	/// <see cref="Begin(BorealisGpuView)"/>, with the frame's depth bound only when <paramref name="depth"/>: a multisampled
+	/// frame's resolve is left until a step reads it (<see cref="BindDepth"/>), as the view's <see cref="Sandbox.Rendering.StagePlan"/>
+	/// says (<see cref="Sandbox.Rendering.StageInputs.Depth"/>); the output still resolves it if a step there reads it. A
+	/// single-sampled frame always binds its depth: that costs nothing.
+	/// </summary>
+	public Graphics.Scope Begin( BorealisGpuView view, bool depth )
 	{
 		frameTarget = StageTarget( Color, Multisampled ? null : Depth );
 		if ( view is not null ) view.Target = frameTarget;
@@ -636,13 +647,16 @@ internal sealed class BorealisGpuFrame : IDisposable
 			// A multisampled frame hands over its resolved colour, and its depth resolved to one sample to go with it: what the
 			// stages draw is depth tested against the scene, and what reads the bound depth (depth of field's
 			// RenderValue.DepthTarget, depth grabs) reads it. The view chain is built from every sample
-			var timed = backend.BeginTimed( "Post depth resolve" );
-			var oneSample = Multisampled ? ResolvedDepth() : null;
-			backend.EndTimed( timed );
-			if ( oneSample is { } resolved )
+			if ( Multisampled && depth )
 			{
-				frameTarget = StageTarget( Color, resolved );
-				if ( view is not null ) view.Target = frameTarget;
+				var timed = backend.BeginTimed( "Post depth resolve" );
+				var oneSample = ResolvedDepth();
+				backend.EndTimed( timed );
+				if ( oneSample is { } resolved )
+				{
+					frameTarget = StageTarget( Color, resolved );
+					if ( view is not null ) view.Target = frameTarget;
+				}
 			}
 
 			if ( view is null ) Graphics.RenderTarget = frameTarget;
@@ -678,6 +692,33 @@ internal sealed class BorealisGpuFrame : IDisposable
 		{
 			scope.Dispose();
 			throw;
+		}
+	}
+
+	/// <summary>
+	/// In the block from <see cref="Begin(BorealisGpuView, bool)"/> without depth: a multisampled frame's depth resolved to one
+	/// sample and bound with its colour from now on, for the steps that read it (<see cref="Sandbox.Rendering.StagePlan.FrameInputs"/>).
+	/// Nothing for a single-sampled frame, whose depth is bound already.
+	/// </summary>
+	public void BindDepth( BorealisGpuView view )
+	{
+		if ( !Multisampled || upscaled ) return;
+
+		// The resolve binds its own target and viewport: the block's go back after
+		var viewport = Graphics.Viewport;
+		var timed = backend.BeginTimed( "Post depth resolve" );
+		var resolved = ResolvedDepth();
+		backend.EndTimed( timed );
+		if ( resolved is not null ) frameTarget = StageTarget( Color, resolved );
+		if ( view is null )
+		{
+			Graphics.RenderTarget = frameTarget;
+			Graphics.Viewport = viewport;
+		}
+		else
+		{
+			view.Target = frameTarget;
+			view.Bind();
 		}
 	}
 

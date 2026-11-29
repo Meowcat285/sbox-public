@@ -9,7 +9,7 @@ namespace Sandbox;
 /// Represents a camera and holds render hooks. This camera can be used to draw tool windows and scene panels.
 /// </summary>
 [Expose]
-public sealed partial class SceneCamera : IDisposable, IManagedCamera
+public sealed partial class SceneCamera : IDisposable, IManagedCamera, Rendering.IStageContents
 {
 	// View-specific render state is owned by the scene renderer.
 	private readonly Lazy<Cmaa2Renderer> _cmaa2Renderer = new( () => new Cmaa2Renderer(), isThreadSafe: true );
@@ -85,27 +85,27 @@ public sealed partial class SceneCamera : IDisposable, IManagedCamera
 	internal bool HasEarlyPostProcess( Rendering.Stage stage, PostProcessQueue queue ) => HasEarlyPostProcessHook?.Invoke( stage, queue ) ?? false;
 
 	/// <summary>
-	/// The tonemap and the first run after post processing drawn by the output copy, from the camera component's post
-	/// processing (<see cref="PostProcessLayers.DeferTonemap"/>, <see cref="PostProcessLayers.OutputPostProcess"/>).
+	/// The tonemap and the first run after post processing the output copy can draw, from the camera component's post
+	/// processing (<see cref="PostProcessLayers.DeferTonemap"/>, <see cref="PostProcessLayers.OutputRun"/>), for a view's
+	/// <see cref="Rendering.StagePlan"/>.
 	/// </summary>
-	internal Func<SceneCamera, bool, bool> DeferTonemapHook;
-	internal Func<bool, RenderAttributes, UberPostEffect> OutputPostProcessHook;
-	internal Action EndOutputPostProcessHook;
+	internal Func<SceneCamera, bool, PostProcessLayer> DeferTonemapHook;
+	internal Func<bool, PostProcessLayer> OutputRunHook;
 
 	/// <summary>
-	/// Whether the output copy draws the tonemap this frame, which the Tonemapping stage then skips: the frame keeps its HDR
-	/// colour. Each call decides again (<paramref name="allowed"/> false: it draws in its stage). Before the Tonemapping stage.
+	/// The plan of the view this camera is drawing on this thread (set by the renderer around the view's steps): what its
+	/// stages skip because the output copy draws it. Null outside a view's drawing.
 	/// </summary>
-	internal bool DeferTonemap( bool allowed ) => DeferTonemapHook?.Invoke( this, allowed ) ?? false;
+	internal Rendering.StagePlan StagePlan { get; set; }
 
 	/// <summary>
 	/// The effects the output copy draws with the uber post shader, their parameters merged into <paramref name="into"/>
-	/// (none: a plain copy), the first run after post processing with them when <paramref name="withRun"/>.
+	/// (none: a plain copy): what <paramref name="plan"/> gave it.
 	/// </summary>
-	internal UberPostEffect OutputPostProcess( bool withRun, RenderAttributes into ) => OutputPostProcessHook?.Invoke( withRun, into ) ?? UberPostEffect.None;
+	internal static UberPostEffect OutputPostProcess( Rendering.StagePlan plan, RenderAttributes into ) => PostProcessLayers.OutputPostProcess( plan, into );
 
-	/// <summary>The output is drawn: the layers it took draw in their stages again.</summary>
-	internal void EndOutputPostProcess() => EndOutputPostProcessHook?.Invoke();
+	/// <summary>What the camera component's drawing at a stage reads (<see cref="Rendering.StageInputs"/>).</summary>
+	internal Func<SceneCamera, Rendering.Stage, Rendering.StagePlan, Rendering.StageInputs> InputsAtHook;
 
 	/// <summary>
 	/// Whether the camera component has command lists at a stage.
@@ -131,13 +131,48 @@ public sealed partial class SceneCamera : IDisposable, IManagedCamera
 	internal bool TrySkipStage( Rendering.Stage stage ) => OnRenderStageHook is null || (TrySkipStageHook?.Invoke( this, stage ) ?? false);
 
 	/// <summary>Whether the camera component's stage hook may draw at a stage (no side effects).</summary>
-	internal Func<SceneCamera, Rendering.Stage, bool> MayDrawAtHook;
+	internal Func<SceneCamera, Rendering.Stage, Rendering.StagePlan, bool> MayDrawAtHook;
 
 	/// <summary>
 	/// Whether <paramref name="stage"/>'s hook may draw this frame, asked as the frame is planned: false when there's none or
 	/// nothing would draw there. A stage hook set without this one may always draw. For the stages drawn inside the scene's frame.
 	/// </summary>
-	internal bool MayDrawAt( Rendering.Stage stage ) => OnRenderStageHook is not null && (MayDrawAtHook?.Invoke( this, stage ) ?? true);
+	internal bool MayDrawAt( Rendering.Stage stage ) => OnRenderStageHook is not null && (MayDrawAtHook?.Invoke( this, stage, null ) ?? true);
+
+	// What the camera's own events draw at a stage, beside its stage hook (OnRenderStage)
+	bool EventsDrawAt( Rendering.Stage stage ) => stage switch
+	{
+		Rendering.Stage.EarlyUI => OnRenderUIBeforePostProcess is not null,
+		Rendering.Stage.UI => OnRenderUI is not null,
+		Rendering.Stage.AfterPostProcess => OnRenderOverlay is not null,
+		_ => false,
+	};
+
+	// More than the camera component's own stage hook: something else (a volume's probe updater) added to it
+	bool SharedStageHook => OnRenderStageHook is { } hook && hook.HasSingleTarget == false;
+
+	/// <summary>
+	/// Whether anything may draw at <paramref name="stage"/> in the view <paramref name="plan"/> is of: its stage hook (what the
+	/// plan's output copy took left out), and the camera's UI and overlay events. For the view's plan (<see cref="Rendering.IStageContents"/>).
+	/// </summary>
+	bool Rendering.IStageContents.DrawsAt( Rendering.Stage stage, Rendering.StagePlan plan )
+		=> EventsDrawAt( stage ) || SharedStageHook || (OnRenderStageHook is not null && (MayDrawAtHook?.Invoke( this, stage, plan ) ?? true));
+
+	/// <summary>
+	/// What the drawing at <paramref name="stage"/> reads: what the camera component's lists and effects record, the UI's
+	/// backdrop filters the frame's colour, and anything that can't be told (overlays, a shared stage hook) all of it.
+	/// </summary>
+	Rendering.StageInputs Rendering.IStageContents.InputsAt( Rendering.Stage stage, Rendering.StagePlan plan )
+	{
+		var inputs = OnRenderStageHook is null ? Rendering.StageInputs.None : InputsAtHook?.Invoke( this, stage, plan ) ?? Rendering.StageInputs.Unknown;
+		if ( SharedStageHook ) inputs |= Rendering.StageInputs.Unknown;
+		if ( EventsDrawAt( stage ) ) inputs |= stage == Rendering.Stage.AfterPostProcess ? Rendering.StageInputs.Unknown : Rendering.StageInputs.Color;
+		return inputs;
+	}
+
+	PostProcessLayer Rendering.IStageContents.DeferredTonemap( bool allowed ) => DeferTonemapHook?.Invoke( this, allowed );
+
+	PostProcessLayer Rendering.IStageContents.OutputRun( bool allowed ) => OutputRunHook?.Invoke( allowed );
 
 	/// <summary>
 	/// Whether the camera component's post processing this frame reads its motion.

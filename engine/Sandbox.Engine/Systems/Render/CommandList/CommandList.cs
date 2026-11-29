@@ -139,9 +139,13 @@ public sealed unsafe partial class CommandList
 		/// <summary>Whether the list runs (<see cref="CommandList.Enabled"/>): not reset by <see cref="Clear"/>.</summary>
 		public bool Enabled = true;
 
+		/// <summary>What the recorded entries read of a view's frame (<see cref="CommandList.Inputs"/>).</summary>
+		public StageInputs Inputs;
+
 		public void Clear()
 		{
 			Entries.Clear();
+			Inputs = StageInputs.None;
 			PayloadUsed = 0;
 			ViewSetups?.Clear();
 			ReflectionSetups?.Clear();
@@ -155,6 +159,7 @@ public sealed unsafe partial class CommandList
 			Clear();
 			Enabled = other.Enabled;
 			Entries.AddRange( other.Entries );
+			Inputs = other.Inputs;
 			if ( Payload.Length < other.PayloadUsed ) Payload = new byte[other.Payload.Length];
 			other.Payload.AsSpan( 0, other.PayloadUsed ).CopyTo( Payload );
 			PayloadUsed = other.PayloadUsed;
@@ -235,7 +240,7 @@ public sealed unsafe partial class CommandList
 	}
 
 	[System.Runtime.CompilerServices.MethodImpl( System.Runtime.CompilerServices.MethodImplOptions.AggressiveInlining )]
-	void AddEntry( delegate*< ref Entry, CommandList, void > execute, Entry data )
+	void AddEntry( delegate*< ref Entry, CommandList, void > execute, Entry data, StageInputs reads = StageInputs.Unknown )
 	{
 		data.Execute = execute;
 
@@ -243,13 +248,14 @@ public sealed unsafe partial class CommandList
 		{
 			Writing();
 			_recorded.Entries.Add( data );
+			_recorded.Inputs |= reads;
 		}
 	}
 
 	/// <summary>
 	/// Add an entry with a struct payload, read back with <see cref="ReadPayload{T}"/>. Uses <see cref="Entry.Count"/>.
 	/// </summary>
-	void AddEntry<T>( delegate*< ref Entry, CommandList, void > execute, Entry data, in T payload ) where T : unmanaged
+	void AddEntry<T>( delegate*< ref Entry, CommandList, void > execute, Entry data, in T payload, StageInputs reads = StageInputs.Unknown ) where T : unmanaged
 	{
 		data.Execute = execute;
 
@@ -265,11 +271,12 @@ public sealed unsafe partial class CommandList
 			data.Count = recorded.PayloadUsed;
 			recorded.PayloadUsed += size;
 			recorded.Entries.Add( data );
+			recorded.Inputs |= reads;
 		}
 	}
 
 	/// <summary>Add an entry with bytes copied into the payload, at <see cref="Entry.Count"/>.</summary>
-	void AddEntryBytes( delegate*< ref Entry, CommandList, void > execute, Entry data, ReadOnlySpan<byte> bytes )
+	void AddEntryBytes( delegate*< ref Entry, CommandList, void > execute, Entry data, ReadOnlySpan<byte> bytes, StageInputs reads = StageInputs.Unknown )
 	{
 		data.Execute = execute;
 
@@ -284,8 +291,17 @@ public sealed unsafe partial class CommandList
 			data.Count = recorded.PayloadUsed;
 			recorded.PayloadUsed += bytes.Length;
 			recorded.Entries.Add( data );
+			recorded.Inputs |= reads;
 		}
 	}
+
+	/// <summary>
+	/// What the list's recorded drawing reads of the view's frame it runs in, for the view's <see cref="StagePlan"/>: told from
+	/// the kind of each entry (a frame grab reads its colour, a blit uses depth when its material's draws do), with any entry
+	/// whose reads can't be told (a model, a custom draw, an inserted list) taken as reading all. What a replay on this thread
+	/// would run (<see cref="Playback"/>); none while it's disabled.
+	/// </summary>
+	internal StageInputs Inputs => Playback() is { Enabled: true } playback ? playback.Inputs : StageInputs.None;
 
 	// Read while the entry executes, from the set being replayed
 	T ReadPayload<T>( in Entry entry ) where T : unmanaged => MemoryMarshal.Read<T>( (_playing ?? _recorded).Payload.AsSpan( entry.Count ) );
@@ -304,7 +320,7 @@ public sealed unsafe partial class CommandList
 	/// Add an entry with a struct payload that holds references, kept in the store <paramref name="store"/> picks from the
 	/// recorded set (made the first time) at <see cref="Entry.Count"/>.
 	/// </summary>
-	void AddEntry<T>( delegate*< ref Entry, CommandList, void > execute, Entry data, Func<Recorded, List<T>> store, in T payload ) where T : struct
+	void AddEntry<T>( delegate*< ref Entry, CommandList, void > execute, Entry data, Func<Recorded, List<T>> store, in T payload, StageInputs reads = StageInputs.Unknown ) where T : struct
 	{
 		data.Execute = execute;
 
@@ -315,6 +331,7 @@ public sealed unsafe partial class CommandList
 			data.Count = list.Count;
 			list.Add( payload );
 			_recorded.Entries.Add( data );
+			_recorded.Inputs |= reads;
 		}
 	}
 
@@ -401,7 +418,7 @@ public sealed unsafe partial class CommandList
 			Graphics.Blit( (Material)entry.Object1, (RenderAttributes)entry.Object2 );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = material, Object2 = attributes } );
+		AddEntry( &Execute, new Entry { Object1 = material, Object2 = attributes }, MaterialDepthUse.Of( material ) );
 	}
 
 	public void DrawQuad( Rect rect, Material material, Color color )
@@ -411,7 +428,7 @@ public sealed unsafe partial class CommandList
 			Graphics.DrawQuad( new Rect( entry.Data1.x, entry.Data1.y, entry.Data1.z, entry.Data1.w ), (Material)entry.Object1, new Color( entry.Data2.x, entry.Data2.y, entry.Data2.z, entry.Data2.w ) );
 		}
 
-		AddEntry( &Execute, new Entry { Data1 = new Vector4( rect.Left, rect.Top, rect.Width, rect.Height ), Object1 = material, Data2 = new Vector4( color.r, color.g, color.b, color.a ) } );
+		AddEntry( &Execute, new Entry { Data1 = new Vector4( rect.Left, rect.Top, rect.Width, rect.Height ), Object1 = material, Data2 = new Vector4( color.r, color.g, color.b, color.a ) }, MaterialDepthUse.Of( material ) );
 	}
 
 	public void DrawScreenQuad( Material material, Color color )
@@ -421,7 +438,7 @@ public sealed unsafe partial class CommandList
 			Graphics.DrawQuad( Graphics.Viewport, (Material)entry.Object1, new Color( entry.Data1.x, entry.Data1.y, entry.Data1.z, entry.Data1.w ) );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = material, Data1 = new Vector4( color.r, color.g, color.b, color.a ) } );
+		AddEntry( &Execute, new Entry { Object1 = material, Data1 = new Vector4( color.r, color.g, color.b, color.a ) }, MaterialDepthUse.Of( material ) );
 	}
 
 	[Obsolete]
@@ -979,7 +996,7 @@ public sealed unsafe partial class CommandList
 			Ints = (parameters.Width, parameters.Height, parameters.SizeFactor.GetValueOrDefault(), (int)parameters.Color),
 			Ints2 = ((int)parameters.Depth, (int)parameters.Msaa, parameters.Mips, parameters.EngineOwned ? 1 : 0),
 			Count = parameters.SizeFactor.HasValue ? 1 : 0
-		} );
+		}, StageInputs.None );
 		return new RenderTargetHandle { Name = name };
 	}
 
@@ -996,7 +1013,7 @@ public sealed unsafe partial class CommandList
 			}
 		}
 
-		AddEntry( &Execute, new Entry { Object5 = handle.Name } );
+		AddEntry( &Execute, new Entry { Object5 = handle.Name }, StageInputs.None );
 	}
 
 	/// <summary>
@@ -1015,7 +1032,7 @@ public sealed unsafe partial class CommandList
 			Graphics.RenderTarget = target;
 		}
 
-		AddEntry( &Execute, new Entry { Object5 = handle.Name } );
+		AddEntry( &Execute, new Entry { Object5 = handle.Name }, StageInputs.None );
 	}
 
 	/// <summary>
@@ -1028,7 +1045,7 @@ public sealed unsafe partial class CommandList
 			Graphics.RenderTarget = (RenderTarget)entry.Object1;
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = target } );
+		AddEntry( &Execute, new Entry { Object1 = target }, StageInputs.None );
 	}
 
 	/// <summary>
@@ -1041,7 +1058,7 @@ public sealed unsafe partial class CommandList
 			commandList.state.renderTargetStack.Push( (Graphics.RenderTarget, Graphics.Backend.GetViewport()) );
 		}
 
-		AddEntry( &Execute, default );
+		AddEntry( &Execute, default, StageInputs.None );
 	}
 
 	/// <summary>
@@ -1056,7 +1073,7 @@ public sealed unsafe partial class CommandList
 			Graphics.Backend.SetViewport( saved.Viewport );
 		}
 
-		AddEntry( &Execute, default );
+		AddEntry( &Execute, default, StageInputs.None );
 	}
 
 	/// <summary>
@@ -1069,7 +1086,7 @@ public sealed unsafe partial class CommandList
 			Graphics.RenderTarget = null;
 		}
 
-		AddEntry( &Execute, default );
+		AddEntry( &Execute, default, StageInputs.None );
 	}
 
 	/// <summary>
@@ -1112,7 +1129,7 @@ public sealed unsafe partial class CommandList
 			return;
 		}
 
-		AddEntry( &Execute, new Entry { Object5 = buffer.Name, Count = (int)slot } );
+		AddEntry( &Execute, new Entry { Object5 = buffer.Name, Count = (int)slot }, StageInputs.None );
 	}
 
 
@@ -1124,7 +1141,7 @@ public sealed unsafe partial class CommandList
 			((ComputeShader)entry.Object1).DispatchWithAttributes( Graphics.Attributes, entry.Ints.X, entry.Ints.Y, entry.Ints.Z );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = compute, Ints = (threadsX, threadsY, threadsZ, 0) } );
+		AddEntry( &Execute, new Entry { Object1 = compute, Ints = (threadsX, threadsY, threadsZ, 0) }, StageInputs.None );
 	}
 
 	/// <inheritdoc cref="ComputeShader.DispatchIndirect(GpuBuffer, uint)"/>
@@ -1135,7 +1152,7 @@ public sealed unsafe partial class CommandList
 			((ComputeShader)entry.Object1).DispatchIndirectWithAttributes( Graphics.Attributes, (GpuBuffer)entry.Object2, unchecked((uint)entry.Count) );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = compute, Object2 = indirectBuffer, Count = unchecked((int)indirectElementOffset) } );
+		AddEntry( &Execute, new Entry { Object1 = compute, Object2 = indirectBuffer, Count = unchecked((int)indirectElementOffset) }, StageInputs.None );
 	}
 
 	/// <summary>
@@ -1162,7 +1179,7 @@ public sealed unsafe partial class CommandList
 			((ComputeShader)entry.Object1).DispatchWithAttributes( Graphics.Attributes, xyz.Value.x, xyz.Value.y, xyz.Value.z );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = compute, Object5 = dimension.Name, Count = dimension.Divisor, Ints = (dimension.IsViewport ? 1 : 0, 0, 0, 0) } );
+		AddEntry( &Execute, new Entry { Object1 = compute, Object5 = dimension.Name, Count = dimension.Divisor, Ints = (dimension.IsViewport ? 1 : 0, 0, 0, 0) }, StageInputs.None );
 	}
 
 	/// <summary>
@@ -1212,7 +1229,7 @@ public sealed unsafe partial class CommandList
 			Graphics.Clear( color, clearColor, clearDepth, clearStencil );
 		}
 
-		AddEntry( &Execute, new Entry { Data1 = new Vector4( color.r, color.g, color.b, color.a ), Data2 = new Vector4( clearColor ? 1 : 0, clearDepth ? 1 : 0, clearStencil ? 1 : 0, 0 ) } );
+		AddEntry( &Execute, new Entry { Data1 = new Vector4( color.r, color.g, color.b, color.a ), Data2 = new Vector4( clearColor ? 1 : 0, clearDepth ? 1 : 0, clearStencil ? 1 : 0, 0 ) }, clearDepth || clearStencil ? StageInputs.Depth : StageInputs.None );
 	}
 
 	/// <summary>
@@ -1227,7 +1244,7 @@ public sealed unsafe partial class CommandList
 			Graphics.Backend.ClearTexture( (Texture)entry.Object1, new Color( entry.Data1.x, entry.Data1.y, entry.Data1.z, entry.Data1.w ) );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = texture, Data1 = new Vector4( color.r, color.g, color.b, color.a ) } );
+		AddEntry( &Execute, new Entry { Object1 = texture, Data1 = new Vector4( color.r, color.g, color.b, color.a ) }, StageInputs.None );
 	}
 
 	/// <summary>
@@ -1248,7 +1265,7 @@ public sealed unsafe partial class CommandList
 			Graphics.Backend.ClearTexture( target.ColorTarget, new Color( entry.Data1.x, entry.Data1.y, entry.Data1.z, entry.Data1.w ) );
 		}
 
-		AddEntry( &Execute, new Entry { Object5 = handle.ColorTexture.Name, Data1 = new Vector4( color.r, color.g, color.b, color.a ) } );
+		AddEntry( &Execute, new Entry { Object5 = handle.ColorTexture.Name, Data1 = new Vector4( color.r, color.g, color.b, color.a ) }, StageInputs.None );
 	}
 
 	/// <summary>
@@ -1263,7 +1280,7 @@ public sealed unsafe partial class CommandList
 			((GpuBuffer)entry.Object1).Clear( unchecked((uint)entry.Count) );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = buffer, Count = unchecked((int)value) } );
+		AddEntry( &Execute, new Entry { Object1 = buffer, Count = unchecked((int)value) }, StageInputs.None );
 	}
 
 	/// <summary>
@@ -1278,7 +1295,7 @@ public sealed unsafe partial class CommandList
 			((GpuBuffer)entry.Object1).SetCounterValue( unchecked((uint)entry.Count) );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = buffer, Count = unchecked((int)value) } );
+		AddEntry( &Execute, new Entry { Object1 = buffer, Count = unchecked((int)value) }, StageInputs.None );
 	}
 
 	/// <summary>
@@ -1295,7 +1312,7 @@ public sealed unsafe partial class CommandList
 			((GpuBuffer)entry.Object1).CopyStructureCount( (GpuBuffer)entry.Object2, entry.Count );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = buffer, Object2 = destBuffer, Count = destBufferOffset } );
+		AddEntry( &Execute, new Entry { Object1 = buffer, Object2 = destBuffer, Count = destBufferOffset }, StageInputs.None );
 	}
 
 	/// <summary>
@@ -1312,7 +1329,7 @@ public sealed unsafe partial class CommandList
 			Graphics.ResourceBarrierTransition( (Texture)entry.Object1, (ResourceState)entry.Ints.X, entry.Ints.Y );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = texture, Ints = ((int)state, mip, 0, 0) } );
+		AddEntry( &Execute, new Entry { Object1 = texture, Ints = ((int)state, mip, 0, 0) }, StageInputs.None );
 	}
 
 	/// <summary>
@@ -1334,7 +1351,7 @@ public sealed unsafe partial class CommandList
 			Graphics.ResourceBarrierTransition( target.ColorTarget, (ResourceState)entry.Ints.X, entry.Ints.Y );
 		}
 
-		AddEntry( &Execute, new Entry { Object5 = texture.Name, Ints = ((int)state, mip, 0, 0) } );
+		AddEntry( &Execute, new Entry { Object5 = texture.Name, Ints = ((int)state, mip, 0, 0) }, StageInputs.None );
 	}
 
 	/// <summary>
@@ -1356,7 +1373,7 @@ public sealed unsafe partial class CommandList
 			Graphics.ResourceBarrierTransition( target.DepthTarget, (ResourceState)entry.Ints.X, entry.Ints.Y );
 		}
 
-		AddEntry( &Execute, new Entry { Object5 = texture.Name, Ints = ((int)state, mip, 0, 0) } );
+		AddEntry( &Execute, new Entry { Object5 = texture.Name, Ints = ((int)state, mip, 0, 0) }, StageInputs.None );
 	}
 
 	/// <summary>
@@ -1383,7 +1400,7 @@ public sealed unsafe partial class CommandList
 			Graphics.ResourceBarrierTransition( (GpuBuffer)entry.Object1, (ResourceState)entry.Count );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = buffer, Count = (int)state } );
+		AddEntry( &Execute, new Entry { Object1 = buffer, Count = (int)state }, StageInputs.None );
 	}
 
 	/// <summary>
@@ -1400,7 +1417,7 @@ public sealed unsafe partial class CommandList
 			Graphics.ResourceBarrierTransition( (GpuBuffer)entry.Object1, (ResourceState)entry.Ints.X, (ResourceState)entry.Ints.Y );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = buffer, Ints = ((int)before, (int)after, 0, 0) } );
+		AddEntry( &Execute, new Entry { Object1 = buffer, Ints = ((int)before, (int)after, 0, 0) }, StageInputs.None );
 	}
 
 	/// <summary>
@@ -1415,7 +1432,7 @@ public sealed unsafe partial class CommandList
 			Graphics.UavBarrier( (Texture)entry.Object1 );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = texture } );
+		AddEntry( &Execute, new Entry { Object1 = texture }, StageInputs.None );
 	}
 
 	/// <summary>
@@ -1438,7 +1455,7 @@ public sealed unsafe partial class CommandList
 			Graphics.UavBarrier( target.ColorTarget );
 		}
 
-		AddEntry( &Execute, new Entry { Object5 = texture.Name } );
+		AddEntry( &Execute, new Entry { Object5 = texture.Name }, StageInputs.None );
 	}
 
 	/// <summary>
@@ -1459,7 +1476,7 @@ public sealed unsafe partial class CommandList
 			Graphics.UavBarrier( (GpuBuffer)entry.Object1 );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = buffer } );
+		AddEntry( &Execute, new Entry { Object1 = buffer }, StageInputs.None );
 	}
 
 	/// <summary>
@@ -1473,7 +1490,7 @@ public sealed unsafe partial class CommandList
 			Graphics.SetupLighting( (SceneObject)entry.Object1, (RenderAttributes)entry.Object2 );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = obj, Object2 = attr } );
+		AddEntry( &Execute, new Entry { Object1 = obj, Object2 = attr }, StageInputs.None );
 	}
 
 	/// <summary>
@@ -1498,7 +1515,7 @@ public sealed unsafe partial class CommandList
 
 		if ( RenderSync.Overlapping && !RenderSync.OnRenderThread )
 		{
-			AddEntryBytes( &ExecuteCopied, new Entry { Object1 = buffer, Ints = (elementOffset, count, 0, 0) }, MemoryMarshal.AsBytes( data.AsSpan( sourceOffset, count ) ) );
+			AddEntryBytes( &ExecuteCopied, new Entry { Object1 = buffer, Ints = (elementOffset, count, 0, 0) }, MemoryMarshal.AsBytes( data.AsSpan( sourceOffset, count ) ), StageInputs.None );
 			return;
 		}
 
@@ -1510,7 +1527,7 @@ public sealed unsafe partial class CommandList
 			buf.SetData( arr.AsSpan( srcOffset, length ), offset );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = buffer, Object2 = data, Ints = (elementOffset, count, sourceOffset, 0) } );
+		AddEntry( &Execute, new Entry { Object1 = buffer, Object2 = data, Ints = (elementOffset, count, sourceOffset, 0) }, StageInputs.None );
 	}
 
 	/// <summary>
@@ -1554,7 +1571,7 @@ public sealed unsafe partial class CommandList
 			Graphics.GenerateMipMaps( target.ColorTarget, (Graphics.DownsampleMethod)entry.Ints.X, entry.Ints.Y );
 		}
 
-		AddEntry( &Execute, new Entry { Object5 = handle.Name, Ints = ((int)method, initialMip, 0, 0) } );
+		AddEntry( &Execute, new Entry { Object5 = handle.Name, Ints = ((int)method, initialMip, 0, 0) }, StageInputs.None );
 	}
 
 	/// <summary>
@@ -1566,7 +1583,7 @@ public sealed unsafe partial class CommandList
 		static void Execute( ref Entry entry, CommandList commandList )
 			=> Graphics.GenerateMipMaps( ((RenderTarget)entry.Object1).ColorTarget, (Graphics.DownsampleMethod)entry.Count );
 
-		AddEntry( &Execute, new Entry { Object1 = target, Count = (int)method } );
+		AddEntry( &Execute, new Entry { Object1 = target, Count = (int)method }, StageInputs.None );
 	}
 
 	/// <summary>
@@ -1580,7 +1597,7 @@ public sealed unsafe partial class CommandList
 			Graphics.GenerateMipMaps( (Texture)entry.Object1, (Graphics.DownsampleMethod)entry.Count );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = texture, Count = (int)method } );
+		AddEntry( &Execute, new Entry { Object1 = texture, Count = (int)method }, StageInputs.None );
 	}
 
 	/// <summary>

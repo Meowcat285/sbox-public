@@ -13,8 +13,11 @@ public enum Stage
 	AfterViewmodel = 5000,
 
 	/// <summary>
-	/// The screen-space UI layer that renders before post-processing. Blends in gamma space: write sRGB-encoded color
-	/// (the UI shaders do; custom shaders call UIEncodeOutput from sbox/ui/gamma.slangh).
+	/// The screen-space UI layer drawn under the post processing that runs over the output. Despite its number, it draws over
+	/// the finished frame: after bloom, exposure and the tonemap (which never see it) and after the frame is copied into the
+	/// output, then <see cref="AfterPostProcess"/>'s effects draw over it, then <see cref="UI"/>. It runs only when the camera
+	/// has something here. Blends in gamma space: write sRGB-encoded color (the UI shaders do; custom shaders call
+	/// UIEncodeOutput from sbox/ui/gamma.slangh).
 	/// </summary>
 	EarlyUI = 5500,
 
