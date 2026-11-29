@@ -509,6 +509,38 @@ public class CascadeCacheTests
 	}
 
 	/// <summary>
+	/// A capture's faces draw their cascades at four texels a pixel of their side (512 for a 128 px face), not the camera's
+	/// resolution: the faces' shared set held four 2048x2048 maps for 128x128 faces. Other views keep the full resolution.
+	/// </summary>
+	[TestMethod]
+	public void CaptureFacesDrawSmallCascades()
+	{
+		var world = SunWorld();
+		var mesh = new RenderMesh( new HeadlessMesh( "box" ), UnitBox, [[new RenderMesh.Draw( 0, 0, 0, 36, 24, 0, null )]] );
+		world.Add( new MeshObject( mesh, new Transform( new Vector3( 40, 0, 0 ) ) ) { LocalBounds = new BBox( new Vector3( -20 ), new Vector3( 20 ) ) } );
+		using var face = ViewTarget.Create( new Vector2Int( 128, 128 ) );
+		using var capture = new RenderSystem();
+		using var camera = new RenderSystem();
+
+		var captureView = LookingDownX();
+		(captureView.Capture, captureView.Viewport) = (true, new Rect( 0, 0, 128, 128 ));
+		RenderHost.Current.NextFrame();
+		capture.Render( world, captureView, face );
+		var map = capture.ShadowMaps.Passes.ToArray().First( p => p.View.Name == "CSM Cascade 0" ).TargetMap;
+		Assert.AreEqual( 512, map.Resolution );
+
+		RenderHost.Current.NextFrame();
+		var cameraView = LookingDownX();
+		cameraView.Viewport = new Rect( 0, 0, 128, 128 );
+		camera.Render( world, cameraView, face );
+		var full = camera.ShadowMaps.Passes.ToArray().First( p => p.View.Name == "CSM Cascade 0" ).TargetMap;
+		Assert.IsTrue( full.Resolution > 512, "a camera's view of the same size keeps its resolution" );
+
+		Assert.AreEqual( 1024, ShadowMapper.CaptureCascadeResolution( new Vector2( 256, 200 ), 2048 ) );
+		Assert.AreEqual( 2048, ShadowMapper.CaptureCascadeResolution( new Vector2( 1024, 1024 ), 2048 ) );
+	}
+
+	/// <summary>
 	/// A caster's stamp comes from the settling clock's own count of frames, not the render host's: a caster added after other
 	/// frames have settled hasn't, whatever host or world it's in (a render host's frame count starts again at 0).
 	/// </summary>

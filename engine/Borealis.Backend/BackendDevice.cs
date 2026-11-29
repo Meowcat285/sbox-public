@@ -3075,7 +3075,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		/// <summary>Every buffer it made.</summary>
 		public int Buffers( Span<BufferHandle> into )
 		{
-			ReadOnlySpan<BufferHandle> all = [Mask, Stamps, Compacted, PrepassCompacted, PrepassCompacted16, MeshletStamps, MeshletJobs, HiZVisible[0], HiZVisible[1], HiZ, IdsCalls, CompactLarge, Dirty, PrepassDemand];
+			ReadOnlySpan<BufferHandle> all = [Mask, Stamps, Compacted, PrepassCompacted, PrepassCompacted16, MeshletStamps, MeshletJobs, HiZVisible[0], HiZVisible[1], HiZ, IdsCalls, CompactLarge, Dirty, Demand];
 			all.CopyTo( into );
 			return all.Length;
 		}
@@ -3186,14 +3186,22 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		public uint KeptCapacity;
 
 		/// <summary>
-		/// The prepass compacted buffers' cursors as each frame's clear found them (the indices the frame before asked for),
-		/// copied there before the clear: two words a frame for the last <see cref="PrepassDemandFrames"/> GPU-driven frames, the
-		/// frame each slot holds, and whether the cursors hold a frame's count yet (not in buffers just made). Read at a frame's
-		/// start to grow the buffers (<see cref="GrowPrepassBuffers"/>).
+		/// What the view's frames asked of its buffers, as each frame's clear found their cursors (the frame before's count),
+		/// copied there before the clear: for each of the last <see cref="DemandFrames"/> GPU-driven frames four words (the
+		/// prepass compacted buffers' cursors, 32-bit and 16-bit, forward's compacted cursor, the mask's dirty words), the
+		/// frame each slot holds and which of them it copied. Copied only from cursors that hold a frame's count (not from
+		/// buffers just made). Read at a frame's start to grow the buffers (<see cref="GrowByDemand"/>). Made with the view.
 		/// </summary>
-		public BufferHandle PrepassDemand;
-		public readonly uint[] PrepassDemandFrame = new uint[PrepassDemandFrames];
-		public bool PrepassCursorsSet;
+		public BufferHandle Demand;
+		public readonly uint[] DemandFrame = new uint[DemandFrames];
+		public readonly byte[] DemandKinds = new byte[DemandFrames];
+		public bool PrepassCursorsSet, CompactedCursorSet, DirtyHeaderSet;
+
+		/// <summary>
+		/// The most <see cref="Compacted"/> and <see cref="Dirty"/> hold, for its depth target (<see cref="CompactedIndicesFor"/>,
+		/// <see cref="DirtyWordsFor"/>): they start smaller and grow by what the view asks of them, up to these.
+		/// </summary>
+		public int CompactedMost, DirtyMost;
 
 		/// <summary>Whether its prepass buffers were made for a small view (<see cref="SmallViewSamples"/>), which they grow no larger than.</summary>
 		public bool PrepassSmall;
@@ -3357,19 +3365,42 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 
 	/// <summary>
 	/// Indices a view's prepass compacted buffers start with: they double while its prepass asks for more than three quarters
-	/// of them (<see cref="GrowPrepassBuffers"/>), up to <see cref="PrepassCompactedIndices"/>. Construct's spawn view asks
+	/// of them (<see cref="GrowByDemand"/>), up to <see cref="PrepassCompactedIndices"/>. Construct's spawn view asks
 	/// for ~0.5M, against the 12M its two buffers held (72 MiB a view).
 	/// </summary>
 	internal const int InitialPrepassIndices = 1 << 20;
 
-	/// <summary>Frames of prepass cursors a view keeps for the CPU (<see cref="VisibilityView.PrepassDemand"/>): the oldest is done on the GPU.</summary>
-	internal const int PrepassDemandFrames = 4;
+	/// <summary>
+	/// Indices a view's forward compacted buffer starts with, and words its mask's dirty list does, at most what its depth
+	/// target needs (a triangle and a word a sample): they double by what the view asks (<see cref="GrowByDemand"/>).
+	/// Construct's spawn view asks for ~154k indices and ~10k words, against the 4M and 3.7M its 4x target made room for
+	/// (30 MiB a view).
+	/// </summary>
+	internal const int InitialCompactedIndices = 1 << 19, InitialDirtyWords = 1 << 16;
 
-	/// <summary>Views' prepass compacted buffers grown (<see cref="GrowPrepassBuffers"/>), for tests and reports.</summary>
+	/// <summary>Frames of cursors a view keeps for the CPU (<see cref="VisibilityView.Demand"/>): the oldest is done on the GPU.</summary>
+	internal const int DemandFrames = 4;
+
+	/// <summary>Bytes a frame's slot of <see cref="VisibilityView.Demand"/> takes: four words.</summary>
+	internal const int DemandBytes = 16;
+
+	/// <summary>Which of a slot's words a frame copied (<see cref="VisibilityView.DemandKinds"/>).</summary>
+	internal const byte DemandPrepass = 1, DemandCompacted = 2, DemandDirty = 4;
+
+	/// <summary>Views' visibility buffers grown by what they asked for (<see cref="GrowByDemand"/>), for tests and reports.</summary>
 	public int PrepassBuffersGrown { get; private set; }
 
-	/// <summary>Grow prepass buffers by what their views ask for; off keeps them at their largest from the start, for comparisons.</summary>
-	internal bool GrowPrepass { get; set; } = true;
+	/// <summary>Views' forward compacted buffers grown (<see cref="GrowByDemand"/>), for tests and reports.</summary>
+	public int CompactedBuffersGrown { get; private set; }
+
+	/// <summary>Views' dirty lists grown (<see cref="GrowByDemand"/>), for tests and reports.</summary>
+	public int DirtyListsGrown { get; private set; }
+
+	/// <summary>
+	/// Size views' prepass and forward compacted buffers and dirty lists by what they ask for; off makes them at their
+	/// largest from the start, for comparisons and the tests that fill them.
+	/// </summary>
+	internal bool SizeByDemand { get; set; } = true;
 
 	/// <summary>Samples (pixels times samples) under which a view is small (a cube capture face) and gets smaller prepass buffers.</summary>
 	internal const long SmallViewSamples = 1 << 20;
@@ -3484,7 +3515,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	internal BufferHandle CompactLargeFor( VisibilityView state )
 	{
 		if ( state.CompactLarge.IsValid ) return state.CompactLarge;
-		var parts = Math.Clamp( state.CompactedCapacity / 512, 64, 8192 );
+		var parts = Math.Clamp( Math.Max( state.CompactedMost, state.CompactedCapacity ) / 512, 64, 8192 );
 		var fragments = parts / 4;
 		var buffer = Gpu.CreateBuffer( new BufferInfo { Size = BackendContext.CompactLargeBytes( parts, fragments ), Usage = BufferUsage.Storage | BufferUsage.Indirect | BufferUsage.CopyDestination, Name = "Borealis compaction's large fragments" } );
 		lock ( visibilityViews )
@@ -3523,13 +3554,12 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		var jobs = Gpu.CreateBuffer( new BufferInfo { Size = 16 + MeshletJobCapacity * 16L, Usage = BufferUsage.Storage | BufferUsage.Indirect | BufferUsage.CopyDestination, Name = "Borealis meshlet copy jobs" } );
 		var compacted16 = Gpu.CreateBuffer( new BufferInfo { Size = prepassCapacity * 2L, Usage = BufferUsage.Index | BufferUsage.Storage | BufferUsage.CopyDestination, Name = "Borealis prepass meshlet triangles 16" } );
 		var buffer = Gpu.CreateBuffer( new BufferInfo { Size = prepassCapacity * 4L, Usage = BufferUsage.Index | BufferUsage.Storage | BufferUsage.CopyDestination, Name = "Borealis prepass meshlet triangles" } );
-		var demand = Gpu.CreateBuffer( new BufferInfo { Size = PrepassDemandFrames * 8L, Usage = BufferUsage.CopyDestination, Memory = MemoryLocation.Readback, Name = "Borealis prepass demand readback" } );
 
 		lock ( visibilityViews )
 		{
 			if ( state.PrepassCompacted.IsValid )
 			{
-				foreach ( var made in (BufferHandle[])[stamps, jobs, compacted16, buffer, demand] ) Gpu.Destroy( made );
+				foreach ( var made in (BufferHandle[])[stamps, jobs, compacted16, buffer] ) Gpu.Destroy( made );
 				return state.PrepassCompacted;
 			}
 
@@ -3538,9 +3568,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			visibilityBuffers.Add( jobs );
 			visibilityBuffers.Add( compacted16 );
 			visibilityBuffers.Add( stamps );
-			visibilityBuffers.Add( demand );
-			(state.PrepassDemand, state.PrepassCursorsSet, state.PrepassSmall) = (demand, false, small);
-			Array.Clear( state.PrepassDemandFrame );
+			(state.PrepassCursorsSet, state.PrepassSmall) = (false, small);
 
 			// Freed with the view's other buffers (visibilityBuffers), not through the wrapper
 #pragma warning disable CA2000
@@ -3669,8 +3697,9 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		}
 
 		state.Ready = false;
-		state.Mask = state.Stamps = state.PrepassCompacted = state.PrepassCompacted16 = state.MeshletStamps = state.MeshletJobs = state.HiZ = state.Dirty = state.PrepassDemand = default;
-		state.PrepassCursorsSet = false;
+		state.Mask = state.Stamps = state.PrepassCompacted = state.PrepassCompacted16 = state.MeshletStamps = state.MeshletJobs = state.HiZ = state.Dirty = state.Demand = default;
+		state.PrepassCursorsSet = state.CompactedCursorSet = state.DirtyHeaderSet = false;
+		state.CompactedMost = state.DirtyMost = 0;
 		(state.DirtyCapacity, state.DirtyFrame, state.DirtyKept) = (0, 0, false);
 		state.HiZVisible.AsSpan().Clear();
 		state.HiZWidth = state.HiZHeight = state.HiZLevels = state.HiZCounter = 0;
@@ -3787,26 +3816,35 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 				visibilityBuffers.Add( state.IdsCalls );
 			}
 
-			// Room for every sample's triangle: made with the view, and made again when its target grows past it
+			if ( !state.Demand.IsValid )
+			{
+				state.Demand = VisibilityDemand();
+				visibilityBuffers.Add( state.Demand );
+			}
+
+			// Room for every sample's triangle at most: made with the view (as much as it asked for before, or a start), and
+			// made again when its target grows past it
 			var compacted = CompactedIndicesFor( depth );
-			if ( !state.Compacted.IsValid || compacted > state.CompactedCapacity )
+			if ( !state.Compacted.IsValid || compacted > state.CompactedMost )
 			{
 				if ( state.Compacted.IsValid && visibilityBuffers.Remove( state.Compacted ) ) Gpu.Destroy( state.Compacted );
-				state.Compacted = VisibilityCompacted( compacted );
+				var capacity = DemandStart( compacted, state.CompactedCapacity, InitialCompactedIndices );
+				state.Compacted = VisibilityCompacted( capacity );
 				visibilityBuffers.Add( state.Compacted );
-				state.CompactedCapacity = compacted;
-				ClearMadeAfterClear( state, compacted: true, prepass: default );
+				(state.CompactedCapacity, state.CompactedMost) = (capacity, compacted);
+				state.CompactedCursorSet = ClearMadeAfterClear( state, compacted: true, prepass: default );
 			}
 
 			// The same for the mask's dirty words; a new list holds none of the mask's set words, so the next clear is whole
 			var dirty = DirtyWordsFor( depth );
-			if ( !state.Dirty.IsValid || dirty > state.DirtyCapacity )
+			if ( !state.Dirty.IsValid || dirty > state.DirtyMost )
 			{
 				if ( state.Dirty.IsValid && visibilityBuffers.Remove( state.Dirty ) ) Gpu.Destroy( state.Dirty );
-				state.Dirty = VisibilityDirty( dirty );
+				var words = DemandStart( dirty, state.DirtyCapacity, InitialDirtyWords );
+				state.Dirty = VisibilityDirty( words );
 				visibilityBuffers.Add( state.Dirty );
-				state.DirtyCapacity = dirty;
-				(state.DirtyFrame, state.DirtyKept) = (0, false);
+				(state.DirtyCapacity, state.DirtyMost) = (words, dirty);
+				(state.DirtyFrame, state.DirtyKept, state.DirtyHeaderSet) = (0, false, false);
 			}
 
 			// Its ids targets are made at its new size when a prepass next draws ids (IdsTargetsFor)
@@ -3835,9 +3873,11 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			using var zone = Zones.VisibilityMake.Start();
 			var compacted = CompactedIndicesFor( depth );
 			var dirtyWords = DirtyWordsFor( depth );
+			var (capacity, words) = (DemandStart( compacted, 0, InitialCompactedIndices ), DemandStart( dirtyWords, 0, InitialDirtyWords ));
 			var ((mask, maskBits), stamps) = (VisibilityMask(), VisibilityStamps());
-			var buffer = VisibilityCompacted( compacted );
-			var dirty = VisibilityDirty( dirtyWords );
+			var buffer = VisibilityCompacted( capacity );
+			var dirty = VisibilityDirty( words );
+			var demand = VisibilityDemand();
 			var idsCalls = ResolvingIds ? VisibilityIdsCalls() : default;
 
 			VisibilityView state;
@@ -3847,7 +3887,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 				if ( state.Ready || state.Mask.IsValid )
 				{
 					// Made meanwhile where it was asked
-					foreach ( var made in (BufferHandle[])[mask, stamps, buffer, dirty] ) Gpu.Destroy( made );
+					foreach ( var made in (BufferHandle[])[mask, stamps, buffer, dirty, demand] ) Gpu.Destroy( made );
 					if ( idsCalls.IsValid ) Gpu.Destroy( idsCalls );
 					return;
 				}
@@ -3865,9 +3905,12 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 				visibilityBuffers.Add( stamps );
 				state.Compacted = buffer;
 				visibilityBuffers.Add( buffer );
-				state.CompactedCapacity = compacted;
-				(state.Dirty, state.DirtyCapacity) = (dirty, dirtyWords);
+				(state.CompactedCapacity, state.CompactedMost, state.CompactedCursorSet) = (capacity, compacted, false);
+				(state.Dirty, state.DirtyCapacity, state.DirtyMost, state.DirtyHeaderSet) = (dirty, words, dirtyWords, false);
 				visibilityBuffers.Add( dirty );
+				state.Demand = demand;
+				visibilityBuffers.Add( demand );
+				Array.Clear( state.DemandFrame );
 				(state.Width, state.Height, state.Samples) = (depth.Width, depth.Height, depth.Samples);
 				state.UsedFrame = GpuDrivenFrame;
 				state.Ready = true;
@@ -3942,36 +3985,100 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	}
 
 	/// <summary>Indices a view's prepass compacted buffers are made with, and the most they grow to.</summary>
-	int PrepassStart( bool small ) => GrowPrepass ? Math.Min( InitialPrepassIndices, PrepassMost( small ) ) : PrepassMost( small );
+	int PrepassStart( bool small ) => SizeByDemand ? Math.Min( InitialPrepassIndices, PrepassMost( small ) ) : PrepassMost( small );
+
+	/// <summary>
+	/// What a buffer sized by demand is made with: <paramref name="most"/> without <see cref="SizeByDemand"/>, else what it
+	/// held before (a view's target that grew) or <paramref name="start"/>, no more than <paramref name="most"/>.
+	/// </summary>
+	int DemandStart( int most, int before, int start ) => SizeByDemand ? Math.Min( most, Math.Max( before, start ) ) : most;
+
+	/// <summary>A capacity doubled until <paramref name="asked"/> is at most three quarters of it, up to <paramref name="most"/>.</summary>
+	static int Grown( long capacity, long asked, long most )
+	{
+		while ( capacity * 3 < asked * 4 && capacity < most ) capacity *= 2;
+		return (int)Math.Min( capacity, most );
+	}
+
+	// Asked for more than three quarters of a capacity that can grow
+	static bool Outgrown( long asked, long capacity, long most ) => asked * 4 > capacity * 3 && capacity < most;
+
+	BufferHandle VisibilityDemand() => Gpu.CreateBuffer( new BufferInfo { Size = DemandFrames * (long)DemandBytes, Usage = BufferUsage.CopyDestination, Memory = MemoryLocation.Readback, Name = "Borealis visibility demand readback" } );
 
 	static int PrepassMost( bool small ) => small ? SmallPrepassIndices : PrepassCompactedIndices;
 
 	/// <summary>
-	/// At a frame's start: each view's prepass cursors from the frame the GPU surely finished (<see cref="VisibilityView.PrepassDemand"/>),
-	/// and its prepass compacted buffers made again, doubled until they ask for at most three quarters of them, where they
-	/// asked for more. Fragments without room drew whole meanwhile, as they always did past the buffers' end. The old
-	/// buffers go once the GPU is done with them.
+	/// At a frame's start: what each view asked of its buffers in the frame the GPU surely finished (<see cref="VisibilityView.Demand"/>),
+	/// and those it asked for more than three quarters of made again, doubled until it asks for at most that, up to their
+	/// most: its prepass compacted buffers, forward's compacted buffer and its mask's dirty list. Meanwhile fragments
+	/// without room drew whole and a dirty list past its end had the next clear zero the whole mask, as they always did
+	/// past the end. The old buffers go once the GPU is done with them.
 	/// </summary>
-	void GrowPrepassBuffers()
+	void GrowByDemand()
 	{
-		if ( !GrowPrepass || GpuDrivenFrame < PrepassDemandFrames ) return;
-		var frame = GpuDrivenFrame - (PrepassDemandFrames - 1);
-		var at = (int)(frame % PrepassDemandFrames);
+		if ( !SizeByDemand || GpuDrivenFrame < DemandFrames ) return;
+		var frame = GpuDrivenFrame - (DemandFrames - 1);
+		var at = (int)(frame % DemandFrames);
 		lock ( visibilityViews )
 		{
 			foreach ( var weak in visibilityStates )
 			{
-				if ( !weak.TryGetTarget( out var state ) || !state.PrepassDemand.IsValid || !state.PrepassCompacted.IsValid || state.PrepassDemandFrame[at] != frame ) continue;
-				var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>( Gpu.Map( state.PrepassDemand ).Slice( at * 8, 8 ) );
+				if ( !weak.TryGetTarget( out var state ) || !state.Demand.IsValid || state.DemandFrame[at] != frame ) continue;
+				var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>( Gpu.Map( state.Demand ).Slice( at * DemandBytes, DemandBytes ) );
+				var kinds = state.DemandKinds[at];
+
 				var asked = (long)Math.Max( words[0], words[1] ) - VisibilityView.CompactedCursorIndices;
 				var most = PrepassMost( state.PrepassSmall );
-				if ( asked * 4 <= state.PrepassCapacity * 3L || state.PrepassCapacity >= most ) continue;
+				if ( (kinds & DemandPrepass) != 0 && state.PrepassCompacted.IsValid && Outgrown( asked, state.PrepassCapacity, most ) )
+					RemakePrepass( state, Grown( state.PrepassCapacity, asked, most ) );
 
-				var capacity = (long)state.PrepassCapacity;
-				while ( capacity * 3 < asked * 4 && capacity < most ) capacity *= 2;
-				RemakePrepass( state, (int)Math.Min( capacity, most ) );
+				asked = (long)words[2] - VisibilityView.CompactedCursorIndices;
+				if ( (kinds & DemandCompacted) != 0 && state.Compacted.IsValid && Outgrown( asked, state.CompactedCapacity, state.CompactedMost ) )
+					RemakeCompacted( state, Grown( state.CompactedCapacity, asked, state.CompactedMost ) );
+
+				asked = words[3];
+				if ( (kinds & DemandDirty) != 0 && state.Dirty.IsValid && Outgrown( asked, state.DirtyCapacity, state.DirtyMost ) )
+					RemakeDirty( state, Grown( state.DirtyCapacity, asked, state.DirtyMost ) );
 			}
 		}
+	}
+
+	// Under the visibility lock: a view's forward compacted buffer made again with room for capacity indices
+	void RemakeCompacted( VisibilityView state, int capacity )
+	{
+		BufferHandle buffer;
+		try
+		{
+			buffer = VisibilityCompacted( capacity );
+		}
+		catch ( GpuException )
+		{
+			return;
+		}
+
+		if ( visibilityBuffers.Remove( state.Compacted ) ) Gpu.Destroy( state.Compacted );
+		visibilityBuffers.Add( buffer );
+		(state.Compacted, state.CompactedCapacity, state.CompactedCursorSet) = (buffer, capacity, false);
+		CompactedBuffersGrown++;
+	}
+
+	// Under the visibility lock: a view's dirty list made again with room for words; it holds none of the mask's set words, so the next clear is whole
+	void RemakeDirty( VisibilityView state, int words )
+	{
+		BufferHandle buffer;
+		try
+		{
+			buffer = VisibilityDirty( words );
+		}
+		catch ( GpuException )
+		{
+			return;
+		}
+
+		if ( visibilityBuffers.Remove( state.Dirty ) ) Gpu.Destroy( state.Dirty );
+		visibilityBuffers.Add( buffer );
+		(state.Dirty, state.DirtyCapacity, state.DirtyFrame, state.DirtyKept, state.DirtyHeaderSet) = (buffer, words, 0, false, false);
+		DirtyListsGrown++;
 	}
 
 	// Under the visibility lock: a view's prepass compacted buffers made again with room for capacity indices
@@ -4608,7 +4715,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			lodStore?.BeginFrame();
 			GpuDrivenFrame++;
 			TakeHiZCounts();
-			GrowPrepassBuffers();
+			GrowByDemand();
 			LodFadeNow = ((uint)(long)((LodFadeClock ?? clock.Elapsed.TotalSeconds) * 256) & 0x3fffu) | (GpuDrivenFrame & 0x3ffu) << 14;
 			MakeLodFades();
 			loadFrame++;

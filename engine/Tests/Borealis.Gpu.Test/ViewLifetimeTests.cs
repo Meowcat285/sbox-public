@@ -206,46 +206,58 @@ public class ViewLifetimeTests : GpuTest
 	}
 
 	/// <summary>
-	/// A view's prepass compacted buffers start small and double, at a frame's start, while the indices its prepass asked
-	/// for (its cursors, read back from the frame the GPU surely finished) are over three quarters of them: Construct's
-	/// spawn view asks for ~0.5M of the 12M the buffers held from the start (72 MiB a view).
+	/// A view's prepass compacted buffers, forward's compacted buffer and its mask's dirty list start small and double, at a
+	/// frame's start, while what its frames asked of them (their cursors, read back from the frame the GPU surely finished)
+	/// is over three quarters of them, up to their most: Construct's spawn view asks for ~0.5M prepass indices, ~154k
+	/// compacted indices and ~10k dirty words, against the 12M, 4M and 3.7M its buffers held from the start (~100 MiB a view).
 	/// </summary>
 	[TestMethod]
-	public void PrepassBuffersGrowByWhatTheyAskFor()
+	public void VisibilityBuffersGrowByWhatTheyAskFor()
 	{
 		using var backend = new BackendDevice( Device );
-		for ( int i = 0; i < BackendDevice.PrepassDemandFrames + 1; i++ ) backend.BeginFrame();
+		for ( int i = 0; i < BackendDevice.DemandFrames + 1; i++ ) backend.BeginFrame();
 		var view = new object();
 		var state = backend.VisibilityFor( view, TextureInfo.RenderTarget( 1024, 1024, Format.D32Float ) );
 		backend.PrepassCompactedFor( state );
 		Assert.AreEqual( BackendDevice.InitialPrepassIndices, state.PrepassCapacity );
 		Assert.AreEqual( BackendDevice.InitialPrepassIndices * 4L, Device.SizeOf( state.PrepassCompacted ) );
+		Assert.AreEqual( BackendDevice.InitialCompactedIndices, state.CompactedCapacity );
+		Assert.AreEqual( 3 * (1 << 20) + (int)BackendDevice.VisibilityView.CompactedCursorIndices, state.CompactedMost, "a triangle a sample at most" );
+		Assert.AreEqual( BackendDevice.InitialDirtyWords, state.DirtyCapacity );
 
-		// Asked for as the next frame's start reads them: 3M indices (past the cursor's own words) in the 16-bit buffer
-		void Ask( uint indices )
+		// Asked for as the next frame's start reads them: prepass indices (past the cursor's own words) in the 16-bit buffer,
+		// forward's compacted indices, dirty words
+		void Ask( uint prepass, uint compacted, uint dirty )
 		{
-			var frame = backend.GpuDrivenFrame + 1 - (BackendDevice.PrepassDemandFrames - 1);
-			var at = (int)(frame % BackendDevice.PrepassDemandFrames);
-			var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>( Device.Map( state.PrepassDemand ) );
-			(words[at * 2], words[at * 2 + 1]) = (BackendDevice.VisibilityView.CompactedCursorIndices, indices + BackendDevice.VisibilityView.CompactedCursorIndices);
-			state.PrepassDemandFrame[at] = frame;
+			var frame = backend.GpuDrivenFrame + 1 - (BackendDevice.DemandFrames - 1);
+			var at = (int)(frame % BackendDevice.DemandFrames);
+			var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>( Device.Map( state.Demand ) ).Slice( at * 4, 4 );
+			var cursor = BackendDevice.VisibilityView.CompactedCursorIndices;
+			(words[0], words[1], words[2], words[3]) = (cursor, prepass + cursor, compacted + cursor, dirty);
+			state.DemandFrame[at] = frame;
+			state.DemandKinds[at] = BackendDevice.DemandPrepass | BackendDevice.DemandCompacted | BackendDevice.DemandDirty;
 			backend.BeginFrame();
 		}
 
 		var old = state.PrepassCompacted;
-		Ask( 3 << 20 );
+		Ask( 3 << 20, 1 << 20, 1 << 16 );
 		Assert.AreEqual( 4 << 20, state.PrepassCapacity, "doubled until it asks for three quarters" );
 		Assert.AreEqual( (4L << 20) * 2, Device.SizeOf( state.PrepassCompacted16 ) );
 		Assert.AreNotEqual( old, state.PrepassCompacted );
 		Assert.IsFalse( state.PrepassCursorsSet, "the new buffers' cursors are set by the frame's clear before they're read" );
-		Assert.AreEqual( 1, backend.PrepassBuffersGrown );
+		Assert.AreEqual( 2 << 20, state.CompactedCapacity );
+		Assert.AreEqual( 1 << 17, state.DirtyCapacity );
+		Assert.IsFalse( state.DirtyKept, "a new dirty list holds none of the mask's words: the next clear is whole" );
+		Assert.AreEqual( (1, 1, 1), (backend.PrepassBuffersGrown, backend.CompactedBuffersGrown, backend.DirtyListsGrown) );
 
 		// Asking for less keeps them; asking past the most grows them only to it
-		Ask( 1 << 20 );
-		Assert.AreEqual( 4 << 20, state.PrepassCapacity );
-		Ask( 64 << 20 );
+		Ask( 1 << 20, 1 << 10, 1 << 10 );
+		Assert.AreEqual( (4 << 20, 2 << 20), (state.PrepassCapacity, state.CompactedCapacity) );
+		Ask( 64 << 20, 64 << 20, 64 << 20 );
 		Assert.AreEqual( BackendDevice.PrepassCompactedIndices, state.PrepassCapacity );
-		Assert.AreEqual( 2, backend.PrepassBuffersGrown );
+		Assert.AreEqual( state.CompactedMost, state.CompactedCapacity );
+		Assert.AreEqual( state.DirtyMost, state.DirtyCapacity );
+		Assert.AreEqual( (2, 2, 2), (backend.PrepassBuffersGrown, backend.CompactedBuffersGrown, backend.DirtyListsGrown) );
 		Device.WaitIdle();
 		GC.KeepAlive( view );
 	}

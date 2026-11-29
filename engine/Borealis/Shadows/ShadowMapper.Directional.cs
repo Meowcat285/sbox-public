@@ -441,6 +441,17 @@ internal partial class ShadowMapper
 	}
 
 	/// <summary>
+	/// A capture face's cascade resolution: four texels a pixel of its larger side, from 512 by doublings, at most <paramref name="most"/>.
+	/// </summary>
+	internal static int CaptureCascadeResolution( Vector2 viewport, int most )
+	{
+		var side = (int)MathF.Max( viewport.x, viewport.y );
+		var size = 512;
+		while ( size < side * 4 && size < most ) size *= 2;
+		return Math.Min( size, most );
+	}
+
+	/// <summary>
 	/// Find or create shadow maps for a directional light (CSM), fit to the current <see cref="View"/>.
 	/// </summary>
 	internal unsafe void FindOrCreateDirectionalShadowMaps( in ShadowLight light )
@@ -476,6 +487,10 @@ internal partial class ShadowMapper
 		}
 
 		ref readonly var fit = ref leading ? ref Lead : ref View;
+
+		// A capture's faces (an envmap's, 128 px a side) draw their own cascades at four texels a pixel of their side, not
+		// at the camera's resolution: their shared set held four 2048x2048 maps (64 MiB) for 128x128 faces
+		if ( fit.RootState.Capture ) shadowmapSize = CaptureCascadeResolution( fit.ViewportSize, shadowmapSize );
 
 		float viewportArea = fit.ViewportSize.x * fit.ViewportSize.y;
 		var cameraPosition = fit.CameraPosition;

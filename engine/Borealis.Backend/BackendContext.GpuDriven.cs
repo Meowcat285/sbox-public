@@ -2307,16 +2307,36 @@ internal sealed partial class BackendContext
 		r.List.Barrier( PipelineStage.ComputeShader | PipelineStage.VertexInput | PipelineStage.Transfer | meshStages,
 			MemoryAccess.ShaderWrite | MemoryAccess.TransferWrite, PipelineStage.Transfer, MemoryAccess.TransferWrite );
 
-		// The indices the prepass asked for last frame, its cursors as they are, for the CPU to grow its buffers by
-		// (BackendDevice.GrowPrepassBuffers); before the clear below sets them back
-		if ( visibility.PrepassCursorsSet && visibility.PrepassDemand.IsValid && visibility.PrepassCompacted.IsValid )
+		// What the view's last frame asked of its buffers, their cursors as they are, for the CPU to grow them by
+		// (BackendDevice.GrowByDemand); before the clears below set them back
+		if ( visibility.Demand.IsValid )
 		{
 			r.List.Barrier( PipelineStage.ComputeShader | PipelineStage.Transfer, MemoryAccess.ShaderWrite | MemoryAccess.TransferWrite, PipelineStage.Transfer, MemoryAccess.TransferRead );
-			var at = (int)(frame % BackendDevice.PrepassDemandFrames);
-			r.List.CopyBuffer( visibility.PrepassCompacted, 0, visibility.PrepassDemand, at * 8L, 4 );
-			r.List.CopyBuffer( visibility.PrepassCompacted16, 0, visibility.PrepassDemand, at * 8L + 4, 4 );
-			visibility.PrepassDemandFrame[at] = frame;
-			r.List.Barrier( PipelineStage.Transfer, MemoryAccess.TransferRead, PipelineStage.Transfer, MemoryAccess.TransferWrite );
+			var at = (int)(frame % BackendDevice.DemandFrames);
+			var slot = (long)at * BackendDevice.DemandBytes;
+			byte kinds = 0;
+			if ( visibility.PrepassCursorsSet && visibility.PrepassCompacted.IsValid )
+			{
+				r.List.CopyBuffer( visibility.PrepassCompacted, 0, visibility.Demand, slot, 4 );
+				r.List.CopyBuffer( visibility.PrepassCompacted16, 0, visibility.Demand, slot + 4, 4 );
+				kinds |= BackendDevice.DemandPrepass;
+			}
+
+			if ( visibility.CompactedCursorSet && visibility.Compacted.IsValid )
+			{
+				r.List.CopyBuffer( visibility.Compacted, 0, visibility.Demand, slot + 8, 4 );
+				kinds |= BackendDevice.DemandCompacted;
+			}
+
+			// The dirty list's count, its header's fourth word
+			if ( visibility.DirtyHeaderSet && visibility.Dirty.IsValid )
+			{
+				r.List.CopyBuffer( visibility.Dirty, 12, visibility.Demand, slot + 12, 4 );
+				kinds |= BackendDevice.DemandDirty;
+			}
+
+			(visibility.DemandFrame[at], visibility.DemandKinds[at]) = (frame, kinds);
+			r.List.Barrier( PipelineStage.Transfer, MemoryAccess.TransferRead, PipelineStage.Transfer | PipelineStage.ComputeShader, MemoryAccess.TransferWrite | MemoryAccess.ShaderWrite );
 		}
 		// The owners' bits and this frame's mesh draws': only the words last frame's marks set (its dirty list), where they all
 		// kept theirs there; else every word in use
@@ -2331,7 +2351,7 @@ internal sealed partial class BackendContext
 		if ( visibility.Dirty.IsValid )
 		{
 			r.List.UpdateBuffer<uint>( visibility.Dirty, [0u, 1u, 1u, 0u] );
-			(visibility.DirtyFrame, visibility.DirtyKept) = (frame, true);
+			(visibility.DirtyFrame, visibility.DirtyKept, visibility.DirtyHeaderSet) = (frame, true, true);
 		}
 
 		if ( !visibility.StampsCleared ) r.List.FillBuffer( visibility.Stamps, 0 );
@@ -2370,6 +2390,7 @@ internal sealed partial class BackendContext
 
 		// This frame's compacted buffer's cursor, past itself: the forward pass's calls take their triangles' ranges from it
 		r.List.FillBuffer( visibility.Compacted, BackendDevice.VisibilityView.CompactedCursorIndices, 0, 4 );
+		visibility.CompactedCursorSet = true;
 		if ( visibility.PrepassCompacted.IsValid )
 		{
 			r.List.FillBuffer( visibility.PrepassCompacted, BackendDevice.VisibilityView.CompactedCursorIndices, 0, 4 );
