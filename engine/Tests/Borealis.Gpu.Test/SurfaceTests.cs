@@ -1539,6 +1539,72 @@ public class SurfaceTests : GpuTest
 	}
 
 	/// <summary>
+	/// A package's shader shipped compiled alone compiles again from what it embeds after an engine update: compiled as the
+	/// editor compiles a project's shaders (its assets folder a content root, so the module's own folder is a search folder),
+	/// it embeds the header beside it, one in a folder below it and one elsewhere in the project, which the editor found
+	/// through content roots; and not the engine's. With its loose sources gone and another compiler's identity, its embedded
+	/// source compiles.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void CompiledAlonePackageCompilesAgainAfterAnEngineUpdate()
+	{
+		Compiler();
+		var folder = Path.Combine( Path.GetTempPath(), "borealis-package-update-test-" + Guid.NewGuid().ToString( "N" ) );
+		var assets = Path.Combine( folder, "project", "Assets" );
+		var shaders = Path.Combine( assets, "shaders" );
+		Directory.CreateDirectory( Path.Combine( shaders, "common" ) );
+		Directory.CreateDirectory( Path.Combine( assets, "shared" ) );
+		var roots = SlangCompiler.ContentRoots;
+		var identities = (Dictionary<string, string>)typeof( CompileCache ).GetField( "identities", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static ).GetValue( null );
+		var bin = EngineFolders.NativeIn( Path.GetDirectoryName( Core ) );
+		try
+		{
+			var module = Path.Combine( shaders, "pkg_update_rock.shader" );
+			var rock = File.ReadAllText( Path.Combine( Surfaces, "rock.shader" ) )
+				.Replace( "public struct Rock", "public struct PkgUpdateRock", StringComparison.Ordinal )
+				.Replace( "import sbox.surface;", "import sbox.surface;\n#include \"pkg_update_glow.slangh\"\n#include \"common/pkg_update_tint.slangh\"\n#include \"shared/pkg_update_shared.slangh\"", StringComparison.Ordinal )
+				.Replace( "m.Roughness = saturate( rma.r * RoughnessScale );", "m.Roughness = saturate( rma.r * RoughnessScale * PkgGlow * PkgTint * PkgShared );", StringComparison.Ordinal );
+			File.WriteAllText( module, rock );
+			File.WriteAllText( Path.Combine( shaders, "pkg_update_glow.slangh" ), "static const float PkgGlow = 1;\n" );
+			File.WriteAllText( Path.Combine( shaders, "common", "pkg_update_tint.slangh" ), "static const float PkgTint = 1;\n" );
+			File.WriteAllText( Path.Combine( assets, "shared", "pkg_update_shared.slangh" ), "static const float PkgShared = 1;\n" );
+
+			// The editor's compile: the project's assets are a content root (GameSlangShaders), the engine an older one
+			SlangCompiler.ContentRoots = [assets];
+			lock ( identities ) identities[bin] = "an older engine";
+			var log = new List<string>();
+			var editor = new SlangCompiler( bin, [Path.Combine( Core, "shaders" )] ) { CacheFolder = Path.Combine( folder, "cache1" ), UseOffline = false };
+			Assert.AreEqual( OfflineResult.Compiled, editor.CompileOfflineAsync( module, log: log.Add ).GetAwaiter().GetResult(), string.Join( "\n", log ) );
+			var compiled = SlangOutput.PathOf( module );
+			CollectionAssert.AreEquivalent( new[] { "pkg_update_rock.shader", "pkg_update_glow.slangh", "common/pkg_update_tint.slangh", "shared/pkg_update_shared.slangh" },
+				SlangOutput.Read( File.ReadAllBytes( compiled ) ).Sources.Select( s => s.Name ).ToArray(), "the package's files, and none of the engine's" );
+
+			// Published compiled alone; a player's engine is newer and mounts the package's content
+			var alone = Path.Combine( folder, "package", "shaders" );
+			Directory.CreateDirectory( alone );
+			File.Copy( compiled, Path.Combine( alone, Path.GetFileName( compiled ) ) );
+			lock ( identities ) identities.Remove( bin );
+			SlangCompiler.ContentRoots = [Path.GetDirectoryName( alone )];
+			var source = SlangOutput.SourceOf( Path.Combine( alone, Path.GetFileName( compiled ) ), Path.Combine( folder, "extracted" ), out var problem );
+			Assert.IsNotNull( source, problem );
+
+			var compiling = new List<string>();
+			var player = new SlangCompiler( bin, [Path.Combine( Core, "shaders" )] ) { CacheFolder = Path.Combine( folder, "cache2" ), Compiling = compiling.Add };
+			var surface = player.CompileSurface( source );
+			Assert.IsFalse( surface.Offline, "another compiler's entries aren't read" );
+			Assert.AreEqual( "PkgUpdateRock", surface.Name );
+			Assert.IsTrue( surface.Passes.Count > 0 );
+		}
+		finally
+		{
+			SlangCompiler.ContentRoots = roots;
+			lock ( identities ) identities.Remove( bin );
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
 	/// Each compile at run time is told once it's done, with why it wasn't read from an offline compile: no <c>_c</c>, a stale
 	/// one (the source changed), or a current one without the variant asked for. One read from its <c>_c</c> isn't told.
 	/// </summary>

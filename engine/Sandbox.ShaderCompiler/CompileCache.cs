@@ -146,7 +146,8 @@ internal sealed class DependencyPaths( IReadOnlyList<string> searchPaths, string
 		return Path.Combine( searchPaths[index], name[(end + 2)..] );
 	}
 
-	static string Under( string full, string folder )
+	/// <summary>The path of <paramref name="full"/> under <paramref name="folder"/>, with forward slashes, or null when it isn't under it.</summary>
+	internal static string Under( string full, string folder )
 	{
 		if ( string.IsNullOrEmpty( folder ) ) return null;
 		var root = Path.GetFullPath( folder ).TrimEnd( '\\', '/' ) + Path.DirectorySeparatorChar;

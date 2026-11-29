@@ -110,21 +110,42 @@ public sealed partial class SlangCompiler
 	}
 
 	/// <summary>
-	/// What an offline compile embeds (<see cref="SlangOutput.Sources"/>): the module's text, then each file beside it that its
-	/// compiles read (<c>&lt;m&gt;/</c> names: the modules it imports and files it includes from its own folder), so the
-	/// compiled file alone can be compiled again. Files the engine ships (the search paths') aren't: the install has them.
+	/// What an offline compile embeds (<see cref="SlangOutput.Sources"/>): the module's text, then each file of its package that
+	/// its compiles read, so the compiled file alone can be compiled again (<see cref="SlangOutput.SourceOf"/>). A file is the
+	/// package's by where it is, not by the name the compile found it under (<see cref="PackageName"/>). Files the engine ships
+	/// (its folders') aren't: the install has them.
 	/// </summary>
-	static List<(string Name, string Text)> EmbeddedSources( string source, string text, DependencyPaths paths, IEnumerable<string> read )
+	List<(string Name, string Text)> EmbeddedSources( string source, string text, DependencyPaths paths, IEnumerable<string> read )
 	{
 		var self = Path.GetFileName( source );
 		var sources = new List<(string Name, string Text)> { (self, text) };
+		var names = new HashSet<string>( StringComparer.OrdinalIgnoreCase ) { self };
 		foreach ( var name in read.Distinct( StringComparer.Ordinal ).Order( StringComparer.Ordinal ) )
 		{
-			if ( !name.StartsWith( "<m>/", StringComparison.Ordinal ) || string.Equals( name[4..], self, StringComparison.OrdinalIgnoreCase ) ) continue;
-			if ( paths.Resolve( name ) is { } file && File.Exists( file ) ) sources.Add( (name[4..], File.ReadAllText( file )) );
+			if ( paths.Resolve( name ) is not { } file || !File.Exists( file ) || PackageName( source, name, file ) is not { } embedded || !names.Add( embedded ) ) continue;
+			sources.Add( (embedded, File.ReadAllText( file )) );
 		}
 
 		return sources;
+	}
+
+	/// <summary>
+	/// The name the module at <paramref name="source"/> embeds a file it read under (<paramref name="name"/>, at <paramref name="file"/>),
+	/// or null when it isn't the package's: one beside the module or below it by its path from there (<c>&lt;m&gt;/</c>, or a
+	/// content root's name for the module's own folder, as an editor that searches the project's assets gives it), and another
+	/// of the content root the module is in by its path from the search folder that found it, where the module's folder finds
+	/// it first when the embedded source compiles. Never the engine's.
+	/// </summary>
+	internal string PackageName( string source, string name, string file )
+	{
+		if ( name.StartsWith( "<m>/", StringComparison.Ordinal ) ) return name[4..];
+		file = Path.GetFullPath( file );
+		if ( engineFolders.Exists( f => DependencyPaths.Under( file, f ) is not null ) || DependencyPaths.Under( file, legacyFolder ) is not null ) return null;
+		if ( DependencyPaths.Under( file, Path.GetDirectoryName( Path.GetFullPath( source ) ) ) is { } local ) return local;
+
+		var end = name.IndexOf( ">/", StringComparison.Ordinal );
+		var owned = ContentRoots.Any( r => DependencyPaths.Under( source, r ) is not null && DependencyPaths.Under( file, r ) is not null );
+		return owned && end > 0 ? name[(end + 2)..] : null;
 	}
 
 	/// <summary>
