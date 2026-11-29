@@ -326,20 +326,17 @@ public class AsyncSchedulingTests
 		}
 	}
 
-	[TestMethod]
+	[TestMethod, TestCategory( Allocations.Category )]
 	public void WarmPlanningDoesNotAllocate()
 	{
 		using var system = new RenderSystem();
 		system.Layers = [new Pass( "producer", writes: FrameResources.QuarterDepth, compute: true ),
 			new Pass( "tail", compute: true ), new Pass( "reader", reads: FrameResources.QuarterDepth )];
 		using var recorder = new FrameRecorder();
-		for ( int i = 0; i < 100; i++ )
-			recorder.Plan( system.Frame, parallel: true, asyncCompute: true );
-
-		var before = GC.GetAllocatedBytesForCurrentThread();
-		for ( int i = 0; i < 100; i++ )
-			recorder.Plan( system.Frame, parallel: true, asyncCompute: true );
-
-		Assert.AreEqual( 0L, GC.GetAllocatedBytesForCurrentThread() - before );
+		Allocations.AssertSettles( "Planning a frame", () =>
+		{
+			for ( int i = 0; i < 100; i++ )
+				recorder.Plan( system.Frame, parallel: true, asyncCompute: true );
+		} );
 	}
 }
