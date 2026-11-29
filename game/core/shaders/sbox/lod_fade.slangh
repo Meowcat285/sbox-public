@@ -50,9 +50,13 @@ uint4 LodFadeState( uint nSlot, uint nTarget, uint nNear, uint nFar, uint nNow, 
 		nPrevious = nCurrent;
 		nCurrent = nTarget;
 	}
-	else if ( nElapsed >= nTicks )
+
+	// A finished fade forgets its old LOD, so the wrapping time can't play it again. Also one turned back within the tick it
+	// began, which runs backwards from its end: stored as a fade at its end, the next decision of the frame would read it as
+	// finished while this one drew the old LOD, so it's finished here too. The state written then reads back as itself, so
+	// every decision of the frame for the slot (a call's prepass and forward, each draw of each LOD) agrees, whichever writes
+	if ( nElapsed >= nTicks )
 	{
-		// A finished fade forgets its old LOD, so the wrapping time can't play it again
 		nPrevious = nCurrent;
 		nElapsed = 0;
 	}

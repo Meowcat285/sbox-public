@@ -708,7 +708,7 @@ public class GpuDrivenTests : RenderGpuTest
 	/// An instanced object's meshes (<see cref="InstancedMeshObject"/>) in an alpha-tested surface, two LODs of a colour each:
 	/// past the switch distance both LODs draw dithered for the fade's length (<see cref="BackendDevice.LodFadeTime"/>), then
 	/// the new one alone, as a device that switches at once draws it; and a mesh that changed LOD out of view comes back in
-	/// its LOD at once.
+	/// its LOD at once; and a fade turned back within the tick it began is over at once in every decision of the frame.
 	/// </summary>
 	[TestMethod]
 	public void InstancedMeshesCrossFadeTheirLods()
@@ -810,6 +810,15 @@ public class GpuDrivenTests : RenderGpuTest
 			Settled( 3 );
 			Look( -100 );
 			Assert.AreEqual( 0, Different( near, Settled() ), "a mesh that changed LOD out of view doesn't fade" );
+
+			// Turned back within the same tick a fade began: the fade runs backwards from its start, so it's over at once. Every
+			// decision of the frame (the prepass's and forward's, each reading and writing the slot's state) must agree on that:
+			// the first used to draw the old LOD at 1/128 while the rest, reading what it wrote, drew the new one alone
+			backend.LodFadeClock = 2;
+			Look( -400 );
+			Frame();
+			Look( -100 );
+			Assert.AreEqual( 0, Different( near, Frame() ), "a fade turned back at once draws the near LOD alone, the frame it turns" );
 			Assert.AreEqual( 0, Device.ValidationErrors, "no validation errors" );
 		}
 		finally

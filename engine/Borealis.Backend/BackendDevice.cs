@@ -3176,6 +3176,9 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// <summary>A view's visibility resources: its ids target, triangle mask, fragment stamps and compacted indices.</summary>
 	internal sealed class VisibilityView
 	{
+		/// <summary>The order its state was made in among the device's views, from 1 (diagnostics: <see cref="VisibilityMemory"/>).</summary>
+		public int Order;
+
 		/// <summary>Where it goes once its view has gone (its finalizer): the device frees its resources at the next frame.</summary>
 		public System.Collections.Concurrent.ConcurrentQueue<VisibilityView> Retire;
 
@@ -3293,6 +3296,9 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		/// </summary>
 		public int PrepassCapacity;
 		public uint KeptCapacity;
+
+		/// <summary>Kept meshlets <see cref="MeshletJobs"/> holds (<see cref="MeshletJobsFor"/>); past it, fragments draw whole.</summary>
+		public int JobCapacity;
 
 		/// <summary>
 		/// What the view's frames asked of its buffers, as each frame's clear found their cursors (the frame before's count),
@@ -3501,6 +3507,17 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 
 	/// <summary>Kept meshlets a prepass call's copy jobs hold (Construct Overview keeps ~62k); past it, fragments draw whole.</summary>
 	internal const int MeshletJobCapacity = 1 << 18;
+
+	/// <summary>
+	/// Kept meshlets a view's copy jobs hold: a quarter of its samples (a kept meshlet reaches a sample), from 4096 up to
+	/// <see cref="MeshletJobCapacity"/>, so a small view doesn't hold the main view's 4 MiB; a view without a size, the most.
+	/// </summary>
+	internal static int MeshletJobsFor( int width, int height, int samples )
+	{
+		if ( width <= 0 || height <= 0 ) return MeshletJobCapacity;
+		var quarter = (long)width * height * Math.Max( samples, 1 ) / 4;
+		return (int)Math.Clamp( System.Numerics.BitOperations.RoundUpToPowerOf2( (ulong)Math.Max( quarter, 1 ) ), 1 << 12, MeshletJobCapacity );
+	}
 
 	/// <summary>
 	/// Kept meshlets a call's copy jobs may take, at most <see cref="MeshletJobCapacity"/>; tests lower it to overflow it.
@@ -3746,7 +3763,8 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		var meshletKept = MeshletIds is not null;
 		var stampBytes = meshletKept ? MeshletKeptAt + 4 + keptCapacity * 4L : MeshletKeptAt;
 		var stamps = Gpu.CreateBuffer( new BufferInfo { Size = stampBytes, Usage = BufferUsage.Storage | BufferUsage.CopyDestination, Name = "Borealis meshlet stamps" } );
-		var jobs = Gpu.CreateBuffer( new BufferInfo { Size = 16 + MeshletJobCapacity * 16L, Usage = BufferUsage.Storage | BufferUsage.Indirect | BufferUsage.CopyDestination, Name = "Borealis meshlet copy jobs" } );
+		var jobCapacity = MeshletJobsFor( state.Width, state.Height, state.Samples );
+		var jobs = Gpu.CreateBuffer( new BufferInfo { Size = 16 + jobCapacity * 16L, Usage = BufferUsage.Storage | BufferUsage.Indirect | BufferUsage.CopyDestination, Name = "Borealis meshlet copy jobs" } );
 		var compacted16 = Gpu.CreateBuffer( new BufferInfo { Size = prepassCapacity * 2L, Usage = BufferUsage.Index | BufferUsage.Storage | BufferUsage.CopyDestination, Name = "Borealis prepass meshlet triangles 16" } );
 		var buffer = Gpu.CreateBuffer( new BufferInfo { Size = prepassCapacity * 4L, Usage = BufferUsage.Index | BufferUsage.Storage | BufferUsage.CopyDestination, Name = "Borealis prepass meshlet triangles" } );
 
@@ -3758,7 +3776,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 				return state.PrepassCompacted;
 			}
 
-			(state.PrepassCapacity, state.KeptCapacity, state.MeshletKept) = (prepassCapacity, keptCapacity, meshletKept);
+			(state.PrepassCapacity, state.KeptCapacity, state.MeshletKept, state.JobCapacity) = (prepassCapacity, keptCapacity, meshletKept, jobCapacity);
 			(state.MeshletStamps, state.MeshletJobs, state.PrepassCompacted16) = (stamps, jobs, compacted16);
 			visibilityBuffers.Add( jobs );
 			visibilityBuffers.Add( compacted16 );
@@ -3823,7 +3841,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	// A view's state, made under the visibility lock
 	VisibilityView NewVisibilityView( object view )
 	{
-		var state = new VisibilityView { Retire = retiredVisibility };
+		var state = new VisibilityView { Retire = retiredVisibility, Order = ++visibilityOrder };
 		visibilityStates.Add( new WeakReference<VisibilityView>( state ) );
 		return state;
 	}
@@ -3909,7 +3927,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		state.IdsCallCount = 0;
 		state.MeshletStampsAttribute = null;
 		state.Width = state.Height = state.Samples = 0;
-		state.CompactedCapacity = state.PrepassCapacity = 0;
+		state.CompactedCapacity = state.PrepassCapacity = state.JobCapacity = 0;
 		state.KeptCapacity = 0;
 		state.StampsCleared = state.MeshletStampsCleared = false;
 		state.ClearedFrame = state.UsedFrame = 0;
@@ -4142,29 +4160,41 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	public int VisibilityMasksGrown { get; private set; }
 
 	/// <summary>
-	/// Diagnostics: the views with visibility buffers, the bytes each holds (the first <paramref name="into"/>'s length of them,
-	/// largest first) and of those, its meshlet stamps' and copy jobs'.
+	/// Diagnostics: a view's visibility buffers (<see cref="VisibilityMemory"/>): which view (the order its state was made in,
+	/// and its target's size), all its buffers' bytes, and of those its meshlet stamps', copy jobs' and compacted indices'
+	/// (forward's and the prepass's).
 	/// </summary>
-	internal int VisibilityMemory( Span<(long Bytes, long Meshlets)> into )
+	internal readonly record struct VisibilityMemoryRow( int Order, int Width, int Height, int Samples, long Bytes, long Stamps, long Jobs, long Compacted );
+
+	/// <summary>
+	/// Diagnostics: every view that holds visibility buffers now, largest first; a view whose buffers were let go while idle
+	/// (<see cref="VisibilityViewsIdled"/>) holds none and isn't listed.
+	/// </summary>
+	internal List<VisibilityMemoryRow> VisibilityMemory()
 	{
+		var rows = new List<VisibilityMemoryRow>();
 		Span<BufferHandle> buffers = stackalloc BufferHandle[VisibilityView.BufferCount];
-		var views = 0;
 		lock ( visibilityViews )
 		{
 			foreach ( var (_, state) in visibilityViews )
 			{
 				var count = state.Buffers( buffers );
 				var bytes = 0L;
-				foreach ( var buffer in buffers[..count] ) bytes += buffer.IsValid ? Gpu.SizeOf( buffer ) : 0;
-				var meshlets = (state.MeshletStamps.IsValid ? Gpu.SizeOf( state.MeshletStamps ) : 0) + (state.MeshletJobs.IsValid ? Gpu.SizeOf( state.MeshletJobs ) : 0);
-				if ( views < into.Length ) into[views] = (bytes, meshlets);
-				views++;
+				foreach ( var buffer in buffers[..count] ) bytes += SizeOrZero( buffer );
+				if ( bytes == 0 ) continue;
+				var compacted = SizeOrZero( state.Compacted ) + SizeOrZero( state.PrepassCompacted ) + SizeOrZero( state.PrepassCompacted16 );
+				rows.Add( new VisibilityMemoryRow( state.Order, state.Width, state.Height, state.Samples, bytes, SizeOrZero( state.MeshletStamps ), SizeOrZero( state.MeshletJobs ), compacted ) );
 			}
 		}
 
-		into[..Math.Min( views, into.Length )].Sort( static ( a, b ) => b.Bytes.CompareTo( a.Bytes ) );
-		return views;
+		rows.Sort( static ( a, b ) => b.Bytes != a.Bytes ? b.Bytes.CompareTo( a.Bytes ) : a.Order.CompareTo( b.Order ) );
+		return rows;
+
+		long SizeOrZero( BufferHandle buffer ) => buffer.IsValid ? Gpu.SizeOf( buffer ) : 0;
 	}
+
+	// The order views' visibility states are made in, for VisibilityMemory's rows
+	int visibilityOrder;
 
 	/// <summary>
 	/// At a frame's start, before it records: when the tables' owners' room grew (<see cref="GpuDrivenTables.MaskBits"/>), every

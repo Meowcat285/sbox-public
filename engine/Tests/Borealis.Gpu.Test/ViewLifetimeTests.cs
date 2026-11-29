@@ -55,17 +55,54 @@ public class ViewLifetimeTests : GpuTest
 		var state = backend.VisibilityFor( view, TextureInfo.RenderTarget( 64, 32, Format.D32Float ) );
 		Assert.AreEqual( 1 << 16, state.CompactedCapacity, "a 64x32 view's compacted buffers hold the minimum" );
 		Assert.AreEqual( 1L << 16, Device.SizeOf( state.Compacted ) / 4 );
+		Assert.AreEqual( 1, backend.VisibilityMemory().Count, "the view is reported while it holds its set" );
+		backend.PrepassCompactedFor( state );
+		Assert.AreEqual( 1 << 12, state.JobCapacity, "a 64x32 view's meshlet copy jobs hold the fewest" );
+		Assert.AreEqual( 16 + (1L << 12) * 16, Device.SizeOf( state.MeshletJobs ), "not the main view's 4 MiB" );
+		Assert.AreEqual( BackendDevice.MeshletJobCapacity, BackendDevice.MeshletJobsFor( 1280, 720, 4 ), "a 1280x720 4x MSAA view's hold the most" );
 		var buffers = Device.Buffers.Count;
 
 		for ( int i = 0; i <= BackendDevice.IdleVisibilityFrames + 60; i++ ) backend.BeginFrame();
 		Assert.AreEqual( 1, backend.VisibilityViewsIdled );
 		Assert.IsFalse( state.Ready );
 		Assert.IsTrue( Device.Buffers.Count < buffers, "its buffers were freed" );
+		Assert.AreEqual( 0, backend.VisibilityMemory().Count, "a view whose set was let go isn't reported" );
 
 		var again = backend.VisibilityFor( view, TextureInfo.RenderTarget( 64, 32, Format.D32Float ) );
 		Assert.AreSame( state, again );
 		Assert.IsTrue( again.Ready && again.Mask.IsValid, "made again when the view draws again" );
+		Assert.AreEqual( 1, backend.VisibilityMemory().Count, "reported again once it holds its set again" );
 		GC.KeepAlive( view );
+	}
+
+	/// <summary>
+	/// borealislab's visibility memory report lists every view holding buffers, largest first, each with its bytes and its
+	/// stamps', jobs' and compacted indices' (it kept only the first eight it met, so a ninth, largest view went missing).
+	/// </summary>
+	[TestMethod]
+	public void VisibilityMemoryListsEveryViewLargestFirst()
+	{
+		using var backend = new BackendDevice( Device );
+		backend.BeginFrame();
+		var views = new object[9];
+		for ( int i = 0; i < views.Length; i++ )
+		{
+			// Larger each time (more samples, more compacted indices), so the last made is the largest
+			views[i] = new object();
+			Assert.IsTrue( backend.VisibilityFor( views[i], TextureInfo.RenderTarget( 128, 200 + 40 * i, Format.D32Float ) ).Ready );
+		}
+
+		var rows = backend.VisibilityMemory();
+		Assert.AreEqual( views.Length, rows.Count, "every view is listed" );
+		Assert.AreEqual( 200 + 40 * (views.Length - 1), rows[0].Height, "the largest view, made last, comes first" );
+		for ( int i = 1; i < rows.Count; i++ ) Assert.IsTrue( rows[i - 1].Bytes > rows[i].Bytes, "largest first" );
+		Assert.AreEqual( views.Length, rows.Select( r => r.Order ).Distinct().Count(), "each view labelled apart" );
+		foreach ( var row in rows )
+		{
+			Assert.IsTrue( row.Compacted > 0 && row.Compacted + row.Stamps + row.Jobs <= row.Bytes, "its parts are within its total" );
+		}
+
+		GC.KeepAlive( views );
 	}
 
 	/// <summary>

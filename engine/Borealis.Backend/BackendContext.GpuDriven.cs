@@ -1753,7 +1753,7 @@ internal sealed partial class BackendContext
 			FragmentWords = shadow is not null ? uint.MaxValue : (uint)(region.Offset + region.FragmentWords) - region.FirstInstance * 4,
 			Samples = shadow is not null ? 0u : (uint)samples,
 			Frame = device.GpuDrivenFrame,
-			Viewport = new System.Numerics.Vector4( cull.ViewportSize.x, cull.ViewportSize.y, device.MeshletJobLimit, device.MeshletCopyWidth ),
+			Viewport = new System.Numerics.Vector4( cull.ViewportSize.x, cull.ViewportSize.y, Math.Min( device.MeshletJobLimit, shadow is not null || visibility.JobCapacity <= 0 ? BackendDevice.MeshletJobCapacity : visibility.JobCapacity ), device.MeshletCopyWidth ),
 			ClipX = new System.Numerics.Vector4( m.M11, m.M21, m.M31, m.M41 ),
 			ClipY = new System.Numerics.Vector4( m.M12, m.M22, m.M32, m.M42 ),
 			ClipZ = new System.Numerics.Vector4( m.M13, m.M23, m.M33, m.M43 ),
@@ -1831,7 +1831,8 @@ internal sealed partial class BackendContext
 			FirstInstance = region.FirstInstance,
 			Runs = (uint)(region.Offset + region.Runs),
 			Pass = 3,
-			Viewport = new System.Numerics.Vector4( 0, 0, BackendDevice.MeshletJobCapacity, 0 ),
+			// The commands sorted in the jobs buffer meanwhile: as many as its room for jobs holds
+			Viewport = new System.Numerics.Vector4( 0, 0, (Gpu.SizeOf( jobs ) - 16) / 16, 0 ),
 			ClipZ = new System.Numerics.Vector4( m.M13, m.M23, m.M33, m.M43 ),
 			ClipW = new System.Numerics.Vector4( m.M14, m.M24, m.M34, m.M44 ),
 		} );

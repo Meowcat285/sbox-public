@@ -426,10 +426,10 @@ internal static class MapRealRun
 				var (modelDraws, binds, fragmentDraws) = (t.Draws / Counted, t.Binds / Counted, t.IndirectDraws / Counted);
 				var (nsBind, nsRepeat) = (t.NanosecondsPerBind, t.NanosecondsPerRepeat);
 				var (objectChanges, nsObjectChange) = (t.ObjectChanges / Counted, t.NanosecondsPerObjectChange);
-				var visibilityMemory = new (long Bytes, long Meshlets)[8];
-				var visibilityViews = map.Backend.VisibilityMemory( visibilityMemory );
-				var visibilityLine = string.Join( ", ", visibilityMemory.Take( Math.Min( visibilityViews, visibilityMemory.Length ) ).Select( m => $"{m.Bytes / (1 << 20)} MiB ({m.Meshlets / (1 << 20)} meshlet stamps and jobs)" ) );
-				var gpuDrivenLine = variant.GpuDriven ? $"GPU-driven: {t.GpuDrivenBatches / Counted} aggregate batches in {t.GpuDrivenBuckets / Counted} buckets, {t.GpuDrivenMultiDraws / Counted} multi-draws of {t.GpuDrivenFragments / Counted} fragments, {planHits / (double)Counted:0.#} resident calls from plans and {planBuilds / (double)Counted:0.#} plans made a frame, {cullCalls / (double)Counted:0.#} calls from the resident cull ({cullDispatches / (double)Counted:0.#} dispatches culling {cullViews / (double)Counted:0.#} view plans of {cullEntries / Counted} entries a frame, {cullCandidates / Counted} entries by views, {cullFromIds / (double)Counted:0.#} forward lists from their prepass's ids), {residentBatches} resident batches and {residentMeshes} resident meshes in {residentGroups} groups in the main view, {visibilityViews} visibility views: {visibilityLine}; " : "";
+				var visibilityMemory = map.Backend.VisibilityMemory();
+				static string MiB( long bytes ) => $"{bytes / (double)(1 << 20):0.00}";
+				var visibilityLine = string.Join( ", ", visibilityMemory.Select( m => $"view {m.Order} {m.Width}x{m.Height}x{m.Samples} {MiB( m.Bytes )} MiB (stamps {MiB( m.Stamps )}, jobs {MiB( m.Jobs )}, compacted {MiB( m.Compacted )})" ) );
+				var gpuDrivenLine = variant.GpuDriven ? $"GPU-driven: {t.GpuDrivenBatches / Counted} aggregate batches in {t.GpuDrivenBuckets / Counted} buckets, {t.GpuDrivenMultiDraws / Counted} multi-draws of {t.GpuDrivenFragments / Counted} fragments, {planHits / (double)Counted:0.#} resident calls from plans and {planBuilds / (double)Counted:0.#} plans made a frame, {cullCalls / (double)Counted:0.#} calls from the resident cull ({cullDispatches / (double)Counted:0.#} dispatches culling {cullViews / (double)Counted:0.#} view plans of {cullEntries / Counted} entries a frame, {cullCandidates / Counted} entries by views, {cullFromIds / (double)Counted:0.#} forward lists from their prepass's ids), {residentBatches} resident batches and {residentMeshes} resident meshes in {residentGroups} groups in the main view, {visibilityMemory.Count} visibility views: {visibilityLine}; " : "";
 				string failed;
 				int failedDraws;
 				lock ( t.Failed )

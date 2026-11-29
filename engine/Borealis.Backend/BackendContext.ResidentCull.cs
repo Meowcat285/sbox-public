@@ -608,6 +608,8 @@ internal sealed partial class BackendContext
 		var at = headerBytes;
 		var stagedAt = headerBytes;
 		var entries = 0u;
+		// Entries by views submitted (before the cull skips groups of entries no view reaches), for the counters
+		var candidates = 0L;
 		var item = -1;
 		for ( int w = 0; w < group.Count; w++ )
 		{
@@ -623,6 +625,7 @@ internal sealed partial class BackendContext
 			}
 
 			items[item].Views++;
+			candidates += plan.Entries;
 
 			// The view's region, as a call lays out its own: a prepass's meshlets in its view's buffers, a shadow call's in the
 			// shadow views' (it has no visibility)
@@ -720,8 +723,6 @@ internal sealed partial class BackendContext
 			list.CopyBuffer( upload.Buffer, upload.Offset, buffer, offset, headerBytes );
 			BarrierCullInputs( list );
 		}
-		var candidates = 0L;
-		for ( int i = 0; i < residentItems.Count; i++ ) candidates += (long)items[i].Entries * items[i].Views;
 		device.CountResidentCull( residentItems.Count, group.Count, entries, candidates );
 		if ( defer )
 		{
