@@ -286,6 +286,7 @@ public sealed unsafe partial class Device : IDisposable
 				ColorSampleCounts = (int)Limits.framebufferColorSampleCounts,
 				UniformAlignment = (int)Limits.minUniformBufferOffsetAlignment,
 				MaxDynamicUniformBuffers = (int)Limits.maxDescriptorSetUniformBuffersDynamic,
+				MaxComputeGroups = (maxGroups.X, maxGroups.Y),
 				StorageAlignment = (int)Limits.minStorageBufferOffsetAlignment,
 				BindlessTextures = bindlessTextures,
 				BindlessSamplers = bindlessSamplers,

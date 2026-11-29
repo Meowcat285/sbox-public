@@ -360,6 +360,9 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// <summary>Cull regions made in host memory rather than video memory (an integrated GPU, the census, the figure), for tests.</summary>
 	internal long HostCullRegions;
 
+	/// <summary>Calls that ran the meshlet pass (<c>borealis_meshlet_cull_cs</c>'s test and copy), for tests.</summary>
+	internal long MeshletPasses;
+
 	/// <summary>Marks left out by <see cref="MergedMarks"/>: a resident call's ids marked with the next call's, for tests.</summary>
 	internal long MarksMerged;
 
@@ -719,6 +722,8 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	public BackendDevice( Device gpu, ContentFiles content = null )
 	{
 		Gpu = gpu;
+		MeshletCopyWidth = meshletCopyWidth;
+		ListedFragmentLimit = (int)Math.Min( int.MaxValue, gpu.Capabilities.MaxComputeGroups.X );
 		workItems = new WorkerLifetime( gpu, "backend work item" );
 		SurfacePassBindings = !HasSwitch( "-no-pass-bindings" );
 		Content = content ?? ContentFiles.FindGame();
@@ -3392,6 +3397,36 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// <summary>Kept meshlets a prepass call's copy jobs hold (Construct Overview keeps ~62k); past it, fragments draw whole.</summary>
 	internal const int MeshletJobCapacity = 1 << 18;
 
+	/// <summary>
+	/// Kept meshlets a call's copy jobs may take, at most <see cref="MeshletJobCapacity"/>; tests lower it to overflow it.
+	/// The test pass counts every job asked for in the jobs buffer's first word and only the jobs that fit in the copy
+	/// dispatch's groups (<see cref="MeshletCopyWidth"/> a row), so neither grows past the device's dispatch limits.
+	/// </summary>
+	internal int MeshletJobLimit
+	{
+		get => meshletJobLimit;
+		set => meshletJobLimit = Math.Clamp( value, 1, (int)Math.Min( MeshletJobCapacity, (long)MeshletCopyWidth * Gpu.Capabilities.MaxComputeGroups.Y ) );
+	}
+	int meshletJobLimit = MeshletJobCapacity;
+
+	/// <summary>
+	/// The copy dispatch's groups a row: within the device's X limit (Vulkan guarantees 65,535), its rows
+	/// <see cref="MeshletJobLimit"/> over this at most. Tests narrow it to run the copy over several rows.
+	/// </summary>
+	internal int MeshletCopyWidth
+	{
+		get => meshletCopyWidth;
+		set => meshletCopyWidth = Math.Clamp( value, 1, (int)Math.Min( 1u << 15, Gpu.Capabilities.MaxComputeGroups.X ) );
+	}
+	int meshletCopyWidth = 1 << 15;
+
+	/// <summary>
+	/// The most fragments a GPU-culled call lists for forward's compaction or the meshlet pass, which run a group per listed
+	/// fragment from the count the culling wrote: the device's X limit. A call of more fragments draws them unlisted (whole,
+	/// uncompacted). Tests lower it.
+	/// </summary>
+	internal int ListedFragmentLimit { get; set; }
+
 	/// <summary>Indices a view's prepass compacted buffer holds: Construct Overview keeps ~10M at 64x124.</summary>
 	internal const int PrepassCompactedIndices = 12 << 20;
 
@@ -3662,7 +3697,6 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			list.FillBuffer( prepass, VisibilityView.CompactedCursorIndices, 0, 4 );
 			list.FillBuffer( state.PrepassCompacted16, VisibilityView.CompactedCursorIndices, 0, 4 );
 			list.FillBuffer( state.MeshletStamps, 0 );
-			list.FillBuffer( state.MeshletJobs, 1, 4, 8 );
 		}
 
 		list.Barrier( PipelineStage.Transfer, MemoryAccess.TransferWrite, PipelineStage.AllCommands, MemoryAccess.MemoryRead | MemoryAccess.MemoryWrite );

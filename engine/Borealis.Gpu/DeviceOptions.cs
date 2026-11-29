@@ -295,6 +295,9 @@ public sealed class DeviceCapabilities
 	/// <summary>How many <see cref="BindingType.UniformBufferDynamic"/> bindings a pipeline layout may have, over all its sets.</summary>
 	public int MaxDynamicUniformBuffers { get; init; }
 
+	/// <summary>The most work groups a dispatch, direct or indirect, may ask for along X and along Y.</summary>
+	public (uint X, uint Y) MaxComputeGroups { get; init; }
+
 	/// <summary>Storage buffer offsets must be multiples of this.</summary>
 	public int StorageAlignment { get; init; }
 

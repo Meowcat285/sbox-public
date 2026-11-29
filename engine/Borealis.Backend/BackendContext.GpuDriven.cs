@@ -248,6 +248,7 @@ internal sealed partial class BackendContext
 	{
 		GpuCountedBatches = 0;
 		if ( !GpuDriven || recording is null || batches.IsEmpty || !PrepareGpuDrivenTargets() ) return;
+		unlisted = device.ListedFragmentLimit < int.MaxValue && FragmentsOver( batches, device.ListedFragmentLimit );
 
 		// A call whose first batches are a resident list's: those drawn from what an earlier call of their kind made of them,
 		// when nothing it was made from has changed (GpuDrivenPlan), and the rest bucketed after them as usual
@@ -706,6 +707,24 @@ internal sealed partial class BackendContext
 	}
 
 	/// <summary>A batch's fragments: a mesh draw's instances, an aggregate's fragments, or resident meshes.</summary>
+	/// <summary>
+	/// Whether this call has more fragments than <see cref="BackendDevice.ListedFragmentLimit"/>: forward's compaction and
+	/// the meshlet pass run a group per listed fragment, so such a call lists none (<see cref="CullState"/>,
+	/// <see cref="MeshletsFor"/>, <see cref="HiZFor"/>) and draws them whole. Set per call, before its plan's key is made.
+	/// </summary>
+	bool unlisted;
+
+	static bool FragmentsOver( ReadOnlySpan<GpuDrivenBatch> batches, int limit )
+	{
+		long fragments = 0;
+		foreach ( ref readonly var batch in batches )
+		{
+			fragments += FragmentCount( batch );
+			if ( fragments > limit ) return true;
+		}
+		return false;
+	}
+
 	static int FragmentCount( in GpuDrivenBatch batch ) => batch.Instances ? batch.Count : batch.Owner switch
 	{
 		AggregateObject aggregate => aggregate.Fragments.Length,
@@ -1599,6 +1618,12 @@ internal sealed partial class BackendContext
 	const uint ShadowMeshletPass = 2;
 
 	/// <summary>
+	/// Where a copy jobs buffer's copy dispatch arguments start: after the count of jobs the test pass asked for (which may
+	/// pass the limit), the groups of the jobs that fit, a row of <see cref="BackendDevice.MeshletCopyWidth"/> at most.
+	/// </summary>
+	internal const int MeshletCopyArguments = 4;
+
+	/// <summary>
 	/// Where a call that culls meshlets puts its kept ones' indices, 32-bit and 16-bit: a prepass in its view's prepass
 	/// compacted buffers, a shadow call (no visibility) in the shadow views' shared ones.
 	/// </summary>
@@ -1624,6 +1649,7 @@ internal sealed partial class BackendContext
 	void DispatchMeshlets( in GpuDrivenCull cull, in CulledRegion region, BackendDevice.VisibilityView visibility, int samples, bool culledHere, (BufferHandle Buffer, uint Counts, System.Numerics.Vector4 Depth) hiz = default )
 	{
 		using var zone = Zones.MeshletCull.Start();
+		System.Threading.Interlocked.Increment( ref device.MeshletPasses );
 		var r = recording;
 		var m = cull.WorldToClip;
 
@@ -1646,7 +1672,7 @@ internal sealed partial class BackendContext
 			FragmentWords = shadow is not null ? uint.MaxValue : (uint)(region.Offset + region.FragmentWords) - region.FirstInstance * 4,
 			Samples = shadow is not null ? 0u : (uint)samples,
 			Frame = device.GpuDrivenFrame,
-			Viewport = new System.Numerics.Vector4( cull.ViewportSize.x, cull.ViewportSize.y, BackendDevice.MeshletJobCapacity, 0 ),
+			Viewport = new System.Numerics.Vector4( cull.ViewportSize.x, cull.ViewportSize.y, device.MeshletJobLimit, device.MeshletCopyWidth ),
 			ClipX = new System.Numerics.Vector4( m.M11, m.M21, m.M31, m.M41 ),
 			ClipY = new System.Numerics.Vector4( m.M12, m.M22, m.M32, m.M42 ),
 			ClipZ = new System.Numerics.Vector4( m.M13, m.M23, m.M33, m.M43 ),
@@ -1681,14 +1707,13 @@ internal sealed partial class BackendContext
 
 		// No copy jobs yet: after an earlier call's copy read them (and, sharing a shadow call's cursors, its pass counted them up)
 		r.List.Barrier( PipelineStage.ComputeShader | PipelineStage.DrawIndirect, MemoryAccess.ShaderRead | MemoryAccess.ShaderWrite | MemoryAccess.IndirectRead, PipelineStage.Transfer, MemoryAccess.TransferWrite );
-		// Only X changes between calls; the view initializes Y and Z alongside its meshlet stamps.
-		r.List.FillBuffer( jobs, 0, 0, 4 );
+		// The jobs asked for and the copy dispatch's groups (X, Y, Z: none, a row, one), which the test pass counts up
+		r.List.FillBuffer( jobs, 0, 0, 8 );
+		r.List.FillBuffer( jobs, 1, 8, 8 );
 
 		// A shadow call's kept triangles from the start of the shared buffers: the calls before it have drawn from them
 		if ( shadow is not null )
 		{
-			r.List.FillBuffer( jobs, 1, 4, 8 );
-			r.List.FillBuffer( jobs, 0, 12, 4 );
 			r.List.FillBuffer( compacted, BackendDevice.VisibilityView.CompactedCursorIndices, 0, 4 );
 			r.List.FillBuffer( compacted16, BackendDevice.VisibilityView.CompactedCursorIndices, 0, 4 );
 		}
@@ -1702,7 +1727,7 @@ internal sealed partial class BackendContext
 		r.List.Barrier( PipelineStage.ComputeShader, MemoryAccess.ShaderWrite, PipelineStage.DrawIndirect | PipelineStage.ComputeShader, MemoryAccess.IndirectRead | MemoryAccess.ShaderRead | MemoryAccess.ShaderWrite );
 		constants.Pass = 1;
 		Bind();
-		cullDrawer.DispatchIndirect( r.List, device.MeshletCullShader, meshletAttributes, jobs, 0 );
+		cullDrawer.DispatchIndirect( r.List, device.MeshletCullShader, meshletAttributes, jobs, MeshletCopyArguments );
 
 		r.List.Marker( "end GPU-driven meshlets" );
 		timer?.End( r.List, scope );
@@ -1784,7 +1809,7 @@ internal sealed partial class BackendContext
 
 		// A prepass draws ids once the view's ids targets are there, which only prepasses that draw ids ask for
 		var ids = visibility is not null && cull.Ids && r.Color is null && device.IdsTargetsFor( visibility ) && ready;
-		var lists = ready && cull.Visibility;
+		var lists = ready && cull.Visibility && !unlisted;
 		if ( lists ) visibility.ListsFrame = visibility.ClearedFrame;
 		return (compact, shaders, visibility, ids, lists);
 	}
@@ -1795,7 +1820,7 @@ internal sealed partial class BackendContext
 	/// <see cref="BackendDevice.Meshlets"/> is on and its pass module draws. Its culling then lists the fragments whose
 	/// draws have meshlets, and <c>borealis_meshlet_cull_cs</c> draws their kept meshlets.
 	/// </summary>
-	bool MeshletsFor( in GpuDrivenCull cull, bool ids ) => (ids || ShadowMeshletsFor( cull )) && cull.Filter == ResidentFilter.None && device.MeshletStore is not null && device.MeshletCullShader is not null;
+	bool MeshletsFor( in GpuDrivenCull cull, bool ids ) => !unlisted && (ids || ShadowMeshletsFor( cull )) && cull.Filter == ResidentFilter.None && device.MeshletStore is not null && device.MeshletCullShader is not null;
 
 	/// <summary>
 	/// A shadow view's depth call that may cull meshlets: one that compacts (not keeping its order), into depth alone. Casters
@@ -1838,7 +1863,7 @@ internal sealed partial class BackendContext
 	/// </summary>
 	bool HiZFor( in GpuDrivenCull cull, BackendDevice.VisibilityView visibility, int fragments )
 	{
-		if ( !device.HiZOcclusion || fragments < device.HiZMinFragments || cull.Shadow || cull.Filter != ResidentFilter.None || cull.KeepsOrder || device.MeshletIds is not null
+		if ( !device.HiZOcclusion || fragments < device.HiZMinFragments || fragments > device.ListedFragmentLimit || cull.Shadow || cull.Filter != ResidentFilter.None || cull.KeepsOrder || device.MeshletIds is not null
 			|| device.HiZShader is null || visibility is null ) return false;
 		var frame = device.GpuDrivenFrame;
 		visibility.HiZEligibleFrame = frame;
@@ -2403,7 +2428,6 @@ internal sealed partial class BackendContext
 			if ( !visibility.MeshletStampsCleared )
 			{
 				r.List.FillBuffer( visibility.MeshletStamps, 0 );
-				r.List.FillBuffer( visibility.MeshletJobs, 1, 4, 8 );
 			}
 			visibility.MeshletStampsCleared = true;
 

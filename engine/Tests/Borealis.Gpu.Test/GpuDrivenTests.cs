@@ -3554,6 +3554,150 @@ public class GpuDrivenTests : RenderGpuTest
 	}
 
 	/// <summary>
+	/// A prepass whose meshlet pass asks for more copy jobs than a call may take (three), with its copy dispatch narrowed to
+	/// rows of two groups, and a call of more fragments than a dispatch may list: the fragments past the room draw whole, so the
+	/// frame is the one drawn with room; the jobs buffer counts every job asked for, past the limit, while the copy
+	/// dispatch's groups stay within the rows the limit allows; and the call over the listing limit lists nothing and draws
+	/// the same frame.
+	/// </summary>
+	[TestMethod]
+	public void MeshletJobsPastTheirRoomDrawWhole()
+	{
+		var core = ContentFiles.FindGame().Roots.FirstOrDefault();
+		if ( core is not null ) Borealis.Backend.Meshlets.MeshOptimizer.Directory = EngineFolders.NativeIn( Path.GetDirectoryName( core ) );
+
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, Meshlets = true };
+		RequireGpuDrivenDepth( backend );
+
+		var plane = backend.LoadModel( "models/dev/plane_large.vmdl" );
+		var can = backend.LoadModel( "models/citizen_props/trashcan01.vmdl" );
+		if ( plane is null || can is null ) Missing.Content( "models/dev/plane_large.vmdl or models/citizen_props/trashcan01.vmdl isn't built" );
+
+		var previousHost = RenderHost.Current;
+		RenderHost.Current = new BackendRenderHost( backend );
+		try
+		{
+			using var system = new RenderSystem { ParallelRecording = false };
+			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 4, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Meshlet jobs test" );
+			if ( backend.MeshletStore is null || backend.MeshletCullShader is null ) Missing.Content( "no meshlets: meshopt or borealis_meshlet_cull_cs is missing" );
+
+			var world = new RenderWorld();
+			world.Lighting.SunDirection = new Vector3( 0.5f, 0.35f, -0.8f ).Normal;
+			world.Lighting.SunColor = new Color( 1.25f, 1.15f, 1.0f );
+			world.Lighting.AmbientColor = new Color( 0.12f, 0.15f, 0.2f, 1 );
+			world.Lighting.SunShadowCascades = 0;
+
+			AggregateObject Aggregate( RenderMesh model, Color colour, (Vector3 Position, float Scale)[] placed )
+			{
+				var draw = model.DrawsForLod( 0 ).ToArray().MaxBy( d => d.IndexCount ) with { Material = backend.CreateMaterial( $"Meshlet jobs {colour}", colour ), ShadowFastPath = true };
+				var baseVertex = ((IBackendGeometry)model.Geometry).For( draw.Mesh, draw.DrawCall ).BaseVertex;
+				var fragments = placed.Select( ( p, i ) =>
+				{
+					var transform = new Transform( p.Position, Rotation.FromYaw( i * 50 ), p.Scale );
+					var bounds = model.Bounds.Transform( transform );
+					return new AggregateObject.FragmentDraw
+					{
+						Transform = Matrix3x4.From( transform ),
+						BoundsMin = bounds.Mins,
+						BoundsMax = bounds.Maxs,
+						DrawTint = Vector3.One,
+						Args = new GpuBuffer.IndirectDrawIndexedArguments { IndexCount = (uint)draw.IndexCount, InstanceCount = 1, FirstIndex = (uint)draw.StartIndex, BaseVertex = baseVertex, FirstInstance = (uint)i },
+					};
+				} ).ToArray();
+				return new AggregateObject( new RenderMesh( model.Geometry, model.Bounds, [[draw]] ), fragments ) { IsStatic = true };
+			}
+
+			// Big cans across the view and past its edges, so the frustum cuts most of their meshlets and each leaves jobs
+			var size = can.Bounds.Size;
+			var scale = 400 / MathF.Max( MathF.Max( size.x, size.y ), 1 );
+			var cans = new List<(Vector3, float)>();
+			for ( int row = 0; row < 3; row++ )
+				for ( int column = -3; column <= 3; column++ ) cans.Add( (new Vector3( 300 + row * 350, column * 330, 0 ), scale) );
+			world.Add( Aggregate( plane, new Color( 0.5f, 0.5f, 0.5f ), [(new Vector3( 300, 0, 0 ), 6000 / MathF.Max( plane.Bounds.Size.x, 1 ))] ) );
+			world.Add( Aggregate( can, new Color( 0.7f, 0.6f, 0.5f ), cans.ToArray() ) );
+
+			var view = new RenderView { Name = "Meshlet jobs test", FieldOfView = 70, ZNear = 4, ZFar = 6000, ClearColor = new Color( 0.3f, 0.4f, 0.5f ), Viewport = new Rect( 0, 0, Width, Height ) };
+			view.Position = new Vector3( -300, 0, 300 );
+			view.Rotation = Rotation.LookAt( new Vector3( 1, 0, -0.25f ) );
+
+			byte[] Frame()
+			{
+				backend.BeginFrame();
+				RenderHost.Current.NextFrame();
+				system.Render( world, view, target );
+				Device.WaitIdle();
+				var (texture, layout) = BackendDevice.Unwrap( target.Resolved );
+				var pixels = ReadBack( texture, layout );
+				BackendDevice.SetLayout( target.Resolved, ImageLayout.CopySource );
+				return pixels;
+			}
+
+			// Each view's copy jobs header: the jobs asked for, then the copy dispatch's groups
+			var views = typeof( BackendDevice ).GetField( "visibilityViews", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance );
+			Assert.IsNotNull( views, "BackendDevice keeps its views' visibility in a field named visibilityViews" );
+			(uint Asked, uint X, uint Y, uint Z) Jobs()
+			{
+				var headers = new List<(uint, uint, uint, uint)>();
+				foreach ( var (_, state) in (IEnumerable<KeyValuePair<object, BackendDevice.VisibilityView>>)views.GetValue( backend ) )
+				{
+					if ( !state.MeshletJobs.IsValid ) continue;
+					var readback = Device.CreateBuffer( new BufferInfo { Size = 16, Memory = MemoryLocation.Readback, Name = "Meshlet jobs header" } );
+					var list = Device.BeginCommandList( QueueType.Graphics, "Read the meshlet jobs header" );
+					list.Barrier( PipelineStage.AllCommands, MemoryAccess.MemoryWrite, PipelineStage.Transfer, MemoryAccess.TransferRead );
+					list.CopyBuffer( state.MeshletJobs, 0, readback, 0, 16 );
+					list.Barrier( PipelineStage.Transfer, MemoryAccess.TransferWrite, PipelineStage.Host, MemoryAccess.HostRead );
+					Device.Wait( Device.Submit( list ) );
+					var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>( Device.Map( readback ) );
+					headers.Add( (words[0], words[1], words[2], words[3]) );
+					Device.Destroy( readback );
+				}
+				Assert.AreEqual( 1, headers.Count, "one view culled meshlets" );
+				return headers[0];
+			}
+
+			// The meshlets built and published, then frames until the prepass leaves copy jobs
+			for ( int i = 0; i < 300 && (i < 4 || backend.MeshletStore.Pending > 0); i++ )
+			{
+				Frame();
+				if ( backend.MeshletStore.Pending > 0 ) Thread.Sleep( 10 );
+			}
+			Assert.AreEqual( 0, backend.MeshletStore.Pending, "the meshlets were built" );
+			Frame();
+			var roomy = Frame();
+			var asked = Jobs();
+			Assert.IsTrue( asked.Asked > 3, $"the cans' meshlets left copy jobs ({asked.Asked})" );
+			Assert.AreEqual( (asked.Asked, 1u, 1u), (asked.X, asked.Y, asked.Z), "with room, a group per job in one row" );
+
+			// Room for three jobs in rows of two: the rest draw whole
+			backend.MeshletJobLimit = 3;
+			backend.MeshletCopyWidth = 2;
+			Frame();
+			var tight = Frame();
+			var held = Jobs();
+			Assert.IsTrue( held.Asked > 3, $"more jobs were asked for than there's room for ({held.Asked})" );
+			Assert.IsTrue( held.X <= 2 && held.Y <= 2 && held.Z == 1, $"the copy dispatch stays within its rows ({held.X} x {held.Y} x {held.Z} for {held.Asked} asked)" );
+			Assert.IsTrue( held.X * held.Y >= 1, "and copies the jobs that fit" );
+			Assert.IsTrue( Same( roomy, tight ), $"the fragments without room drew whole, as they'd have drawn kept ({Differences( roomy, tight )})" );
+
+			// A call of more fragments than a dispatch may list lists none: no meshlet pass, the same frame
+			backend.MeshletJobLimit = BackendDevice.MeshletJobCapacity;
+			backend.MeshletCopyWidth = 1 << 15;
+			backend.ListedFragmentLimit = cans.Count - 1;
+			var passes = backend.MeshletPasses;
+			Frame();
+			var unlisted = Frame();
+			Assert.AreEqual( passes, backend.MeshletPasses, "the call over the limit listed nothing" );
+			Assert.IsTrue( Same( roomy, unlisted ), $"and drew its fragments whole ({Differences( roomy, unlisted )})" );
+			Assert.AreEqual( 0, Device.ValidationErrors, "no validation errors" );
+		}
+		finally
+		{
+			Device.WaitIdle();
+			RenderHost.Current = previousHost;
+		}
+	}
+
+	/// <summary>
 	/// A model whose meshlets and levels the resource compiler cooked (<see cref="Borealis.Source2.Models.MeshletCooker"/>: its
 	/// draws' indices in meshlet order, the records and levels in the mesh) and one whose meshlets and levels are made at load,
 	/// as aggregates side by side: the cooked one's ranges are taken as they are and the other's made, every range publishes,

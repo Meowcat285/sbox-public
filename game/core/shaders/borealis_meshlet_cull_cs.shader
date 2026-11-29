@@ -57,7 +57,7 @@ cbuffer BorealisMeshletCull_t
 	uint g_nMeshletSamples;			// the depth target's samples: 1 or 4 cull meshlets between samples, others don't
 	uint g_nMeshletPass;			// 0: test and place (a group per listed fragment), 1: copy (a group per job), 2: test and place for a shadow view, 3: sort (D_SORT, a group per multi-draw)
 	uint g_nMeshletFrame;			// this frame's stamp
-	float4 g_nMeshletViewport;		// width and height in pixels, and the copy jobs g_MeshletJobs holds
+	float4 g_nMeshletViewport;		// width and height in pixels, the copy jobs a call may take, and the copy dispatch's groups a row
 	float4 g_nMeshletClipX;			// world to clip: x, y, z, w = dot( row, float4( world, 1 ) ), y before the vertex shaders negate it
 	float4 g_nMeshletClipY;
 	float4 g_nMeshletClipZ;
@@ -187,11 +187,12 @@ groupshared uint gs_Scan[64];
 static const float WholeKept = 0.7;
 
 // The copy pass: a group per job, each job one kept meshlet's indices (destination, source, indices, page slot with bit 31
-// for 32-bit indices), after the header (job count, which is also the dispatch's group count, then 1, 1). A 16-bit page's
+// for 32-bit indices), after the header: the jobs asked for (which may pass the limit), then the dispatch's groups for the
+// jobs that fit, in rows of g_nMeshletViewport.w (the device's dispatch limits hold whatever was asked for). A 16-bit page's
 // meshlets go to the 16-bit buffer two indices a word, an odd triangle count padded with a triangle of its last index
 void Copy( uint nJob, uint nThread )
 {
-	if ( nJob >= uint( g_nMeshletViewport.z ) )
+	if ( nJob >= min( g_MeshletJobs.Load( 0 ), uint( g_nMeshletViewport.z ) ) )
 		return;
 
 	uint4 vJob = g_MeshletJobs.Load4( 16 + nJob * 16 );
@@ -344,7 +345,7 @@ void SortRun( uint nRun, uint nThread )
 {
 	if ( g_nMeshletPass == 1 )
 	{
-		Copy( vGroupId.x, nThread );
+		Copy( vGroupId.y * uint( g_nMeshletViewport.w ) + vGroupId.x, nThread );
 		return;
 	}
 
@@ -439,6 +440,13 @@ void SortRun( uint nRun, uint nThread )
 				}
 				else
 				{
+					// The copy dispatch covers the jobs up to the furthest that fit, a row of groups at a time
+					uint nEnd = nJobs + nKeptMeshlets;
+					uint nWidth = uint( g_nMeshletViewport.w );
+					uint nBefore;
+					g_MeshletJobs.InterlockedMax( 4, min( nEnd, nWidth ), nBefore );
+					g_MeshletJobs.InterlockedMax( 8, ( nEnd + nWidth - 1 ) / nWidth, nBefore );
+
 					// A buffer made this frame starts its cursor wherever: whole draws until its first clear
 					if ( b32 )
 						g_Compacted.InterlockedAdd( 0, nPadded * 3, nStart );
