@@ -87,6 +87,7 @@ internal sealed partial class SceneBridge
 		camera.OnPreRender( renderSize );
 		window.CameraPosition = camera.Position;
 		var viewport = PixelViewport( camera, renderSize );
+		if ( viewport.Width < 1 || viewport.Height < 1 ) return;
 		var backend = (BorealisGpuRenderBackend)RenderBackend.Default;
 
 		// The main view outside the tools upscales as the player's settings ask, as native's does
@@ -94,7 +95,8 @@ internal sealed partial class SceneBridge
 		RenderView overlay = null;
 		if ( !camera.UIOnly && camera.World.IsValid() )
 		{
-			frame = RenderScene( backend, camera, renderSize, window.Samples, setup, out var state, upscale: !Application.IsEditor && !camera.ToolsView, inWindow: true, destination: window );
+			var part = PartOfWindow( viewport, renderSize );
+			frame = RenderScene( backend, camera, part ? viewport.Size : renderSize, window.Samples, setup, out var state, upscale: !Application.IsEditor && !camera.ToolsView, inWindow: true, destination: window, fullTarget: part );
 			overlay = state.View;
 		}
 		else
@@ -131,6 +133,13 @@ internal sealed partial class SceneBridge
 		}
 	}
 
+	/// <summary>
+	/// A camera drawing into part of the window (split screen, a picture in picture) renders its frame at that part's size,
+	/// filling it, and the output copy puts the whole frame there.
+	/// </summary>
+	internal static bool PartOfWindow( Rect viewport, Vector2 window )
+		=> viewport.Left != 0 || viewport.Top != 0 || viewport.Width != window.x || viewport.Height != window.y;
+
 	void PrepareStageView( BorealisGpuRenderBackend backend, SceneCamera camera, in ViewSetup setup, RenderView view )
 	{
 		Output.View ??= new BorealisGpuView( backend );
@@ -159,8 +168,11 @@ internal sealed partial class SceneBridge
 	{
 		if ( size.x < 1 || size.y < 1 || camera.UIOnly || !camera.World.IsValid() ) return;
 
-		RenderScene( backend, camera, size, samples, setup, out _, upscale: !Application.IsEditor && !camera.ToolsView,
-			destination: Sandbox.Engine.GameWindow.Current?.Borealis )?.Release();
+		var viewport = PixelViewport( camera, size );
+		if ( viewport.Width < 1 || viewport.Height < 1 ) return;
+		var part = PartOfWindow( viewport, size );
+		RenderScene( backend, camera, part ? viewport.Size : size, samples, setup, out _, upscale: !Application.IsEditor && !camera.ToolsView,
+			destination: Sandbox.Engine.GameWindow.Current?.Borealis, fullTarget: part )?.Release();
 
 		// Never drawn: its tonemap, which the output would have drawn, draws in its stage again next time
 		camera.EndOutputPostProcess();
