@@ -131,7 +131,7 @@ public sealed class RenderMesh
 	internal Matrix3x4[] BindPose { get; private set; } = [];
 
 	/// <summary>
-	/// Whether any of the model's meshes has a skeleton to skin with.
+	/// Whether any of the model's meshes skins on the GPU: it has a skeleton, or morphs (a rigid one skins with no weights).
 	/// </summary>
 	public bool IsSkinned { get; private set; }
 
@@ -180,7 +180,7 @@ public sealed class RenderMesh
 	{
 		skins = meshSkins ?? [];
 		BindPose = bindPose ?? [];
-		IsSkinned = skins.Any( x => x is { BoneCount: > 0 } );
+		IsSkinned = skins.Any( x => x is { BoneCount: > 0 } or { Morphs: true } );
 	}
 
 	/// <summary>

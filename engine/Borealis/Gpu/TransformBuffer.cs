@@ -595,6 +595,19 @@ internal sealed class TransformBuffer : IDisposable
 		return FrameBase + local;
 	}
 
+	/// <summary>
+	/// A rigid mesh that can morph (no skeleton): its object's entry, as <see cref="Add(in Matrix, Color)"/> writes it and as
+	/// skinning with no weights reads it, then its morph entry (<see cref="SetMorphSubrect"/>), as native keeps a rigid
+	/// object's after its transform. Returns the object's slot.
+	/// </summary>
+	public int AddMorphable( in Matrix m, Color tint )
+	{
+		var slot = Add( m, tint );
+		if ( Count == entries.Length ) Array.Resize( ref entries, entries.Length * 2 );
+		entries[Count++] = default;
+		return slot;
+	}
+
 	/// <summary>Note <paramref name="slot"/> as the owner's mesh's base slot this frame; its base slot last frame plus 1, or 0.</summary>
 	int LastSkinSlot( MeshObject owner, int mesh, int slot )
 	{

@@ -234,7 +234,7 @@ public sealed class BackendModel : GpuMesh, IBackendGeometry, ISkinnedGeometry
 
 		// A skinned mesh's draws, or a draw outside the GPU-driven pages, have none
 		var geometry = draws[mesh][call];
-		if ( geometry.Pooled is not { } pooled || File.Meshes[mesh].IsSkinned ) return levels[mesh][call] = GeneratedLevels.None;
+		if ( geometry.Pooled is not { } pooled || Animated( File.Meshes[mesh] ) ) return levels[mesh][call] = GeneratedLevels.None;
 
 		var range = new Meshlets.MeshletStore.Range( pooled.IndexPageSlot, pooled.FirstIndex + (uint)draw.StartIndex, (uint)draw.IndexCount, geometry.BaseVertex );
 		if ( FirstLodRequest( mesh, call, color: true ) && Meshlets.MeshletStore.SourceOf( this, mesh, call, pooled.IndexPage, pooled.IndexFormat ) is { } source )
@@ -320,12 +320,12 @@ public sealed class BackendModel : GpuMesh, IBackendGeometry, ISkinnedGeometry
 		var gpu = device.Gpu;
 
 		// The vertex ids its vertex-cache draws read, made here rather than while a frame records
-		if ( file.IsSkinned ) _ = device.VertexIds;
+		if ( file.Meshes.Any( Animated ) ) _ = device.VertexIds;
 
 		for ( int m = 0; m < file.Meshes.Count; m++ )
 		{
 			var mesh = file.Meshes[m];
-			var skinned = mesh.IsSkinned;
+			var skinned = Animated( mesh );
 
 			// Static meshes also go in the GPU-driven pages, when the device keeps them. Skinned ones keep buffers of their own,
 			// which compute skinning reads from their start, each with a slot in the raw buffer array when the device draws
@@ -589,7 +589,12 @@ public sealed class BackendModel : GpuMesh, IBackendGeometry, ISkinnedGeometry
 	static RenderMesh.MeshSkin Skin( ModelFile file, int mesh )
 	{
 		var source = file.Meshes[mesh];
-		if ( !source.IsSkinned ) return null;
+
+		// A rigid mesh that morphs (a model built in code without bones) skins with no weights: by its object's transform
+		if ( !source.IsSkinned )
+		{
+			return Morphs( source ) ? new RenderMesh.MeshSkin { VertexCount = source.VertexBuffers.Sum( x => x.Count ), InverseBindPoses = [], MasterBones = [], Morphs = true } : null;
+		}
 
 		int[] masters;
 		try
@@ -607,9 +612,18 @@ public sealed class BackendModel : GpuMesh, IBackendGeometry, ISkinnedGeometry
 			VertexCount = source.VertexBuffers.Sum( x => x.Count ),
 			InverseBindPoses = source.Bones.Select( x => Affine( x.InverseBindPose ) ).ToArray(),
 			MasterBones = masters,
-			Morphs = source.Morphs is { FlexDescs.Count: > 0, Controllers.Count: > 0 },
+			Morphs = Morphs( source ),
 		};
 	}
+
+	/// <summary>Whether a mesh has morphs its flex rules can weight.</summary>
+	static bool Morphs( ModelMesh mesh ) => mesh.Morphs is { FlexDescs.Count: > 0, Controllers.Count: > 0 };
+
+	/// <summary>
+	/// Whether a mesh is animated on the GPU, skinned into the vertex cache: it has bones, or morphs (a rigid one skins with
+	/// no weights). Its buffers are its own, as compute skinning reads them.
+	/// </summary>
+	static bool Animated( ModelMesh mesh ) => mesh.IsSkinned || Morphs( mesh );
 
 	/// <summary>A row-vector affine matrix as <c>matrix3x4_t</c>: rows of the transposed rotation, translation in w.</summary>
 	static Matrix3x4 Affine( in System.Numerics.Matrix4x4 m ) => new()
@@ -694,7 +708,7 @@ public sealed class BackendModel : GpuMesh, IBackendGeometry, ISkinnedGeometry
 					// object without a lightmap of its own draws it plain)
 					if ( !borrowed && material is SurfaceMaterial surface )
 					{
-						var kinds = mesh.IsSkinned ? SurfaceDrawKinds.Skinned | SurfaceDrawKinds.Dynamic : (call.Flags & MeshDrawFlags.BakedLightingFromLightmap) != 0 ? SurfaceDrawKinds.StaticLightmapped | SurfaceDrawKinds.Static : SurfaceDrawKinds.Static;
+						var kinds = Animated( mesh ) ? SurfaceDrawKinds.Skinned | SurfaceDrawKinds.Dynamic : (call.Flags & MeshDrawFlags.BakedLightingFromLightmap) != 0 ? SurfaceDrawKinds.StaticLightmapped | SurfaceDrawKinds.Static : SurfaceDrawKinds.Static;
 						device.Surfaces.NoteMaterial( surface.Shader, surface.RenderState, kinds );
 						surface.PassesNoted = true;
 					}

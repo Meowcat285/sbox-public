@@ -99,6 +99,14 @@ internal sealed partial class MeshRenderFeature
 				continue;
 			}
 
+			// A rigid mesh that morphs: its transform and morph entry, skinned with no weights while something morphs it
+			if ( skin.BoneCount == 0 )
+			{
+				var rigid = obj.SkinSlots[m] = transforms.AddMorphable( objectToWorld, tint );
+				if ( obj.IsDeformed || (skin.Morphs && obj.MorphSource is not null) ) skinJobs.Add( new SkinJob( obj, m, rigid, -1 ) { Morph = -1 } );
+				continue;
+			}
+
 			if ( skinScratch.Length < skin.BoneCount ) skinScratch = new Matrix3x4[Math.Max( skin.BoneCount, skinScratch.Length * 2 )];
 			for ( int b = 0; b < skin.BoneCount; b++ )
 			{

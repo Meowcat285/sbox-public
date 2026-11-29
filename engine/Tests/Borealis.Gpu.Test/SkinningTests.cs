@@ -418,27 +418,29 @@ public class SkinningTests : RenderGpuTest
 	}
 
 	/// <summary>
-	/// A model built in code morphs as a compiled one does. The mannequin read the way a model built with ModelBuilder is
-	/// read for drawing (its buffers given apart, with morph sets made from its meshes' deltas:
+	/// A model built in code morphs as a compiled one does, skinned or not. The model read the way a model built with
+	/// ModelBuilder is read for drawing (its buffers given apart, with morph sets made from its meshes' deltas:
 	/// <see cref="Borealis.Source2.Models.ModelFile.ReadWithMeshBuffers"/>, <see cref="Borealis.Source2.Models.MorphSet.FromDeltas"/>),
-	/// with a morph that raises every vertex, draws at weight 0 as it does unmorphed, and at weight 1 as the mannequin
-	/// moved up that far does.
+	/// with a morph that raises every vertex, draws at weight 0 as it does unmorphed, and at weight 1 as the model moved up
+	/// that far does. The mannequin has bones; the box has none, so it skins with no weights, by its transform.
 	/// </summary>
 	[TestMethod]
-	public void RuntimeMorphsMoveTheModel()
+	[DataRow( "models/citizen_mannequin/mannequin.vmdl", true )]
+	[DataRow( "models/dev/box.vmdl", false )]
+	public void RuntimeMorphsMoveTheModel( string path, bool skinned )
 	{
-		const string Mannequin = "models/citizen_mannequin/mannequin.vmdl";
 		using var backend = new BackendDevice( Device );
 		var previousHost = RenderHost.Current;
 		RenderHost.Current = new BackendRenderHost( backend );
 
 		try
 		{
-			if ( backend.Content.TryRead( Mannequin ) is not { } data ) { Missing.Content( $"{Mannequin} isn't built" ); return; }
+			if ( backend.Content.TryRead( path ) is not { } data ) { Missing.Content( $"{path} isn't built" ); return; }
 			var compiled = Borealis.Source2.Models.ModelFile.Read( data, backend.Content.TryRead );
-			Assert.IsTrue( compiled.IsSkinned && !compiled.HasMorphs, "the mannequin is skinned, with no morphs of its own" );
+			Assert.AreEqual( skinned, compiled.IsSkinned, "skinned as the test expects" );
+			Assert.IsFalse( compiled.HasMorphs, "no morphs of its own" );
 
-			var raise = new System.Numerics.Vector3( 0, 0, 6 );
+			var raise = new System.Numerics.Vector3( 0, 0, compiled.Maxs.Z - compiled.Mins.Z ) * 0.1f;
 			var file = Borealis.Source2.Models.ModelFile.ReadWithMeshBuffers( data, backend.Content.TryRead,
 				i => ([.. compiled.Meshes[i].VertexBuffers], [.. compiled.Meshes[i].IndexBuffers]),
 				i =>
@@ -450,6 +452,7 @@ public class SkinningTests : RenderGpuTest
 			Assert.IsTrue( file.Meshes.All( x => x.Morphs?.RuntimeAtlas is not null ), "every mesh has its morph" );
 
 			var mesh = BackendModel.Create( backend, file );
+			Assert.IsTrue( mesh.IsSkinned, "it skins on the GPU, as it can morph" );
 			var plain = Render( mesh, Transform.Zero, null );
 			var moved = Render( mesh, new Transform( new Vector3( raise.X, raise.Y, raise.Z ) ), null );
 
@@ -460,13 +463,13 @@ public class SkinningTests : RenderGpuTest
 			var full = new BackendMorphs( backend );
 			full.Set( "raise", 1 );
 			var morphed = Render( mesh, Transform.Zero, null, full );
-			Save( morphed, Width, Height, "skinning-runtime-morph" );
+			Save( morphed, Width, Height, $"skinning-runtime-morph-{(skinned ? "skinned" : "rigid")}" );
 
 			var toPlain = MeanDifference( morphed, plain );
 			var toMoved = MeanDifference( morphed, moved );
 			Assert.IsTrue( MeanDifference( unweighted, plain ) < 0.05, $"at weight 0 nothing moves: mean difference {MeanDifference( unweighted, plain ):F3}" );
 			Assert.IsTrue( toPlain > 1, $"at weight 1 it moves: mean difference {toPlain:F3}" );
-			Assert.IsTrue( toMoved < 0.25, $"at weight 1 it's where the mannequin moved up is: mean difference {toMoved:F3} (unmoved {toPlain:F3})" );
+			Assert.IsTrue( toMoved < 0.25, $"at weight 1 it's where the model moved up is: mean difference {toMoved:F3} (unmoved {toPlain:F3})" );
 		}
 		finally
 		{
