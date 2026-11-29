@@ -90,6 +90,14 @@ public sealed class LightObject : RenderObject
 	public float ShadowHardness { get; set; }
 
 	/// <summary>
+	/// Added to the depth its shadow lookups compare, in the map's depth range, as the sun's is - <c>Light.ShadowBias</c>.
+	/// </summary>
+	internal float ShadowBias { get; set; }
+
+	/// <summary>What its shadow came to in the last frame a view lit with it, for the editor's inspector.</summary>
+	internal Shadows.ShadowReport ShadowReport;
+
+	/// <summary>
 	/// Baked light, indexed after dynamic lights instead of clustered (<c>LIGHTTYPE_FLAGS_BAKED</c>).
 	/// Requires <see cref="MixedShadows"/> for runtime shadow maps.
 	/// </summary>

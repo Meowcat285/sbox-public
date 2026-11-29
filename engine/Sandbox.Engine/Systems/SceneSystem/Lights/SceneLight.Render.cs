@@ -11,6 +11,7 @@ public partial class SceneLight
 	{
 		base.WriteRender( obj, change, render );
 		if ( obj is not Borealis.LightObject light ) return;
+		RenderLight = light;
 
 		if ( (change & Rendering.SceneObjectChange.Transform) != 0 )
 			light.Transform = Transform;
@@ -26,6 +27,7 @@ public partial class SceneLight
 			light.Attenuation = QuadraticAttenuation;
 			light.CastShadows = ShadowsEnabled;
 			light.ShadowHardness = ShadowHardness;
+			light.ShadowBias = ShadowBias;
 
 			if ( this is SceneSpotLight spot )
 			{

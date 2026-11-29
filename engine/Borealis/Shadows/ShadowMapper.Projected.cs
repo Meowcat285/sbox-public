@@ -27,11 +27,17 @@ internal partial class ShadowMapper
 	{
 		// Cull shadows below the screen size threshold
 		if ( flScreenSize < (SizeCullThreshold / 100.0f) )
+		{
+			Denied = ShadowDenial.TooSmall;
 			return InvalidShadowIndex;
+		}
 
 		// Don't exceed GPU buffer capacity
 		if ( GPUProjectedShadows.Count >= ProjectedShadowBufferSize )
+		{
+			Denied = ShadowDenial.Full;
 			return InvalidShadowIndex;
+		}
 
 		var cacheEntry = GetOrCreateCacheEntry( light, isCube: false, flScreenSize );
 
@@ -73,7 +79,10 @@ internal partial class ShadowMapper
 
 	uint AddProjectedShadow( LightEntry cacheEntry )
 	{
-		GPUProjectedShadows.Add( cacheEntry.Projected );
+		// The bias as the light has it now, on a map drawn now or kept
+		var shadow = cacheEntry.Projected;
+		shadow.WorldToShadowMatrix = WithCompareBias( shadow.WorldToShadowMatrix, cacheEntry.Bias );
+		GPUProjectedShadows.Add( shadow );
 		ProjectedShadowMaps.Add( cacheEntry.ShadowMap );
 		SpotEntries.Add( cacheEntry );
 		UseLocalMap( cacheEntry );

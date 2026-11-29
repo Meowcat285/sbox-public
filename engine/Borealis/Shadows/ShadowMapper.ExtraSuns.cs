@@ -17,11 +17,15 @@ internal partial class ShadowMapper
 	/// </summary>
 	internal uint FindOrCreateExtraSunShadow( int sun, in ShadowLight light )
 	{
-		if ( View.IsSkybox || View.NoShadows || sun >= ExtraSunNames.Length )
+		(Denied, Granted) = (ShadowDenial.None, 0);
+		if ( View.IsSkybox || View.NoShadows )
 			return InvalidShadowIndex;
 
-		if ( GPUProjectedShadows.Count >= ProjectedShadowBufferSize )
+		if ( sun >= ExtraSunNames.Length || GPUProjectedShadows.Count >= ProjectedShadowBufferSize )
+		{
+			Denied = ShadowDenial.Full;
 			return InvalidShadowIndex;
+		}
 
 		int size = MaxCascadeResolution;
 		var rotation = light.Direction.EulerAngles.ToRotation();
@@ -71,7 +75,7 @@ internal partial class ShadowMapper
 		scaleBias._numerics[1, 3] = 0.5f;
 
 		GPUProjectedShadow shadow;
-		shadow.WorldToShadowMatrix = scaleBias * viewProjection.Transpose();
+		shadow.WorldToShadowMatrix = WithCompareBias( scaleBias * viewProjection.Transpose(), light.Bias );
 		shadow.ShadowMapTextureIndex = 0; // filled in by ResolveTextureIndices
 		shadow.ShadowHardness = 1.0f + light.Hardness * 4.0f;
 		shadow.InvShadowMapRes = 1.0f / size;
@@ -79,6 +83,7 @@ internal partial class ShadowMapper
 		GPUProjectedShadows.Add( shadow );
 		ProjectedShadowMaps.Add( target );
 		ShadowsAllocated++;
+		Granted = size;
 		return (uint)(GPUProjectedShadows.Count - 1);
 	}
 }

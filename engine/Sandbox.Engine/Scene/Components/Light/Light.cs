@@ -1,5 +1,6 @@
 using NativeEngine;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using static Sandbox.Component;
 
 namespace Sandbox;
@@ -304,6 +305,13 @@ public abstract partial class Light : Component, IColorProvider, ExecuteInEditor
 				_sceneObject.ShadowBias = value;
 		}
 	} = 0.0f;
+
+	/// <summary>
+	/// What this light's shadow comes to now, for the inspector: its shadow map's size, or why it has none, and for a
+	/// directional light whether it's the primary sun and why.
+	/// </summary>
+	[Property, ReadOnly, JsonIgnore, Group( "Shadows", Order = 2 ), Order( 10 ), Title( "Status" )]
+	public string ShadowStatus => _sceneObject.IsValid() ? _sceneObject.ShadowStatus : "Not in a scene";
 
 	/// <summary>
 	/// Controls the hardness of shadow edges.

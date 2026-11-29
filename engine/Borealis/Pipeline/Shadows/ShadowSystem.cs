@@ -114,6 +114,12 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 	/// </summary>
 	public ref readonly GPUDirectionalLight Directional => ref mapper.DirectionalLightData;
 
+	/// <summary>The spot lights' and extra suns' shadows, as <c>ProjectedShadows</c> holds them - for the tests.</summary>
+	internal ReadOnlySpan<ShadowMapper.GPUProjectedShadow> ProjectedShadows => mapper.ProjectedShadowData;
+
+	/// <summary>The point lights' shadows, as <c>ProjectedCubeShadows</c> holds them - for the tests.</summary>
+	internal ReadOnlySpan<ShadowMapper.GPUProjectedCubeShadow> CubeShadows => mapper.ProjectedCubeShadowData;
+
 	/// <summary>
 	/// Choose this frame's shadow views after main-view light packing, on the main thread, as the shadow mapper makes
 	/// shadow maps. Then <see cref="BeginCull"/> and <see cref="PreparePasses"/>. Skybox suns have no cascades.
@@ -364,7 +370,18 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 		};
 
 		mapper.DoDirectionalLight( sun );
+
+		if ( !enabled || !Reports ) return;
+		var cascades = mapper.Cascades;
+		var denied = !lighting.SunShadows ? ShadowDenial.Off : !mapper.Limits.CascadesEnabled ? ShadowDenial.QualityOff : ShadowDenial.None;
+		lighting.SunShadowReport.Note( mapper.Host.FrameCount, cascades.Length > 0 ? cascades[0].Resolution : 0, cascades.Length, denied );
 	}
+
+	/// <summary>
+	/// Whether this view says what each light's shadow came to (<see cref="ShadowReport"/>): not a reflection's or a skybox's,
+	/// which draw fewer or none.
+	/// </summary>
+	bool Reports => !mapper.View.NoShadows && !mapper.View.IsReflection && !mapper.View.IsSkybox;
 
 	/// <summary>
 	/// Give the extra suns that cast shadows their maps, after the local lights' (<see cref="LightBinnerFeature.ExtraSunCount"/>).
@@ -374,8 +391,14 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 		var suns = CollectionsMarshal.AsSpan( lighting.ExtraSuns );
 		for ( int i = 0; i < lightBinner.ExtraSunCount; i++ )
 		{
-			ref readonly var sun = ref suns[lightBinner.ExtraSunSource( i )];
-			if ( !sun.Shadows ) continue;
+			var source = lightBinner.ExtraSunSource( i );
+			ref readonly var sun = ref suns[source];
+			var reported = Reports && source < SceneLighting.MaxExtraSuns;
+			if ( !sun.Shadows )
+			{
+				if ( reported ) lighting.ExtraSunShadowReports[source].Note( mapper.Host.FrameCount, 0, 0, ShadowDenial.Off );
+				continue;
+			}
 
 			var light = new ShadowLight
 			{
@@ -383,11 +406,13 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 				Type = ShadowLightType.Directional,
 				Direction = sun.Direction,
 				Hardness = sun.ShadowHardness,
+				Bias = sun.ShadowBias,
 				ShadowsEnabled = true,
 				Baked = sun.ShadowsBaked,
 			};
 
 			lightBinner.SetExtraSunShadow( i, mapper.FindOrCreateExtraSunShadow( i, light ) );
+			if ( reported ) lighting.ExtraSunShadowReports[source].Note( mapper.Host.FrameCount, mapper.Granted, 1, mapper.Denied );
 		}
 	}
 
@@ -403,7 +428,11 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 		for ( int i = 0; i < lights.Length; i++ )
 		{
 			var light = lights[i];
-			if ( !light.RendersShadowMap ) continue;
+			if ( !light.RendersShadowMap )
+			{
+				if ( Reports ) light.ShadowReport.Note( mapper.Host.FrameCount, 0, 0, light.CastShadows ? ShadowDenial.Baked : ShadowDenial.Off );
+				continue;
+			}
 
 			if ( checkExclusions )
 			{
@@ -422,6 +451,7 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 				Radius = light.Radius,
 				ConeOuter = light.ConeOuter,
 				Hardness = light.ShadowHardness,
+				Bias = light.ShadowBias,
 				Static = light.IsStatic,
 
 				// A mixed light's static shadows are in its lightmaps, so its maps leave static casters out
@@ -431,6 +461,7 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 			};
 
 			lightBinner.SetShadowMapIndex( i, mapper.FindOrCreateShadowMaps( shadowLight, lightBinner.ScreenSize( i ) ) );
+			if ( Reports ) light.ShadowReport.Note( mapper.Host.FrameCount, mapper.Granted, shadowLight.Type == ShadowLightType.Point ? 6 : 1, mapper.Denied );
 		}
 	}
 

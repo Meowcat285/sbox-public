@@ -588,6 +588,22 @@ internal partial class ShadowMapper
 			/ Math.Max( resolution, 1 ) );
 	}
 
+	/// <summary>
+	/// <paramref name="worldToShadow"/>, as a shadow lookup reads it (row vectors: <c>mul( float4( p, 1 ), m )</c>), with
+	/// <paramref name="bias"/> added to the depth it compares: z/w + bias, as the sun's lookups add theirs
+	/// (<c>Light.ShadowBias</c>). In the matrix, so the shaders' records and every compiled shader reading them stay as they are.
+	/// </summary>
+	internal static Matrix WithCompareBias( Matrix worldToShadow, float bias )
+	{
+		if ( bias == 0 ) return worldToShadow;
+		ref var m = ref worldToShadow._numerics;
+		m.M31 += bias * m.M41;
+		m.M32 += bias * m.M42;
+		m.M33 += bias * m.M43;
+		m.M34 += bias * m.M44;
+		return worldToShadow;
+	}
+
 	// A light filling the screen never waits its turn. A map still in flight must be drawn again for the view submitting first.
 	bool ReusesLocalMap( LightEntry entry, out bool inFlight )
 	{
@@ -619,8 +635,16 @@ internal partial class ShadowMapper
 		Drawn.Add( entry );
 	}
 
+	/// <summary>
+	/// Why the last light asked for (<see cref="FindOrCreateShadowMaps"/>, <see cref="FindOrCreateExtraSunShadow"/>) got no
+	/// map, and the resolution of the one it got, or 0: for the editor's inspector (<see cref="ShadowReport"/>).
+	/// </summary>
+	internal ShadowDenial Denied;
+	internal int Granted;
+
 	void UseLocalMap( LightEntry entry )
 	{
+		Granted = entry.CurrentResolution;
 		ShadowsAllocated++;
 		entry.LastFrame = RealTime.Now;
 		entry.UsedFrame = FrameCount;
@@ -640,12 +664,19 @@ internal partial class ShadowMapper
 	/// </summary>
 	internal uint FindOrCreateShadowMaps( in ShadowLight light, float flScreenSize )
 	{
+		(Denied, Granted) = (ShadowDenial.None, 0);
 		if ( !LocalShadowsEnabled )
+		{
+			Denied = ShadowDenial.QualityOff;
 			return InvalidShadowIndex;
+		}
 
 		// Unified shadow budget — reject if we've hit the limit
 		if ( ShadowsAllocated >= MaxShadows )
+		{
+			Denied = ShadowDenial.Budget;
 			return InvalidShadowIndex;
+		}
 
 		// Reflections without shadows don't wait on this frame's shadow maps
 		if ( View.NoShadows )

@@ -479,6 +479,58 @@ public class ShadowCacheTests
 		internal override void Render( GpuContext context, ViewPass view, MeshLayer layer ) { }
 	}
 
+	/// <summary>
+	/// <c>Light.ShadowBias</c> reaches a spot light's, a point light's and an extra sun's lookups as it reaches the sun's: the depth
+	/// they compare is z/w plus the bias, through the matrices the shaders read, whose records stay as they are. A bias changed
+	/// on a light whose map is kept applies at once.
+	/// </summary>
+	[TestMethod]
+	public void ShadowBiasReachesEveryLightType()
+	{
+		var world = new RenderWorld();
+		world.Lighting.SunColor = Color.Black;
+		var spot = new LightObject( LightObject.LightKind.Spot, new Transform( new Vector3( 20, 0, 0 ) ) ) { Radius = 80, ConeOuter = 45 };
+		var point = new LightObject( LightObject.LightKind.Point, new Transform( new Vector3( 100, 0, 0 ) ) ) { Radius = 50 };
+		world.Add( spot );
+		world.Add( point );
+		world.Lighting.ExtraSuns.Add( new ExtraSun { Direction = new Vector3( 0, 0, -1 ), Color = Color.White, Shadows = true } );
+
+		var view = LookingDownX();
+		using var system = new RenderSystem();
+
+		// A point each map sees: ahead of the spot, beside the point light along +x (its first face), under the sun
+		var inSpot = new Vector3( 60, 0, 0 );
+		var inCube = new Vector3( 130, 2, 1 );
+		static float Depth( Matrix matrix, Vector3 p )
+		{
+			System.Numerics.Matrix4x4 m = matrix;
+			return (m.M31 * p.x + m.M32 * p.y + m.M33 * p.z + m.M34) / (m.M41 * p.x + m.M42 * p.y + m.M43 * p.z + m.M44);
+		}
+
+		(float Spot, float Sun, float Cube) Depths()
+		{
+			var projected = system.ShadowMaps.ProjectedShadows;
+			var cubes = system.ShadowMaps.CubeShadows;
+			Assert.AreEqual( 2, projected.Length, "the spot's map, then the extra sun's" );
+			Assert.AreEqual( 1, cubes.Length );
+			return (Depth( projected[0].WorldToShadowMatrix, inSpot ), Depth( projected[1].WorldToShadowMatrix, inSpot ), Depth( cubes[0].ShadowViewProjectionMatrix0, inCube ));
+		}
+
+		CollectAndPrepare( system, world, view );
+		var unbiased = Depths();
+
+		const float Bias = 0.01f;
+		spot.ShadowBias = Bias;
+		point.ShadowBias = Bias;
+		world.Lighting.ExtraSuns[0] = world.Lighting.ExtraSuns[0] with { ShadowBias = Bias };
+		WithoutUpdates( () => CollectAndPrepare( system, world, view ) );
+		var biased = Depths();
+
+		Assert.AreEqual( unbiased.Spot + Bias, biased.Spot, 1e-4f, "spot" );
+		Assert.AreEqual( unbiased.Cube + Bias, biased.Cube, 1e-4f, "point" );
+		Assert.AreEqual( unbiased.Sun + Bias, biased.Sun, 1e-4f, "extra sun" );
+	}
+
 	internal sealed class AnimatingMaterial : GpuMaterial
 	{
 		public bool? Animates { get; set; }

@@ -132,6 +132,12 @@ public sealed class SceneLighting
 	/// with one orthographic shadow map around the camera instead of cascades, and no fog, contact shadows or sky.
 	/// </summary>
 	public List<ExtraSun> ExtraSuns { get; } = new();
+
+	/// <summary>What the sun's shadow came to in the last frame a view lit with it: its cascades, or why it has none.</summary>
+	internal Shadows.ShadowReport SunShadowReport;
+
+	/// <summary>What each of <see cref="ExtraSuns"/>' shadows came to, by its place there, likewise.</summary>
+	internal Shadows.ShadowReport[] ExtraSunShadowReports { get; } = new Shadows.ShadowReport[MaxExtraSuns];
 }
 
 /// <summary>
@@ -158,6 +164,11 @@ public struct ExtraSun
 	/// Zero is the softest the shadow filter goes, one the sharpest - <c>Light.ShadowHardness</c>.
 	/// </summary>
 	public float ShadowHardness;
+
+	/// <summary>
+	/// Added to the depth its shadow lookups compare, in the map's depth range - <c>Light.ShadowBias</c>.
+	/// </summary>
+	internal float ShadowBias;
 
 	/// <summary>
 	/// Its shadow map leaves static casters out: their shadows are baked.

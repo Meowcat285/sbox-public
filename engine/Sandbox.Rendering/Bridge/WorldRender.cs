@@ -1012,10 +1012,19 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 		var extras = lighting.ExtraSuns;
 		extras.Clear();
 
+		// What each is, for the inspector (SceneDirectionalLight.ShadowStatus)
+		foreach ( var light in suns )
+		{
+			if ( !light.IsValid() ) continue;
+			light.RenderLighting = lighting;
+			light.SunSlot = light == sun ? 0 : light.RenderingEnabled ? int.MaxValue : -1;
+		}
+
 		foreach ( var light in suns )
 		{
 			if ( light == sun || !light.IsValid() || !light.RenderingEnabled ) continue;
 			if ( extras.Count == SceneLighting.MaxExtraSuns ) break;
+			light.SunSlot = extras.Count + 1;
 
 			LightPacking.Pack( light, out var packed, out var flags, out var bakeIndex );
 			extras.Add( new ExtraSun
@@ -1024,6 +1033,7 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 				Color = light.LightColor,
 				Shadows = light.ShadowsEnabled,
 				ShadowHardness = light.ShadowHardness,
+				ShadowBias = light.ShadowBias,
 				ShadowsBaked = (flags & LightPacking.TypeFlagsBaked) != 0 && !light.IncludeStaticShadowCasters,
 				BakeIndex = bakeIndex,
 				Baked = bakeIndex >= 0 ? packed : null,

@@ -44,7 +44,10 @@ internal partial class ShadowMapper
 	{
 		// Don't exceed GPU buffer capacity
 		if ( GPUProjectedCubeShadows.Count >= ProjectedCubeShadowBufferSize )
+		{
+			Denied = ShadowDenial.Full;
 			return InvalidShadowIndex;
+		}
 
 		var cacheEntry = GetOrCreateCacheEntry( light, isCube: true, flScreenSize );
 
@@ -96,9 +99,12 @@ internal partial class ShadowMapper
 		return AddProjectedCubeShadow( cacheEntry );
 	}
 
-	uint AddProjectedCubeShadow( LightEntry cacheEntry )
+	unsafe uint AddProjectedCubeShadow( LightEntry cacheEntry )
 	{
-		GPUProjectedCubeShadows.Add( cacheEntry.Cube );
+		// The bias as the light has it now, on a map drawn now or kept
+		var shadow = cacheEntry.Cube;
+		for ( int i = 0; i < 6; i++ ) ((Matrix*)&shadow)[i] = WithCompareBias( ((Matrix*)&shadow)[i], cacheEntry.Bias );
+		GPUProjectedCubeShadows.Add( shadow );
 		ProjectedCubeShadowMaps.Add( cacheEntry.ShadowMap );
 		PointEntries.Add( cacheEntry );
 		UseLocalMap( cacheEntry );

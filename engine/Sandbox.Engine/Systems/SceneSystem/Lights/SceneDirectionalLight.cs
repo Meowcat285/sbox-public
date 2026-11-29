@@ -18,6 +18,30 @@ public sealed class SceneDirectionalLight : SceneLight
 	/// <summary>A sun lights its world (as its sun, or an extra one); it isn't drawn.</summary>
 	internal override bool LightsWorld => true;
 
+	/// <summary>
+	/// What it is in the lighting a renderer last worked out (<see cref="RenderLighting"/>): 0 the primary sun, n the nth extra
+	/// sun, -1 not lighting, <see cref="int.MaxValue"/> past the extra suns there's room for.
+	/// </summary>
+	internal int SunSlot { get; set; } = -1;
+
+	/// <summary>The lighting a renderer last worked out with it, whose shadow reports say what its shadow came to.</summary>
+	internal Borealis.SceneLighting RenderLighting { get; set; }
+
+	internal override string ShadowStatus
+	{
+		get
+		{
+			if ( RenderLighting is not { } lighting ) return "Not drawn yet";
+			return SunSlot switch
+			{
+				< 0 => "Not lighting: turned off",
+				0 => $"Primary sun, as the last enabled directional light added: cascades and contact shadows. {Describe( lighting.SunShadowReport )}",
+				int.MaxValue => $"Not lighting: a world lights with one primary sun and {Borealis.SceneLighting.MaxExtraSuns} extra suns, all taken",
+				_ => $"Extra sun: a directional light added after it is the primary sun. One map out to {Borealis.Shadows.ShadowMapper.ExtraSunShadowDistance:0} units; cascade and contact shadow settings don't apply. {Describe( lighting.ExtraSunShadowReports[SunSlot - 1] )}",
+			};
+		}
+	}
+
 	public SceneDirectionalLight( SceneWorld sceneWorld, Rotation rotation, Color color ) : base()
 	{
 		Assert.IsValid( sceneWorld );

@@ -97,6 +97,39 @@ public class WorldLightingTests
 	}
 
 	/// <summary>
+	/// Each directional light says what it is, for the inspector: the primary sun, and why, an extra sun, and what that leaves
+	/// out, or neither. An extra sun's shadow bias reaches its shadow as the sun's does.
+	/// </summary>
+	[TestMethod]
+	public void EachDirectionalLightSaysWhatItIs()
+	{
+		var world = new SceneWorld();
+		try
+		{
+			var first = new SceneDirectionalLight( world, Rotation.From( 45, 0, 0 ), Color.Red ) { ShadowBias = 0.25f };
+			var off = new SceneDirectionalLight( world, Rotation.From( 30, 45, 0 ), Color.Green ) { RenderingEnabled = false };
+			var last = new SceneDirectionalLight( world, Rotation.From( 60, 90, 0 ), Color.Blue );
+			var (render, renderWorld) = Render( world );
+			using var disposeRender = render;
+
+			Prepare( render );
+			StringAssert.StartsWith( last.ShadowStatus, "Primary sun, as the last enabled directional light added" );
+			StringAssert.StartsWith( first.ShadowStatus, "Extra sun: a directional light added after it is the primary sun" );
+			StringAssert.StartsWith( off.ShadowStatus, "Not lighting" );
+			Assert.AreEqual( 0.25f, renderWorld.Lighting.ExtraSuns[0].ShadowBias );
+
+			last.RenderingEnabled = false;
+			Prepare( render );
+			StringAssert.StartsWith( first.ShadowStatus, "Primary sun" );
+			StringAssert.StartsWith( last.ShadowStatus, "Not lighting" );
+		}
+		finally
+		{
+			world.Delete();
+		}
+	}
+
+	/// <summary>
 	/// An extra world's light probe volume is drawn in the main world that includes it, with the extra world's number, so it
 	/// lights the views that draw that world (a native tool's preview map lights the model it shows).
 	/// </summary>
