@@ -176,7 +176,7 @@ public class ClusterInspectorTests : RenderGpuTest
 			var bp = Vector3.Dot( point, up );
 			var behind = (point + up * (bp * bp - c < 0 ? -bp : -bp + MathF.Sqrt( bp * bp - c ))).Normal;
 
-			float Degrees( Vector3 a, Vector3 d ) => MathF.Acos( Math.Clamp( Vector3.Dot( a, d ), -1, 1 ) ) * 180 / MathF.PI;
+			static float Degrees( Vector3 a, Vector3 d ) => MathF.Acos( Math.Clamp( Vector3.Dot( a, d ), -1, 1 ) ) * 180 / MathF.PI;
 			TestContext.WriteLine( $"looked up {seen}: {Degrees( seen, ahead ):F2} degrees from ahead {ahead}, {Degrees( seen, behind ):F2} from the old {behind}" );
 			Assert.IsTrue( Degrees( seen, ahead ) < 2, $"the lookup is the clamped point's ({Degrees( seen, ahead ):F2} degrees off)" );
 			Assert.IsTrue( Degrees( seen, behind ) > 4, "and not the point's own" );
