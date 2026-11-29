@@ -21,6 +21,18 @@ public partial class Scene : GameObject
 	internal Task StartLoading( Func<bool> isCurrent ) => _loadingMainTask ??= WaitForLoading( isCurrent );
 
 	/// <summary>
+	/// Whether any of the loading tasks its load waits for (components' <c>OnLoad</c>) is still running.
+	/// </summary>
+	internal bool HasLoadingTasks
+	{
+		get
+		{
+			_loadingTasks.RemoveAll( x => x.IsCompleted );
+			return _loadingTasks.Count > 0;
+		}
+	}
+
+	/// <summary>
 	/// Return true if we're in an initial loading phase
 	/// </summary>
 	public bool IsLoading

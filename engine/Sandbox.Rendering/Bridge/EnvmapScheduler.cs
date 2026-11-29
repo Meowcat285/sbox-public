@@ -183,10 +183,12 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 
 	/// <summary>
 	/// Whether <paramref name="scene"/>'s probes wait for its loading screen to go (<see cref="CapturesBehindLoadedScreen"/>):
-	/// the scene has loaded, so no probe's load waits for a capture, the screen doesn't wait for them, and the game window
-	/// captures them in its drawing once it's gone.
+	/// no loading task is left (<see cref="Scene.HasLoadingTasks"/>), so no probe's load waits for a capture, the screen doesn't
+	/// wait for them, and the game window captures them in its drawing once it's gone. Also while the load still waits for its
+	/// content: captured then, a probe drew the world with its models still coming in, one a frame, 30-100 ms of each of
+	/// Construct's loading frames.
 	/// </summary>
-	internal bool WaitsForScreen( Scene scene ) => Enabled && !CapturesBehindLoadedScreen && LoadingScreen.IsVisible && !scene.IsLoading
+	internal bool WaitsForScreen( Scene scene ) => Enabled && !CapturesBehindLoadedScreen && LoadingScreen.IsVisible && !scene.HasLoadingTasks
 		&& BorealisGpuRenderBackend.RevealCaptureSeconds <= 0 && FacesInDrawing && SpreadFaces && bridge is not null && !Application.IsEditor
 		&& Sandbox.Engine.GameWindow.Current?.Borealis is not null;
 
