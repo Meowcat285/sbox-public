@@ -146,9 +146,17 @@ internal sealed partial class BorealisGpuRenderBackend
 		public BufferHandle Vertices, Indices;
 		public ModelDraw[] Draws = [];
 		public System.Collections.Concurrent.ConcurrentQueue<BufferHandle> FreeQueue;
+		int released;
+
+		/// <summary>
+		/// Whether this call is the one that frees the buffers. The finalizer and the backend's own destroy can both reach a
+		/// geometry: a model waiting for its own finalizer keeps its table entry after its geometry has been finalized.
+		/// </summary>
+		public bool Release() => System.Threading.Interlocked.Exchange( ref released, 1 ) == 0;
 
 		~ModelGeometry()
 		{
+			if ( !Release() ) return;
 			if ( Vertices.IsValid ) FreeQueue?.Enqueue( Vertices );
 			if ( Indices.IsValid ) FreeQueue?.Enqueue( Indices );
 		}
@@ -311,7 +319,7 @@ internal sealed partial class BorealisGpuRenderBackend
 		{
 			foreach ( var geometry in lods.Lods )
 			{
-				if ( geometry is null ) continue;
+				if ( geometry is null || !geometry.Release() ) continue;
 				if ( geometry.Vertices.IsValid ) gpu.Destroy( geometry.Vertices );
 				if ( geometry.Indices.IsValid ) gpu.Destroy( geometry.Indices );
 				geometry.Vertices = geometry.Indices = default;
