@@ -62,7 +62,7 @@ internal static class VisibilityFigureCapture
 
 		var idPixels = Capture.Read( gpu, ids, ImageLayout.ShaderRead );
 		var maskBits = aggregateBits + meshBits;
-		var marked = MarkedBits( gpu, mask, 0, aggregateBits ) + MarkedBits( gpu, mask, BackendDevice.FigureFrameBitBase, meshBits );
+		var marked = MarkedBits( gpu, mask, 0, aggregateBits ) + MarkedBits( gpu, mask, map.Backend.FigureFrameBitBase, meshBits );
 
 		// The shaded frame with the lists on
 		var (captured, capturedLayout) = map.Output;

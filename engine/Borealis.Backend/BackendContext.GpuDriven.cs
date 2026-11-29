@@ -2310,7 +2310,7 @@ internal sealed partial class BackendContext
 		{
 			r.List.FillBuffer( visibility.Mask, 0, 0, Math.Max( (tables.VisibilityBits / 8 + 3) & ~3L, 4 ) );
 			var meshBits = Math.Max( tables.LastFrameVisibilityBits, 1L << 16 );
-			r.List.FillBuffer( visibility.Mask, 0, GpuDrivenTables.FrameVisibilityBitBase / 8, Math.Min( (meshBits / 8 + 4) & ~3L, (GpuDrivenTables.MaxVisibilityBits - GpuDrivenTables.FrameVisibilityBitBase) / 8 ) );
+			r.List.FillBuffer( visibility.Mask, 0, tables.FrameBitBase / 8, Math.Min( (meshBits / 8 + 4) & ~3L, GpuDrivenTables.FrameMeshVisibilityBits / 8 ) );
 		}
 
 		// The list empty for this frame's marks: no groups yet (of 1 by 1), no words
@@ -2387,7 +2387,7 @@ internal sealed partial class BackendContext
 		var r = recording;
 		r.List.Barrier( PipelineStage.Transfer | PipelineStage.ComputeShader, MemoryAccess.TransferWrite | MemoryAccess.ShaderWrite, PipelineStage.ComputeShader | PipelineStage.DrawIndirect, MemoryAccess.ShaderRead | MemoryAccess.ShaderWrite | MemoryAccess.IndirectRead );
 		var markConstants = this.markConstants ??= new byte[Marshal.SizeOf<GpuDrivenMarkConstants>()];
-		MemoryMarshal.Write( markConstants, new GpuDrivenMarkConstants { Bits = (uint)GpuDrivenTables.MaxVisibilityBits, DirtyCapacity = (uint)visibility.DirtyCapacity } );
+		MemoryMarshal.Write( markConstants, new GpuDrivenMarkConstants { Bits = (uint)visibility.MaskBits, DirtyCapacity = (uint)visibility.DirtyCapacity } );
 		cullDrawer ??= new ShaderDrawer( device );
 		cullAttributes ??= new ShaderAttributes();
 		cullAttributes.Clear();
@@ -2451,6 +2451,7 @@ internal sealed partial class BackendContext
 		{
 			figure.VisibilityFragments = fragments;
 			device.FigureVisibility = (visibility.Ids, visibility.Mask, device.GpuDrivenTables.VisibilityBits, device.GpuDrivenTables.FrameVisibilityBits);
+			device.FigureFrameBitBase = device.GpuDrivenTables.FrameBitBase;
 		}
 
 		CloseScope( flushClears: false );
@@ -2795,7 +2796,7 @@ internal sealed partial class BackendContext
 			Width = (uint)visibility.Width,
 			Height = (uint)visibility.Height,
 			Samples = (uint)visibility.Samples,
-			Bits = (uint)Math.Min( frameBits > 0 ? GpuDrivenTables.FrameVisibilityBitBase + frameBits : device.GpuDrivenTables.VisibilityBits, uint.MaxValue ),
+			Bits = (uint)Math.Min( frameBits > 0 ? device.GpuDrivenTables.FrameBitBase + frameBits : device.GpuDrivenTables.VisibilityBits, visibility.MaskBits ),
 			CallSlot = call.Slot,
 			CallFirst = call.First,
 			CallInstances = call.Instances,

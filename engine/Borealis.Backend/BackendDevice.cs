@@ -248,7 +248,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	public bool GpuDriven { get; set; }
 
 	/// <summary>The GPU-driven tables' records and bytes, for reports.</summary>
-	public string GpuDrivenReport => gpuDrivenTables is not { } t ? "off" : $"{t.Records.Geometry} geometry, {t.Records.Draws} draw and {t.Records.Materials} material records ({t.Bytes.Geometry / 1024} + {t.Bytes.Draws / 1024} + {t.Bytes.Materials / 1024} KiB), {t.Bytes.Pages / (1 << 20)} MiB of pages; visibility {t.VisibilityUse.Bits / 8 / (1 << 20)} of {GpuDrivenTables.FrameVisibilityBitBase / 8 / (1 << 20)} MiB of owners' vertex bits, {t.VisibilityNoRoom} requests without room, {t.VisibilityRunsAged} runs let go unnamed"
+	public string GpuDrivenReport => gpuDrivenTables is not { } t ? "off" : $"{t.Records.Geometry} geometry, {t.Records.Draws} draw and {t.Records.Materials} material records ({t.Bytes.Geometry / 1024} + {t.Bytes.Draws / 1024} + {t.Bytes.Materials / 1024} KiB), {t.Bytes.Pages / (1 << 20)} MiB of pages; visibility {t.VisibilityUse.Bits / 8 / (1 << 20)} of {t.OwnerVisibilityBits / 8 / (1 << 20)} MiB of owners' vertex bits ({t.VisibilityGrowths} growths), {t.VisibilityNoRoom} requests without room, {t.VisibilityRunsAged} runs let go unnamed"
 		+ (GpuDrivenLeftClassic.IsEmpty ? "" : "; aggregate batches left classic (batch draws while timed, shader, mode, why): " + string.Join( ", ", GpuDrivenLeftClassic.OrderByDescending( x => x.Value ).Select( x => $"{x.Value} {x.Key}" ) ));
 
 	/// <summary>While <see cref="TimeDraws"/>, aggregate batches the GPU-driven path left to the classic one, by shader, mode and why.</summary>
@@ -3031,8 +3031,8 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// </summary>
 	public (TextureHandle Ids, BufferHandle Mask, long AggregateBits, long MeshBits) FigureVisibility { get; internal set; }
 
-	/// <summary>Where the frame's mesh draws' vertex bits start in the mask.</summary>
-	public const long FigureFrameBitBase = GpuDrivenTables.FrameVisibilityBitBase;
+	/// <summary>Where the frame's mesh draws' vertex bits start in the figure's mask.</summary>
+	public long FigureFrameBitBase { get; internal set; }
 
 	internal BackendMaterial FigureMaterial => figureMaterial ??= Shaders.Load( "shaders/borealis_gpu_driven_figure.shader" ) is not null ? MaterialFromShader( "shaders/borealis_gpu_driven_figure.shader" ) as BackendMaterial : null;
 	BackendMaterial figureMaterial;
@@ -3103,6 +3103,9 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		/// <summary>The size of the view's depth target, which its ids and compacted buffer are made for.</summary>
 		public int Width, Height, Samples;
 		public BufferHandle Mask, Stamps;
+
+		/// <summary>The vertex bits <see cref="Mask"/> holds: the tables' <see cref="GpuDrivenTables.MaskBits"/> when it was made.</summary>
+		public long MaskBits;
 
 		/// <summary>
 		/// The mask words the frame's marks set from 0 (<c>borealis_gpu_driven_mark_cs</c>), which the next frame's clear
@@ -3734,7 +3737,8 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			var state = visibilityViews.GetValue( view, newVisibilityView ??= NewVisibilityView );
 			if ( !state.Mask.IsValid )
 			{
-				(state.Mask, state.Stamps) = (VisibilityMask(), VisibilityStamps());
+				(state.Mask, state.MaskBits) = VisibilityMask();
+				state.Stamps = VisibilityStamps();
 				visibilityBuffers.Add( state.Mask );
 				visibilityBuffers.Add( state.Stamps );
 			}
@@ -3793,7 +3797,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			using var zone = Zones.VisibilityMake.Start();
 			var compacted = CompactedIndicesFor( depth );
 			var dirtyWords = DirtyWordsFor( depth );
-			var (mask, stamps) = (VisibilityMask(), VisibilityStamps());
+			var ((mask, maskBits), stamps) = (VisibilityMask(), VisibilityStamps());
 			var buffer = VisibilityCompacted( compacted );
 			var dirty = VisibilityDirty( dirtyWords );
 			var idsCalls = ResolvingIds ? VisibilityIdsCalls() : default;
@@ -3816,8 +3820,10 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 					visibilityBuffers.Add( idsCalls );
 				}
 
-				(state.Mask, state.Stamps) = (mask, stamps);
+				(state.Mask, state.MaskBits, state.Stamps) = (mask, maskBits, stamps);
 				visibilityBuffers.Add( mask );
+				// Made before this frame's room grew: as big as it now, before the frame records with it
+				if ( maskBits < (gpuDrivenTables?.MaskBits ?? maskBits) ) GrowMask( state );
 				visibilityBuffers.Add( stamps );
 				state.Compacted = buffer;
 				visibilityBuffers.Add( buffer );
@@ -3843,8 +3849,59 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		}
 	}
 
-	// The triangle mask: copied out only for the debug figure
-	BufferHandle VisibilityMask() => Gpu.CreateBuffer( new BufferInfo { Size = GpuDrivenTables.MaxVisibilityBits / 8, Usage = BufferUsage.Storage | BufferUsage.CopyDestination | (Figure is not null ? BufferUsage.CopySource : 0), Name = "Borealis visibility mask" } );
+	// The triangle mask, as big as the tables' room this frame (GrowVisibilityMasks): copied out only for the debug figure
+	(BufferHandle Mask, long Bits) VisibilityMask()
+	{
+		var bits = gpuDrivenTables?.MaskBits ?? GpuDrivenTables.MaxVisibilityBits;
+		return (Gpu.CreateBuffer( new BufferInfo { Size = bits / 8, Usage = BufferUsage.Storage | BufferUsage.CopyDestination | (Figure is not null ? BufferUsage.CopySource : 0), Name = "Borealis visibility mask" } ), bits);
+	}
+
+	// The mask bits views' masks were last grown to (GrowVisibilityMasks)
+	long masksGrownTo;
+
+	/// <summary>Views' masks made again bigger as owners' room grew, for reports and the tests.</summary>
+	public int VisibilityMasksGrown { get; private set; }
+
+	/// <summary>
+	/// At a frame's start, before it records: when the tables' owners' room grew (<see cref="GpuDrivenTables.MaskBits"/>), every
+	/// view's mask smaller than it is made again at its size; the old one goes once the GPU is done with it. The next clear is
+	/// whole (the dirty list names the old mask's words). Nothing to do on other frames.
+	/// </summary>
+	void GrowVisibilityMasks()
+	{
+		if ( gpuDrivenTables is not { } tables ) return;
+		var bits = tables.MaskBits;
+		if ( bits <= masksGrownTo ) return;
+
+		lock ( visibilityViews )
+		{
+			foreach ( var weak in visibilityStates )
+			{
+				if ( !weak.TryGetTarget( out var state ) || !state.Mask.IsValid || state.MaskBits >= bits ) continue;
+				GrowMask( state );
+			}
+		}
+
+		masksGrownTo = bits;
+	}
+
+	// Under the visibility lock: a view's mask made again at the tables' size, its old one freed once the GPU is done with it
+	void GrowMask( VisibilityView state )
+	{
+		try
+		{
+			var (mask, bits) = VisibilityMask();
+			if ( visibilityBuffers.Remove( state.Mask ) ) Gpu.Destroy( state.Mask );
+			(state.Mask, state.MaskBits) = (mask, bits);
+			visibilityBuffers.Add( mask );
+			(state.DirtyFrame, state.DirtyKept) = (0, false);
+			VisibilityMasksGrown++;
+		}
+		catch ( GpuException )
+		{
+			// Out of memory: the view keeps its smaller mask, and owners past it draw whole (the marks and culls stop at its bits)
+		}
+	}
 
 	BufferHandle VisibilityStamps() => Gpu.CreateBuffer( new BufferInfo { Size = GpuDrivenTables.MaxVisibilityFragments * 4L, Usage = BufferUsage.Storage | BufferUsage.CopyDestination, Name = "Borealis visibility stamps" } );
 
@@ -4447,6 +4504,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			surfaces?.Records.BeginFrame();
 			surfaces?.BeginFrame();
 			gpuDrivenTables?.BeginFrame();
+			GrowVisibilityMasks();
 			if ( meshletStore is { } meshlets ) meshlets.Loading = Loading;
 			if ( lodStore is { } lods ) lods.Loading = Loading;
 			meshletStore?.BeginFrame();

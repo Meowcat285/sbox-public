@@ -2029,6 +2029,7 @@ public class GpuDrivenTests : RenderGpuTest
 	{
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
 		var tables = backend.GpuDrivenTables;
+		tables.GrowVisibility = false;
 		var a = new object();
 		var made = tables.Visibility( a, 4, 1000 );
 		Assert.AreNotEqual( GpuDrivenTables.NoVisibility, made.VertexBase, "room for the first owner" );
@@ -2062,6 +2063,41 @@ public class GpuDrivenTests : RenderGpuTest
 	}
 
 	/// <summary>
+	/// Owners' room starts small and grows: an owner past it finds none this frame and looks again at the next, once the room
+	/// (and with it where the frame's mesh draws' bits start, and every view's mask) has doubled to fit; nothing else moves.
+	/// </summary>
+	[TestMethod]
+	public void VisibilityRoomGrowsAsOwnersNeedIt()
+	{
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
+		var tables = backend.GpuDrivenTables;
+		Assert.AreEqual( GpuDrivenTables.FirstOwnerVisibilityBits, tables.OwnerVisibilityBits, "starts small" );
+		Assert.AreEqual( GpuDrivenTables.FirstOwnerVisibilityBits + GpuDrivenTables.FrameMeshVisibilityBits, tables.MaskBits, "masks as small" );
+
+		var first = new object();
+		var placed = tables.Visibility( first, 4, 1000 );
+		Assert.AreNotEqual( GpuDrivenTables.NoVisibility, placed.VertexBase, "room for a small owner" );
+
+		var big = new object();
+		var vertices = (int)GpuDrivenTables.FirstOwnerVisibilityBits * 3;
+		Assert.AreEqual( GpuDrivenTables.NoVisibility, tables.Visibility( big, 1, vertices ).VertexBase, "no room past the room this frame" );
+		var epoch = tables.VisibilityEpoch;
+		tables.BeginFrame();
+
+		Assert.AreEqual( 1, tables.VisibilityGrowths, "grew once" );
+		Assert.AreEqual( GpuDrivenTables.FirstOwnerVisibilityBits * 4, tables.OwnerVisibilityBits, "doubled until it fits" );
+		Assert.AreEqual( tables.OwnerVisibilityBits, tables.FrameBitBase, "mesh draws' bits start past it" );
+		Assert.AreNotEqual( epoch, tables.VisibilityEpoch, "records naming none are made again" );
+		var made = tables.Visibility( big, 1, vertices );
+		Assert.AreNotEqual( GpuDrivenTables.NoVisibility, made.VertexBase, "room at the next frame" );
+		Assert.IsTrue( made.VertexBase + (long)vertices <= tables.OwnerVisibilityBits, "inside the room" );
+		Assert.AreEqual( placed, tables.Visibility( first, 4, 1000 ), "the small owner kept its place" );
+
+		var mesh = tables.FrameVisibility( (0, new object(), 0, 0), 2, 100 );
+		Assert.AreEqual( (uint)tables.FrameBitBase, mesh.VertexBase, "this frame's first mesh bits at the base" );
+	}
+
+	/// <summary>
 	/// Owners collected without a release give their visibility back when room runs out, and an owner that found no room
 	/// looks again once it's free, rather than drawing without culling for good.
 	/// </summary>
@@ -2070,6 +2106,7 @@ public class GpuDrivenTests : RenderGpuTest
 	{
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
 		var tables = backend.GpuDrivenTables;
+		tables.GrowVisibility = false;
 		var half = (int)(GpuDrivenTables.FrameVisibilityBitBase / 2);
 		MakeAndDrop( tables, half, 2 );
 		GC.Collect();
@@ -2098,6 +2135,7 @@ public class GpuDrivenTests : RenderGpuTest
 	{
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
 		var tables = backend.GpuDrivenTables;
+		tables.GrowVisibility = false;
 		var half = (int)(GpuDrivenTables.FrameVisibilityBitBase / 2);
 		var stale = new object();
 		var drawn = new object();

@@ -906,11 +906,21 @@ internal sealed class GpuDrivenTables : IDisposable
 	public const int MaxVisibilityFragments = 1 << 20;
 
 	/// <summary>
-	/// Vertex bits the mask holds, a bit for every vertex of every aggregate drawn: owners' runs below
-	/// <see cref="FrameVisibilityBitBase"/>, this frame's mesh draws' above. Owners hold a run for every fragment they have,
+	/// The most vertex bits a mask holds, a bit for every vertex of every aggregate drawn: owners' runs below
+	/// <see cref="FrameBitBase"/>, this frame's mesh draws' above. Owners hold a run for every fragment they have,
 	/// seen or not: a forest's resident trees took over 600 million, and those that found no room drew whole in forward.
 	/// </summary>
-	public const long MaxVisibilityBits = FrameVisibilityBitBase + (1L << 25);
+	public const long MaxVisibilityBits = FrameVisibilityBitBase + FrameMeshVisibilityBits;
+
+	/// <summary>Vertex bits this frame's mesh draws may take, above <see cref="FrameBitBase"/>.</summary>
+	public const long FrameMeshVisibilityBits = 1L << 25;
+
+	/// <summary>
+	/// Vertex bits owners may take at first (<see cref="OwnerVisibilityBits"/>): a map's aggregates usually need a few million,
+	/// a forest hundreds of millions, so the room starts small and doubles as owners find none, up to
+	/// <see cref="FrameVisibilityBitBase"/>. Every view's mask is as big as the room, so a map that needs little holds little.
+	/// </summary>
+	public const long FirstOwnerVisibilityBits = 1L << 25;
 
 	/// <summary>
 	/// An owner's visibility: its stamps and its vertex bits (in 32-bit words). One that found no room has
@@ -941,6 +951,44 @@ internal sealed class GpuDrivenTables : IDisposable
 
 	/// <summary>Moves when released runs are free again: an owner that found no room looks again in the next.</summary>
 	int visibilityGeneration;
+
+	/// <summary>The vertex bits owners may take now (<see cref="FirstOwnerVisibilityBits"/>), and how many more those that found no room since the last frame asked for. Under the owners' lock.</summary>
+	long ownerVisibilityBits = FirstOwnerVisibilityBits, visibilityShort;
+
+	/// <summary>
+	/// Whether owners' room starts at <see cref="FirstOwnerVisibilityBits"/> and grows (on), or is the most there can be
+	/// (<see cref="FrameVisibilityBitBase"/>) from the start, as every mask was before: for tests of placement in the whole room.
+	/// </summary>
+	internal bool GrowVisibility
+	{
+		get
+		{
+			lock ( visibilityOwners ) return growVisibility;
+		}
+		set
+		{
+			lock ( visibilityOwners )
+			{
+				growVisibility = value;
+				ownerVisibilityBits = value ? Math.Max( FirstOwnerVisibilityBits, (visibilityWords.Top * 32 + 31) & ~31L ) : FrameVisibilityBitBase;
+				lock ( frameVisibility ) SetFrameBitBase( ownerVisibilityBits );
+			}
+		}
+	}
+
+	bool growVisibility = true;
+
+	/// <summary>The vertex bits owners may take now: where this frame's mesh draws' bits start, from the next frame on.</summary>
+	internal long OwnerVisibilityBits
+	{
+		get
+		{
+			lock ( visibilityOwners ) return ownerVisibilityBits;
+		}
+	}
+
+	/// <summary>Times owners' room grew, for reports and the tests.</summary>
+	internal int VisibilityGrowths { get; private set; }
 	int visibilitySwept = -1;
 
 	/// <summary>Visibility runs released, for the tests.</summary>
@@ -992,7 +1040,7 @@ internal sealed class GpuDrivenTables : IDisposable
 
 			var run = new VisibilityRun { Fragments = fragments, Words = (vertices + 31L) / 32, Generation = visibilityGeneration, Named = visibilityFrame };
 			if ( fragments <= 0 || vertices <= 0 || fragments > visibilityStamps.Capacity || run.Words > visibilityWords.Capacity ) run.Final = true;
-			else if ( !TryPlace( run ) )
+			else if ( !TryPlace( run, out var grows ) && !grows )
 			{
 				// Owners collected without a release hold runs no frame can draw any more: they're free in a few frames.
 				// Those no call has named for a while go in the next round (AgeVisibility)
@@ -1006,12 +1054,23 @@ internal sealed class GpuDrivenTables : IDisposable
 		}
 	}
 
-	bool TryPlace( VisibilityRun run )
+	bool TryPlace( VisibilityRun run, out bool grows )
 	{
+		grows = false;
 		if ( !visibilityStamps.TryAllocate( run.Fragments, out var first ) ) return false;
 		if ( !visibilityWords.TryAllocate( run.Words, out var word ) )
 		{
 			visibilityStamps.Free( first, run.Fragments );
+			return false;
+		}
+
+		// Past the room masks have now: the room grows at the next frame (BeginFrame), and the owner looks again then
+		if ( (word + run.Words) * 32 > ownerVisibilityBits )
+		{
+			visibilityWords.Free( word, run.Words );
+			visibilityStamps.Free( first, run.Fragments );
+			visibilityShort += run.Words * 32;
+			grows = true;
 			return false;
 		}
 
@@ -1020,6 +1079,27 @@ internal sealed class GpuDrivenTables : IDisposable
 		run.Final = true;
 		visibilityRuns.Add( run );
 		return true;
+	}
+
+	/// <summary>
+	/// At a frame's start, under the owners' lock: owners found no room past the room masks have, so it doubles until what they
+	/// asked for fits above the top, and they look again (a new generation; records and plans that name none are made again).
+	/// Masks grow to it before this frame records (<c>BackendDevice.GrowVisibilityMasks</c>).
+	/// </summary>
+	void GrowOwnerVisibility()
+	{
+		if ( visibilityShort == 0 ) return;
+		var wanted = visibilityWords.Top * 32 + visibilityShort;
+		visibilityShort = 0;
+		var grown = ownerVisibilityBits;
+		while ( grown < wanted && grown < FrameVisibilityBitBase ) grown *= 2;
+		grown = Math.Min( grown, FrameVisibilityBitBase );
+		if ( grown == ownerVisibilityBits ) return;
+
+		ownerVisibilityBits = grown;
+		visibilityGeneration++;
+		visibilityEpoch++;
+		VisibilityGrowths++;
 	}
 
 	/// <summary>Release the runs of owners that were collected without a release, once a generation: only when room runs out.</summary>
@@ -1113,7 +1193,28 @@ internal sealed class GpuDrivenTables : IDisposable
 	/// <summary>Where this frame's visibility starts: aggregates' runs, which last, are below it, mesh draws' above.</summary>
 	public const int FrameVisibilityFragmentBase = MaxVisibilityFragments / 2;
 	// The whole mask fits the 128 MiB a storage buffer binding may be on some devices (Lavapipe, Intel)
-	public const long FrameVisibilityBitBase = (1L << 30) - (1L << 25);
+	public const long FrameVisibilityBitBase = (1L << 30) - FrameMeshVisibilityBits;
+
+	long frameBitBase = FirstOwnerVisibilityBits, maskBits = FirstOwnerVisibilityBits + FrameMeshVisibilityBits;
+
+	/// <summary>Where this frame's mesh draws' vertex bits start in a mask: past the room owners have (<see cref="OwnerVisibilityBits"/>).</summary>
+	public long FrameBitBase
+	{
+		get
+		{
+			lock ( frameVisibility ) return frameBitBase;
+		}
+	}
+
+	/// <summary>Vertex bits a view's mask holds this frame: the owners' room and this frame's mesh draws'. Only grows.</summary>
+	public long MaskBits => Volatile.Read( ref maskBits );
+
+	// Under the frame visibility lock
+	void SetFrameBitBase( long bits )
+	{
+		frameBitBase = bits;
+		Volatile.Write( ref maskBits, bits + FrameMeshVisibilityBits );
+	}
 
 	readonly Dictionary<(int FirstInstance, object Mesh, int ModelMesh, int DrawCall), (uint First, uint VertexBase)> frameVisibility = new();
 	int frameVisibilityFragments;
@@ -1133,9 +1234,9 @@ internal sealed class GpuDrivenTables : IDisposable
 
 			var made = (NoVisibility, NoVisibility);
 			var bits = (long)instances * vertices;
-			if ( vertices > 0 && frameVisibilityFragments + instances <= MaxVisibilityFragments - FrameVisibilityFragmentBase && frameVisibilityBits + bits <= MaxVisibilityBits - FrameVisibilityBitBase )
+			if ( vertices > 0 && frameVisibilityFragments + instances <= MaxVisibilityFragments - FrameVisibilityFragmentBase && frameVisibilityBits + bits <= FrameMeshVisibilityBits )
 			{
-				made = ((uint)(FrameVisibilityFragmentBase + frameVisibilityFragments), (uint)(FrameVisibilityBitBase + frameVisibilityBits));
+				made = ((uint)(FrameVisibilityFragmentBase + frameVisibilityFragments), (uint)(frameBitBase + frameVisibilityBits));
 				frameVisibilityFragments += instances;
 				frameVisibilityBits += (bits + 31) & ~31L;
 			}
@@ -1148,7 +1249,7 @@ internal sealed class GpuDrivenTables : IDisposable
 	/// <summary>The vertex bits the last frame's mesh draws used: what a view's mask clears of them before this frame's.</summary>
 	public long LastFrameVisibilityBits { get; private set; }
 
-	/// <summary>The vertex bits this frame's mesh draws use, from <see cref="FrameVisibilityBitBase"/>.</summary>
+	/// <summary>The vertex bits this frame's mesh draws use, from <see cref="FrameBitBase"/>.</summary>
 	public long FrameVisibilityBits
 	{
 		get
@@ -1689,6 +1790,7 @@ internal sealed class GpuDrivenTables : IDisposable
 			}
 
 			AgeVisibility();
+			GrowOwnerVisibility();
 		}
 
 		frame = (frame + 1) % FrameSlots;
@@ -1698,6 +1800,7 @@ internal sealed class GpuDrivenTables : IDisposable
 		lock ( frameVisibility )
 		{
 			frameVisibility.Clear();
+			SetFrameBitBase( Volatile.Read( ref ownerVisibilityBits ) );
 			frameVisibilityFragments = 0;
 			LastFrameVisibilityBits = frameVisibilityBits;
 			frameVisibilityBits = 0;
