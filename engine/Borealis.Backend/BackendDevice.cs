@@ -2266,50 +2266,74 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 
 	/// <summary>
 	/// A compiled material with <paramref name="values"/> (shader variables by name) over its own. One that isn't built, or
-	/// whose shader isn't, draws as the error material. A material of a shader that's a surface alone (no compiled file to
-	/// draw it with: standard, skin) is the surface with the values.
+	/// whose shader isn't, draws as the error material. It takes the route its file takes (<see cref="LoadMaterial(string)"/>):
+	/// the surface standing in for its shader where there is one, its <c>.shader</c> material for draws the surface can't make,
+	/// so a value set in code never moves a material between the two.
 	/// </summary>
-	public GpuMaterial LoadMaterial( string path, IReadOnlyDictionary<string, float[]> values, string name = null )
+	public GpuMaterial LoadMaterial( string path, IReadOnlyDictionary<string, float[]> values, string name = null ) => LoadCopy( path, values, name, null );
+
+	/// <summary>
+	/// <see cref="LoadMaterial(string, IReadOnlyDictionary{string, float[]}, string)"/>, with the shader it names replaced by
+	/// <paramref name="shader"/> when one's given (code set the material's shader, <c>Material.Shader</c>): the file's
+	/// values and textures on that shader, as native keeps a material's parameters when its shader changes.
+	/// </summary>
+	GpuMaterial LoadCopy( string path, IReadOnlyDictionary<string, float[]> values, string name, string shader )
 	{
 		var own = values is null ? null : new Dictionary<string, float[]>( values, StringComparer.OrdinalIgnoreCase );
+		var (file, found) = ReadMaterialFile( path );
+		if ( file is not null && !string.IsNullOrEmpty( shader ) ) file = WithShaderName( file, shader );
 #pragma warning disable CA2000 // Returned: the caller owns it
-		if ( Surfaces.HasConversions && Content.TryRead( path ) is { } data && ReadMaterial( data ) is { } file && Shaders.Load( file.Shader ) is null
-			&& Converted( name ?? path, WithValues( file, own ) ) is { } converted ) return converted;
+		if ( file is not null && Surfaces.HasConversions && Converted( name ?? path, WithValues( file, own ), classicFallback: true ) is { } converted ) return converted;
 #pragma warning restore CA2000
-		return Material( path, own, name );
+		return Material( path, file, found, own, name );
 	}
 
-	/// <summary><paramref name="file"/> with <paramref name="values"/> (shader variables by name) over its own.</summary>
-	static MaterialFile WithValues( MaterialFile file, Dictionary<string, float[]> values )
+	/// <summary><paramref name="file"/> naming <paramref name="shader"/> instead of its own shader.</summary>
+	static MaterialFile WithShaderName( MaterialFile file, string shader ) =>
+		new() { Name = file.Name, Shader = shader, Ints = file.Ints, Floats = file.Floats, Vectors = file.Vectors, Textures = file.Textures, IntAttributes = file.IntAttributes, ShaderVersion = file.ShaderVersion };
+
+	/// <summary>
+	/// <paramref name="file"/> with <paramref name="values"/> (shader variables by name) over its own, each where the file's
+	/// own value of it is read from (<see cref="MaterialFile.Value"/>: ints, then floats, then vectors), so it hides the file's.
+	/// </summary>
+	internal static MaterialFile WithValues( MaterialFile file, Dictionary<string, float[]> values )
 	{
 		if ( values is not { Count: > 0 } ) return file;
+		Dictionary<string, int> ints = null;
 		var floats = new Dictionary<string, float>( file.Floats, StringComparer.OrdinalIgnoreCase );
 		var vectors = new Dictionary<string, float[]>( file.Vectors, StringComparer.OrdinalIgnoreCase );
 		foreach ( var (variable, value) in values )
 		{
+			// An int the file sets is read before anything else of the name: the value takes its place as a float or vector
+			if ( file.Ints.ContainsKey( variable ) )
+			{
+				ints ??= new Dictionary<string, int>( file.Ints, StringComparer.OrdinalIgnoreCase );
+				ints.Remove( variable );
+			}
+
 			if ( floats.ContainsKey( variable ) && value.Length > 0 ) floats[variable] = value[0];
 			else vectors[variable] = value;
 		}
 
-		return new MaterialFile { Name = file.Name, Shader = file.Shader, Ints = file.Ints, Floats = floats, Vectors = vectors, Textures = file.Textures, IntAttributes = file.IntAttributes, ShaderVersion = file.ShaderVersion };
+		return new MaterialFile { Name = file.Name, Shader = file.Shader, Ints = ints ?? file.Ints, Floats = floats, Vectors = vectors, Textures = file.Textures, IntAttributes = file.IntAttributes, ShaderVersion = file.ShaderVersion };
 	}
 
 	/// <summary>
 	/// A compiled material with <paramref name="values"/> and <paramref name="textures"/> (shader variables by name, such as
 	/// <c>g_tColor</c>) over its own: a material a game copied and changed in code. Textures that aren't this device's are
-	/// left as the file has them.
+	/// left as the file has them. <paramref name="shader"/>, when given, replaces the shader the file names
+	/// (<see cref="LoadCopy"/>).
 	/// </summary>
-	public GpuMaterial LoadMaterial( string path, IReadOnlyDictionary<string, float[]> values, IReadOnlyDictionary<string, GpuTexture> textures, string name = null )
+	public GpuMaterial LoadMaterial( string path, IReadOnlyDictionary<string, float[]> values, IReadOnlyDictionary<string, GpuTexture> textures, string name = null, string shader = null )
 	{
-		// A material of a shader that's a surface alone is the surface with them
-		var material = LoadMaterial( path, values, name );
+		var material = LoadCopy( path, values, name, shader );
 		SetOnMaterial( material, null, textures );
 		return material;
 	}
 
 	/// <summary>
 	/// Set <paramref name="values"/> and <paramref name="textures"/> on a material made by
-	/// <see cref="LoadMaterial(string, IReadOnlyDictionary{string, float[]}, IReadOnlyDictionary{string, GpuTexture}, string)"/>,
+	/// <see cref="LoadMaterial(string, IReadOnlyDictionary{string, float[]}, IReadOnlyDictionary{string, GpuTexture}, string, string)"/>,
 	/// as code changed them: what draws with it draws with them from its next draw.
 	/// </summary>
 	public void SetOnMaterial( GpuMaterial material, IReadOnlyDictionary<string, float[]> values, IReadOnlyDictionary<string, GpuTexture> textures )
@@ -2322,6 +2346,9 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			{
 				if ( texture is not null ) surface.Set( variable, texture );
 			}
+
+			// What draws where the surface can't (a copy of a material whose .shader is there too) takes them alike
+			if ( surface.Fallback is { } fallback ) SetOn( fallback, values, textures );
 		}
 	}
 
@@ -2332,7 +2359,11 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	public void SetValueOnMaterial( GpuMaterial material, string variable, ReadOnlySpan<float> value )
 	{
 		if ( material is BackendMaterial own ) own.Set( variable, value );
-		else if ( material is ConvertedMaterial surface ) surface.Set( variable, value );
+		else if ( material is ConvertedMaterial surface )
+		{
+			surface.Set( variable, value );
+			surface.Fallback?.Set( variable, value );
+		}
 	}
 
 	/// <summary>Set one texture on a material as <see cref="SetOnMaterial"/> does.</summary>
@@ -2340,19 +2371,27 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	{
 		if ( texture is null ) return;
 		if ( material is BackendMaterial own ) { if ( texture is BackendTexture backing ) own.SetTexture( variable, backing ); }
-		else if ( material is ConvertedMaterial surface ) surface.Set( variable, texture );
+		else if ( material is ConvertedMaterial surface )
+		{
+			surface.Set( variable, texture );
+			if ( texture is BackendTexture backing ) surface.Fallback?.SetTexture( variable, backing );
+		}
 	}
 
 	/// <summary>
 	/// Set feature values (<c>F_*</c>) in code on a material made by <see cref="CreateMaterial(string, string)"/> or
-	/// <see cref="LoadMaterial(string, IReadOnlyDictionary{string, float[]}, IReadOnlyDictionary{string, GpuTexture}, string)"/>,
+	/// <see cref="LoadMaterial(string, IReadOnlyDictionary{string, float[]}, IReadOnlyDictionary{string, GpuTexture}, string, string)"/>,
 	/// over its file's, as <c>Material.SetFeature</c> does: every feature code set, so one no longer set goes back to the
 	/// file's. What draws with it draws the variants of those features from its next draw. Call between frames.
 	/// </summary>
 	public void SetFeaturesOnMaterial( GpuMaterial material, IReadOnlyDictionary<string, int> features )
 	{
 		if ( material is BackendMaterial own ) own.SetFeatures( features );
-		else if ( material is ConvertedMaterial surface ) surface.SetFeatures( features );
+		else if ( material is ConvertedMaterial surface )
+		{
+			surface.SetFeatures( features );
+			surface.Fallback?.SetFeatures( features );
+		}
 	}
 
 	static void SetOn( BackendMaterial material, IReadOnlyDictionary<string, float[]> values, IReadOnlyDictionary<string, GpuTexture> textures )

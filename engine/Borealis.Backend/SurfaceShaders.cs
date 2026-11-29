@@ -1903,8 +1903,10 @@ internal sealed class SurfaceRecords( Device gpu ) : IDisposable
 	/// </summary>
 	public uint Offset( SurfaceMaterial material, out BufferHandle holder )
 	{
+		var asked = TimeLock ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
 		lock ( written )
 		{
+			if ( asked != 0 ) LockWaitTicks += System.Diagnostics.Stopwatch.GetTimestamp() - asked;
 			var version = material.Version;
 			if ( written.TryGetValue( material, out var known ) && known.Version == version )
 			{
@@ -1922,6 +1924,7 @@ internal sealed class SurfaceRecords( Device gpu ) : IDisposable
 			material.WriteRecord( record, static ( texture, srgb ) => texture.ViewIndex( srgb, TextureViewDimension.Default ) );
 			record.CopyTo( gpu.Map( buffer )[(int)offset..] );
 			used += bytes;
+			BytesWritten += bytes;
 			known ??= written[material] = new Written();
 			known.Version = version;
 			known.Offset = offset;
@@ -1942,6 +1945,7 @@ internal sealed class SurfaceRecords( Device gpu ) : IDisposable
 			// The old buffer is kept a few frames: draws recorded earlier this frame bound it, and a destroy is only deferred
 			// past what's been submitted
 			gpu.Map( buffer )[..(int)used].CopyTo( gpu.Map( grown ) );
+			BytesCopied += used;
 			retired.Add( (buffer, frame) );
 		}
 
@@ -1989,6 +1993,18 @@ internal sealed class SurfaceRecords( Device gpu ) : IDisposable
 
 	/// <summary>Times the records moved into a bigger buffer, for tests.</summary>
 	internal int Grows { get; private set; }
+
+	/// <summary>Bytes of records written, and bytes copied into a bigger buffer as the records grew, for benchmarks.</summary>
+	internal long BytesWritten { get; private set; }
+
+	/// <inheritdoc cref="BytesWritten"/>
+	internal long BytesCopied { get; private set; }
+
+	/// <summary>Whether <see cref="LockWaitTicks"/> is counted (off: the benchmark turns it on).</summary>
+	internal static bool TimeLock { get; set; }
+
+	/// <summary>Stopwatch ticks threads waited to take the records' lock while <see cref="TimeLock"/> is on, for benchmarks.</summary>
+	internal long LockWaitTicks { get; private set; }
 
 	/// <summary>Times the records started again in a smaller buffer, for tests.</summary>
 	internal int Restarts { get; private set; }

@@ -55,6 +55,9 @@ internal static class BorealisLabApp
 		// The front end's cost of many small indirect draws, on a Borealis.Gpu device of its own: nothing of the engine starts
 		if ( MdiBench.Requested ) return MdiBench.Run();
 
+		// Surface material instances made once, animated and copied, on a Borealis.Gpu device of its own
+		if ( SurfaceInstanceBench.Requested ) return SurfaceInstanceBench.Run();
+
 		// The Slang material tier against today's shaders, on a Borealis.Gpu device of its own: nothing of the engine starts
 		if ( SurfaceParity.Requested ) return SurfaceParity.Run();
 		if ( ShaderGraphParity.Requested ) return ShaderGraphParity.Run();

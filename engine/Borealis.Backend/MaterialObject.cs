@@ -1191,17 +1191,29 @@ internal sealed class MaterialObjectCache : IDisposable
 			if ( sweptFrame == frame ) return;
 			sweptFrame = frame;
 
-			// Freed two frames after they were retired: a context that bound one just before it was marked dead submitted
-			// within its frame, and the device's own deferral covers the GPU from there
+			// Pipelines are destroyed two frames after they were retired: a context that bound one just before it was marked
+			// dead submitted within its frame, and the device's own deferral covers the GPU from there
 			var due = frame - 2;
 			while ( retiredPipelines is not null && retiredPipelines.TryPeek( out var pipeline ) && pipeline.Frame <= due )
 			{
 				Gpu.Destroy( retiredPipelines.Dequeue().Pipeline );
 			}
 
+			// Constants are bytes in a live buffer, which no deferral covers: a range goes back to the heap, to be written
+			// again, only once the GPU has finished the frame it was retired in (with up to four frames in flight, two
+			// frames on it may still be ahead of the GPU). Never waits: what isn't finished stays for a later sweep
 			var i = 0;
-			for ( ; i < retired.Count && retired[i].Frame <= due; i++ )
+			var checkedFrame = -1L;
+			var finished = false;
+			for ( ; i < retired.Count; i++ )
 			{
+				if ( retired[i].Frame != checkedFrame )
+				{
+					checkedFrame = retired[i].Frame;
+					finished = checkedFrame <= due && Gpu.IsFrameComplete( (ulong)checkedFrame );
+				}
+
+				if ( !finished ) break;
 				var (_, set, constants, kept, keptSize) = retired[i];
 				if ( set is not null ) Gpu.Destroy( set.Handle );
 				if ( constants is not null )
@@ -1370,6 +1382,16 @@ internal sealed class MaterialObjectCache : IDisposable
 	void RetireSet( SetEntry set ) => retired.Add( (retireFrame, set, null, 0, 0) );
 
 	void RetireConstants( ConstantVariant constants ) => retired.Add( (retireFrame, null, constants, 0, 0) );
+
+	/// <summary>Retire constants in this frame, as dropping the object holding them does (<see cref="Invalidate"/>): for tests.</summary>
+	internal void Retire( ConstantVariant constants )
+	{
+		lock ( sweepLock )
+		{
+			retireFrame = Frame;
+			RetireConstants( constants );
+		}
+	}
 
 	// Every object in objects, in a list a sweep copies under the objects' lock (a dictionary's values allocate), and that copy
 	readonly HashSet<MaterialObject> allObjects = new( ReferenceEqualityComparer.Instance );

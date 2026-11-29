@@ -202,39 +202,43 @@ internal static class MirrorContent
 
 	/// <summary>
 	/// A material as its compiled file (a copy's being its original's), or as its shader for one made in code
-	/// (<see cref="Sandbox.Material.MadeFromShader"/>, which needn't have a name), with what code set on it over that: its
-	/// values and textures (<see cref="Sandbox.Material.SetInCode"/>: a screen's render target a game sets on its copy of the
-	/// screen material) and features (<see cref="Sandbox.Material.FeaturesSetInCode"/>: foliage made in code that alpha
-	/// tests), which follows later sets (<see cref="Follow"/>).
+	/// (<see cref="Sandbox.Material.MadeFromShader"/>, which needn't have a name), on the shader code gave it if it did
+	/// (<see cref="Sandbox.Material.ShaderSetInCode"/>: a copy of a file's material switched to glass is the file's values on
+	/// glass), with what code set on it over that: its values and textures (<see cref="Sandbox.Material.SetInCode"/>: a
+	/// screen's render target a game sets on its copy of the screen material) and features
+	/// (<see cref="Sandbox.Material.FeaturesSetInCode"/>: foliage made in code that alpha tests), which follows later sets
+	/// (<see cref="Follow"/>). A shader set again makes it again: what's asked for it from then on is the new one.
 	/// </summary>
 	public static GpuMaterial Material( Material material )
 	{
 		if ( Gpu is not { } gpu || material is null ) return null;
 
 		var path = material.FilePath;
-		var shader = material.MadeFromShader;
-		if ( string.IsNullOrEmpty( path ) && shader is null ) return null;
+		var madeFrom = material.MadeFromShader;
+		if ( string.IsNullOrEmpty( path ) && madeFrom is null ) return null;
 		if ( !material.ChangedInCode ) return gpu.LoadMaterial( path );
 
 		var made = setMaterials.GetOrCreateValue( material );
 		lock ( made )
 		{
-			if ( made.Material is null )
+			if ( made.Material is null || made.ShaderVersion != material.ShaderVersion )
 			{
 				Sandbox.Material.SetInCodeChanged ??= Follow;
 				var (values, textures) = Lower( material.SetInCode );
+				var shader = material.ShaderSetInCode;
 
 				// Made in code from a shader: the shader's defaults, its textures native's (their defaults, or the error texture),
 				// then what's set
-				if ( shader is not null )
+				if ( madeFrom is not null )
 				{
-					made.Material = gpu.CreateRawMaterial( string.IsNullOrEmpty( path ) ? material.Name ?? shader : path, ShaderPath( shader ) );
+					made.Material = gpu.CreateRawMaterial( string.IsNullOrEmpty( path ) ? material.Name ?? madeFrom : path, ShaderPath( shader ?? madeFrom ) );
 					gpu.SetOnMaterial( made.Material, values, textures );
 				}
-				else made.Material = gpu.LoadMaterial( path, values, textures, $"{path} (set in code)" );
+				else made.Material = gpu.LoadMaterial( path, values, textures, $"{path} (set in code)", shader is null ? null : ShaderPath( shader ) );
 
 				gpu.SetFeaturesOnMaterial( made.Material, material.FeaturesSetInCode );
 
+				made.ShaderVersion = material.ShaderVersion;
 				made.Version = material.SetInCodeVersion;
 				made.Took( material.SetInCode );
 				made.Features = material.FeaturesSetInCode;
@@ -314,6 +318,9 @@ internal static class MirrorContent
 	{
 		public GpuMaterial Material;
 		public int Version;
+
+		/// <summary>The material's <see cref="Sandbox.Material.ShaderVersion"/> it was made at: a shader set since makes it again.</summary>
+		public int ShaderVersion;
 
 		/// <summary>
 		/// The values set in code it last took (<see cref="Follow"/>), its own: the material changes a value set again in place,

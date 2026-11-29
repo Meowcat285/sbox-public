@@ -223,10 +223,10 @@ public partial class Material
 	internal static Action<Material> SetInCodeChanged;
 
 	/// <summary>
-	/// Whether code made or changed this material (<see cref="MadeFromShader"/>, <see cref="SetInCode"/>,
-	/// <see cref="FeaturesSetInCode"/>): a device can't draw it from its file alone.
+	/// Whether code made or changed this material (<see cref="MadeFromShader"/>, <see cref="ShaderSetInCode"/>,
+	/// <see cref="SetInCode"/>, <see cref="FeaturesSetInCode"/>): a device can't draw it from its file alone.
 	/// </summary>
-	internal bool ChangedInCode => MadeFromShader is not null || SetInCode is { Count: > 0 } || FeaturesSetInCode is { Count: > 0 };
+	internal bool ChangedInCode => MadeFromShader is not null || ShaderSetInCode is not null || SetInCode is { Count: > 0 } || FeaturesSetInCode is { Count: > 0 };
 
 	/// <summary>
 	/// Overrides/Sets an color within the material as a color value within the material

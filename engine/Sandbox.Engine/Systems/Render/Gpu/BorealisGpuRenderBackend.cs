@@ -1,4 +1,4 @@
-using Borealis.Backend;
+﻿using Borealis.Backend;
 using Borealis.Gpu;
 using Borealis.Source2;
 using Borealis.Source2.Materials;
@@ -2586,6 +2586,9 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		public BackendMaterial File;
 		public int Version;
 
+		/// <summary>The material's <see cref="Material.ShaderVersion"/> it was made at: a shader set since (or a reload) makes it again.</summary>
+		public int ShaderVersion;
+
 		/// <summary>The features set in code it last took.</summary>
 		public IReadOnlyDictionary<string, int> Features;
 	}
@@ -2608,6 +2611,18 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		{
 			(backingKeys[backingNext], backingValues[backingNext]) = (material, known);
 			backingNext = (backingNext + 1) & 3;
+		}
+
+		// Its shader set in code since (or its file reloaded): made again below, on the shader it names now
+		if ( known is not null && known.ShaderVersion != material.ShaderVersion )
+		{
+			for ( int i = 0; i < backingKeys.Length; i++ )
+			{
+				if ( ReferenceEquals( backingKeys[i], material ) ) (backingKeys[i], backingValues[i]) = (null, null);
+			}
+
+			materialFiles.Remove( material );
+			known = null;
 		}
 
 		if ( known is not null )
@@ -2656,16 +2671,25 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		}
 		else if ( !string.IsNullOrEmpty( path ) && files.Find( path ) is not null )
 		{
-			if ( material.SetInCode is { Count: > 0 } || material.FeaturesSetInCode is { Count: > 0 } )
+			// The very material the scene draws it with (the file on the shader code set, with code's values and features), as
+			// its .shader draws it: a surface's .shader material where it has one. Made here the same way on a device the scene
+			// doesn't draw on
+			if ( material.ShaderSetInCode is not null || material.SetInCode is { Count: > 0 } || material.FeaturesSetInCode is { Count: > 0 } )
 			{
-				var (values, textures) = LowerSetInCode( material.SetInCode ?? new Dictionary<string, object>() );
-				file = services.LoadMaterial( path, values, textures, $"{path} (set in code)" ) as BackendMaterial;
-				services.SetFeaturesOnMaterial( file, material.FeaturesSetInCode );
+				var loaded = SceneMaterial?.Invoke( this, material );
+				if ( loaded is null )
+				{
+					var (values, textures) = LowerSetInCode( material.SetInCode ?? new Dictionary<string, object>() );
+					loaded = services.LoadMaterial( path, values, textures, $"{path} (set in code)", material.ShaderSetInCode is { } shaderSet ? ShaderPath( shaderSet ) : null );
+					services.SetFeaturesOnMaterial( loaded, material.FeaturesSetInCode );
+				}
+
+				file = (loaded as SurfaceMaterial)?.Fallback ?? loaded as BackendMaterial;
 			}
 			else file = services.ShaderMaterial( path );
 		}
 
-		materialFiles.Add( material, new MaterialBacking { File = file, Version = material.SetInCodeVersion, Features = material.FeaturesSetInCode } );
+		materialFiles.AddOrUpdate( material, new MaterialBacking { File = file, Version = material.SetInCodeVersion, Features = material.FeaturesSetInCode, ShaderVersion = material.ShaderVersion } );
 		return file;
 	}
 
