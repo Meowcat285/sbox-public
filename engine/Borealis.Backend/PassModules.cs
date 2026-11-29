@@ -363,8 +363,8 @@ public sealed partial class PassModules : IShaderModules
 	/// What stands in for a compiled shader with no embedded source (<see cref="PassConverter.StandIn"/>), from what the file
 	/// says of itself: a material shader (its vertex stage reads a normal, or it has features) with a material texture draws as
 	/// a plain lit material coloured by it (<c>g_tColor</c>, else one named for colour, else its first); anything else with a
-	/// pixel stage (post-processing, and effects with no texture: glows, particles) draws nothing. Null for a shader with no
-	/// pixel stage (compute only).
+	/// pixel stage (post-processing, and effects with no texture: glows, particles) draws nothing, as does a decal's (named so:
+	/// a projected decal drawn opaque would cover the scene with its box). Null for a shader with no pixel stage (compute only).
 	/// </summary>
 	public static IReadOnlyDictionary<string, string> StandInSource( ShaderFile shader )
 	{
@@ -376,7 +376,9 @@ public sealed partial class PassModules : IShaderModules
 		var color = textures.FirstOrDefault( t => t == "g_tColor" )
 			?? textures.FirstOrDefault( t => System.Text.RegularExpressions.Regex.IsMatch( t, "color|colour|albedo|diffuse|base|main", System.Text.RegularExpressions.RegexOptions.IgnoreCase ) )
 			?? textures.FirstOrDefault();
-		return PassConverter.StandIn( material && color is not null, color );
+		// The file says nothing of a decal but its name: older engines' headers gave every material the scene's depth
+		var decal = Path.GetFileName( shader.Name ?? "" ).Contains( "decal", StringComparison.OrdinalIgnoreCase );
+		return PassConverter.StandIn( material && color is not null && !decal, color );
 	}
 
 	/// <summary>
