@@ -1,4 +1,4 @@
-// borealis_gpu_driven_cull_cs: a standalone module, the whole shader for Borealis.Gpu (docs/reference/borealis-standalone-modules.md).
+﻿// borealis_gpu_driven_cull_cs: a standalone module, the whole shader for Borealis.Gpu (docs/reference/borealis-standalone-modules.md).
 //-------------------------------------------------------------------------------------------------------------------------------------------------------------
 // HEADER: DevShader = true;
 // HEADER: Description = "Borealis GPU-driven aggregates: culls a layer's fragments by frustum and size and writes their instance records and indirect commands.";
@@ -19,6 +19,7 @@ Mode( Default );
 #include "sbox/view.slangh"
 #include "sbox/record_offsets.slangh"
 #include "sbox/lod_fade.slangh"
+#include "sbox/receiver_mask.slangh"
 
 // The raw buffer array in the bindless set (binding 63): the fragment and draw tables
 #ifndef BINDLESS_VERTEX_BUFFERS_DECLARED
@@ -62,7 +63,7 @@ cbuffer BorealisGpuDrivenCull_t
 	uint g_nCullCorners;		// compaction's (borealis_gpu_driven_compact_cs)
 	uint g_nCullLodFadeNow;		// this frame's stamp for LOD fades: time in ticks of 1/256 s (bits 0-13) and frame (bits 14-23) (sbox/lod_fade.slangh)
 	uint g_nCullLodFadeTicks;	// how long a LOD fade lasts, in ticks; 0: LODs switch at once
-	uint g_nCullPad0;
+	uint g_nCullTransforms;	// bindless slot of the frame's transforms (g_TransformBuffer), for a mesh draw's instances against a receiver mask; else None
 };
 
 static const uint None = 0xffffffffu;
@@ -82,6 +83,15 @@ void CountSurvivors( uint nViewFlags, uint nBatches, uint nSurvivors, uint nTria
 	g_Stats.InterlockedAdd( nAt + 8, nTriangles, nOld );
 	if ( nOld + nTriangles < nOld )
 		g_Stats.InterlockedAdd( nAt + 12, 1, nOld );
+}
+
+// The triangles receiver masks leave out, in slot 0's first two words (low, high)
+void CountMaskCulled( uint nTriangles )
+{
+	uint nOld;
+	g_Stats.InterlockedAdd( 0, nTriangles, nOld );
+	if ( nOld + nTriangles < nOld )
+		g_Stats.InterlockedAdd( 4, 1, nOld );
 }
 
 groupshared uint g_nGroupSurvivors;
@@ -347,6 +357,9 @@ uint TakeSlot( uint nRun )
 	uint4 vViewFlags = WaveReadLaneFirst( uint4( g_Frame.Load( g_nCullInput + CullViewRecord_Flags ), g_Frame.Load( g_nCullInput + CullViewRecord_KeepsSmallMeshes ), g_Frame.Load( g_nCullInput + CullViewRecord_SettledStamp ), g_Frame.Load( g_nCullInput + CullViewRecord_RestlessStamp ) ) );
 	bool bShadow = ( vViewFlags.x & 1 ) != 0;
 
+	// A sun shadow view's receiver mask: its buffer's bindless slot (None: none) and the mask's byte offset in it
+	uint2 vReceivers = WaveReadLaneFirst( uint2( g_Frame.Load( g_nCullInput + CullViewRecord_ReceiverMask ), g_Frame.Load( g_nCullInput + CullViewRecord_ReceiverMaskAt ) ) );
+
 	// A resident filter (bits 1-2) and its settled and restless stamps: a batch's casters are kept by when each last moved,
 	// their words found by its record's sixth word (none: every one is kept)
 	uint nFilter = ( vViewFlags.x >> 1 ) & 3;
@@ -495,10 +508,38 @@ uint TakeSlot( uint nRun )
 			if ( nFilter != 0 && vVisibility.y != None && !TakesMoved( nFilter, g_Frame.Load( vVisibility.y + i * 4 ), vViewFlags.z, vViewFlags.w ) )
 				bVisible = false;
 
+			bool bMaskCulled = false;
+
+			// A caster whose shadow reaches no receiver of the view's map (sbox/receiver_mask.slangh). A mesh draw's instance's box is
+			// its draw's model box, written before the batch's transform slots, moved by its transform
+			if ( bVisible && vReceivers.x != None && ( !bInstances || g_nCullTransforms != None ) )
+			{
+				if ( bInstances )
+				{
+					float3 vModelCenter = asfloat( g_Frame.Load3( vBatch.z - 32 ) );
+					float3 vModelExtents = asfloat( g_Frame.Load3( vBatch.z - 16 ) );
+					ByteAddressBuffer transforms = g_bindless_VertexBuffers[ g_nCullTransforms ];
+					uint nEntry = ( nTransform & 0xffffffu ) * 64;
+					float4 vRow0 = asfloat( transforms.Load4( nEntry ) );
+					float4 vRow1 = asfloat( transforms.Load4( nEntry + 16 ) );
+					float4 vRow2 = asfloat( transforms.Load4( nEntry + 32 ) );
+					float3x3 mRotation = float3x3( vRow0.xyz, vRow1.xyz, vRow2.xyz );
+					vBoxCenter = mul( mRotation, vModelCenter ) + float3( vRow0.w, vRow1.w, vRow2.w );
+					vBoxExtents = mul( abs( mRotation ), vModelExtents );
+				}
+				bVisible = ReceiverMaskKeeps( g_bindless_VertexBuffers[ vReceivers.x ], vReceivers.y, vBoxCenter, vBoxExtents );
+				bMaskCulled = !bVisible;
+			}
+
 			// The draw record's first index, index count, base vertex and index page
 			uint nDrawAt = nDrawRecord * DrawRecord_Size;
 			uint4 vDraw = uint4( draws.Load( nDrawAt + DrawRecord_FirstIndex ), draws.Load( nDrawAt + DrawRecord_IndexCount ), draws.Load( nDrawAt + DrawRecord_BaseVertex ), draws.Load( nDrawAt + DrawRecord_IndexPage ) );
 			uint nFragment = vVisibility.x != None ? vVisibility.x + i : None;
+
+			// The triangles the receiver mask left out, counted for whether it pays (CullStats slot 0, which no view's counts use)
+			uint nMaskCulled = WaveActiveSum( bMaskCulled ? vDraw.y / 3 : 0u );
+			if ( nMaskCulled != 0 && ( vViewFlags.x & 16 ) != 0 && WaveIsFirstLane() )
+				CountMaskCulled( nMaskCulled );
 			uint nVertexBase = vVisibility.w != None ? vVisibility.w + i * nStride : None;
 
 			// A fragment the view's tests and filter keep, not one left for the Hi-Z's second phase

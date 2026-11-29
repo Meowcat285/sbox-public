@@ -99,6 +99,15 @@ public sealed partial class RenderSystem : IDisposable
 	/// </summary>
 	internal ShadowSystem ShadowMaps => shadows;
 
+	/// <summary>Whether something reads the sun's shadow maps away from surfaces the depth holds (volumetric fog), so receiver masks can't cull.</summary>
+	internal bool ReadsSunShadowsOffSurfaces => fog.ReadsSunShadows;
+
+	/// <summary>Mark the receiver masks where the main view's receivers that its depth doesn't hold are (<see cref="MeshRenderFeature.NonDepthReceivers"/>).</summary>
+	internal void MarkNonDepthReceivers( Shadows.ShadowReceiverMasks masks )
+	{
+		foreach ( var (center, extents) in meshes.NonDepthReceivers( mainPass ) ) masks.MarkBox( center, extents );
+	}
+
 	/// <summary>
 	/// Last collected and prepared main-view pass.
 	/// </summary>

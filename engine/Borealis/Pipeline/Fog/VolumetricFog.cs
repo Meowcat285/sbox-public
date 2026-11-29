@@ -85,6 +85,9 @@ internal sealed class VolumetricFog : IDisposable
 	/// </summary>
 	public bool Active { get; private set; }
 
+	/// <summary>Whether it reads the sun's shadow maps along view rays: active, without a baked texture holding the sun's light.</summary>
+	internal bool ReadsSunShadows => Active && bakedTexture is null;
+
 	/// <summary>
 	/// Forward fog texture, or opaque black when not scattering (<c>GetFogVolumeTexture</c>).
 	/// </summary>

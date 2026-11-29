@@ -40,6 +40,9 @@ public sealed partial class RenderSystem
 
 			// Pass inputs and outputs determine queue waits; this list is also the serial execution order.
 			new DepthChainLayer(),
+
+			// On graphics before the depth goes to async compute: the shadow maps' culls read it
+			new ShadowReceiverMaskLayer(),
 			new IdsNormalsLayer(),
 			new EarlyStageLayer( RenderStage.AfterDepthPrepass, StageQueue.AsyncCompute ),
 			contactShadows,
