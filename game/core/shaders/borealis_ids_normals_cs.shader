@@ -110,7 +110,6 @@ float3 WorldToObject( float3x4 m, float3 vPoint )
 #if D_OBJECT_MOTION
 float4 ObjectMotion( TransformBufferData_t current, uint2 vInstance, uint nVertex, float3 vPoint )
 {
-	float3x4 matCurrent = current.transform, matPrevious = 0;
 	uint nWeights = current.m_nBlendWeightCount;
 	if ( nWeights == 0 )
 	{
@@ -121,27 +120,32 @@ float4 ObjectMotion( TransformBufferData_t current, uint2 vInstance, uint nVerte
 		if ( vInstance.x >= nSlots || current.m_nVertexCacheOffset == 0 || previous.m_nVertexCacheOffset != current.m_nVertexCacheOffset || previous.m_nBlendWeightCount != 0 )
 			return 0;
 
-		matPrevious = previous.transform;
-	}
-	else
-	{
-		uint nPrevious = uint( current.transform[2].w ) - 1;
-		if ( nPrevious == None || nVertex == None )
-			return 0;
-
-		// BLENDINDICES (usage 2) and BLENDWEIGHT (usage 1); one weight is all the first bone's
-		uint4 vDraw = BorealisGpuDrivenDraw( vInstance.y );
-		uint4 vBones = BorealisGpuDrivenFetch( vDraw.x, 32, nVertex, false );
-		float4 vWeights = nWeights == 1 ? float4( 1, 0, 0, 0 ) : asfloat( BorealisGpuDrivenFetch( vDraw.x, 16, nVertex, true ) );
-		matCurrent = 0;
-		for ( uint k = 0; k < min( nWeights, 4u ); k++ )
-		{
-			matCurrent += vWeights[k] * g_TransformData[ vInstance.x + 2 + vBones[k] ].transform;
-			matPrevious += vWeights[k] * g_PrevTransformData[ nPrevious + 2 + vBones[k] ].transform;
-		}
+		return float4( mul( previous.transform, float4( WorldToObject( current.transform, vPoint ), 1.0 ) ) - vPoint, 1.0 );
 	}
 
-	return float4( mul( matPrevious, float4( WorldToObject( matCurrent, vPoint ), 1.0 ) ) - vPoint, 1.0 );
+	uint nPrevious = uint( current.transform[2].w ) - 1;
+	if ( nPrevious == None || nVertex == None )
+		return 0;
+
+	// BLENDINDICES (usage 2) and BLENDWEIGHT (usage 1); one weight is all the first bone's. This frame's blend takes the
+	// point to the bind pose; last frame's bones each move it and are blended as points (the same, as the blend is linear),
+	// so only one bone's transform is held at a time
+	uint4 vDraw = BorealisGpuDrivenDraw( vInstance.y );
+	uint4 vBones = BorealisGpuDrivenFetch( vDraw.x, 32, nVertex, false );
+	float4 vWeights = nWeights == 1 ? float4( 1, 0, 0, 0 ) : asfloat( BorealisGpuDrivenFetch( vDraw.x, 16, nVertex, true ) );
+	uint nBones = min( nWeights, 4u );
+	float3x4 matCurrent = 0;
+	[loop]
+	for ( uint k = 0; k < nBones; k++ )
+		matCurrent += vWeights[k] * g_TransformData[ vInstance.x + 2 + vBones[k] ].transform;
+
+	float4 vBind = float4( WorldToObject( matCurrent, vPoint ), 1.0 );
+	float3 vPrevious = 0;
+	[loop]
+	for ( uint k = 0; k < nBones; k++ )
+		vPrevious += vWeights[k] * mul( g_PrevTransformData[ nPrevious + 2 + vBones[k] ].transform, vBind );
+
+	return float4( vPrevious - vPoint, 1.0 );
 }
 #endif
 
