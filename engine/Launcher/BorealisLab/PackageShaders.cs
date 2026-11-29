@@ -329,7 +329,10 @@ internal static class PackageShaders
 					SurfaceParity.Save( drawn, Path.Combine( pictures, name + ".png" ) );
 					var (mean, _, _, _) = SurfaceParity.Compare( drawn, how == "ui" ? Background( drawn.Length ) : reference );
 					var flat = drawn.All( p => p.r == drawn[0].r && p.g == drawn[0].g && p.b == drawn[0].b );
-					var result = flat ? "blank" : mean < 0.5 ? (how == "post" ? "leaves the frame as it was" : how == "ui" ? "blank" : "as the error shader") : "draws";
+					// One colour that isn't the clear colour (the reference's corner) is a draw that covers the frame: a quad in clip
+					// space (portal_reference's mask), drawn on the meshes as everything else is
+					var covers = flat && how is null && (drawn[0].r != reference[0].r || drawn[0].g != reference[0].g || drawn[0].b != reference[0].b);
+					var result = covers ? "draws (covers the frame)" : flat ? "blank" : mean < 0.5 ? (how == "post" ? "leaves the frame as it was" : how == "ui" ? "blank" : "as the error shader") : "draws";
 					row.Drawn = error is not null ? "error: " + Flat( error ) : how is null ? result : $"{result} ({how})";
 					if ( result != "draws" ) row.Notes = (row.Notes.Length > 0 ? row.Notes + "; " : "") + "modes " + string.Join( ' ', material.Shader.Modes.Select( m => $"{m.Name}>{m.Fallback}[{string.Join( ',', m.Settings.Select( s => $"{s.Item1}={s.Item2}" ) )}]" ) );
 				}
