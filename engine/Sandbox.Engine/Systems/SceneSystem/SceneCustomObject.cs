@@ -78,6 +78,13 @@ public class SceneCustomObject : SceneObject
 	/// <summary>Its drawing's recordings in the extract, by camera and layer kind (<see cref="Rendering.GameDrawExtract"/>).</summary>
 	internal Rendering.GameDrawExtract.Slots DrawSlots;
 
+	/// <summary>
+	/// Whether its drawing is the same from every view (it reads nothing of the view it's drawn in), so a view the extract
+	/// didn't record it for may replay another view's recording of the same kind instead of drawing nothing that frame
+	/// (<see cref="Rendering.GameDrawExtract"/>). Off: a view-dependent drawing replayed for the wrong view draws wrongly.
+	/// </summary>
+	internal bool ViewIndependent { get; set; }
+
 	/// <summary>The flags a custom object starts with (what native's <c>CManagedSceneObject::Create</c> set).</summary>
 	internal const Rendering.SceneObjectFlags ManagedFlags = Rendering.SceneObjectFlags.IsTranslucent;
 

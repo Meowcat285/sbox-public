@@ -87,8 +87,9 @@ internal static class BorealisGpuCustomDraw
 		var drawer = backend.Context.Drawer;
 		drawer.ToolsPass = depthAlone ? ToolsPass.None : context.ToolsPass;
 		drawer.OverlayStencil = depthAlone ? context.OverlayStencil : OverlayStencil.None;
-		// A game's custom object replays what the extract recorded for this camera (Rendering.GameDrawExtract)
-		using var drawing = Rendering.GameDrawExtract.DrawingFor( cameraAttributes, overlay: false );
+		// A game's custom object replays what the extract recorded for this camera's view (Rendering.GameDrawExtract): a shadow
+		// view's is its camera's, whichever of its views it was drawn for
+		using var drawing = Rendering.GameDrawExtract.DrawingFor( cameraAttributes, layerType == SceneLayerType.Shadow ? 0 : camera.HostViewHash, overlay: false );
 		try
 		{
 			frame.RunInFrame( target, constants, view, first: false, draw, depthAlone, cameraAttributes );
@@ -281,7 +282,7 @@ internal static class BorealisGpuCustomDraw
 		if ( overlays.Count == 0 || RenderBackend.Default is not BorealisGpuRenderBackend backend ) return;
 
 		var withDepth = false;
-		using var drawing = Rendering.GameDrawExtract.DrawingFor( camera.HostView as RenderAttributes, overlay: true );
+		using var drawing = Rendering.GameDrawExtract.DrawingFor( camera.HostView as RenderAttributes, camera.HostViewHash, overlay: true );
 		try
 		{
 			foreach ( var overlay in overlays )

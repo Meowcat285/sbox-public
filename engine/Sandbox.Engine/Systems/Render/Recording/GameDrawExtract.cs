@@ -15,9 +15,12 @@ namespace Sandbox.Rendering;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Which kinds an object draws in for a camera (its slots) comes from its flags and from the frames that drew it: a frame
-/// that asks for a recording that isn't there (a view the extract doesn't know, a kind it didn't predict) replays the same
-/// kind's recording for another camera if there is one, else draws nothing, and the next extract records it. A custom
+/// Which kinds an object draws in for a camera, and in which of the camera's views (its slots), comes from its flags and from
+/// the frames that drew it. A slot is for one view of its camera (its view hash and cube face): the camera's own view, a planar
+/// reflection or a water refraction drawn with it each have their own recording, made with what that view's block was when it
+/// last drew. A frame that asks for a recording that isn't there (a view the extract doesn't know, a kind it didn't predict)
+/// draws nothing, said once per object type, and the next extract records it; only an object whose drawing is the same from
+/// every view (<see cref="SceneCustomObject.ViewIndependent"/>) replays another view's recording of the same kind instead. A custom
 /// object new to the extract has its first frame drawn on the main thread, which runs its drawing as before and teaches
 /// the extract its slots. Shadow kinds are recorded without a frustum test (shadow views see what the camera doesn't),
 /// and so are views that aren't a drawn camera's.
@@ -65,6 +68,20 @@ internal static class GameDrawExtract
 		public long RecordedFrame = -1;
 		public ViewFacts Facts;
 
+		/// <summary>
+		/// Whether a frame drew it in a view, which it's then for (<see cref="ViewHash"/>, <see cref="CubeFace"/>). A slot
+		/// predicted from the flags is for the camera's own view, which takes it the first time it asks.
+		/// </summary>
+		public bool ViewKnown;
+		public int ViewHash;
+		public int CubeFace = -1;
+
+		/// <summary>The camera's own view's hash (<c>SceneCamera.MainView</c>), set as the extract records for it.</summary>
+		public int MainHash;
+
+		/// <summary>Whether it's for the camera's own view (or not yet for any): a view drawn with the camera's own projection.</summary>
+		public bool IsMainView => !ViewKnown || (CubeFace < 0 && (ViewHash == 0 || ViewHash == MainHash));
+
 		/// <summary>Whether a frame asked for it (not only predicted from the flags): recorded even when its world isn't the camera's.</summary>
 		public bool Asked;
 
@@ -109,6 +126,7 @@ internal static class GameDrawExtract
 
 	// What the frame being drawn is drawing a custom object for: the camera's key, and whether it's the overlay
 	[ThreadStatic] static RenderAttributes drawingFor;
+	[ThreadStatic] static int drawingView;
 	[ThreadStatic] static bool drawingOverlay;
 
 	// Whether the frame drawn on the main thread now teaches slots (the window's inline frames)
@@ -128,7 +146,7 @@ internal static class GameDrawExtract
 	/// <summary>Draws of a custom object on the render thread with no recording to replay: nothing drawn, recorded next extract.</summary>
 	internal static long Misses => Interlocked.Read( ref misses );
 
-	/// <summary>Draws that replayed the same kind's recording for another camera (a view the extract doesn't know).</summary>
+	/// <summary>Draws of a view-independent object that replayed the same kind's recording for another view (one the extract doesn't know).</summary>
 	internal static long Fallbacks => Interlocked.Read( ref fallbacks );
 
 	/// <summary>Synchronous readbacks a game's drawing made while recorded: each waits for the GPU on the main thread.</summary>
@@ -314,6 +332,7 @@ internal static class GameDrawExtract
 	static void RecordFor( SceneCamera camera )
 	{
 		var key = camera.Attributes;
+		var mainHash = camera.MainView.ViewHash;
 		SetCamera( view.Frustum, camera );
 		var frustum = Graphics.FrustumOf( view.Frustum );
 
@@ -321,14 +340,26 @@ internal static class GameDrawExtract
 		{
 			var slots = custom.DrawSlots;
 			var drawn = DrawnBy( camera, custom );
-			if ( drawn ) Predict( slots, key, custom.CurrentFlags );
+			if ( drawn ) Predict( slots, key, mainHash, custom.CurrentFlags );
 
 			// Infinite bounds (a custom object's until it sets its own) are always in view
 			var bounds = custom.WorldBounds;
 			var inView = bounds.Mins.x <= -float.MaxValue || frustum.IsInside( bounds, true );
-			foreach ( var slot in slots.List )
+			var list = slots.List;
+			for ( int i = list.Count - 1; i >= 0; i-- )
 			{
-				if ( slot.Camera != key || slot.RecordedFrame == frame ) continue;
+				var slot = list[i];
+				if ( slot.Camera != key ) continue;
+				slot.MainHash = mainHash;
+
+				// Another of the camera's views (a reflection) no frame has asked for in a while is forgotten
+				if ( !slot.IsMainView && slot.LastAsked < frame - 60 )
+				{
+					list.RemoveAt( i );
+					continue;
+				}
+
+				if ( slot.RecordedFrame == frame ) continue;
 				if ( !drawn && !slot.Asked ) continue;
 				if ( !inView && !slot.AskedLately( frame ) ) continue;
 				Record( slot, custom, camera );
@@ -359,17 +390,17 @@ internal static class GameDrawExtract
 		}
 	}
 
-	// The slots the object's flags say it draws in for a camera, if it has none for it yet
-	static void Predict( Slots slots, RenderAttributes key, ObjectFlags flags )
+	// The slots the object's flags say it draws in for a camera's own view, if it has none for it yet
+	static void Predict( Slots slots, RenderAttributes key, int mainHash, ObjectFlags flags )
 	{
 		foreach ( var slot in slots.List )
 		{
-			if ( slot.Camera == key ) return;
+			if ( slot.Camera == key && slot.IsMainView ) return;
 		}
 
-		if ( (flags & ObjectFlags.IsOpaque) != 0 ) slots.List.Add( new Slot { Camera = key, Layer = SceneLayerType.Opaque } );
-		if ( (flags & ObjectFlags.IsTranslucent) != 0 ) slots.List.Add( new Slot { Camera = key, Layer = SceneLayerType.Translucent } );
-		if ( (flags & ObjectFlags.CastShadows) == ObjectFlags.CastShadows ) slots.List.Add( new Slot { Camera = key, Layer = SceneLayerType.Shadow } );
+		if ( (flags & ObjectFlags.IsOpaque) != 0 ) slots.List.Add( new Slot { Camera = key, Layer = SceneLayerType.Opaque, MainHash = mainHash } );
+		if ( (flags & ObjectFlags.IsTranslucent) != 0 ) slots.List.Add( new Slot { Camera = key, Layer = SceneLayerType.Translucent, MainHash = mainHash } );
+		if ( (flags & ObjectFlags.CastShadows) == ObjectFlags.CastShadows ) slots.List.Add( new Slot { Camera = key, Layer = SceneLayerType.Shadow, MainHash = mainHash } );
 	}
 
 	static void SetCamera( CFrustum frustum, SceneCamera camera )
@@ -415,30 +446,33 @@ internal static class GameDrawExtract
 	}
 
 	/// <summary>
-	/// Around a custom object's drawing in a frame: the camera it's drawn for (the root view's host attributes) and whether
-	/// it's the camera's overlay, which pick the recording a game custom object replays (<see cref="Draws"/>).
+	/// Around a custom object's drawing in a frame: the camera it's drawn for (the root view's host), which of the camera's
+	/// views (its view hash; 0 for shadows, which are the camera's whichever view drew them) and whether it's the camera's
+	/// overlay, which pick the recording a game custom object replays (<see cref="Draws"/>).
 	/// </summary>
-	internal static DrawingScope DrawingFor( RenderAttributes camera, bool overlay )
+	internal static DrawingScope DrawingFor( RenderAttributes camera, int viewHash, bool overlay )
 	{
-		var scope = new DrawingScope( drawingFor, drawingOverlay );
+		var scope = new DrawingScope( drawingFor, drawingView, drawingOverlay );
 		drawingFor = camera;
+		drawingView = viewHash;
 		drawingOverlay = overlay;
 		return scope;
 	}
 
-	internal readonly ref struct DrawingScope( RenderAttributes camera, bool overlay )
+	internal readonly ref struct DrawingScope( RenderAttributes camera, int viewHash, bool overlay )
 	{
 		public void Dispose()
 		{
 			drawingFor = camera;
+			drawingView = viewHash;
 			drawingOverlay = overlay;
 		}
 	}
 
 	/// <summary>
 	/// Draw a game custom object where a frame draws it, if it's done here: on the render thread its recording for this view
-	/// and layer replays (or nothing draws, with none), and true; elsewhere false, and the caller runs its drawing (a frame
-	/// on the main thread teaching its slots). Game code never runs on the render thread.
+	/// and layer replays (or nothing draws, with none: a miss, said once per object type), and true; elsewhere false, and the
+	/// caller runs its drawing (a frame on the main thread teaching its slots). Game code never runs on the render thread.
 	/// </summary>
 	internal static bool Draws( SceneCustomObject custom )
 	{
@@ -449,10 +483,10 @@ internal static class GameDrawExtract
 		}
 
 		var exact = Ask( custom, out var other );
-		var slot = exact is { RecordedFrame: var at } && at == frame ? exact : other;
+		var slot = exact is { RecordedFrame: var at } && at == frame ? exact : custom.ViewIndependent ? other : null;
 		if ( slot is null )
 		{
-			Interlocked.Increment( ref misses );
+			Missed( custom );
 			return true;
 		}
 
@@ -462,7 +496,7 @@ internal static class GameDrawExtract
 		return true;
 	}
 
-	// The slot for this view and layer (made if there's none, and learned from the block it's drawn in), and another camera's
+	// The slot for this view and layer (made if there's none, and learned from the block it's drawn in), and another view's
 	// slot of the same kind recorded this frame
 	static Slot Ask( SceneCustomObject custom, out Slot other )
 	{
@@ -473,17 +507,44 @@ internal static class GameDrawExtract
 		var key = drawingFor;
 		var layer = Graphics.LayerType;
 		var overlay = drawingOverlay;
-		Slot exact = null;
+		var shadow = layer == SceneLayerType.Shadow;
+		var hash = shadow ? 0 : drawingView;
+		var face = !shadow && Graphics.CurrentView is BorealisGpuView gpu ? gpu.CubeFace : -1;
+		Slot exact = null, unclaimed = null;
 		foreach ( var slot in slots.List )
 		{
 			if ( slot.Layer != layer || slot.Overlay != overlay ) continue;
-			if ( slot.Camera == key ) exact = slot;
-			else if ( slot.RecordedFrame == frame ) other ??= slot;
+			if ( slot.Camera == key )
+			{
+				// Shadows are recorded once for the camera, without a frustum: one slot whichever view drew them
+				if ( shadow || slot.ViewKnown && slot.ViewHash == hash && slot.CubeFace == face )
+				{
+					exact = slot;
+					continue;
+				}
+
+				// A slot predicted for the camera's own view is taken by it
+				if ( !slot.ViewKnown && unclaimed is null && face < 0 && (hash == 0 || hash == slot.MainHash) )
+				{
+					unclaimed = slot;
+					continue;
+				}
+			}
+
+			if ( slot.RecordedFrame == frame ) other ??= slot;
+		}
+
+		if ( exact is null && unclaimed is not null )
+		{
+			exact = unclaimed;
+			exact.ViewKnown = true;
+			exact.ViewHash = hash;
+			exact.CubeFace = face;
 		}
 
 		if ( exact is null && key is not null )
 		{
-			exact = new Slot { Camera = key, Layer = layer, Overlay = overlay };
+			exact = new Slot { Camera = key, Layer = layer, Overlay = overlay, ViewKnown = true, ViewHash = hash, CubeFace = face };
 			slots.List.Add( exact );
 		}
 
@@ -495,6 +556,22 @@ internal static class GameDrawExtract
 		}
 
 		return exact;
+	}
+
+	static readonly HashSet<Type> warnedMisses = new();
+
+	// A draw with no recording for its view: nothing drawn this frame, recorded from the next. Said once per object type, with
+	// the view, so a missing effect on the render thread can be traced (r_custom_extract counts them)
+	static void Missed( SceneCustomObject custom )
+	{
+		Interlocked.Increment( ref misses );
+		var type = custom.GetType();
+		lock ( warnedMisses )
+		{
+			if ( !warnedMisses.Add( type ) ) return;
+		}
+
+		Log.Warning( $"A {type.Name} drew nothing in a view its drawing wasn't recorded for ({Graphics.LayerType}{(drawingOverlay ? " overlay" : "")}, view {drawingView:x8}): its drawing runs on the main thread for the views the frame draws, and this one is recorded from the next frame. r_custom_extract counts these." );
 	}
 
 	// What the block the object is drawn in says, for its next recording's view

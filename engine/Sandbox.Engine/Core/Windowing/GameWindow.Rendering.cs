@@ -182,7 +182,8 @@ internal sealed partial class GameWindow
 	/// <summary>
 	/// Why this frame draws on the main thread (serial, as before the render thread), or null for the render thread: game code
 	/// would run in its drawing (a load drawn by the game itself, a game's custom object, a renderer drawn from a command list),
-	/// or something reads the frame on this thread (a recording, the dev tools' dock).
+	/// or something reads the frame on this thread (a recording). The dev tools don't change it: the dock draws on whichever
+	/// thread draws the overlay, so what they show is the path players run.
 	/// </summary>
 	string InlineReason()
 	{
@@ -197,7 +198,6 @@ internal sealed partial class GameWindow
 	{
 		if ( !BorealisGpuFrameThread.Enabled ) return "serial";
 		if ( !BorealisGpuFrameThread.Draws ) return "off";
-		if ( Sandbox.Diagnostics.DevTools.IsOpen ) return "dev tools";
 		if ( ScreenRecorder.IsRecording() ) return "recording";
 		return null;
 	}

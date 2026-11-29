@@ -251,6 +251,12 @@ public sealed class RenderView
 	internal object HostView { get; set; }
 
 	/// <summary>
+	/// Which of the host's views of its camera this is (the host's view hash), alongside <see cref="HostView"/>. Borealis never
+	/// reads it.
+	/// </summary>
+	internal int HostViewHash { get; set; }
+
+	/// <summary>
 	/// Minimum screen size (<c>CFrustum::ComputeScreenSize</c>). Defaults to 0.25%; zero disables size culling.
 	/// </summary>
 	public float SizeCullThreshold { get; set; } = 0.0025f;

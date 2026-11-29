@@ -478,6 +478,7 @@ internal sealed partial class SceneBridge
 		FillView( leadView, lead, setup, renderSize, render );
 		leadView.SubWorlds = view.SubWorlds;
 		leadView.HostView = lead.Attributes;
+		leadView.HostViewHash = setup.ViewHash;
 		leadView.Update();
 		return leadView;
 	}
