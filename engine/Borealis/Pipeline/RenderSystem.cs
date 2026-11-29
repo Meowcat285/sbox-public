@@ -355,17 +355,21 @@ public sealed partial class RenderSystem : IDisposable
 
 	/// <summary>
 	/// Before a child view of this system's frame prepares (water's refraction, from the middle of this frame's recording):
-	/// submit this frame's setup and segments up to its last shadow layer, recording what workers haven't yet, so its shadow
-	/// maps reach the GPU before the child's draws and the child uses them rather than drawing them again. Not for a
-	/// reflection, which keeps cascades of its own (<see cref="RenderView.Reflection"/>), nor where the segments can't go
-	/// on their own (<see cref="FrameRecorder.SubmitThrough"/>): the child then draws the maps itself.
+	/// see that this frame's setup and segments up to its last shadow layer reach the GPU before the child's draws, so the
+	/// child uses its shadow maps rather than drawing them again. A child left to finish after its workers
+	/// (<paramref name="childLeftUnfinished"/>) is submitted after this frame's recording, so they're promised
+	/// (<see cref="FrameRecorder.PromiseThrough"/>) and go once recorded, without waiting for the workers; for any other
+	/// they're submitted now, recording what workers haven't yet and waiting for the rest. Not for a reflection, which keeps
+	/// cascades of its own (<see cref="RenderView.Reflection"/>), nor where the segments can't go on their own
+	/// (<see cref="FrameRecorder.SubmitThrough"/>): the child then draws the maps itself.
 	/// </summary>
-	void SubmitShadowsFor( RenderView child )
+	void SubmitShadowsFor( RenderView child, bool childLeftUnfinished )
 	{
 		if ( child.Reflection || frame.View is null ) return;
 
 		// Maps this frame didn't draw are on the GPU already
-		if ( shadows.Drawn.Length == 0 || recorder.SubmitThrough( recorder.LastSegmentOf<ShadowsReadyLayer>( frame ) ) ) shadows.Submitted();
+		var last = recorder.LastSegmentOf<ShadowsReadyLayer>( frame );
+		if ( shadows.Drawn.Length == 0 || (childLeftUnfinished ? recorder.PromiseThrough( last ) : recorder.SubmitThrough( last )) ) shadows.Submitted();
 	}
 
 	/// <summary>
@@ -384,7 +388,7 @@ public sealed partial class RenderSystem : IDisposable
 		// A child view of a frame this thread is recording: the parent's shadow maps go to the GPU first, so it uses them
 		if ( recordingHere is { } parent && parent != this )
 		{
-			using ( Zones.ShadowsFirst.Start() ) parent.SubmitShadowsFor( view );
+			using ( Zones.ShadowsFirst.Start() ) parent.SubmitShadowsFor( view, LeavesUnfinished( output ) );
 		}
 
 		view.Update();
@@ -568,6 +572,9 @@ public sealed partial class RenderSystem : IDisposable
 			// When the window's frame was handed over, so the dev tools can place its plan on their timeline
 			var tag = window ? host.Submitting( handedOver, view ) : 0;
 			if ( plan is not null ) { plan.SubmitTicks = handedOver; plan.SubmitTag = tag; plan.View = view; }
+
+			// After the shadow maps the parent promised this child (SubmitShadowsFor), if it's still recording
+			parent?.recorder.SubmitPromised( wait: true );
 			recorder.Submit();
 			submitted = true;
 			shadows.Submitted();

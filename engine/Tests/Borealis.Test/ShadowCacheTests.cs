@@ -3,6 +3,8 @@ using Borealis.Features;
 using Borealis.Gpu;
 using BorealisTests.Headless;
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using static BorealisTests.TestScenes;
 
 namespace BorealisTests;
@@ -518,6 +520,10 @@ public class ShadowCacheTests
 		public ViewTarget Target;
 		public int Rendered;
 
+		// Whether it was left to finish, and what runs after it rendered
+		public bool LeftUnfinished;
+		public Action AfterChild;
+
 		public ChildViewCustom( Vector3 position )
 		{
 			LocalBounds = UnitBox;
@@ -531,6 +537,8 @@ public class ShadowCacheTests
 			if ( Rendered > 0 || layer is not OpaqueLayer ) return;
 			Rendered++;
 			Child.Render( World, View, Target );
+			LeftUnfinished = Child.IsUnfinished;
+			AfterChild?.Invoke();
 		}
 	}
 
@@ -569,6 +577,71 @@ public class ShadowCacheTests
 			if ( reflection ) Assert.AreEqual( 6, child.ShadowMaps.Passes.Length, "a reflection draws it again" );
 			else Assert.AreEqual( 0, child.ShadowMaps.Passes.Length, "the child uses the parent's" );
 		}
+	} );
+
+	/// <summary>
+	/// A layer recorded off the main thread among the shadow layers that, on a worker, waits to be let go: it's still
+	/// recording when the child view asks for the parent's shadow segments.
+	/// </summary>
+	sealed class HeldLayer() : RenderLayer( "Test held" )
+	{
+		public readonly System.Threading.ManualResetEventSlim Go = new();
+		public int MainThread;
+		public bool OnMainThread, Waited;
+		public override bool RecordsOffMainThread => true;
+
+		public override void Record( RenderFrame frame, GpuContext context, ref RenderStats stats )
+		{
+			if ( System.Environment.CurrentManagedThreadId == MainThread ) OnMainThread = true;
+			else Waited = Go.Wait( 2000 );
+		}
+	}
+
+	/// <summary>
+	/// A child view left to finish after its workers (<see cref="RenderSystem.MayFinishLater"/>) still uses the maps its parent
+	/// drew, but the parent doesn't wait for the shadow segments a worker is still recording when the child asks: they're
+	/// promised, and reach the GPU once recorded, ahead of the child.
+	/// </summary>
+	[TestMethod]
+	public void ADeferredChildViewUsesTheParentsMapsWithoutWaitingForThem() => WithoutUpdates( () =>
+	{
+		Borealis.Shadows.ShadowMapper.ResetCache();
+		var world = new RenderWorld();
+		world.Lighting.SunColor = Color.Black;
+		for ( int i = 0; i < 200; i++ )
+			world.Add( new MeshObject( TestMesh( false ), new Transform( new Vector3( 300 + i % 20, i / 20 - 5, -20 ) ) ) );
+		world.Add( new LightObject( LightObject.LightKind.Point, new Transform( new Vector3( 300, 0, 0 ) ) ) { Radius = 50 } );
+
+		using var target = ViewTarget.Create( new Vector2Int( 320, 240 ) );
+		using var childTarget = ViewTarget.Create( new Vector2Int( 160, 120 ) );
+		using var parent = new RenderSystem { ParallelRecording = true };
+		using var child = new RenderSystem { ParallelRecording = true, MayFinishLater = true };
+		var held = new HeldLayer { MainThread = System.Environment.CurrentManagedThreadId };
+		var layers = parent.Layers.ToList();
+		layers.Insert( layers.FindIndex( l => l is ShadowsReadyLayer ), held );
+		parent.Layers = [.. layers];
+		var custom = new ChildViewCustom( new Vector3( 280, 0, 0 ) ) { Child = child, View = LookingDownX(), Target = childTarget, AfterChild = held.Go.Set };
+		world.Add( custom );
+
+		List<GpuSubmission> submissions;
+		using ( var frame = HeadlessRenderHost.Headless.Capture() )
+		{
+			RenderHost.Current.NextFrame();
+			parent.Render( world, LookingDownX(), target );
+			submissions = frame.Submissions.ToList();
+		}
+
+		if ( held.OnMainThread ) Assert.Inconclusive( "no worker took the held layer's segment" );
+		Assert.AreEqual( 1, custom.Rendered );
+		Assert.IsTrue( custom.LeftUnfinished, "the child is left to finish" );
+		Assert.IsTrue( held.Waited, "the child rendered while the held segment was still recording" );
+		Assert.AreEqual( 6, parent.ShadowMaps.Passes.Length, "the parent draws the point light's map" );
+		Assert.AreEqual( 0, child.ShadowMaps.Passes.Length, "the child uses the parent's" );
+
+		// The parent's shadow segments reach the GPU before the child's forward segments (the first)
+		var lastShadow = submissions.FindLastIndex( s => s.Commands.Any( c => c.In( "Shadow" ) ) );
+		var firstForward = submissions.FindIndex( s => s.Commands.Any( c => c.In( "Opaque Forward" ) ) );
+		Assert.IsTrue( lastShadow >= 0 && firstForward > lastShadow, $"shadows ({lastShadow}) before the child's draws ({firstForward})" );
 	} );
 
 	/// <summary>

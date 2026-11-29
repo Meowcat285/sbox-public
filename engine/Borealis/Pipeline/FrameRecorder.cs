@@ -22,9 +22,12 @@ internal sealed partial class FrameRecorder : IDisposable
 	readonly RenderHost host;
 
 	/// <summary>
-	/// The most pool threads a frame records on at once (<see cref="RecordThreads"/>).
+	/// The most pool threads a frame records on at once (<see cref="RecordThreads"/>), or <c>BOREALIS_RECORD_THREADS</c> when
+	/// that's set, for measuring.
 	/// </summary>
-	static readonly int MaxRecordThreads = RecordThreads( Environment.ProcessorCount, CpuCores.Physical );
+	static readonly int MaxRecordThreads = int.TryParse( Environment.GetEnvironmentVariable( "BOREALIS_RECORD_THREADS" ), out var threads ) && threads > 0
+		? threads
+		: RecordThreads( Environment.ProcessorCount, CpuCores.Physical );
 
 	/// <summary>
 	/// Pool threads to record on beside this one: one fewer than the logical processors, at most 8, and with SMT (fewer
@@ -313,6 +316,7 @@ internal sealed partial class FrameRecorder : IDisposable
 	/// </summary>
 	public void Plan( RenderFrame frame, bool parallel, bool asyncCompute = false )
 	{
+		promisedThrough = -1;
 		segmentCount = 0;
 		layerCount = 0;
 		recordCount = 0;
@@ -869,6 +873,7 @@ internal sealed partial class FrameRecorder : IDisposable
 				{
 					mainSlot = i;
 					RecordClaimed( i );
+					if ( promisedThrough >= 0 ) SubmitPromised( wait: false );
 				}
 			}
 
@@ -900,6 +905,8 @@ internal sealed partial class FrameRecorder : IDisposable
 	public void EndRecording( ref RenderStats stats )
 	{
 		Join();
+
+		SubmitPromised( wait: true );
 		var start = recordStart;
 		stats.RecordMs = Stopwatch.GetElapsedTime( start ).TotalMilliseconds;
 		stats.RecordWaitMs = Stopwatch.GetElapsedTime( mainDone ).TotalMilliseconds;
@@ -947,17 +954,49 @@ internal sealed partial class FrameRecorder : IDisposable
 	/// </summary>
 	public bool SubmitThrough( int last )
 	{
-		if ( submittedSegments > 0 || last < 0 || last + 1 >= segmentCount || mainSlot <= last || !SeparateContexts ) return false;
-		if ( segments[last + 1].Borrows >= 0 || Carries( last + 1 ) || segmentFailed ) return false;
+		if ( !CanSubmitThrough( last ) ) return false;
+		promisedThrough = last;
+		return SubmitPromised( wait: true );
+	}
 
+	/// <summary>
+	/// Promise to submit the frames' setup and segments up to and including <paramref name="last"/> before anything submitted
+	/// later than this recording's end: a child view rendered from a later segment and left to finish after its workers, which
+	/// reaches the GPU only after this frame's recording (or when <see cref="SubmitPromised"/> is called for it). What workers
+	/// haven't claimed of them is recorded here, as <see cref="SubmitThrough"/> does, but what they're recording isn't waited
+	/// for: they go once recorded, checked between this thread's segments, and at the latest when the recording ends
+	/// (<see cref="EndRecording"/>). False, promising nothing, where <see cref="SubmitThrough"/> can't.
+	/// </summary>
+	public bool PromiseThrough( int last )
+	{
+		if ( !CanSubmitThrough( last ) ) return false;
+		promisedThrough = last;
+		for ( int i = 0; i <= last; i++ ) RecordClaimed( i );
+		SubmitPromised( wait: false );
+		return true;
+	}
+
+	/// <summary>
+	/// Keep <see cref="PromiseThrough"/>'s promise now: submit the segments it promised, recording what workers haven't
+	/// claimed of them and waiting for the rest, or with <paramref name="wait"/> false only if they're all recorded already.
+	/// True once they're submitted or when nothing was promised; false when they aren't yet, or a segment's recording threw
+	/// (the promise is dropped then).
+	/// </summary>
+	public bool SubmitPromised( bool wait )
+	{
+		var last = promisedThrough;
+		if ( last < 0 ) return true;
 		for ( int i = 0; i <= last; i++ )
 		{
-			RecordClaimed( i );
+			if ( Volatile.Read( ref segmentStates[i] ) == Recorded ) continue;
+			if ( !wait ) return false;
 
+			RecordClaimed( i );
 			using var _ = Zones.SubmitThroughWait.Start();
 			WaitRecorded( ref segmentStates[i] );
 		}
 
+		promisedThrough = -1;
 		if ( segmentFailed ) return false;
 
 		SubmitSetup();
@@ -965,6 +1004,17 @@ internal sealed partial class FrameRecorder : IDisposable
 		submittedSegments = last + 1;
 		return true;
 	}
+
+	/// <summary>
+	/// Whether the setup and segments through <paramref name="last"/> can go on their own, from the main thread recording a
+	/// later segment: nothing submitted or promised yet, recording on separate lists, the next segment sharing neither a list
+	/// nor a rendering scope with them, and no recording failed.
+	/// </summary>
+	bool CanSubmitThrough( int last ) => promisedThrough < 0 && submittedSegments == 0 && last >= 0 && last + 1 < segmentCount && mainSlot > last
+		&& SeparateContexts && segments[last + 1].Borrows < 0 && !Carries( last + 1 ) && !segmentFailed;
+
+	/// <summary>The last segment <see cref="PromiseThrough"/> promised to submit early and that isn't submitted yet, or -1.</summary>
+	int promisedThrough = -1;
 
 	/// <summary>
 	/// Wait for a worker to finish the segment whose state is <paramref name="state"/>: spinning, then yielding, never
@@ -1266,6 +1316,7 @@ internal sealed partial class FrameRecorder : IDisposable
 	public void End()
 	{
 		Join();
+		promisedThrough = -1;
 
 		// Not what was submitted early
 		for ( int i = 0; i < _computeBatchCount; i++ )
@@ -1297,6 +1348,7 @@ internal sealed partial class FrameRecorder : IDisposable
 	/// </summary>
 	public void Clear()
 	{
+		promisedThrough = -1;
 		submittedSegments = 0;
 		setupSubmitted = false;
 		for ( int i = 0; i < segmentCount; i++ )
