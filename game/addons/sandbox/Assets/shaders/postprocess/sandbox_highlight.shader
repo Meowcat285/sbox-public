@@ -122,16 +122,16 @@ float OutlineRadius()
 	return ( _LineSize / 64.0f ) / length( g_vInvViewportSize );
 }
 
-// Corner 0-3 of the quad round edge a-b: past a, then past b, on one side then the other, half a pixel more than the
-// outline's width every way. An end behind the camera leaves the quad empty
-PixelInput OutlineCorner( PixelInput a, PixelInput b, uint nCorner, float flRadius )
+// Corner 0-3 of the quad round edge a-b (their clip positions), from o, the vertex of the end it's past: past a, then past
+// b, on one side then the other, half a pixel more than the outline's width every way. An end behind the camera leaves the
+// quad empty
+PixelInput OutlineCorner( PixelInput o, float4 vA4, float4 vB4, uint nCorner, float flRadius )
 {
 	bool bEnd = nCorner >= 2;
-	PixelInput o = bEnd ? b : a;
 
 	float2 vHalfViewport = 0.5 / g_vInvViewportSize;
-	float2 vA = a.vPositionPs.xy / a.vPositionPs.w * vHalfViewport;
-	float2 vB = b.vPositionPs.xy / b.vPositionPs.w * vHalfViewport;
+	float2 vA = vA4.xy / vA4.w * vHalfViewport;
+	float2 vB = vB4.xy / vB4.w * vHalfViewport;
 	float2 vAlong = vB - vA;
 	float flLength = length( vAlong );
 	vAlong = flLength > 1e-4 ? vAlong / flLength : float2( 1, 0 );
@@ -139,7 +139,7 @@ PixelInput OutlineCorner( PixelInput a, PixelInput b, uint nCorner, float flRadi
 	float flHalf = flRadius + 0.5;
 
 	float2 vPixel = ( bEnd ? vB + vAlong * flHalf : vA - vAlong * flHalf ) + vAcross * ( ( nCorner & 1 ) != 0 ? -flHalf : flHalf );
-	if ( a.vPositionPs.w > 0.01 && b.vPositionPs.w > 0.01 ) o.vPositionPs.xy = vPixel / vHalfViewport * o.vPositionPs.w;
+	if ( vA4.w > 0.01 && vB4.w > 0.01 ) o.vPositionPs.xy = vPixel / vHalfViewport * o.vPositionPs.w;
 
 	o.vOutlinePixel = vPixel;
 	o.vOutlineEdge = float4( vA, vB );
@@ -154,9 +154,12 @@ PixelInput OutlineCorner( PixelInput a, PixelInput b, uint nCorner, float flRadi
 	uint nEdge = s < 5 ? 0 : ( s < 11 ? 1 : 2 );
 	uint nQuadCorner = s < 4 ? s : s == 4 ? 3 : s <= 6 ? 0 : s <= 9 ? s - 6 : s == 10 ? 3 : s <= 12 ? 0 : s - 12;
 
-	PixelInput a = FinalizeVertex( ProcessVertex( CornerInput( i, c, nEdge ) ) );
-	PixelInput b = FinalizeVertex( ProcessVertex( CornerInput( i, c, ( nEdge + 1 ) % 3 ) ) );
-	return OutlineCorner( a, b, nQuadCorner, OutlineRadius() );
+	// The vertex of the end the corner is past, whole; of the other end only its position is used, so only that is kept
+	bool bEnd = nQuadCorner >= 2;
+	uint nA = nEdge, nB = ( nEdge + 1 ) % 3;
+	PixelInput o = FinalizeVertex( ProcessVertex( CornerInput( i, c, bEnd ? nB : nA ) ) );
+	float4 vOther = FinalizeVertex( ProcessVertex( CornerInput( i, c, bEnd ? nA : nB ) ) ).vPositionPs;
+	return OutlineCorner( o, bEnd ? vOther : o.vPositionPs, bEnd ? o.vPositionPs : vOther, nQuadCorner, OutlineRadius() );
 }
 
 #else
