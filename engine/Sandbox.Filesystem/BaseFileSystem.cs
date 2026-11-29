@@ -717,7 +717,6 @@ public class BaseFileSystem
 		{
 			if ( system is not Zio.FileSystems.AggregateFileSystem fs || filesystem?.system is not { } child ) return;
 			if ( fs.GetFileSystems().Contains( child ) ) return;
-			System.Threading.Interlocked.Increment( ref mountChanges );
 
 			// Zio adds the child before it starts its watchers, so even a failed watch needs an unmount.
 			(filesystem.mountedIn ??= new()).AddOrUpdate( fs, this );
@@ -732,6 +731,12 @@ public class BaseFileSystem
 				// filesystem, and that's what runs us out of inotify instances - see Watch().
 				// The mount itself is what matters here; losing the watch costs hot reload.
 				Log.Warning( $"Mounted {filesystem} but couldn't watch it for changes ({e.Message})" );
+			}
+			finally
+			{
+				// Counted once the child is there: a reader that sees the new count finds the new files, and one that looked
+				// before it keeps the old count with what it didn't find, so it looks again
+				System.Threading.Interlocked.Increment( ref mountChanges );
 			}
 		}
 	}

@@ -501,6 +501,58 @@ public class ShaderDrawTests : GpuTest
 		}
 	}
 
+	/// <summary>
+	/// A shader asked for after a mount finds what the mount brought, even while a look from before the mount is still going:
+	/// it doesn't join that look or keep its miss.
+	/// </summary>
+	[TestMethod]
+	public void ShadersMissedBeforeAMountAreFoundAfterIt()
+	{
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-mount-miss-{Guid.NewGuid():N}" );
+		System.IO.Directory.CreateDirectory( folder );
+		var compiled = System.IO.Path.Combine( folder, "mount_miss_test.shader_c" );
+		System.IO.File.WriteAllBytes( compiled, ShaderFileTests.Files.Read( "shaders/unlit.shader" ) );
+		using var looking = new System.Threading.ManualResetEventSlim();
+		using var mountDone = new System.Threading.ManualResetEventSlim();
+		try
+		{
+			using var backend = new Borealis.Backend.BackendDevice( Device );
+			long mounts = 0;
+			var mounted = false;
+			backend.Content.SourcesVersion = () => System.Threading.Interlocked.Read( ref mounts );
+			backend.Content.Resolve = path =>
+			{
+				if ( !path.EndsWith( "mount_miss_test.shader_c", StringComparison.OrdinalIgnoreCase ) ) return null;
+				if ( System.Threading.Volatile.Read( ref mounted ) ) return compiled;
+
+				// The look from before the mount: still going when the mount lands
+				looking.Set();
+				mountDone.Wait( TimeSpan.FromSeconds( 20 ) );
+				return null;
+			};
+
+			var before = System.Threading.Tasks.Task.Run( () => backend.Shaders.Load( "shaders/mount_miss_test.shader" ) );
+			Assert.IsTrue( looking.Wait( TimeSpan.FromSeconds( 20 ) ), "the first look started" );
+
+			// The mount: its files are there, then the version moves
+			System.Threading.Volatile.Write( ref mounted, true );
+			System.Threading.Interlocked.Increment( ref mounts );
+			var after = System.Threading.Tasks.Task.Run( () => backend.Shaders.Load( "shaders/mount_miss_test.shader" ) );
+			var finished = after.Wait( TimeSpan.FromSeconds( 10 ) );
+			mountDone.Set();
+			Assert.IsTrue( finished, "a look after the mount doesn't wait for the one before it" );
+			Assert.IsNotNull( after.Result, "found after the mount" );
+
+			Assert.IsTrue( before.Wait( TimeSpan.FromSeconds( 20 ) ) );
+			Assert.IsNotNull( backend.Shaders.Load( "shaders/mount_miss_test.shader" ), "the miss from before the mount isn't kept" );
+		}
+		finally
+		{
+			mountDone.Set();
+			System.IO.Directory.Delete( folder, true );
+		}
+	}
+
 	static Vector4 Half4( byte[] pixels, int x, int y )
 	{
 		var i = (y * Size + x) * 8;

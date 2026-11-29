@@ -16,8 +16,9 @@ public sealed class ShaderLibrary : IDisposable
 	readonly Device gpu;
 	readonly Dictionary<string, ShaderFile> files = new( StringComparer.OrdinalIgnoreCase );
 
-	// Loads in progress, so threads asking for the same shader at once load (and recompile) it once
-	readonly Dictionary<string, Lazy<(ShaderFile Shader, bool Found)>> loading = new( StringComparer.OrdinalIgnoreCase );
+	// Loads in progress, with the files' version each started in, so threads asking for the same shader at once (in the same
+	// version) load (and recompile) it once
+	readonly Dictionary<string, ((int, long) Version, Lazy<(ShaderFile Shader, bool Found)> Load)> loading = new( StringComparer.OrdinalIgnoreCase );
 
 	// Shaders not found, with the files' version they weren't found in (ContentFiles.Version): asked again with nothing
 	// mounted or added since, they're still not there. A surface shader (complex, blendable, static_overlay, glass) has no
@@ -116,7 +117,10 @@ public sealed class ShaderLibrary : IDisposable
 		{
 			if ( files.TryGetValue( key, out var cached ) ) return cached;
 			if ( missing.TryGetValue( key, out var lookedIn ) && lookedIn == version ) return null;
-			if ( !loading.TryGetValue( key, out load ) ) loading[key] = load = new( () => LoadUncached( key ) );
+
+			// A load that started in an earlier version may have looked before a mount this one sees: not joined
+			if ( loading.TryGetValue( key, out var inFlight ) && inFlight.Version == version ) load = inFlight.Load;
+			else loading[key] = (version, load = new( () => LoadUncached( key ) ));
 		}
 
 		try
@@ -133,7 +137,10 @@ public sealed class ShaderLibrary : IDisposable
 		}
 		finally
 		{
-			lock ( files ) loading.Remove( key );
+			lock ( files )
+			{
+				if ( loading.TryGetValue( key, out var inFlight ) && inFlight.Load == load ) loading.Remove( key );
+			}
 		}
 	}
 
