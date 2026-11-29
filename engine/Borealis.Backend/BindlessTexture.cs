@@ -14,17 +14,25 @@ public enum BindlessAccess
 
 /// <summary>
 /// A texture a dispatch reaches by bindless index, set under a name on its attributes
-/// (<see cref="ShaderAttributes.SetBindless"/>): which texture, how it's reached and which mips (<paramref name="MipCount"/> 0
-/// for the rest from <paramref name="FirstMip"/>). The dispatch puts those mips in the layout the access wants, whatever
-/// else its shader reaches; an integer constant of the same name reads the slot (sampled or storage).
+/// (<see cref="ShaderAttributes.SetBindless"/>): which texture, how it's reached and which mips. Sampled, it's
+/// <paramref name="MipCount"/> mips from <paramref name="FirstMip"/> (0 for the rest); written, it's the one mip
+/// <paramref name="FirstMip"/> (a storage view holds one). The dispatch puts those mips in the layout the access wants, and
+/// an integer constant of the same name reads the slot of a view of exactly those mips: the texture's own slot for the
+/// whole texture (sampled) or mip 0 (written), else a view's the dispatch makes (<see cref="View"/>).
 /// </summary>
 public readonly record struct BindlessTexture( TextureHandle Texture, BindlessAccess Access, int FirstMip = 0, int MipCount = 0 )
 {
-	/// <summary>Whether this and <paramref name="other"/> name a mip in common.</summary>
-	public bool Overlaps( BindlessTexture other, int mips )
+	/// <summary>The view of the declared mips whose slot the shader reads, where the texture's own slot doesn't cover them; set by the dispatch.</summary>
+	public TextureViewHandle View { get; init; }
+
+	/// <summary>Whether the texture's own slot is the one: the whole texture sampled, or mip 0 written.</summary>
+	public bool OwnSlot => Access == BindlessAccess.Storage ? FirstMip == 0 : FirstMip == 0 && MipCount == 0;
+
+	/// <summary>The declared mips as a mask (mip <c>i</c> is bit <c>i</c>) of a texture of <paramref name="mips"/> mips.</summary>
+	public ulong Mask( int mips )
 	{
-		var end = MipCount == 0 ? mips : FirstMip + MipCount;
-		var otherEnd = other.MipCount == 0 ? mips : other.FirstMip + other.MipCount;
-		return FirstMip < otherEnd && other.FirstMip < end;
+		var count = Access == BindlessAccess.Storage ? 1 : MipCount == 0 ? mips - FirstMip : MipCount;
+		if ( count <= 0 || FirstMip >= 64 ) return 0;
+		return (count >= 64 ? ulong.MaxValue : (1UL << count) - 1) << FirstMip;
 	}
 }
