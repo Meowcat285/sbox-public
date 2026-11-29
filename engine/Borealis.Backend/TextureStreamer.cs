@@ -780,12 +780,15 @@ internal sealed class TextureStreamer
 			try
 			{
 				file = ReadMips( build.Content, build.Texture.Path, build.Top, ref build.Texture.Source, out length, build.UndecodedFrom );
+
+				// Between the read and the failure being noted: where a download that completes meanwhile would be seen if the
+				// failure looked the file up afresh
+				ReadForTests?.Invoke( build.Texture.Source );
 			}
 			finally
 			{
 				// The file as it was when it was read: a download that grows it meanwhile is a change the recheck sees
 				if ( file is null || file.TopMip != build.Top ) (build.ReadFrom, build.ReadLength) = (build.Texture.Source, length);
-				ReadForTests?.Invoke( build.Texture.Source );
 			}
 
 			if ( file is null || file.TopMip != build.Top || build.Gpu is null ) return file;
@@ -980,6 +983,9 @@ internal sealed class TextureStreamer
 
 	/// <summary>Called on the worker once a build has read its file (the file it read), for the tests to change it then.</summary>
 	internal static Action<string> ReadForTests;
+
+	/// <summary>Called before each read of a file's start in <see cref="ReadMips(ContentFiles, string, int, ref string, out long, int)"/> (the path, which read), for the tests.</summary>
+	internal static Action<string, int> PrefixReadForTests;
 
 	/// <summary>Textures the last recheck's snapshot still holds: none once it's done, so nothing unloaded is kept.</summary>
 	internal int RecheckingHeld
@@ -1302,9 +1308,11 @@ internal sealed class TextureStreamer
 		ContentBuffer data = default;
 		try
 		{
-			// The header and the tail fit the first read of most textures; finer mips read the header, then on to them
+			// The header and the tail fit the first read of most textures; finer mips read the header, then on to them. Every
+			// read is looked at before another, so the length given back is always that of a file whose bytes were looked at
+			PrefixReadForTests?.Invoke( path, 0 );
 			data = content.TryReadPrefixPooled( path, top < 0 ? TextureFile.TailBytes + 16384 : 16384, ref source, out length );
-			for ( int i = 0; !data.IsNull && i < 4; i++ )
+			for ( int i = 1; !data.IsNull; i++ )
 			{
 				var needed = TextureFile.PrefixNeeded( data.Span, top );
 				if ( needed <= data.Length )
@@ -1317,8 +1325,13 @@ internal sealed class TextureStreamer
 					return read;
 				}
 
+				// The whole file as it was opened (a loose file's; a package's length isn't known), and it doesn't hold them: it
+				// can't give them, at that length
+				if ( (length >= 0 && data.Length >= length) || i > 4 ) return null;
+
 				ContentBuffers.Return( data );
 				data = default;
+				PrefixReadForTests?.Invoke( path, i );
 				data = content.TryReadPrefixPooled( path, needed, ref source, out length );
 			}
 

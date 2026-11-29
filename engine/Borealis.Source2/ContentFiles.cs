@@ -221,7 +221,7 @@ public sealed class ContentFiles
 	{
 		if ( Find( path ) is { } file )
 		{
-			using var stream = new FileStream( file, FileMode.Open, FileAccess.Read, FileShare.Read, 1, FileOptions.SequentialScan );
+			using var stream = new FileStream( file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.SequentialScan );
 			var data = new byte[(int)Math.Min( stream.Length, Math.Max( most, 0 ) )];
 			stream.ReadExactly( data );
 			return data;
@@ -251,6 +251,13 @@ public sealed class ContentFiles
 	}
 
 	/// <summary>
+	/// Open a file to read it while others may replace it: the engine's downloader publishes a web texture's <c>.resident</c>
+	/// by deleting and renaming over the one a stream is reading, which a handle shared only for reading stops on Windows.
+	/// </summary>
+	internal static Microsoft.Win32.SafeHandles.SafeFileHandle OpenShared( string file ) =>
+		File.OpenHandle( file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, FileOptions.SequentialScan );
+
+	/// <summary>
 	/// As <see cref="TryReadPrefixPooled(string, long)"/>, from <paramref name="found"/> when it's set and still there (where
 	/// this path was found before), else from where it's found now, which it's set to (null for a package's). Something read
 	/// again and again (a streamed texture's mips) finds its file once: finding it makes a path for each folder looked in.
@@ -267,7 +274,7 @@ public sealed class ContentFiles
 		if ( found is null || !File.Exists( found ) ) found = Find( path );
 		if ( found is { } file )
 		{
-			using var handle = File.OpenHandle( file, FileMode.Open, FileAccess.Read, FileShare.Read, FileOptions.SequentialScan );
+			using var handle = OpenShared( file );
 			fileLength = RandomAccess.GetLength( handle );
 			var length = (int)Math.Min( fileLength, Math.Max( most, 0 ) );
 			var data = ContentBuffers.Rent( length );

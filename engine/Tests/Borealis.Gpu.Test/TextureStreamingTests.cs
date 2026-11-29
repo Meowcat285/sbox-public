@@ -551,6 +551,89 @@ public class TextureStreamingTests : GpuTest
 	}
 
 	/// <summary>
+	/// A read of a <c>.resident</c> that holds only coarser mips, with the download completing just before each of the
+	/// reader's reads in turn: the read either gives the mips, or fails noting a length whose bytes it looked at, never the
+	/// whole file's length without having looked at it (which the recheck would take as unchanged, so the mips stay
+	/// unreadable for good).
+	/// </summary>
+	[TestMethod]
+	public void AFailedReadNotesTheLengthOfWhatItLookedAt()
+	{
+		var path = StreamingTextures( 1 )[0];
+		var game = ContentFiles.FindGame();
+		var whole = File.ReadAllBytes( game.Find( path ) );
+		var folder = Path.Combine( Path.GetTempPath(), $"borealis-download-{Guid.NewGuid():N}" );
+		var empty = Path.Combine( folder, "empty" );
+		var copy = Path.Combine( folder, "download", path + "_c" );
+		var resident = copy + ".resident";
+		Directory.CreateDirectory( empty );
+		Directory.CreateDirectory( Path.GetDirectoryName( copy ) );
+		var partial = whole.AsSpan( 0, (int)TextureFile.PrefixNeeded( whole, 1 ) ).ToArray();
+		Assert.IsTrue( partial.Length > 16384, $"{path}: its coarser mips need more than the first read" );
+		var content = new ContentFiles( empty ) { Resolve = name => name.EndsWith( ".vtex_c", StringComparison.OrdinalIgnoreCase ) ? Path.Combine( folder, "download", name ) : null };
+		try
+		{
+			for ( int completeBefore = 1; completeBefore <= 5; completeBefore++ )
+			{
+				File.WriteAllBytes( copy, whole.AsSpan( 0, (int)TextureFile.PrefixNeeded( whole, TextureFile.Tail ) ).ToArray() );
+				File.WriteAllBytes( resident, partial );
+				var at = completeBefore;
+				TextureStreamer.PrefixReadForTests = ( read, index ) =>
+				{
+					if ( read == path && index == at ) File.WriteAllBytes( resident, whole );
+				};
+
+				string source = null;
+				var file = TextureStreamer.ReadMips( content, path, 0, ref source, out var length );
+				if ( file is not null )
+				{
+					Assert.AreEqual( 0, file.TopMip, $"completed before read {at}" );
+					file.Release();
+					continue;
+				}
+
+				Assert.AreNotEqual( (long)whole.Length, length, $"completed before read {at}: failed at the whole file's length without reading it" );
+				Assert.AreEqual( (long)partial.Length, length, $"completed before read {at}: the length it noted is the file it read" );
+			}
+		}
+		finally
+		{
+			TextureStreamer.PrefixReadForTests = null;
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// The engine's downloader publishes a web texture's <c>.resident</c> by removing the old one and renaming the new one
+	/// over it, while a stream may be reading the old: the reader's handle lets that happen (on Windows a handle shared only
+	/// for reading stops it; elsewhere it always goes), and the next read sees the new file.
+	/// </summary>
+	[TestMethod]
+	public void ADownloadIsPublishedOverAFileBeingRead()
+	{
+		var folder = Path.Combine( Path.GetTempPath(), $"borealis-publish-{Guid.NewGuid():N}" );
+		Directory.CreateDirectory( folder );
+		var resident = Path.Combine( folder, "texture.vtex_c.resident" );
+		File.WriteAllBytes( resident, new byte[100] );
+		File.WriteAllBytes( resident + ".tmp", new byte[300] );
+		try
+		{
+			using ( var reading = ContentFiles.OpenShared( resident ) )
+			{
+				File.Delete( resident );
+				File.Move( resident + ".tmp", resident );
+				Assert.AreEqual( 100, RandomAccess.GetLength( reading ), "the reader keeps reading what it opened" );
+			}
+
+			Assert.AreEqual( 300, new FileInfo( resident ).Length, "the download is published" );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
 	/// A texture growing in steps (its tail, then a coarser mip, then all of them) takes the mips it holds from its image
 	/// on the GPU (<see cref="TextureStreamer.CopyResidentMips"/>) and writes only the finer ones from its file, and the
 	/// image it ends with is every mip of the file, byte for byte. Off, every mip is written from the file.
