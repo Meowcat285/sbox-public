@@ -90,6 +90,9 @@ static class StartupLoadProject
 		CompileGroup.SuppressBuildNotifications = false;
 
 		IsLoading = false;
+
+		// The project's own VFX shaders, listed once with an offer to upgrade them (unless it said not to ask)
+		ShaderUpgrade.PromptForProject( Project.Current?.GetRootPath() );
 	}
 
 	/// <summary>

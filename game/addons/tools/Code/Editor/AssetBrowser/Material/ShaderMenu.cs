@@ -18,73 +18,21 @@ internal static class ShaderMenu
 	}
 
 	/// <summary>
-	/// Write the shader again as Slang in its place (a surface, or a standalone module), its VFX source kept beside it as
-	/// <c>name.shader.legacy</c>; asking first when an earlier upgrade's kept source is there.
+	/// Write the shader again as Slang in its place, its VFX source kept beside it as <c>name.shader.legacy</c>, through the
+	/// same upgrade and window as the prompt the editor shows on opening a project (<see cref="ShaderUpgradeWindow"/>);
+	/// asking first when an earlier upgrade's kept source is there.
 	/// </summary>
 	private static void UpgradeToSlang( string source )
 	{
+		var root = Project.Current?.GetRootPath();
 		var kept = ShaderUpgrade.LegacyPath( source );
 		if ( System.IO.File.Exists( kept ) )
 		{
-			Dialog.AskConfirm( () => _ = Upgrade( source, true ), $"{System.IO.Path.GetFileName( kept )} is there already, from an earlier upgrade. Replace it with {System.IO.Path.GetFileName( source )}'s source?", "Upgrade to Slang", "Replace" );
+			Dialog.AskConfirm( () => ShaderUpgradeWindow.Open( [source], root, upgradeNow: true, overwrite: true ), $"{System.IO.Path.GetFileName( kept )} is there already, from an earlier upgrade. Replace it with {System.IO.Path.GetFileName( source )}'s source?", "Upgrade to Slang", "Replace" );
 			return;
 		}
 
-		_ = Upgrade( source, false );
-	}
-
-	private static async Task Upgrade( string source, bool overwrite )
-	{
-		var legacy = await System.IO.File.ReadAllTextAsync( source );
-		var result = await ShaderUpgrade.UpgradeAsync( source, overwrite );
-		var notes = result.Notes.Count > 0 ? "\n\nNot converted to a surface:\n" + string.Join( "\n", result.Notes.Select( x => $"- {x}" ) ) : "";
-		var errors = result.Errors is null ? "" : $"\n\n{result.Errors}";
-
-		switch ( result.Kind )
-		{
-			case ShaderUpgrade.UpgradeKind.Surface:
-			case ShaderUpgrade.UpgradeKind.Module:
-				Log.Info( result.Message );
-				if ( result.Errors is not null ) Log.Warning( result.Errors );
-
-				// The surface and the VFX shader it came from: both drawn, each with its defaults
-				var (before, after) = result.Kind == ShaderUpgrade.UpgradeKind.Surface ? await CompareMaterials( legacy, result.Path ) : (null, null);
-				new ShaderUpgradeDialog( result.Message + notes + errors, result.Errors is null,
-					before, System.IO.Path.GetFileName( ShaderUpgrade.LegacyPath( source ) ), after, System.IO.Path.GetFileName( result.Path ) ).Show();
-
-				var asset = AssetSystem.RegisterFile( result.Path );
-				MainAssetBrowser.Instance?.Local.UpdateAssetList();
-				if ( asset is not null ) MainAssetBrowser.Instance?.Local.FocusOnAsset( asset );
-				break;
-
-			default:
-				Log.Warning( result.Message );
-				EditorUtility.DisplayDialog( "Upgrade to Slang", result.Message );
-				break;
-		}
-	}
-
-	/// <summary>
-	/// A material of the VFX shader and one of the surface made from it, each with its defaults; nulls when either can't be
-	/// made. Both are compiled from their text, as anonymous shaders: the two had the same name.
-	/// </summary>
-	private static async Task<(Material Before, Material After)> CompareMaterials( string legacySource, string slangPath )
-	{
-		try
-		{
-			var vfx = await Shader.CompileAsync( legacySource );
-			var surface = await Shader.CompileAsync( await System.IO.File.ReadAllTextAsync( slangPath ) );
-			if ( vfx is null || surface is null ) return (null, null);
-
-			var before = Material.Create( "shader_upgrade_before", vfx );
-			var after = Material.Create( "shader_upgrade_after", surface );
-			return before is null || after is null ? (null, null) : (before, after);
-		}
-		catch ( Exception e )
-		{
-			Log.Warning( $"Upgrade to Slang: can't draw the two side by side: {e.Message}" );
-			return (null, null);
-		}
+		ShaderUpgradeWindow.Open( [source], root, upgradeNow: true );
 	}
 
 	private static void CreateMaterialUsingShader( AssetEntry entry )

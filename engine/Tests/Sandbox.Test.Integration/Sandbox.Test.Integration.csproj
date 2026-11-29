@@ -28,6 +28,9 @@
 		<None Update="Data\MovementReplay\**\*" CopyToOutputDirectory="PreserveNewest" />
 		<None Update="Data\NativeGoldens\*" CopyToOutputDirectory="PreserveNewest" />
 		<None Update="Data\MaterialDescriptions\*" CopyToOutputDirectory="PreserveNewest" />
+		<None Include="..\Borealis.Gpu.Test\Content\vfx\unlit.shader" Link="Data\ShaderUpgrade\unlit.shader" CopyToOutputDirectory="PreserveNewest" />
+		<None Include="..\Borealis.Gpu.Test\Content\vfx\line.shader" Link="Data\ShaderUpgrade\line.shader" CopyToOutputDirectory="PreserveNewest" />
+		<None Include="..\Borealis.Gpu.Test\Data\simple.shader" Link="Data\ShaderUpgrade\simple.shader" CopyToOutputDirectory="PreserveNewest" />
 		<None Update="Resources\Audio\*">
 			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
 		</None>
