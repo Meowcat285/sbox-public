@@ -4760,10 +4760,10 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		{
 			using var zone = Zones.TextureStreaming.Start();
 			using var noContext = NoSyncContext.Enter();
+			// The writes go with the frame's next submission (the render thread's), ahead of anything that samples them: a submission
+			// here took the main thread milliseconds in the driver
 			using ( Gpu.DeferUploads() )
 				textures.Update();
-
-			if ( textures.Uploaded > 0 ) Gpu.Flush();
 		}
 	}
 

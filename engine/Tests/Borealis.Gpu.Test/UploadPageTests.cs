@@ -37,6 +37,39 @@ public class UploadPageTests : GpuTest
 	}
 
 	/// <summary>
+	/// A request bigger than the biggest page (a streamed texture's large mip) takes a page of its own, kept when its list is
+	/// done for the next big request rather than freed, until it's gone unused for a while: each was an allocation from the
+	/// driver on the thread writing it, and its free later.
+	/// </summary>
+	[TestMethod]
+	public void BigPagesAreKeptForTheNextBigRequests()
+	{
+		for ( ulong i = 0; i <= 2 * Device.UploadPageIdleFrames; i++ ) Device.BeginFrame();
+		Assert.AreEqual( 0, Device.FreeBigPageCount, "none kept before" );
+		var made = Device.BigPagesMade;
+		var reused = Device.BigPagesReused;
+
+		var list = Device.BeginCommandList( QueueType.Graphics, "Big mip" );
+		list.AllocateUpload( 9 << 20 );
+		Device.Wait( Device.Submit( list ) );
+		for ( int i = 0; i <= Device.FramesInFlight; i++ ) Device.BeginFrame();
+		Assert.AreEqual( 1, Device.FreeBigPageCount, "kept once its list is done" );
+		Assert.AreEqual( made + 1, Device.BigPagesMade );
+
+		// A smaller big request takes it again; one bigger than it makes another
+		list = Device.BeginCommandList( QueueType.Graphics, "Big mips" );
+		list.AllocateUpload( 12 << 20 );
+		list.AllocateUpload( 20 << 20 );
+		Device.Wait( Device.Submit( list ) );
+		Assert.AreEqual( reused + 1, Device.BigPagesReused, "the 16 MiB page held the 12 MiB request" );
+		Assert.AreEqual( made + 2, Device.BigPagesMade, "a 32 MiB page made for the 20 MiB one" );
+
+		// Unused for a window of frames: freed, one a frame
+		for ( ulong i = 0; i <= Device.UploadPageIdleFrames + 8; i++ ) Device.BeginFrame();
+		Assert.AreEqual( 0, Device.FreeBigPageCount, "freed once idle" );
+	}
+
+	/// <summary>
 	/// Pages each frame takes aren't trimmed: the free count at a frame's start overstated the spare by what the frame then
 	/// took, so every window freed small pages the next frame made again (Construct's steady frames made a few each time).
 	/// </summary>

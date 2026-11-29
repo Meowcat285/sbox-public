@@ -14,6 +14,13 @@ public sealed unsafe partial class Device
 	/// <summary>Frames a replacement waits for others to join it, so that one wait for the GPU swaps many images.</summary>
 	public int ReplaceAfterFrames { get; set; } = 16;
 
+	/// <summary>
+	/// Seconds a replacement waits for others to join it as well as <see cref="ReplaceAfterFrames"/>, or 0 for none: at a few
+	/// hundred frames a second, frames alone had a game's streaming swap images (each swap a wait for the GPU, a frame's worth)
+	/// three times a second.
+	/// </summary>
+	public double ReplaceAfterSeconds { get; set; }
+
 	/// <summary>Bytes of new images waiting that make them due at once, as video memory holds the old and the new until then.</summary>
 	public long ReplaceAfterBytes { get; set; } = 128L << 20;
 
@@ -27,6 +34,7 @@ public sealed unsafe partial class Device
 	readonly Dictionary<TextureHandle, TextureHandle> replacements = new();
 	readonly List<(TextureHandle Live, TextureHandle Image)> replacing = new();
 	ulong replaceSince;
+	long replaceSinceTicks;
 	long replaceBytes;
 	bool replaceNow;
 
@@ -62,7 +70,7 @@ public sealed unsafe partial class Device
 		{
 			had = replacements.Remove( texture, out superseded );
 			if ( had ) replaceBytes -= (long)Get( superseded ).Memory.Size;
-			else if ( replacements.Count == 0 ) replaceSince = FrameNumber;
+			else if ( replacements.Count == 0 ) (replaceSince, replaceSinceTicks) = (FrameNumber, System.Diagnostics.Stopwatch.GetTimestamp());
 			replacements[texture] = image;
 			replaceBytes += bytes;
 		}
@@ -76,6 +84,9 @@ public sealed unsafe partial class Device
 		lock ( replacements ) replaceNow = replacements.Count > 0;
 	}
 
+	/// <summary>Whether replacements waiting <paramref name="frames"/> frames and <paramref name="seconds"/> seconds are due by both limits.</summary>
+	internal static bool ReplacementsDue( ulong frames, double seconds, int afterFrames, double afterSeconds ) => frames >= (ulong)Math.Max( afterFrames, 0 ) && seconds >= afterSeconds;
+
 	/// <summary>
 	/// In <see cref="BeginFrame"/>: once the replacements are due, wait for the GPU, then give each texture its new image and
 	/// write what names it again. Put off to the next frame while anything records.
@@ -85,7 +96,7 @@ public sealed unsafe partial class Device
 		lock ( replacements )
 		{
 			if ( replacements.Count == 0 ) return;
-			if ( !replaceNow && FrameNumber - replaceSince < (ulong)Math.Max( ReplaceAfterFrames, 0 ) && replaceBytes < ReplaceAfterBytes ) return;
+			if ( !replaceNow && replaceBytes < ReplaceAfterBytes && !ReplacementsDue( FrameNumber - replaceSince, System.Diagnostics.Stopwatch.GetElapsedTime( replaceSinceTicks ).TotalSeconds, ReplaceAfterFrames, ReplaceAfterSeconds ) ) return;
 		}
 
 		if ( IsLost || !TryBeginMove() ) return;

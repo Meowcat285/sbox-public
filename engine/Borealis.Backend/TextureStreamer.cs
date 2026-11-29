@@ -605,9 +605,10 @@ internal sealed class TextureStreamer
 			}
 
 			if ( !copy.IsValid ) continue;
+			// Swapped in with the next replacements (Device.ReplaceAfterSeconds, or once their bytes are due), not at the next
+			// frame: each swap is a wait for the GPU, and a block drains over many frames anyway
 			var bytes = gpu.MemorySizeOf( copy );
 			texture.Swap( copy );
-			gpu.ReplaceSoon();
 			moved += bytes;
 			Moved++;
 			MovedBytes += bytes;
@@ -640,7 +641,6 @@ internal sealed class TextureStreamer
 
 		if ( !copy.IsValid ) return 0;
 		gpu.Replace( image, copy );
-		gpu.ReplaceSoon();
 		var bytes = gpu.MemorySizeOf( copy );
 		Moved++;
 		MovedBytes += bytes;

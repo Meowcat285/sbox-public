@@ -397,7 +397,7 @@ public sealed unsafe class CommandList
 			}
 			else
 			{
-				device.DestroyPage( p );
+				device.ReturnBigPage( p );
 			}
 		}
 
@@ -1838,9 +1838,13 @@ public sealed unsafe class CommandList
 		{
 			fresh = recycled;
 		}
+		else if ( pageClass < 0 && device.TakeBigPage( size ) is { } big )
+		{
+			fresh = big;
+		}
 		else
 		{
-			fresh = CreatePage( device, pageClass >= 0 ? PageSizes[pageClass] : (size + 0xFFFF) & ~0xFFFFL, pageClass );
+			fresh = CreatePage( device, pageClass >= 0 ? PageSizes[pageClass] : BigPageSize( size ), pageClass );
 			if ( pageClass >= 0 ) Interlocked.Increment( ref device.UploadPagesMadeBySize[pageClass] );
 			if ( pageClass == PageSizes.Length - 1 ) Interlocked.Increment( ref device.UploadPageMisses );
 		}
@@ -1848,6 +1852,12 @@ public sealed unsafe class CommandList
 		pages.Add( fresh );
 		page = fresh;
 	}
+
+	/// <summary>
+	/// A page for one request bigger than <see cref="PageSize"/> (a streamed texture's large mip): the next power of two, so
+	/// pages kept for such requests (<see cref="Device.TakeBigPage"/>) fit the next ones.
+	/// </summary>
+	internal static long BigPageSize( long size ) => (long)System.Numerics.BitOperations.RoundUpToPowerOf2( (ulong)Math.Max( size, PageSize * 2 ) );
 
 	/// <summary>
 	/// Whether the biggest upload pages share large blocks (<c>BOREALIS_UPLOAD_PAGES_SHARED=1</c>), 32 to a block, rather than

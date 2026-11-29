@@ -274,6 +274,88 @@ public sealed unsafe partial class Device
 	}
 
 	/// <summary>Destroy an upload page once the GPU is done with it.</summary>
+	// Pages made for one big request (CommandList.BigPageSize), kept for the next ones: a streamed texture's large mips came each
+	// with an allocation from the driver on the thread writing it, a few milliseconds, and its free later
+	readonly List<UploadPage> freeBigPages = new();
+	long freeBigPageBytes;
+
+	/// <summary>Bytes of big upload pages kept free at most (<see cref="ReturnBigPage"/>); the oldest go past it.</summary>
+	internal const long MaxFreeBigPageBytes = 64L << 20;
+
+	/// <summary>Big upload pages made so far, and those taken again from the free ones, for tests.</summary>
+	internal long BigPagesMade, BigPagesReused;
+
+	/// <summary>A kept big page holding at least <paramref name="size"/> bytes, the smallest; null when none does. Any thread.</summary>
+	internal UploadPage TakeBigPage( long size )
+	{
+		lock ( freeBigPages )
+		{
+			var best = -1;
+			for ( int i = 0; i < freeBigPages.Count; i++ )
+			{
+				if ( freeBigPages[i].Size >= size && (best < 0 || freeBigPages[i].Size < freeBigPages[best].Size) ) best = i;
+			}
+
+			if ( best < 0 )
+			{
+				BigPagesMade++;
+				return null;
+			}
+
+			var page = freeBigPages[best];
+			freeBigPages.RemoveAt( best );
+			freeBigPageBytes -= page.Size;
+			BigPagesReused++;
+			return page;
+		}
+	}
+
+	/// <summary>A big page its list is done with: kept for the next big request, unless that keeps more than <see cref="MaxFreeBigPageBytes"/>.</summary>
+	internal void ReturnBigPage( UploadPage page )
+	{
+		page.Used = 0;
+		page.FreeFrame = FrameNumber;
+		lock ( freeBigPages )
+		{
+			freeBigPages.Add( page );
+			freeBigPageBytes += page.Size;
+			while ( freeBigPageBytes > MaxFreeBigPageBytes )
+			{
+				var oldest = freeBigPages[0];
+				freeBigPages.RemoveAt( 0 );
+				freeBigPageBytes -= oldest.Size;
+				DestroyPage( oldest );
+			}
+		}
+	}
+
+	/// <summary>Free the big pages unused for <see cref="UploadPageIdleFrames"/> (<see cref="TrimSpares"/>), the oldest first.</summary>
+	void TrimBigPages()
+	{
+		UploadPage idle = null;
+		lock ( freeBigPages )
+		{
+			if ( freeBigPages.Count > 0 && FrameNumber - freeBigPages[0].FreeFrame >= UploadPageIdleFrames )
+			{
+				idle = freeBigPages[0];
+				freeBigPages.RemoveAt( 0 );
+				freeBigPageBytes -= idle.Size;
+			}
+		}
+
+		// One a frame: each is a free in the driver
+		if ( idle is not null ) DestroyPage( idle );
+	}
+
+	/// <summary>Big upload pages kept free, for tests.</summary>
+	internal int FreeBigPageCount
+	{
+		get
+		{
+			lock ( freeBigPages ) return freeBigPages.Count;
+		}
+	}
+
 	internal void DestroyPage( UploadPage page )
 	{
 		Interlocked.Add( ref UploadPageBytes, -page.Size );
@@ -673,6 +755,7 @@ public sealed unsafe partial class Device
 	void TrimSpares()
 	{
 		for ( int i = 0; i < ListsFreedPerFrame && listsToFree.TryDequeue( out var spare ); i++ ) spare.Destroy();
+		TrimBigPages();
 		// The spare pages of each size: what was free when the last frame started less what lists took since (a frame's own
 		// pages aren't taken yet when it starts, so the free count alone overstates the spare by a frame's worth)
 		for ( int c = 0; c < FreePages.Length; c++ )
@@ -1808,6 +1891,13 @@ public sealed unsafe partial class Device
 			while ( pages.TryTake( out var page ) ) DestroyPage( page );
 		}
 
+		lock ( freeBigPages )
+		{
+			foreach ( var page in freeBigPages ) DestroyPage( page );
+			freeBigPages.Clear();
+			freeBigPageBytes = 0;
+		}
+
 		// Pools being made ahead first
 		while ( Volatile.Read( ref makingDescriptorPools ) != 0 ) Thread.Sleep( 1 );
 		while ( freeDescriptorPools.TryTake( out var pool ) ) Vk.vkDestroyDescriptorPool( Vk.Device, pool, null );
@@ -1827,4 +1917,7 @@ internal sealed class UploadPage
 
 	/// <summary>Its size's index in <see cref="CommandList.PageSizes"/>, or -1 for a page made for one big request.</summary>
 	public int Class;
+
+	/// <summary>For a big one kept free (<see cref="Device.ReturnBigPage"/>): the frame it was given back in.</summary>
+	public ulong FreeFrame;
 }
