@@ -1239,8 +1239,8 @@ internal sealed partial class BackendContext : GpuContext
 
 	/// <summary>
 	/// The name of the shader's mode a token names, or null if it has no such mode. A shader without <c>Forward</c> draws it
-	/// with <c>VrForward</c>, as the material system's mode fallback does (blendable.shader has only that), and the error
-	/// shader every mode with its one.
+	/// with <c>VrForward</c>, else with <c>Default</c>, as the material system's mode fallback does (blendable.shader has only
+	/// <c>VrForward</c>, many package shaders only <c>Default</c>), and the error shader every mode with its one.
 	/// </summary>
 	static string ModeName( ShaderFile shader, StringToken mode )
 	{
@@ -1254,6 +1254,11 @@ internal sealed partial class BackendContext : GpuContext
 			foreach ( var candidate in shader.Modes )
 			{
 				if ( string.Equals( candidate.Name, "VrForward", StringComparison.OrdinalIgnoreCase ) ) return candidate.Name;
+			}
+
+			foreach ( var candidate in shader.Modes )
+			{
+				if ( string.Equals( candidate.Name, "Default", StringComparison.OrdinalIgnoreCase ) ) return candidate.Name;
 			}
 		}
 
