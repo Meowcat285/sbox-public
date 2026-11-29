@@ -293,6 +293,25 @@ public class JobDispatcherTest
 		Assert.AreEqual( 0, JobDispatcher.Semaphore.SpinCount );
 	}
 
+	/// <summary>
+	/// A worker passes wakes on only for ranges the threads already on the batch, and itself, won't claim: a woken worker
+	/// that found nothing left cost a wake and a sleep (about a third of the wakes on Construct).
+	/// </summary>
+	[TestMethod]
+	public void WorkersWakeOthersOnlyForRangesLeftOver()
+	{
+		Assert.AreEqual( 0, JobDispatcher.Batch.Spare( 0, 1, 0 ), "nothing left" );
+		Assert.AreEqual( 0, JobDispatcher.Batch.Spare( 1, 1, 0 ), "one range, the asking worker's" );
+		Assert.AreEqual( 3, JobDispatcher.Batch.Spare( 10, 3, 0 ), "four ranges, one the asking worker's" );
+		Assert.AreEqual( 1, JobDispatcher.Batch.Spare( 10, 3, 2 ), "two threads already on it" );
+		Assert.AreEqual( 0, JobDispatcher.Batch.Spare( 5, 1, 8 ), "more threads on it than ranges" );
+
+		// Every item still runs, however few are woken
+		var ran = 0;
+		JobDispatcher.For( 1000, 0, ( _, i ) => Interlocked.Increment( ref ran ), itemsPerBatch: 7 );
+		Assert.AreEqual( 1000, ran );
+	}
+
 	[TestMethod]
 	public void JobsDoNotChangeTheCallersContext()
 	{

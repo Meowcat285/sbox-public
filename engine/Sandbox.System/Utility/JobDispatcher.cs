@@ -210,6 +210,15 @@ internal static class JobDispatcher
 		internal bool HasWork => !failed && Volatile.Read( ref next ) < total;
 
 		/// <summary>
+		/// Ranges left to claim beyond one each for the threads working on the batch and one for the worker asking: how many
+		/// more workers it's worth waking for it.
+		/// </summary>
+		internal int SpareRanges => failed ? 0 : Spare( total - Volatile.Read( ref next ), perBatch, Volatile.Read( ref inside ) );
+
+		/// <summary>Of <paramref name="left"/> items in ranges of <paramref name="perBatch"/>, the ranges beyond one for each of <paramref name="working"/> threads and the asking one.</summary>
+		internal static int Spare( int left, int perBatch, int working ) => left <= 0 ? 0 : Math.Max( 0, (left + perBatch - 1) / perBatch - working - 1 );
+
+		/// <summary>
 		/// Claim the next range, or false when there's none left. Never moves past the end, so a late claim can't wrap.
 		/// </summary>
 		protected bool TryClaim( out int start, out int end )
@@ -443,8 +452,9 @@ internal static class JobDispatcher
 			semaphore.Value.Release( now );
 		}
 
-		// Pass owed wakes on to sleeping workers, when the batch this worker took still has ranges to claim. Wakes owed
-		// for a batch with nothing left are dropped: whichever worker is awake takes its entries off the queue anyway.
+		// Pass owed wakes on to sleeping workers, as many as the batch this worker took has ranges for that the threads already
+		// on it (and this one) won't claim. Wakes owed beyond that are dropped: a woken worker that found nothing left cost a
+		// wake and a sleep for nothing, and whichever worker is awake takes the batch's entries off the queue anyway.
 		static void PassOnWakes( Batch batch )
 		{
 			var owed = Volatile.Read( ref owedWakes );
@@ -454,7 +464,8 @@ internal static class JobDispatcher
 				var seen = Interlocked.CompareExchange( ref owedWakes, owed - take, owed );
 				if ( seen == owed )
 				{
-					if ( batch.HasWork ) semaphore.Value.Release( take );
+					var wake = Math.Min( take, batch.SpareRanges );
+					if ( wake > 0 ) semaphore.Value.Release( wake );
 					return;
 				}
 
