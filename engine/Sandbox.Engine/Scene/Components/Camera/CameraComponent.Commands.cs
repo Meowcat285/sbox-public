@@ -12,22 +12,36 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 	// A registration as a frame draws it: the list and its flags when the frame was prepared
 	readonly record struct TakenCommandList( CommandList List, CommandList.Flag Flags );
 
+	// The registrations a prepared view runs, kept on its scene camera (SceneCamera.TakenCommandLists): this component's
+	// copy for that view. Its lists are reused from one preparation to the next.
+	sealed class TakenCommandLists( CameraComponent owner )
+	{
+		public readonly CameraComponent Owner = owner;
+		public readonly Dictionary<Stage, List<TakenCommandList>> Stages = new();
+	}
+
 	// Stage hooks run on render worker threads, and one camera can be rendering several views at
 	// once (a planar reflection or refraction capture drawn with the viewing camera). The registrations
-	// the game edits are copied, with each list's flags, when the camera is prepared for a frame
-	// (TakeCommandLists), with nothing drawing it; the frame's stages read only that copy, so an
-	// update that adds or removes a list, or changes its flags, while the render thread draws the
-	// previous frame changes the next frame, not that one.
+	// the game edits are copied, with each list's flags, when a view of the camera is prepared for a
+	// frame (TakeCommandLists), with nothing drawing it, onto that view's scene camera; the view's
+	// planning and stages read only that copy, so an update that adds or removes a list, or changes its
+	// flags, while the render thread draws the previous frame changes the next frame, not that one, and
+	// preparing another view (the editor's, borrowing these hooks) doesn't change what this one runs.
 	readonly Lock _commandListLock = new();
 	readonly Dictionary<Stage, List<CommandListEntry>> commandlists = new();
-	readonly Dictionary<Stage, List<TakenCommandList>> takenCommandLists = new();
-	bool _commandListsTaken;
+
+	// This component's copy for each scene camera it prepared, reused when another component's copy (the editor's camera
+	// takes its own, then the main camera's) was put on the camera since
+	readonly System.Runtime.CompilerServices.ConditionalWeakTable<SceneCamera, TakenCommandLists> takenByCamera = new();
 
 	/// <summary>
 	/// Add a command list to the render
 	/// </summary>
 	public void AddCommandList( CommandList buffer, Stage stage, int order = 0 )
 	{
+		// A null registration would throw where the camera is prepared, which drops the whole frame
+		ArgumentNullException.ThrowIfNull( buffer );
+
 		lock ( _commandListLock )
 		{
 			if ( !commandlists.TryGetValue( stage, out var list ) )
@@ -110,59 +124,74 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 		}
 	}
 
+	// This component's copy for the view drawn with camera, or null when it hasn't prepared that view
+	TakenCommandLists TakenFor( SceneCamera camera ) => camera?.TakenCommandLists is TakenCommandLists taken && taken.Owner == this ? taken : null;
+
 	/// <summary>
-	/// Whether any command list is registered at <paramref name="stage"/>.
+	/// Whether the view drawn with <paramref name="camera"/> runs a command list at <paramref name="stage"/>: its copy's
+	/// registrations, or the registrations as they are for a view this component never prepared.
 	/// </summary>
-	internal bool HasCommandLists( Stage stage )
+	internal bool HasCommandLists( SceneCamera camera, Stage stage )
 	{
-		if ( _commandListsTaken )
-			return takenCommandLists.TryGetValue( stage, out var taken ) && taken.Count > 0;
+		if ( TakenFor( camera ) is { } taken )
+			return taken.Stages.TryGetValue( stage, out var lists ) && lists.Count > 0;
 
 		lock ( _commandListLock )
 			return commandlists.TryGetValue( stage, out var list ) && list.Count > 0;
 	}
 
 	/// <summary>
-	/// Copy the registrations, in order and with each list's flags, for the frame being prepared: what its stages run
-	/// (<see cref="ExecuteCommandLists"/>, <see cref="HasCommandLists"/>). On the main thread outside a drawing block, only
-	/// while the render thread isn't drawing a frame (which reads the last copy); otherwise the last copy stays.
+	/// Copy the registrations, in order and with each list's flags, onto <paramref name="camera"/> for the frame being
+	/// prepared with it: what its planning and stages read (<see cref="ExecuteCommandLists"/>, <see cref="HasCommandLists"/>).
+	/// On the main thread outside a drawing block, only while the render thread isn't drawing a frame (which reads the last
+	/// copy); otherwise the last copy stays.
 	/// </summary>
-	internal void TakeCommandLists()
+	internal void TakeCommandLists( SceneCamera camera )
 	{
-		if ( !ThreadSafe.IsMainThread || ThreadSafe.IsRenderThread || Graphics.IsActive || RenderSync.RenderThreadDrawing ) return;
+		if ( camera is null || !ThreadSafe.IsMainThread || ThreadSafe.IsRenderThread || Graphics.IsActive || RenderSync.RenderThreadDrawing ) return;
+
+		var taken = TakenFor( camera );
+		if ( taken is null )
+		{
+			if ( !takenByCamera.TryGetValue( camera, out taken ) )
+			{
+				taken = new TakenCommandLists( this );
+				takenByCamera.Add( camera, taken );
+			}
+
+			camera.TakenCommandLists = taken;
+		}
 
 		lock ( _commandListLock )
 		{
 			foreach ( var (stage, list) in commandlists )
 			{
-				if ( !takenCommandLists.TryGetValue( stage, out var taken ) )
+				if ( !taken.Stages.TryGetValue( stage, out var lists ) )
 				{
-					taken = new List<TakenCommandList>( list.Count );
-					takenCommandLists[stage] = taken;
+					lists = new List<TakenCommandList>( list.Count );
+					taken.Stages[stage] = lists;
 				}
 
-				taken.Clear();
+				lists.Clear();
 				foreach ( var entry in list )
-					taken.Add( new TakenCommandList( entry.List, entry.List.Flags ) );
+					lists.Add( new TakenCommandList( entry.List, entry.List.Flags ) );
 			}
 		}
-
-		_commandListsTaken = true;
 	}
 
 	/// <summary>
 	/// When nothing would draw at <paramref name="stage"/> (no command list there, and nothing that reacts to render stages
 	/// draws there), say so and leave done what running it would have: then the stage isn't run. On the render thread.
 	/// </summary>
-	bool TrySkipStage( Stage stage )
+	bool TrySkipStage( SceneCamera camera, Stage stage )
 	{
-		if ( MayDrawAt( stage ) ) return false;
+		if ( MayDrawAt( camera, stage ) ) return false;
 		Scene.RenderThreadEventSkipped( this, stage );
 		return true;
 	}
 
 	/// <summary>Whether a command list or something that reacts to render stages may draw at <paramref name="stage"/>.</summary>
-	bool MayDrawAt( Stage stage ) => HasCommandLists( stage ) || Scene.RenderThreadEventDrawsAt( this, stage );
+	bool MayDrawAt( SceneCamera camera, Stage stage ) => HasCommandLists( camera, stage ) || Scene.RenderThreadEventDrawsAt( this, stage );
 
 	static readonly ProfileScope _executeCommandList = new( "Camera.ExecuteCommandList" );
 
@@ -170,11 +199,11 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 	/// Custom command lists may read the normals G-buffer without declaring it. Keep it for those cameras.
 	/// The built-in HUD and overlay commands don't read it.
 	/// </summary>
-	bool HasCustomCommandLists()
+	bool HasCustomCommandLists( SceneCamera camera )
 	{
-		if ( _commandListsTaken )
+		if ( TakenFor( camera ) is { } taken )
 		{
-			foreach ( var list in takenCommandLists.Values )
+			foreach ( var list in taken.Stages.Values )
 			{
 				foreach ( var entry in list )
 				{
@@ -208,11 +237,11 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 	{
 		Scene.RunRenderThreadEvent( this, stage );
 
-		if ( _commandListsTaken )
+		if ( TakenFor( currentCamera ) is { } taken )
 		{
-			// The frame's copy: written only while nothing draws, so read without the lock
-			if ( !takenCommandLists.TryGetValue( stage, out var taken ) ) return;
-			foreach ( var entry in taken )
+			// The view's copy: written only while nothing draws, so read without the lock
+			if ( !taken.Stages.TryGetValue( stage, out var lists ) ) return;
+			foreach ( var entry in lists )
 				ExecuteCommandList( entry.List, entry.Flags, currentCamera );
 			return;
 		}

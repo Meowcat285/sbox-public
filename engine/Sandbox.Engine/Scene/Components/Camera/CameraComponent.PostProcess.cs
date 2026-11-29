@@ -34,7 +34,7 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 	/// <summary>
 	/// Whether this camera's command lists may read the depth-normals prepass's G-buffer.
 	/// </summary>
-	bool WantsDepthNormals() => Scene.RenderAttributes.GetBool( "NeedsDepthNormals" ) || DrawnPostProcess.HasLayers || HasCustomCommandLists();
+	bool WantsDepthNormals( SceneCamera camera ) => Scene.RenderAttributes.GetBool( "NeedsDepthNormals" ) || DrawnPostProcess.HasLayers || HasCustomCommandLists( camera );
 
 	/// <summary>
 	/// Whether independent post processing can run ahead of <paramref name="stage"/> on <paramref name="queue"/>.
@@ -60,8 +60,8 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 	/// stage would draw it and nothing else draws in its stage after it (no command lists there). On the render thread, in the
 	/// frame's block, before the Tonemapping stage.
 	/// </summary>
-	bool DeferTonemap( bool allowed )
-		=> DrawnPostProcess.DeferTonemap( allowed && PostProcessSystem.UberOutput && PostProcessSystem.DrawsStage( Stage.Tonemapping ) && !HasCommandLists( Stage.Tonemapping ) );
+	bool DeferTonemap( SceneCamera camera, bool allowed )
+		=> DrawnPostProcess.DeferTonemap( allowed && PostProcessSystem.UberOutput && PostProcessSystem.DrawsStage( Stage.Tonemapping ) && !HasCommandLists( camera, Stage.Tonemapping ) );
 
 	/// <summary>
 	/// What the output copy draws with the uber post shader (<see cref="PostProcessLayers.OutputPostProcess"/>), the first run

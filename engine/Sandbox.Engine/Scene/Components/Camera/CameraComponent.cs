@@ -400,12 +400,12 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 	/// </summary>
 	Action<Stage, SceneCamera> executeCommandListsHook;
 	Func<Stage, PostProcessQueue, bool> hasEarlyPostProcessHook;
-	Func<Stage, bool> hasCommandListsHook;
-	Func<Stage, bool> trySkipStageHook;
-	Func<Stage, bool> mayDrawAtHook;
+	Func<SceneCamera, Stage, bool> hasCommandListsHook;
+	Func<SceneCamera, Stage, bool> trySkipStageHook;
+	Func<SceneCamera, Stage, bool> mayDrawAtHook;
 	Func<bool> readsMotionVectorsHook;
 	Action<Stage, PostProcessQueue> renderEarlyPostProcessHook;
-	Func<bool, bool> deferTonemapHook;
+	Func<SceneCamera, bool, bool> deferTonemapHook;
 	Func<bool, RenderAttributes, UberPostEffect> outputPostProcessHook;
 	Action endOutputPostProcessHook;
 
@@ -479,7 +479,7 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 		}
 
 		// The command lists the frame being prepared runs, before what reads them (WantsDepthNormals)
-		TakeCommandLists();
+		TakeCommandLists( camera );
 
 		// defaults - let components override
 		camera.CubemapFog.Enabled = false;
@@ -506,7 +506,7 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 		// Set with the hooks: a view decides its G-buffer from the camera whose lists it runs (the editor viewport runs the
 		// main camera's). Unknown post effects and custom command lists may sample normals, so only omit them for an empty
 		// stack. Scene attributes can force the G-buffer for custom material consumers outside those stages.
-		camera.Attributes.Set( "NeedsDepthNormals", WantsDepthNormals() || camera.TracesScreenSpaceReflections );
+		camera.Attributes.Set( "NeedsDepthNormals", WantsDepthNormals( camera ) || camera.TracesScreenSpaceReflections );
 
 		//
 		// Hack because I don't want this to have to be on a camera. This
@@ -599,11 +599,9 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 	/// </summary>
 	private bool HasEarlyUI()
 	{
-		lock ( _commandListLock )
-		{
-			if ( commandlists.TryGetValue( Stage.EarlyUI, out var list ) && list.Count > 0 )
-				return true;
-		}
+		// The registrations the view runs (the ones it was prepared with, or the hooks it borrowed), not the live ones
+		if ( sceneCamera.HasCommandLists( Stage.EarlyUI ) )
+			return true;
 
 		foreach ( var c in Scene.renderScreenPanels )
 		{

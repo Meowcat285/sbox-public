@@ -32,7 +32,24 @@ public sealed unsafe partial class CommandList
 		}
 	}
 
-	public bool Enabled { get; set; }
+	/// <summary>
+	/// Whether the list runs. Kept with what it records: a frame handed to the render thread runs it as it was enabled when
+	/// handed over, whatever the next update sets.
+	/// </summary>
+	public bool Enabled
+	{
+		get => Volatile.Read( ref _recorded ).Enabled;
+		set
+		{
+			lock ( _lock )
+			{
+				if ( _recorded.Enabled == value ) return;
+				Writing();
+				_recorded.Enabled = value;
+			}
+		}
+	}
+
 	public Flag Flags { get; set; }
 
 	public CommandList()
@@ -119,6 +136,9 @@ public sealed unsafe partial class CommandList
 		public List<RefractionSetup> RefractionSetups;
 		public List<RendererSetup> RendererSetups;
 
+		/// <summary>Whether the list runs (<see cref="CommandList.Enabled"/>): not reset by <see cref="Clear"/>.</summary>
+		public bool Enabled = true;
+
 		public void Clear()
 		{
 			Entries.Clear();
@@ -133,6 +153,7 @@ public sealed unsafe partial class CommandList
 		public void CopyFrom( Recorded other )
 		{
 			Clear();
+			Enabled = other.Enabled;
 			Entries.AddRange( other.Entries );
 			if ( Payload.Length < other.PayloadUsed ) Payload = new byte[other.Payload.Length];
 			other.Payload.AsSpan( 0, other.PayloadUsed ).CopyTo( Payload );
@@ -186,7 +207,11 @@ public sealed unsafe partial class CommandList
 		// Written in this order for Playback, which reads them in the other order without the lock
 		var held = _recorded;
 		var fresh = _held ?? new Recorded();
-		if ( clearing ) fresh.Clear();
+		if ( clearing )
+		{
+			fresh.Clear();
+			fresh.Enabled = held.Enabled;
+		}
 		else fresh.CopyFrom( held );
 		Volatile.Write( ref _held, held );
 		Volatile.Write( ref _splitEpochPublished, epoch );
@@ -495,8 +520,9 @@ public sealed unsafe partial class CommandList
 
 		static void Execute( ref Entry entry, CommandList commandList )
 		{
+			// Enabled as the frame replaying it was handed over
 			var other = (CommandList)entry.Object1;
-			if ( !other.Enabled )
+			if ( !other.Playback().Enabled )
 				return;
 
 			// Inserted lists share the parent's render targets and view metadata.
@@ -506,7 +532,7 @@ public sealed unsafe partial class CommandList
 		AddEntry( &Execute, new Entry { Object1 = otherBuffer } );
 	}
 
-	/// <summary>Times the list was run (<see cref="ExecuteOnRenderThread"/>), for the tests.</summary>
+	/// <summary>Times the list was replayed, on its own or inserted in another, for the tests.</summary>
 	internal int Replays { get; private set; }
 
 	/// <summary>
@@ -514,13 +540,13 @@ public sealed unsafe partial class CommandList
 	/// </summary>
 	internal void ExecuteOnRenderThread()
 	{
-		if ( !Enabled )
+		// Enabled as the frame replaying it was handed over
+		if ( !Playback().Enabled )
 			return;
 
 		// One execution at a time: the render-target stack is per-list state.
 		lock ( _playLock )
 		{
-			Replays++;
 			var listScope = OpenScopeFor( _sampler );
 
 			try

@@ -136,6 +136,7 @@ public sealed unsafe partial class CommandList
 		try
 		{
 			var played = _playing = Playback();
+			Replays++;
 			BeginResources();
 
 			// Copy each entry so playback never mutates the recording.

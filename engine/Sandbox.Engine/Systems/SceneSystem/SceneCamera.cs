@@ -67,6 +67,12 @@ public sealed partial class SceneCamera : IDisposable, IManagedCamera
 	internal Action<Rendering.Stage, SceneCamera> OnRenderStageHook;
 
 	/// <summary>
+	/// The command list registrations the camera component that prepared this camera copied onto it for its frame
+	/// (<c>CameraComponent.TakeCommandLists</c>), which its stage hooks read.
+	/// </summary>
+	internal object TakenCommandLists;
+
+	/// <summary>
 	/// Queries and runs the camera component's independent effects ahead of their normal stage.
 	/// </summary>
 	internal Func<Rendering.Stage, PostProcessQueue, bool> HasEarlyPostProcessHook;
@@ -82,7 +88,7 @@ public sealed partial class SceneCamera : IDisposable, IManagedCamera
 	/// The tonemap and the first run after post processing drawn by the output copy, from the camera component's post
 	/// processing (<see cref="PostProcessLayers.DeferTonemap"/>, <see cref="PostProcessLayers.OutputPostProcess"/>).
 	/// </summary>
-	internal Func<bool, bool> DeferTonemapHook;
+	internal Func<SceneCamera, bool, bool> DeferTonemapHook;
 	internal Func<bool, RenderAttributes, UberPostEffect> OutputPostProcessHook;
 	internal Action EndOutputPostProcessHook;
 
@@ -90,7 +96,7 @@ public sealed partial class SceneCamera : IDisposable, IManagedCamera
 	/// Whether the output copy draws the tonemap this frame, which the Tonemapping stage then skips: the frame keeps its HDR
 	/// colour. Each call decides again (<paramref name="allowed"/> false: it draws in its stage). Before the Tonemapping stage.
 	/// </summary>
-	internal bool DeferTonemap( bool allowed ) => DeferTonemapHook?.Invoke( allowed ) ?? false;
+	internal bool DeferTonemap( bool allowed ) => DeferTonemapHook?.Invoke( this, allowed ) ?? false;
 
 	/// <summary>
 	/// The effects the output copy draws with the uber post shader, their parameters merged into <paramref name="into"/>
@@ -104,34 +110,34 @@ public sealed partial class SceneCamera : IDisposable, IManagedCamera
 	/// <summary>
 	/// Whether the camera component has command lists at a stage.
 	/// </summary>
-	internal Func<Rendering.Stage, bool> HasCommandListsHook;
+	internal Func<SceneCamera, Rendering.Stage, bool> HasCommandListsHook;
 
 	/// <summary>
 	/// Whether command lists run at <paramref name="stage"/> (<see cref="CameraComponent.AddCommandList"/>), which can draw
 	/// into the frame's colour there.
 	/// </summary>
-	internal bool HasCommandLists( Rendering.Stage stage ) => HasCommandListsHook?.Invoke( stage ) ?? false;
+	internal bool HasCommandLists( Rendering.Stage stage ) => HasCommandListsHook?.Invoke( this, stage ) ?? false;
 
 	/// <summary>
 	/// Whether the camera component's stage hook would draw nothing at a stage, having left done what running it would.
 	/// </summary>
-	internal Func<Rendering.Stage, bool> TrySkipStageHook;
+	internal Func<SceneCamera, Rendering.Stage, bool> TrySkipStageHook;
 
 	/// <summary>
 	/// Whether <paramref name="stage"/>'s hook (<see cref="OnRenderStageHook"/>) can go unrun this frame: there's none, or
 	/// nothing would draw there (and what running it leaves done is done). A stage hook set without this one always runs.
 	/// For the stages drawn inside the scene's frame, whose hook is all that runs there.
 	/// </summary>
-	internal bool TrySkipStage( Rendering.Stage stage ) => OnRenderStageHook is null || (TrySkipStageHook?.Invoke( stage ) ?? false);
+	internal bool TrySkipStage( Rendering.Stage stage ) => OnRenderStageHook is null || (TrySkipStageHook?.Invoke( this, stage ) ?? false);
 
 	/// <summary>Whether the camera component's stage hook may draw at a stage (no side effects).</summary>
-	internal Func<Rendering.Stage, bool> MayDrawAtHook;
+	internal Func<SceneCamera, Rendering.Stage, bool> MayDrawAtHook;
 
 	/// <summary>
 	/// Whether <paramref name="stage"/>'s hook may draw this frame, asked as the frame is planned: false when there's none or
 	/// nothing would draw there. A stage hook set without this one may always draw. For the stages drawn inside the scene's frame.
 	/// </summary>
-	internal bool MayDrawAt( Rendering.Stage stage ) => OnRenderStageHook is not null && (MayDrawAtHook?.Invoke( stage ) ?? true);
+	internal bool MayDrawAt( Rendering.Stage stage ) => OnRenderStageHook is not null && (MayDrawAtHook?.Invoke( this, stage ) ?? true);
 
 	/// <summary>
 	/// Whether the camera component's post processing this frame reads its motion.
