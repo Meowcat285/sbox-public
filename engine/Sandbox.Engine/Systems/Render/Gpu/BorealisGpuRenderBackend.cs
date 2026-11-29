@@ -2611,6 +2611,34 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 
 		/// <summary>The features set in code it last took.</summary>
 		public IReadOnlyDictionary<string, int> Features;
+
+		/// <summary>The textures set in code it took: one cleared since makes it again (<see cref="TextureCleared"/>).</summary>
+		public HashSet<string> Textures;
+	}
+
+	/// <summary>The names code set textures for on a material, as a backing made from it takes them; null for none.</summary>
+	static HashSet<string> TexturesSet( Material material )
+	{
+		HashSet<string> names = null;
+		foreach ( var (name, value) in material.SetInCode ?? new Dictionary<string, object>() )
+		{
+			if ( value is Texture ) (names ??= new( StringComparer.OrdinalIgnoreCase )).Add( name );
+		}
+
+		return names;
+	}
+
+	/// <summary>Whether a texture code set on a material that <paramref name="known"/> took has been cleared since.</summary>
+	static bool TextureCleared( MaterialBacking known, Material material )
+	{
+		if ( known.Textures is not { Count: > 0 } textures ) return false;
+		var set = material.SetInCode;
+		foreach ( var name in textures )
+		{
+			if ( set is null || !set.TryGetValue( name, out var value ) || value is not Texture ) return true;
+		}
+
+		return false;
 	}
 
 	readonly ConditionalWeakTable<Material, MaterialBacking> materialFiles = new();
@@ -2633,8 +2661,9 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 			backingNext = (backingNext + 1) & 3;
 		}
 
-		// Its shader set in code since (or its file reloaded): made again below, on the shader it names now
-		if ( known is not null && known.ShaderVersion != material.ShaderVersion )
+		// Its shader set in code since (or its file reloaded), or a texture code set on it cleared: made again below, on the
+		// shader it names now, from its file and what code still sets
+		if ( known is not null && (known.ShaderVersion != material.ShaderVersion || known.Version != material.SetInCodeVersion && TextureCleared( known, material )) )
 		{
 			for ( int i = 0; i < backingKeys.Length; i++ )
 			{
@@ -2657,7 +2686,12 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 					foreach ( var (name, value) in changed )
 					{
 						if ( value is Vector4 v ) services.SetValueOnMaterial( known.File, name, [v.x, v.y, v.z, v.w] );
-						else if ( value is Texture { IsValid: true } texture ) services.SetTextureOnMaterial( known.File, name, BorealisViewOf( texture ) );
+						else if ( value is int i ) services.SetIntOnMaterial( known.File, name, i );
+						else if ( value is Texture { IsValid: true } texture )
+						{
+							services.SetTextureOnMaterial( known.File, name, BorealisViewOf( texture ) );
+							(known.Textures ??= new( StringComparer.OrdinalIgnoreCase )).Add( name );
+						}
 					}
 				}
 
@@ -2709,7 +2743,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 			else file = services.ShaderMaterial( path );
 		}
 
-		materialFiles.AddOrUpdate( material, new MaterialBacking { File = file, Version = material.SetInCodeVersion, Features = material.FeaturesSetInCode, ShaderVersion = material.ShaderVersion } );
+		materialFiles.AddOrUpdate( material, new MaterialBacking { File = file, Version = material.SetInCodeVersion, Features = material.FeaturesSetInCode, ShaderVersion = material.ShaderVersion, Textures = TexturesSet( material ) } );
 		return file;
 	}
 
@@ -2732,6 +2766,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		foreach ( var (name, value) in set )
 		{
 			if ( value is Vector4 v ) values[name] = [v.x, v.y, v.z, v.w];
+			else if ( value is int i ) values[name] = [i, 0, 0, 0];
 			else if ( value is Texture { IsValid: true } texture ) textures[name] = BorealisViewOf( texture );
 		}
 

@@ -26,7 +26,9 @@ public class SurfaceClassMaterialTests
 	// standard's fields as its description has them (MaterialClassWriter.Describe): a float with a default and a texture
 	const string Standard = "sbox-surface\t1\ntype\tStandard\nshader\tshaders/standard.shader\nfile\tstandard.shader\n"
 		+ "field\tRoughnessScaleFactor\tRoughnessScaleFactor\tfloat\t1\t1\tRoughness\t0\t2\t\n"
-		+ "field\tColor\tColor\ttexture\t1\t\tColor\t\t\tsrgb\n";
+		+ "field\tColor\tColor\ttexture\t1\t\tColor\t\t\tsrgb\n"
+		+ "field\tDetailBlendFactor\tDetailBlendFactor\tfloat\t1\t1\t\t0\t1\t\n"
+		+ "field\tUseUnlit\tF_UNLIT\tbool\t1\t0\t\t\t\t\n";
 
 	static Type rock, standard;
 
@@ -127,13 +129,14 @@ public class SurfaceClassMaterialTests
 			using var red = Texture.Create( 4, 4 ).WithData( Enumerable.Repeat( (byte)255, 64 ).ToArray() ).Finish();
 			Set( a, "Color", red );
 			Assert.AreSame( red, Get<Texture>( b, "Color" ) );
-			Assert.AreNotSame( ownDrawn, Drawn( material ).Texture( "g_tColor" ), "the scene draws the texture code set" );
+			var held = Drawn( material );
+			Assert.AreNotSame( ownDrawn, held.Texture( "g_tColor" ), "the scene draws the texture code set" );
 
 			Set( a, "Color", null );
 			Assert.AreSame( own, Get<Texture>( a, "Color" ), "the file's again" );
 			Assert.AreSame( own, Get<Texture>( b, "Color" ) );
 			Assert.IsFalse( material.SetInCode?.ContainsKey( "Color" ) ?? false, "nothing set in code for it" );
-			Assert.AreSame( ownDrawn, Drawn( material ).Texture( "g_tColor" ), "the scene draws the file's texture again" );
+			Assert.AreSame( ownDrawn, held.Texture( "g_tColor" ), "the material the scene's draws hold has the file's texture again" );
 			Assert.AreEqual( 0, borealis.ValidationErrors );
 		}
 		finally
@@ -176,26 +179,126 @@ public class SurfaceClassMaterialTests
 	}
 
 	/// <summary>
-	/// An integer property reads the first component, rounded as Borealis rounds it into the record: an int as native loads a
-	/// file's (in every component) reads as itself, not doubled; a vector set with something in y reads its x; 2.6 reads 3,
-	/// as it draws; and setting an int leaves y zero for anything reading the vector.
+	/// An integer property reads what code set exactly, an int or uint past float's exact range through both objects on the
+	/// material; one set as a vector reads its x rounded as Borealis rounds it (an int as native loads a file's, in every
+	/// component, reads as itself; 2.6 reads 3); setting an int leaves y zero for anything reading the vector.
 	/// </summary>
 	[TestMethod]
 	public async Task IntegersReadAsTheyDraw()
 	{
 		var type = await RockType();
 		var material = Fresh();
-		var surface = On( type, material );
+		var a = On( type, material );
+		var b = On( type, material );
+		foreach ( var value in new[] { 16_777_217, -16_777_217, 123_456_789, int.MaxValue, int.MinValue, 0, 7 } )
+		{
+			Set( a, "Count", value );
+			Assert.AreEqual( value, Get<int>( a, "Count" ) );
+			Assert.AreEqual( value, Get<int>( b, "Count" ) );
+		}
+
+		foreach ( var value in new[] { 4_000_000_001u, uint.MaxValue, 16_777_217u, 3u } )
+		{
+			Set( a, "Layers", value );
+			Assert.AreEqual( value, Get<uint>( b, "Layers" ) );
+		}
+
 		material.Set( "Count", new Vector4( 3, 3, 3, 3 ) );
-		Assert.AreEqual( 3, Get<int>( surface, "Count" ) );
+		Assert.AreEqual( 3, Get<int>( a, "Count" ) );
 		material.Set( "Count", new Vector4( 2, 5, 0, 0 ) );
-		Assert.AreEqual( 2, Get<int>( surface, "Count" ) );
+		Assert.AreEqual( 2, Get<int>( a, "Count" ) );
 		material.Set( "Count", 2.6f );
-		Assert.AreEqual( (int)MathF.Round( 2.6f ), Get<int>( surface, "Count" ) );
-		Set( surface, "Count", 16_777_217 );
+		Assert.AreEqual( (int)MathF.Round( 2.6f ), Get<int>( a, "Count" ) );
+		material.Set( "Count", 16_777_217 );
+		Assert.AreEqual( 16_777_217, Get<int>( b, "Count" ) );
 		Assert.AreEqual( new Vector4( 16_777_216f, 0, 0, 0 ), material.GetVector4( "Count" ), "the int as a float, nothing else in the vector" );
-		Set( surface, "Layers", 7u );
-		Assert.AreEqual( 7u, Get<uint>( surface, "Layers" ) );
+	}
+
+	/// <summary>
+	/// Writes through either name of one field (the property's bare name, the file's prefixed one), in either order, leave one
+	/// value: what both objects read and the scene draws is the last written. A texture set by its prefixed name is cleared
+	/// through the property, and the material the scene's draws already hold has the file's texture again. An int set on the
+	/// material reaches the drawn record.
+	/// </summary>
+	[TestMethod]
+	public async Task EitherNameOfAFieldIsOneValue()
+	{
+		TestGraphics.Require();
+		var type = await StandardType();
+		using var borealis = BorealisGpuRenderBackend.Create( validation: true );
+		var host = Borealis.RenderHost.Current;
+		Borealis.RenderHost.Current = new DeviceHost( borealis.Services );
+		try
+		{
+			var material = Fresh();
+			var a = On( type, material );
+			var b = On( type, material );
+			Set( a, "RoughnessScaleFactor", 0.2f );
+			var held = Drawn( material );
+			material.Set( "g_flRoughnessScaleFactor", 0.4f );
+			Assert.AreEqual( 0.4f, Get<float>( a, "RoughnessScaleFactor" ) );
+			Assert.AreEqual( 0.4f, Get<float>( b, "RoughnessScaleFactor" ) );
+			Assert.AreEqual( 0.4f, held.FloatValue( "g_flRoughnessScaleFactor" ) );
+
+			material.Set( "g_flRoughnessScaleFactor", 0.3f );
+			Set( b, "RoughnessScaleFactor", 0.6f );
+			Assert.AreEqual( 0.6f, Get<float>( a, "RoughnessScaleFactor" ) );
+			Assert.AreEqual( 0.6f, held.FloatValue( "g_flRoughnessScaleFactor" ) );
+			Assert.AreEqual( 1, material.SetInCode.Count, "one value for the field" );
+
+			material.Set( "g_flRoughnessScaleFactor", 2 );
+			Assert.AreEqual( 2f, held.FloatValue( "g_flRoughnessScaleFactor" ), "an int set on the material reaches the record" );
+
+			var own = Get<Texture>( a, "Color" );
+			var ownDrawn = held.Texture( "g_tColor" );
+			using var red = Texture.Create( 4, 4 ).WithData( Enumerable.Repeat( (byte)255, 64 ).ToArray() ).Finish();
+			material.Set( "g_tColor", red );
+			Assert.AreSame( red, Get<Texture>( b, "Color" ) );
+			Assert.AreNotSame( ownDrawn, held.Texture( "g_tColor" ) );
+			Set( a, "Color", null );
+			Assert.AreSame( own, Get<Texture>( b, "Color" ), "cleared through the other name" );
+			Assert.AreSame( ownDrawn, held.Texture( "g_tColor" ), "the draws holding the material draw its own texture again" );
+			Assert.AreEqual( 0, borealis.ValidationErrors );
+		}
+		finally
+		{
+			Borealis.RenderHost.Current = host;
+		}
+	}
+
+	/// <summary>
+	/// A field the material's file doesn't set reads its default, as the scene draws it; set to zero, it reads zero. A field a
+	/// feature fills reads the feature: set through the property, then <c>SetFeature</c>, it reads the later one, as drawn.
+	/// </summary>
+	[TestMethod]
+	public async Task DefaultsAndFeaturesReadAsTheyDraw()
+	{
+		TestGraphics.Require();
+		var type = await StandardType();
+		using var borealis = BorealisGpuRenderBackend.Create( validation: true );
+		var host = Borealis.RenderHost.Current;
+		Borealis.RenderHost.Current = new DeviceHost( borealis.Services );
+		try
+		{
+			var material = Fresh();
+			var surface = On( type, material );
+			Assert.AreEqual( Drawn( material ).FloatValue( "DetailBlendFactor" ), Get<float>( surface, "DetailBlendFactor" ), "as drawn" );
+			Assert.AreEqual( 1f, Get<float>( surface, "DetailBlendFactor" ), "its default" );
+			material.Set( "DetailBlendFactor", 0f );
+			Assert.AreEqual( 0f, Get<float>( surface, "DetailBlendFactor" ), "an explicit zero" );
+			Assert.AreEqual( 0f, Drawn( material ).FloatValue( "DetailBlendFactor" ) );
+
+			Set( surface, "UseUnlit", true );
+			Assert.IsTrue( Get<bool>( surface, "UseUnlit" ) );
+			Assert.AreEqual( 1, Drawn( material ).FeatureValue( "F_UNLIT" ) );
+			material.SetFeature( "F_UNLIT", 0 );
+			Assert.IsFalse( Get<bool>( surface, "UseUnlit" ), "the later feature" );
+			Assert.AreEqual( 0, Drawn( material ).FeatureValue( "F_UNLIT" ) );
+		}
+		finally
+		{
+			Borealis.RenderHost.Current = host;
+		}
 	}
 
 	[TestMethod]

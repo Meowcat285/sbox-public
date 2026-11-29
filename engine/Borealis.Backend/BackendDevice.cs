@@ -2385,6 +2385,31 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		}
 	}
 
+	/// <summary>
+	/// Set an int code set on a material (<c>Material.Set( string, int )</c>), exactly into a surface's int field; a material
+	/// made from a <c>.shader</c> takes the float of it, as its variables are floats.
+	/// </summary>
+	public void SetIntOnMaterial( GpuMaterial material, string variable, int value )
+	{
+		if ( material is BackendMaterial own ) own.Set( variable, [value, 0, 0, 0] );
+		else if ( material is ConvertedMaterial surface )
+		{
+			surface.Set( variable, value );
+			surface.Fallback?.Set( variable, [value, 0, 0, 0] );
+		}
+	}
+
+	/// <summary>
+	/// A texture code set on a material is gone (<c>Material.Set( name, null )</c>): a surface puts its own back in place,
+	/// so the draws holding it draw that. False where it can't (a material made from a <c>.shader</c>): make it again.
+	/// </summary>
+	public bool ResetTextureOnMaterial( GpuMaterial material, string variable )
+	{
+		if ( material is not ConvertedMaterial surface ) return false;
+		surface.ResetTexture( variable );
+		return true;
+	}
+
 	/// <summary>Set one texture on a material as <see cref="SetOnMaterial"/> does.</summary>
 	public void SetTextureOnMaterial( GpuMaterial material, string variable, GpuTexture texture )
 	{

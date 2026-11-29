@@ -93,13 +93,14 @@ public partial class Material
 	/// <summary>
 	/// Get texture parameter, by name
 	/// </summary>
-	// By the name asked, else by the names a surface's field is filled from as Borealis draws it (ParameterNames: Color is
-	// g_tColor's), code's set first, then the file's
+	// By the name asked, else by the other names Borealis fills a surface's field from (Color is g_tColor's): what code set
+	// for the field first, then the file's
 	public Texture GetTexture( string name )
 	{
+		if ( SetKey( name, true ) is { } key && SetInCode[key] is Texture fromCode ) return fromCode;
 		if ( TextureNamed( name ) is { } exact ) return exact;
 		if ( native.HasParam( name ) ) return null;
-		foreach ( var other in ParameterNames( name, true ) )
+		foreach ( var other in OtherNames( name, true ) )
 		{
 			if ( TextureNamed( other ) is { } found ) return found;
 		}
@@ -109,9 +110,6 @@ public partial class Material
 
 	Texture TextureNamed( string name )
 	{
-		// One code set (Set): the material system holds only its file's
-		if ( SetInCode is not null && SetInCode.TryGetValue( name, out var set ) && set is Texture fromCode ) return fromCode;
-
 		var texture = Texture.FromMaterial( native, name );
 
 		// Remember where it came from, for devices that read it from the material's file: a material's own texture has no path,
@@ -130,54 +128,106 @@ public partial class Material
 	/// <summary>
 	/// Get Vector4 parameter, by name
 	/// </summary>
-	// By the name asked, else by the names a surface's field is filled from as Borealis draws it (ParameterNames:
-	// RoughnessScaleFactor is g_flRoughnessScaleFactor's), code's set first, then the file's; zero where it has none
-	public Vector4 GetVector4( string name )
+	// By the name asked, else by the other names Borealis fills a surface's field from (RoughnessScaleFactor is
+	// g_flRoughnessScaleFactor's): what code set for the field first, then the file's; zero where it has none
+	public Vector4 GetVector4( string name ) => TryValue( name, out var value ) ? value : default;
+
+	/// <summary>
+	/// The value of <paramref name="name"/>'s field as Borealis fills it, before the shader's default: what code set for the
+	/// field under any of its names (an int as itself), else the file's by the name, else by its other names. False when
+	/// neither has one, where a surface's field takes its default.
+	/// </summary>
+	internal bool TryValue( string name, out Vector4 value )
 	{
-		if ( VectorNamed( name, out var exact ) ) return exact;
-		foreach ( var other in ParameterNames( name, false ) )
+		if ( SetKey( name, false ) is { } key )
 		{
-			if ( VectorNamed( other, out var found ) ) return found;
+			switch ( SetInCode[key] )
+			{
+				case Vector4 v: value = v; return true;
+				case int i: value = new Vector4( i, 0, 0, 0 ); return true;
+			}
 		}
 
-		return default;
+		if ( FileValue( name, out value ) ) return true;
+		foreach ( var other in OtherNames( name, false ) )
+		{
+			if ( FileValue( other, out value ) ) return true;
+		}
+
+		return false;
 	}
 
-	bool VectorNamed( string name, out Vector4 value )
+	/// <summary>
+	/// <see cref="TryValue"/> as an int, exact where code set an int, rounded as Borealis rounds a float into an int field;
+	/// a feature code set (<see cref="SetFeature"/>) first, as Borealis applies features over values.
+	/// </summary>
+	internal bool TryInt( string name, out int value )
 	{
-		if ( SetInCode is not null && SetInCode.TryGetValue( name, out var set ) && set is Vector4 fromCode )
+		if ( FeaturesSetInCode is not null && FeaturesSetInCode.TryGetValue( name, out value ) ) return true;
+		if ( SetKey( name, false ) is { } key && SetInCode[key] is int exact )
 		{
-			value = fromCode;
+			value = exact;
 			return true;
 		}
 
+		var found = TryValue( name, out var vector );
+		value = found ? (int)MathF.Round( vector.x ) : 0;
+		return found;
+	}
+
+	bool FileValue( string name, out Vector4 value )
+	{
 		value = native.GetVector4( name );
 		return value != default || native.HasParam( name );
 	}
 
-	/// <summary>
-	/// The other names a parameter is a surface field's by (<c>Borealis.Backend.ConvertedMaterial</c>'s prefixes): the bare
-	/// name with each prefix, or a prefixed name's bare one and its other prefixed forms; textures' <c>g_t</c> alone, values'
-	/// the rest. Made only when the name asked has nothing.
-	/// </summary>
-	static IEnumerable<string> ParameterNames( string name, bool texture )
+	static readonly string[] TexturePrefixes = ["g_t"], ValuePrefixes = ["g_fl", "g_f", "g_v", "g_n", "g_b"], Prefixes = ["g_t", "g_fl", "g_f", "g_v", "g_n", "g_b"];
+
+	/// <summary>A parameter's name without its prefix (<see cref="Prefixes"/>, <c>Borealis.Backend.ConvertedMaterial</c>'s): the field's name.</summary>
+	static ReadOnlySpan<char> Bare( string name )
 	{
-		string[] prefixes = texture ? ["g_t"] : ["g_fl", "g_f", "g_v", "g_n", "g_b"];
-		var bare = name;
-		foreach ( var prefix in (string[])["g_t", "g_fl", "g_f", "g_v", "g_n", "g_b"] )
+		foreach ( var prefix in Prefixes )
 		{
-			if ( name.Length > prefix.Length && name.StartsWith( prefix, StringComparison.Ordinal ) && char.IsUpper( name[prefix.Length] ) )
-			{
-				bare = name[prefix.Length..];
-				break;
-			}
+			if ( name.Length > prefix.Length && name.StartsWith( prefix, StringComparison.Ordinal ) && char.IsUpper( name[prefix.Length] ) ) return name.AsSpan( prefix.Length );
 		}
 
-		if ( bare != name ) yield return bare;
-		foreach ( var prefix in prefixes )
+		return name;
+	}
+
+	static readonly System.Collections.Concurrent.ConcurrentDictionary<(string, bool), string[]> otherNames = new();
+
+	/// <summary>
+	/// The other names of <paramref name="name"/>'s field: its bare name and each prefixed form (textures' <c>g_t</c>, values'
+	/// the rest), made once per name.
+	/// </summary>
+	static string[] OtherNames( string name, bool texture ) => otherNames.GetOrAdd( (name, texture), static key =>
+	{
+		var bare = Bare( key.Item1 ).ToString();
+		var names = new List<string>();
+		if ( bare != key.Item1 ) names.Add( bare );
+		foreach ( var prefix in key.Item2 ? TexturePrefixes : ValuePrefixes )
 		{
-			if ( prefix + bare != name ) yield return prefix + bare;
+			if ( prefix + bare != key.Item1 ) names.Add( prefix + bare );
 		}
+
+		return [.. names];
+	} );
+
+	/// <summary>
+	/// The key code set <paramref name="name"/>'s field under (<see cref="SetInCode"/>): the name, or another of the field's
+	/// names holding the same kind (a texture, or a value), as Borealis fills one field from any of them; null when none.
+	/// </summary>
+	string SetKey( string name, bool texture )
+	{
+		if ( SetInCode is not Dictionary<string, object> set || set.Count == 0 ) return null;
+		if ( set.TryGetValue( name, out var exact ) && exact is Texture == texture ) return name;
+		var bare = Bare( name );
+		foreach ( var (key, value) in set )
+		{
+			if ( value is Texture == texture && Bare( key ).Equals( bare, StringComparison.OrdinalIgnoreCase ) ) return key;
+		}
+
+		return null;
 	}
 
 	/// <summary>
@@ -192,7 +242,7 @@ public partial class Material
 	{
 		native.Set( param, value );
 		native.SetEdited( true );
-		RememberValue( param, value );
+		RememberValue( SetKey( param, false ) ?? param, value );
 		return true;
 	}
 
@@ -218,13 +268,13 @@ public partial class Material
 		// The material system holds no texture of it: what reads the material's textures (GetTexture, the drawing device) reads
 		// what code set first
 		native.SetEdited( true );
-		RememberSet( param, texture );
+		RememberSet( SetKey( param, true ) ?? param, texture );
 		return true;
 	}
 
 	/// <summary>
 	/// What code set on this material (<see cref="Set(string, Vector4)"/>, <see cref="Set(string, Texture)"/>) by parameter:
-	/// <see cref="Vector4"/> or <see cref="Texture"/> values, for devices that read the material's file and apply these over
+	/// <see cref="Vector4"/>, <see cref="int"/> or <see cref="Texture"/> values, one key per field (<see cref="SetKey"/>), for devices that read the material's file and apply these over
 	/// it. Replaced whole when a parameter is set for the first time or to another kind of value, so a reader on another
 	/// thread enumerates one version; a value set again changes in its box (<see cref="RememberValue"/>). Null until something's set.
 	/// </summary>
@@ -259,7 +309,7 @@ public partial class Material
 	{
 		if ( set is null ) return null;
 		var copy = new Dictionary<string, object>( StringComparer.OrdinalIgnoreCase );
-		foreach ( var (name, value) in set ) copy[name] = value is Vector4 v ? v : value;
+		foreach ( var (name, value) in set ) copy[name] = value switch { Vector4 v => v, int i => i, _ => value };
 		return copy;
 	}
 
@@ -275,18 +325,34 @@ public partial class Material
 	}
 
 	/// <summary>
-	/// Forget what code set for <paramref name="param"/>: devices make their copy of the material again
-	/// (<see cref="ShaderVersion"/> moves on), from its file and what code still sets, so what was set is gone from it too.
+	/// Forget the texture code set for <paramref name="param"/>'s field, under whichever of its names: devices that hold the
+	/// material put its own texture back where they see it gone (<see cref="SetInCodeChanged"/>).
 	/// </summary>
 	bool ClearSet( string param )
 	{
-		if ( SetInCode is null || !SetInCode.ContainsKey( param ) ) return true;
+		if ( SetKey( param, true ) is not { } key ) return true;
 		var values = new Dictionary<string, object>( SetInCode, StringComparer.OrdinalIgnoreCase );
-		values.Remove( param );
+		values.Remove( key );
 		SetInCode = values.Count > 0 ? values : null;
-		ShaderVersion++;
 		NoteSetInCode();
 		return true;
+	}
+
+	/// <summary>
+	/// <see cref="RememberValue"/> for an int, kept as an int so devices write an int field exactly: one already set takes
+	/// the new value in its box.
+	/// </summary>
+	void RememberInt( string param, int value )
+	{
+		if ( SetInCode is not null && SetInCode.TryGetValue( param, out var current ) && current is int was )
+		{
+			if ( was == value ) return;
+			System.Runtime.CompilerServices.Unsafe.Unbox<int>( current ) = value;
+			NoteSetInCode();
+			return;
+		}
+
+		RememberSet( param, value );
 	}
 
 	/// <summary>Moves <see cref="SetInCodeVersion"/> on and tells <see cref="SetInCodeChanged"/>.</summary>
@@ -331,7 +397,14 @@ public partial class Material
 	/// <summary>
 	/// Overrides/Sets an int within the material
 	/// </summary>
-	public bool Set( string param, int value ) => Set( param, new Vector4( value, 0.0f, 0.0f, 0.0f ) );
+	// Kept as an int (SetInCode), which devices write into an int field exactly; the material system has the float of it
+	public bool Set( string param, int value )
+	{
+		native.Set( param, new Vector4( value, 0.0f, 0.0f, 0.0f ) );
+		native.SetEdited( true );
+		RememberInt( SetKey( param, false ) ?? param, value );
+		return true;
+	}
 
 	/// <summary>
 	/// Overrides/Sets an bool within the material

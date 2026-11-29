@@ -240,6 +240,15 @@ internal static class MirrorContent
 
 				made.ShaderVersion = material.ShaderVersion;
 				made.Version = material.SetInCodeVersion;
+				// Ints exactly into a surface's int fields, over the floats of them the values gave
+				if ( material.SetInCode is { } ints )
+				{
+					foreach ( var (name, value) in ints )
+					{
+						if ( value is int i ) gpu.SetIntOnMaterial( made.Material, name, i );
+					}
+				}
+
 				made.Took( material.SetInCode );
 				made.Features = material.FeaturesSetInCode;
 			}
@@ -281,6 +290,25 @@ internal static class MirrorContent
 				foreach ( var (name, value) in set ) FollowOne( gpu, made, name, value );
 			}
 
+			// A texture code cleared (Material.Set( name, null )): the material's own back on this very material, which draws
+			// already hold; one that can't is made again on its next ask
+			if ( made.Textures.Count > 0 )
+			{
+				List<string> gone = null;
+				foreach ( var name in made.Textures )
+				{
+					if ( set is null || !set.TryGetValue( name, out var still ) || still is not Sandbox.Texture ) (gone ??= []).Add( name );
+				}
+
+				foreach ( var name in gone ?? [] )
+				{
+					made.Textures.Remove( name );
+					if ( !gpu.ResetTextureOnMaterial( made.Material, name ) ) made.Material = null;
+				}
+
+				if ( made.Material is null ) return;
+			}
+
 			if ( !ReferenceEquals( made.Features, material.FeaturesSetInCode ) ) gpu.SetFeaturesOnMaterial( made.Material, material.FeaturesSetInCode );
 
 			made.Features = material.FeaturesSetInCode;
@@ -297,7 +325,17 @@ internal static class MirrorContent
 			gpu.SetValueOnMaterial( made.Material, name, [v.x, v.y, v.z, v.w] );
 			made.Values[name] = v;
 		}
-		else if ( value is Sandbox.Texture t && Texture( t ) is { } texture ) gpu.SetTextureOnMaterial( made.Material, name, texture );
+		else if ( value is int i )
+		{
+			if ( made.Ints.TryGetValue( name, out var was ) && was == i ) return;
+			gpu.SetIntOnMaterial( made.Material, name, i );
+			made.Ints[name] = i;
+		}
+		else if ( value is Sandbox.Texture t && Texture( t ) is { } texture )
+		{
+			gpu.SetTextureOnMaterial( made.Material, name, texture );
+			made.Textures.Add( name );
+		}
 	}
 
 	/// <summary>Values set in code as shader variables: vectors, and textures Borealis.Gpu has.</summary>
@@ -308,6 +346,7 @@ internal static class MirrorContent
 		foreach ( var (name, value) in set ?? new Dictionary<string, object>() )
 		{
 			if ( value is Vector4 v ) values[name] = [v.x, v.y, v.z, v.w];
+			else if ( value is int i ) values[name] = [i, 0, 0, 0];
 			else if ( value is Sandbox.Texture t && Texture( t ) is { } texture ) textures[name] = texture;
 		}
 
@@ -331,13 +370,23 @@ internal static class MirrorContent
 		/// <summary>The features set in code it last took.</summary>
 		public IReadOnlyDictionary<string, int> Features;
 
+		/// <summary>The ints set in code it last took, as <see cref="Values"/>.</summary>
+		public readonly Dictionary<string, int> Ints = new( StringComparer.OrdinalIgnoreCase );
+
+		/// <summary>The textures set in code it holds: one gone from the set is put back (<see cref="Follow"/>).</summary>
+		public readonly HashSet<string> Textures = new( StringComparer.OrdinalIgnoreCase );
+
 		public void Took( IReadOnlyDictionary<string, object> set )
 		{
 			Values.Clear();
+			Ints.Clear();
+			Textures.Clear();
 			if ( set is null ) return;
 			foreach ( var (name, value) in set )
 			{
 				if ( value is Vector4 v ) Values[name] = v;
+				else if ( value is int i ) Ints[name] = i;
+				else if ( value is Sandbox.Texture ) Textures.Add( name );
 			}
 		}
 	}

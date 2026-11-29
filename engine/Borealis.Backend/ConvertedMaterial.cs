@@ -74,6 +74,58 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 		return found;
 	}
 
+	/// <summary>
+	/// Set the fields a shader variable fills to an int code set (<c>Material.Set( string, int )</c>): an int or uint field
+	/// exactly, a bool by non-zero, a float as the float of it. False when the surface has no such field.
+	/// </summary>
+	public bool Set( string variable, int value )
+	{
+		var found = false;
+		for ( int f = 0; f < layout.Fields.Count; f++ )
+		{
+			var field = layout.Fields[f];
+			if ( field.IsTexture || !Fills( field, variable ) ) continue;
+			found = true;
+			if ( field.Kind == MaterialFieldKind.Float ) SetFloat( field.Offset, value );
+			else SetInt( field.Offset, field.Kind == MaterialFieldKind.Bool ? (value != 0 ? 1 : 0) : value );
+		}
+
+		return found;
+	}
+
+	/// <summary>
+	/// Put back the texture of the fields a shader variable fills as the material has it without code's: its file's, else
+	/// what an unset field takes (<see cref="FillUnsetTextures"/>). Code cleared the texture it set (<c>Material.Set( name, null )</c>).
+	/// </summary>
+	public void ResetTexture( string variable )
+	{
+		for ( int f = 0; f < layout.Fields.Count; f++ )
+		{
+			var field = layout.Fields[f];
+			if ( !field.IsTexture || !Fills( field, variable ) ) continue;
+			var own = File is { } file && Lookup( field, file.Textures ) is { } path && textureLoader?.Invoke( path ) is { } loaded && Takes( field, loaded ) ? loaded : null;
+			SetTexture( field.Offset, own ?? (field.Kind == MaterialFieldKind.Texture2D ? unsetFill : null), field.Srgb );
+		}
+	}
+
+	/// <summary>The value of the first int, uint or bool field a shader variable fills, as the material draws with it; null when none does.</summary>
+	internal int? IntValue( string variable )
+	{
+		for ( int f = 0; f < layout.Fields.Count; f++ )
+		{
+			var field = layout.Fields[f];
+			if ( !field.IsTexture && field.Kind != MaterialFieldKind.Float && Fills( field, variable ) ) return GetInt( field.Offset );
+		}
+
+		return null;
+	}
+
+	/// <summary>What loads its file's textures (<see cref="Create"/>), for <see cref="ResetTexture"/>.</summary>
+	Func<string, GpuTexture> textureLoader;
+
+	/// <summary>What its unset 2D texture fields took (<see cref="FillUnsetTextures"/>).</summary>
+	GpuTexture unsetFill;
+
 	/// <summary>The texture of the first texture field a shader variable (<c>g_tColor</c>) fills, or null.</summary>
 	public GpuTexture Texture( string variable )
 	{
@@ -122,6 +174,7 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 	/// </summary>
 	public void FillUnsetTextures( GpuTexture texture )
 	{
+		unsetFill = texture;
 		for ( int f = 0; f < layout.Fields.Count; f++ )
 		{
 			var field = layout.Fields[f];
@@ -302,7 +355,7 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 
 	public static ConvertedMaterial Create( CompiledShader compiled, MaterialFile file, string name, Func<string, GpuTexture> loadTexture )
 	{
-		var material = new ConvertedMaterial( compiled.Path, compiled.Material ) { DisplayName = name, File = file, rules = RulesFor( compiled, file.Shader ) };
+		var material = new ConvertedMaterial( compiled.Path, compiled.Material ) { DisplayName = name, File = file, rules = RulesFor( compiled, file.Shader ), textureLoader = loadTexture };
 		material.Apply( file, loadTexture );
 		return material;
 	}
@@ -315,6 +368,7 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 	public void Reload( CompiledShader compiled, MaterialFile file, Func<string, GpuTexture> loadTexture )
 	{
 		File = file;
+		textureLoader = loadTexture;
 		rules = RulesFor( compiled, file.Shader );
 		Volatile.Write( ref moduleAttributes, null );
 		Apply( file, loadTexture, reload: true );

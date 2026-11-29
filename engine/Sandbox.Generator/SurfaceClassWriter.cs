@@ -49,7 +49,7 @@ public static class SurfaceClassWriter
 		s.Append( "\t/// <summary>\n" );
 		s.Append( "\t/// The surface <c>" ).Append( type ).Append( "</c> (<c>" ).Append( Xml( shader ) ).Append( "</c>): a material of it, with a property per\n" );
 		s.Append( "\t/// field. A property reads and sets the material's value by name, so every object of the class on a material, and\n" );
-		s.Append( "\t/// <c>Material.Set</c>, agree on it. A texture set to null goes back to the material's own.\n" );
+		s.Append( "\t/// <c>Material.Set</c>, agree on it, as it draws. A texture set to null goes back to the material's own.\n" );
 		s.Append( "\t/// </summary>\n" );
 		s.Append( "\tpublic sealed partial class " ).Append( type ).Append( "\n\t{\n" );
 		s.Append( "\t\t/// <summary>The shader its materials name.</summary>\n" );
@@ -57,14 +57,8 @@ public static class SurfaceClassWriter
 		s.Append( "\t\t/// <summary>The material its properties read and set values on.</summary>\n" );
 		s.Append( "\t\tpublic global::Sandbox.Material Material { get; }\n\n" );
 		s.Append( "\t\t/// <summary>A new material of the surface, every field at its default.</summary>\n" );
-		s.Append( "\t\tpublic " ).Append( type ).Append( "() : this( global::Sandbox.Material.Create( " ).Append( Literal( type.ToLowerInvariant() ) ).Append( ", ShaderPath ) )\n\t\t{\n" );
-		// A new material has no values of its own: its fields' defaults are set on it, so its properties read them
-		foreach ( var field in properties )
-		{
-			if ( DefaultOf( field ) is { } value ) s.Append( "\t\t\t" ).Append( field.Name ).Append( " = " ).Append( value ).Append( ";\n" );
-		}
-
-		s.Append( "\t\t}\n\n" );
+		// A new material has no values of its own: its properties read their fields' defaults, as it draws
+		s.Append( "\t\tpublic " ).Append( type ).Append( "() : this( global::Sandbox.Material.Create( " ).Append( Literal( type.ToLowerInvariant() ) ).Append( ", ShaderPath ) )\n\t\t{\n\t\t}\n\n" );
 		s.Append( "\t\t/// <summary>The surface's properties on <paramref name=\"material\"/>, a material of it.</summary>\n" );
 		s.Append( "\t\tpublic " ).Append( type ).Append( "( global::Sandbox.Material material )\n\t\t{\n\t\t\tMaterial = material;\n\t\t}\n\n" );
 		s.Append( "\t\t/// <summary>The material, for anything that takes one.</summary>\n" );
@@ -83,8 +77,10 @@ public static class SurfaceClassWriter
 			s.Append( "\t\t/// <summary><c>" ).Append( field.Name ).Append( "</c>" ).Append( notes.Count > 0 ? ": " + string.Join( ", ", notes ) : "" ).Append( ".</summary>\n" );
 			s.Append( "\t\tpublic " ).Append( csType ).Append( ' ' ).Append( field.Name ).Append( "\n\t\t{\n" );
 			s.Append( "\t\t\tget => " ).Append( Getter( field, name ) ).Append( ";\n" );
-			// Material.Set has no uint: an unsigned field is set as the int with its bits, as the engine's classes write it
-			s.Append( "\t\t\tset => Material?.Set( " ).Append( name ).Append( field.Kind == "uint" ? ", unchecked( (int)value ) );\n" : ", value );\n" );
+			// Material.Set has no uint: an unsigned field is set as the int with its bits, as the engine's classes write it. A
+			// field a feature fills (F_UNLIT) is set as the feature, which is what Borealis draws it with
+			var write = field.Kind switch { "uint" => "unchecked( (int)value )", "bool" when IsFeature( field ) => "value ? 1 : 0", _ => "value" };
+			s.Append( "\t\t\tset => Material?." ).Append( IsFeature( field ) ? "SetFeature" : "Set" ).Append( "( " ).Append( name ).Append( ", " ).Append( write ).Append( " );\n" );
 			s.Append( "\t\t}\n" );
 		}
 
@@ -99,29 +95,35 @@ public static class SurfaceClassWriter
 	static string TypeOf( SurfaceDescriptionField field ) => field.Kind == "texture" ? "global::Sandbox.Texture" : SurfaceFieldTypes.TypeOf( field.Kind, field.Components );
 
 	/// <summary>
-	/// What a property reads: the material's value (<c>Material.GetVector4</c>, <c>GetTexture</c>, which find a field's value
-	/// by the names Borealis fills it from, code's set first), as the type's components; an integer rounded as Borealis
-	/// rounds it into the material's record. With no material, the field's default.
+	/// What a property reads (<c>Sandbox.Internal.SurfaceValues</c>): the field's value as Borealis fills it, by any of its
+	/// names, code's set first, a feature's as set with <c>SetFeature</c>; its default where the material has none, as it
+	/// draws. An int exact where code set one, else rounded as Borealis rounds it into the record.
 	/// </summary>
 	static string Getter( SurfaceDescriptionField field, string name )
 	{
 		if ( field.Kind == "texture" ) return $"Material?.GetTexture( {name} )";
-		var v = $"Material.GetVector4( {name} )";
-		var read = (field.Kind, field.Components) switch
+		const string values = "global::Sandbox.Internal.SurfaceValues";
+		if ( field.Kind is "int" or "uint" or "bool" )
 		{
-			("float", 1 ) => $"{v}.x",
-			("float", 2 ) => $"{v} is var v ? new global::Vector2( v.x, v.y ) : default",
-			("float", 3 ) => $"{v} is var v ? new global::Vector3( v.x, v.y, v.z ) : default",
-			("float", 4 ) => v,
-			("bool", _ ) => $"{v}.x != 0",
-			("uint", _ ) => $"unchecked( (uint)(int)global::System.MathF.Round( {v}.x ) )",
-			_ => $"(int)global::System.MathF.Round( {v}.x )",
-		};
+			var fallback = field.Default is { Length: > 0 } d && !float.IsNaN( d[0] ) && !float.IsInfinity( d[0] ) ? (field.Kind == "uint" ? unchecked( (int)(uint)Math.Max( 0f, Math.Min( d[0], uint.MaxValue ) ) ) : (int)d[0]) : 0;
+			var read = $"{values}.Int( Material, {name}, {fallback.ToString( CultureInfo.InvariantCulture )} )";
+			return field.Kind switch { "uint" => $"unchecked( (uint){read} )", "bool" => $"{read} != 0", _ => read };
+		}
 
-		return $"Material is null ? {DefaultOf( field ) ?? "default"} : {read}";
+		float At( int i ) => field.Default is { } v && i < v.Length ? v[i] : 0;
+		var v4 = $"{values}.Vector( Material, {name}, new global::Vector4( {SurfaceFieldTypes.Number( At( 0 ) )}, {SurfaceFieldTypes.Number( At( 1 ) )}, {SurfaceFieldTypes.Number( At( 2 ) )}, {SurfaceFieldTypes.Number( At( 3 ) )} ) )";
+		return field.Components switch
+		{
+			1 => $"{v4}.x",
+			2 => $"{v4} is var v ? new global::Vector2( v.x, v.y ) : default",
+			3 => $"{v4} is var v ? new global::Vector3( v.x, v.y, v.z ) : default",
+			_ => v4,
+		};
 	}
 
-	static string DefaultOf( SurfaceDescriptionField field ) => field.Default is null || field.Kind == "texture" ? null : SurfaceFieldTypes.Literal( field.Kind, field.Components, field.Default );
+	/// <summary>Whether a feature (<c>F_*</c>) fills the field: its value is the material's feature.</summary>
+	static bool IsFeature( SurfaceDescriptionField field ) => field.Kind is "int" or "uint" or "bool" && field.SetName.StartsWith( "F_", StringComparison.Ordinal );
+
 
 	static string Number( float value ) => value.ToString( "R", CultureInfo.InvariantCulture );
 

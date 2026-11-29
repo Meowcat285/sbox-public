@@ -30,16 +30,16 @@ public class SurfaceClassTest
 		StringAssert.Contains( code, "public sealed partial class Rock" );
 		StringAssert.Contains( code, "public const string ShaderPath = \"shaders/rock.shader\";" );
 		StringAssert.Contains( code, "public global::Vector3 Tint" );
-		StringAssert.Contains( code, "new global::Vector3( 1.0f, 0.5f, 0.25f )" );
+		StringAssert.Contains( code, "new global::Vector4( 1.0f, 0.5f, 0.25f, 0.0f )", "the default, read where the material has none" );
 		StringAssert.Contains( code, "public float RoughnessScale" );
 		StringAssert.Contains( code, "public bool UseMask" );
 		StringAssert.Contains( code, "public global::Sandbox.Texture Color" );
-		StringAssert.Contains( code, "set => Material?.Set( \"F_BLEND_MODE\", value );" );
+		StringAssert.Contains( code, "set => Material?.SetFeature( \"F_BLEND_MODE\", value );", "a feature's field is set as the feature" );
 		StringAssert.Contains( code, "public int BlendMode" );
 
 		// A uint is a uint, as in the engine's classes (one mapping, SurfaceFieldTypes), set as the int with its bits
 		StringAssert.Contains( code, "public uint Layers" );
-		StringAssert.Contains( code, "Layers = 3u;" );
+		StringAssert.Contains( code, "unchecked( (uint)global::Sandbox.Internal.SurfaceValues.Int( Material, \"Layers\", 3 ) )" );
 		StringAssert.Contains( code, "Material?.Set( \"Layers\", unchecked( (int)value ) );" );
 	}
 
