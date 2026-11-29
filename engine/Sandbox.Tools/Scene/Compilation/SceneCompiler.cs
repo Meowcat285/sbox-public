@@ -38,7 +38,9 @@ internal static partial class SceneCompiler
 			return null;
 		}
 
-		var sources = DiscoverSources( scene ).ToArray();
+		// A compile cordon leaves out what's outside it, so it isn't counted either
+		var cordon = Cordons.CompilesCordoned( scene ) ? Cordons.Get( scene ) : null;
+		var sources = DiscoverSources( scene ).Where( x => !Cordons.LeavesOut( cordon, x.Component.GameObject ) ).ToArray();
 		var hasCompileGeometry = sources.Any( x => x.NeedsCompilation );
 		var asset = scene.Source is null ? null : AssetSystem.FindByPath( scene.Source.ResourcePath );
 
@@ -134,6 +136,11 @@ internal static partial class SceneCompiler
 				sourceFile.ActionGraphCache.Clear();
 				if ( !compiled.Load( sourceFile ) )
 					throw new InvalidOperationException( "Could not load the editable scene for compilation." );
+
+				var cordoned = Cordons.CompilesCordoned( compiled );
+				var leftOut = Cordons.ApplyToCompile( compiled );
+				if ( cordoned )
+					session.Warn( $"Compile cordon: {leftOut:n0} {(leftOut == 1 ? "object" : "objects")} outside it left out. The runtime scene holds only what's inside." );
 			}
 
 			var output = new GeometryOutputFolder( sceneFolder, sourcePath );

@@ -181,7 +181,7 @@ public partial class GameObject
 			// Scene-mesh selection is reported directly by the viewport; it needs no scene traversal.
 			if ( this is Scene && Gizmo.Active.current.HoveredObject is GameObject target
 				&& target.Scene == this && target.IsGizmoVisible
-				&& (Gizmo.HasClicked || Gizmo.Pressed.Any) )
+				&& (Gizmo.HasClicked || Gizmo.Pressed.Any) && !target.Tags.Has( "locked" ) && !CordonSystem.HidesObject( target ) )
 			{
 				using var scope = Gizmo.PushObjectScope( target, target.WorldTransform );
 				target.ProcessGizmoSelection( Gizmo.WasClicked );
@@ -210,7 +210,8 @@ public partial class GameObject
 			Gizmo.Active.scope.Component = null;
 			bool clicked = Gizmo.WasClicked;
 
-			if ( Gizmo.Settings.GizmosEnabled )
+			// Outside the cordon: no handle or component gizmos here, though children inside it still draw theirs
+			if ( Gizmo.Settings.GizmosEnabled && Scene?.GizmoCordon?.Hides( WorldPosition ) != true )
 			{
 				DrawGizmoHandle( ref clicked );
 

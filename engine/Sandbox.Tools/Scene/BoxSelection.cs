@@ -21,6 +21,7 @@ public static class BoxSelection
 		foreach ( var plane in planes )
 			if ( !plane.Normal.IsFinite || plane.Normal.IsNearZeroLength || !float.IsFinite( plane.Distance ) ) return result;
 		var query = new Query( frustum, partially, includeGizmoHandles );
+		var cordon = scene.GetSystem<CordonSystem>() is { IsActive: true } active ? active : null;
 		// Resume siblings instead of pushing them all: storage follows tree depth, not scene width.
 		var pending = new Stack<(GameObject Object, GameObject SelectionBase, int Child)>();
 		pending.Push( (scene, null, 0) );
@@ -29,8 +30,8 @@ public static class BoxSelection
 			var go = item.Object;
 			if ( item.Child == 0 )
 			{
-				if ( !go.IsValid() || !go.Enabled || go.IsNetworkCulled || go.Flags.Contains( GameObjectFlags.Hidden ) || go.Tags.Has( "hidden" ) ) continue;
-				var hit = go != scene && query.Contains( go );
+				if ( !go.IsValid() || !go.Enabled || go.IsNetworkCulled || go.Flags.Contains( GameObjectFlags.Hidden ) || go.Tags.Has( "hidden" ) || go.Tags.Has( "locked" ) ) continue;
+				var hit = go != scene && query.Contains( go ) && cordon?.Hides( go.GetBounds() ) != true;
 				if ( go != scene && (hit || go.Children.Count > 0) && go.IsSelectionBase ) item.SelectionBase = go;
 				if ( hit ) result.Add( item.SelectionBase ?? go );
 			}

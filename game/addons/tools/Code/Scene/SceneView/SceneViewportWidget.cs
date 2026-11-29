@@ -868,7 +868,7 @@ public partial class SceneViewportWidget : Widget
 		var tr = session.Scene.Trace.Ray( Gizmo.Pressed.Any || Gizmo.WasLeftMousePressed ? Gizmo.Pressed.Ray : Gizmo.CurrentRay, Gizmo.RayDepth )
 					.UseRenderMeshes( true )
 					.UsePhysicsWorld( false )
-					.WithoutTags( "hidden" )
+					.WithoutTags( "hidden", "locked" )
 					.Run();
 
 		if ( tr.Hit && tr.Component.IsValid() )
