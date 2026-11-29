@@ -380,6 +380,10 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	BufferHandle hizReadback;
 	readonly uint[] hizCountFrame = new uint[HiZCountFrames];
 	readonly int[] hizCountCalls = new int[HiZCountFrames];
+
+	// The device frame each slot's copies were recorded in (read once it's complete), and whether it's been read
+	readonly ulong[] hizCountDeviceFrame = new ulong[HiZCountFrames];
+	readonly bool[] hizCountTaken = new bool[HiZCountFrames];
 	readonly VisibilityView[] hizCountViews = new VisibilityView[HiZCountFrames * HiZCountCalls];
 	(long Candidates, long Occluded, uint Frame) hizLastCounts;
 	(long Candidates, long Occluded) hizLastIndices;
@@ -397,7 +401,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		{
 			if ( !hizReadback.IsValid ) hizReadback = Gpu.CreateBuffer( new BufferInfo { Size = HiZCountFrames * HiZCountCalls * HiZCountBytes, Usage = BufferUsage.CopyDestination, Memory = MemoryLocation.Readback, Name = "Borealis Hi-Z counts readback" } );
 			var at = (int)(GpuDrivenFrame % HiZCountFrames);
-			if ( hizCountFrame[at] != GpuDrivenFrame ) (hizCountFrame[at], hizCountCalls[at]) = (GpuDrivenFrame, 0);
+			if ( hizCountFrame[at] != GpuDrivenFrame ) (hizCountFrame[at], hizCountCalls[at], hizCountDeviceFrame[at], hizCountTaken[at]) = (GpuDrivenFrame, 0, Gpu.FrameNumber, false);
 			if ( hizCountCalls[at] >= HiZCountCalls ) return default;
 			var call = at * HiZCountCalls + hizCountCalls[at]++;
 			hizCountViews[call] = view;
@@ -447,8 +451,8 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	}
 
 	/// <summary>
-	/// The counts of <see cref="HiZCounts"/> for the latest frame the GPU has surely finished (taken at a frame's start, from
-	/// <see cref="HiZCountFrames"/> - 1 frames before it), and which frame that was; 0 when it had no two-phase calls.
+	/// The counts of <see cref="HiZCounts"/> for the latest frame read once the GPU had finished it (at a frame's start), and
+	/// which frame that was; 0 when it had no two-phase calls.
 	/// </summary>
 	internal (long Candidates, long Occluded, uint Frame) HiZLastCounts => hizLastCounts;
 
@@ -456,29 +460,45 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	internal (long Candidates, long Occluded) HiZLastIndices => hizLastIndices;
 
 	/// <summary>
-	/// At a frame's start: the counts of the frame the GPU surely finished, summed (<see cref="HiZLastCounts"/>) and given to
-	/// each view whose calls they were (<see cref="VisibilityView.TakeHiZCounts"/>).
+	/// At a frame's start: the counts of each earlier frame the GPU has finished since (<see cref="Device.IsFrameComplete"/>),
+	/// oldest first, summed (<see cref="HiZLastCounts"/>) and given to each view whose calls they were
+	/// (<see cref="VisibilityView.HiZMeasured"/>). A frame whose slot is used again before it finished isn't read.
 	/// </summary>
 	void TakeHiZCounts()
 	{
-		if ( GpuDrivenFrame < HiZCountFrames ) return;
 		lock ( hizCountFrame )
 		{
-			var frame = GpuDrivenFrame - (HiZCountFrames - 1);
-			var counts = HiZCountsOf( frame );
-			var counted = hizCountFrame[frame % HiZCountFrames] == frame;
-			hizLastCounts = (counts.Candidates, counts.Occluded, counted ? frame : 0);
-			hizLastIndices = (counts.CandidateIndices, counts.OccludedIndices);
-			if ( !counted ) return;
-
-			var words = HiZWordsOf( frame );
-			var first = (int)(frame % HiZCountFrames) * HiZCountCalls;
-			for ( int i = 0; i * 4 + 3 < words.Length; i++ )
+			for ( var frame = GpuDrivenFrame - Math.Min( GpuDrivenFrame, HiZCountFrames ); frame < GpuDrivenFrame; frame++ )
 			{
-				hizCountViews[first + i]?.TakeHiZCounts( frame, words[i * 4 + 2] );
-				hizCountViews[first + i] = null;
+				var at = (int)(frame % HiZCountFrames);
+				if ( frame == 0 || hizCountFrame[at] != frame || hizCountTaken[at] || !DeviceFrameDone( hizCountDeviceFrame[at] ) ) continue;
+				hizCountTaken[at] = true;
+				var counts = HiZCountsOf( frame );
+				hizLastCounts = (counts.Candidates, counts.Occluded, frame);
+				hizLastIndices = (counts.CandidateIndices, counts.OccludedIndices);
+
+				var words = HiZWordsOf( frame );
+				var first = at * HiZCountCalls;
+				for ( int i = 0; i * 4 + 3 < words.Length; i++ ) hizCountViews[first + i]?.AddHiZCount( frame, words[i * 4 + 2] );
+				for ( int i = 0; i * 4 + 3 < words.Length; i++ )
+				{
+					hizCountViews[first + i]?.HiZMeasured( frame, GpuDrivenFrame, HiZPayIndices );
+					hizCountViews[first + i] = null;
+				}
 			}
 		}
+	}
+
+	// Device frames below it are complete: the queues finish frames in order
+	ulong deviceFramesDone;
+
+	/// <summary>Whether the GPU has finished device frame <paramref name="frame"/> (<see cref="Device.IsFrameComplete"/>), without waiting.</summary>
+	bool DeviceFrameDone( ulong frame )
+	{
+		if ( frame < deviceFramesDone ) return true;
+		if ( !Gpu.IsFrameComplete( frame ) ) return false;
+		deviceFramesDone = frame + 1;
+		return true;
 	}
 
 	internal void CountResidentCull( int items, int views, long entries )
@@ -812,15 +832,14 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	internal bool HiZAlways { get; set; } = HasSwitch( "-hiz-always" );
 
 	/// <summary>
-	/// Occluded indices (three a triangle) a frame of a 1280x720 view at which two-phase pays, in proportion to its pixels
-	/// (the Hi-Z build and the split prepass cost about that much): a view goes two-phase when a test frame occludes this
-	/// many, and stays while its frames occlude 60% of it (<see cref="VisibilityView.DecideHiZ"/>). Its meshlets' occluded
-	/// indices count too.
+	/// Occluded indices (three a triangle, its meshlets' included) a two-phase frame of a view needs for two-phase to pay: a
+	/// view goes on with a frame that occludes this many and off with one that doesn't (<see cref="VisibilityView.DecideHiZ"/>).
+	/// <c>-hiz-pay N</c> sets it.
 	/// </summary>
-	internal int HiZPayIndices { get; set; } = int.TryParse( SwitchValue( "-hiz-pay" ), out var indices ) && indices > 0 ? indices : 2_000_000;
+	internal int HiZPayIndices { get; set; } = int.TryParse( SwitchValue( "-hiz-pay" ), out var indices ) && indices > 0 ? indices : 3_000_000;
 
-	/// <summary>Frames between a view's tests while two-phase doesn't pay: the first, doubling after each that fails up to the second.</summary>
-	internal const uint HiZTestFrames = 30, HiZTestFramesMost = 240;
+	/// <summary>Frames between a view's test frames while two-phase doesn't pay.</summary>
+	internal const uint HiZTestFrames = 30;
 
 	/// <summary>
 	/// Normals from the visibility ids (docs/reference/borealis-gpu-driven.md, "Normals from the ids"): the ids target gets
@@ -3220,11 +3239,13 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		/// What the view's frames asked of its buffers, as each frame's clear found their cursors (the frame before's count),
 		/// copied there before the clear: for each of the last <see cref="DemandFrames"/> GPU-driven frames four words (the
 		/// prepass compacted buffers' cursors, 32-bit and 16-bit, forward's compacted cursor, the mask's dirty words), the
-		/// frame each slot holds and which of them it copied. Copied only from cursors that hold a frame's count (not from
-		/// buffers just made). Read at a frame's start to grow the buffers (<see cref="GrowByDemand"/>). Made with the view.
+		/// frame each slot holds (0 once read), the device frame it was copied in and which of them it copied. Copied only from
+		/// cursors that hold a frame's count (not from buffers just made). Read at a frame's start, once the GPU has finished
+		/// that device frame, to grow the buffers (<see cref="GrowByDemand"/>). Made with the view.
 		/// </summary>
 		public BufferHandle Demand;
 		public readonly uint[] DemandFrame = new uint[DemandFrames];
+		public readonly ulong[] DemandDeviceFrame = new ulong[DemandFrames];
 		public readonly byte[] DemandKinds = new byte[DemandFrames];
 		public bool PrepassCursorsSet, CompactedCursorSet, DirtyHeaderSet;
 
@@ -3270,37 +3291,41 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		public uint HiZDecidedFrame;
 
 		/// <summary>
-		/// Whether two-phase pays in this view, from its own counts: on, it goes two-phase every frame; off, one test frame in
-		/// <see cref="HiZTestFrames"/> (the next at <see cref="HiZNextTest"/>). Misses: measured frames in a row under 60% of the pay.
+		/// Whether two-phase pays in this view, from its own counts (<see cref="HiZMeasured"/>): on, it goes two-phase every
+		/// frame; off, one test frame in <see cref="BackendDevice.HiZTestFrames"/> (the next at <see cref="HiZNextTest"/>).
 		/// </summary>
 		public bool HiZPays;
-		public uint HiZNextTest, HiZTestFrames = BackendDevice.HiZTestFrames;
-		public int HiZMisses;
+		public uint HiZNextTest;
 
-		/// <summary>
-		/// By frame (modulo <see cref="HiZCountFrames"/>): the frames a prepass call of the view went two-phase, and the frames
-		/// counted and the indices their Hi-Z culls occluded (<see cref="TakeHiZCounts"/>).
-		/// </summary>
-		public readonly uint[] HiZUsedFrames = new uint[HiZCountFrames];
-		readonly uint[] hizCountedFrames = new uint[HiZCountFrames];
-		readonly long[] hizOccludedIndices = new long[HiZCountFrames];
-
-		/// <summary>A call of the view goes two-phase this frame.</summary>
-		public void HiZUsed( uint frame ) => HiZUsedFrames[frame % HiZCountFrames] = frame;
+		// The occluded indices of the frame being read (AddHiZCount), and the last frame read
+		uint hizSumFrame, hizMeasuredFrame;
+		long hizSum;
 
 		/// <summary>A two-phase call's occluded indices in <paramref name="frame"/>, once the GPU finished it (<see cref="BackendDevice.TakeHiZCounts"/>).</summary>
-		public void TakeHiZCounts( uint frame, uint occludedIndices )
+		public void AddHiZCount( uint frame, uint occludedIndices )
 		{
-			var at = frame % HiZCountFrames;
-			if ( hizCountedFrames[at] != frame ) (hizCountedFrames[at], hizOccludedIndices[at]) = (frame, 0);
-			hizOccludedIndices[at] += occludedIndices;
+			if ( hizSumFrame != frame ) (hizSumFrame, hizSum) = (frame, 0);
+			hizSum += occludedIndices;
 		}
 
 		/// <summary>
-		/// At the frame's start (after <see cref="HiZReadValid"/>): whether two-phase pays here, from the frame the GPU finished
-		/// last (<see cref="HiZCountFrames"/> - 1 before): a test that occluded <see cref="BackendDevice.HiZPayIndices"/> (in
-		/// proportion to the view's pixels) turns it on; four measured frames in a row under 60% of it turn it off again. Then
-		/// this frame's <see cref="HiZTwoPhase"/> and <see cref="HiZWriteBits"/>. Two-phase needs last frame's bits.
+		/// Once every counted call of a two-phase <paramref name="frame"/> is in (<see cref="AddHiZCount"/>): two-phase pays
+		/// while such a frame occludes <paramref name="pay"/> indices. Off again, the next test is
+		/// <see cref="BackendDevice.HiZTestFrames"/> after <paramref name="now"/>.
+		/// </summary>
+		public void HiZMeasured( uint frame, uint now, long pay )
+		{
+			if ( hizSumFrame != frame || hizMeasuredFrame == frame ) return;
+			hizMeasuredFrame = frame;
+			var paid = HiZPays;
+			HiZPays = hizSum >= pay;
+			if ( paid && !HiZPays ) HiZNextTest = now + BackendDevice.HiZTestFrames;
+		}
+
+		/// <summary>
+		/// At the frame's start (after <see cref="HiZReadValid"/>): this frame's <see cref="HiZTwoPhase"/> (while it pays, or on
+		/// a test frame) and <see cref="HiZWriteBits"/> (the frame before one that may go two-phase). Two-phase needs last
+		/// frame's bits.
 		/// </summary>
 		public void DecideHiZ( BackendDevice device, uint frame )
 		{
@@ -3311,25 +3336,9 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 				return;
 			}
 
-			var measured = frame - (HiZCountFrames - 1);
-			var at = measured % HiZCountFrames;
-			if ( frame >= HiZCountFrames && (HiZPays || HiZUsedFrames[at] == measured) )
-			{
-				var used = HiZUsedFrames[at] == measured;
-				var occluded = used && hizCountedFrames[at] == measured ? hizOccludedIndices[at] : 0;
-				var pay = Math.Max( (long)device.HiZPayIndices * Width * Height / (1280 * 720), 1 );
-				if ( HiZPays )
-				{
-					HiZMisses = occluded * 5 >= pay * 3 ? 0 : HiZMisses + 1;
-					if ( HiZMisses >= 4 ) (HiZPays, HiZTestFrames, HiZNextTest) = (false, BackendDevice.HiZTestFrames, frame + BackendDevice.HiZTestFrames);
-				}
-				else if ( occluded >= pay ) (HiZPays, HiZMisses) = (true, 0);
-				else HiZTestFrames = Math.Min( HiZTestFrames * 2, HiZTestFramesMost );
-			}
-
 			// A test when one is due (a frame later where last frame's bits aren't there); forward writes the bits the frame before
 			var test = !HiZPays && frame >= HiZNextTest;
-			if ( test && HiZReadValid ) HiZNextTest = frame + HiZTestFrames;
+			if ( test && HiZReadValid ) HiZNextTest = frame + BackendDevice.HiZTestFrames;
 			else if ( test ) HiZNextTest = frame + 1;
 			HiZTwoPhase = HiZReadValid && (HiZPays || test);
 			HiZWriteBits = HiZPays || HiZNextTest <= frame + 1;
@@ -3758,7 +3767,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		state.HiZVisible.AsSpan().Clear();
 		state.HiZWidth = state.HiZHeight = state.HiZLevels = state.HiZCounter = 0;
 		state.HiZWrote = state.HiZReadValid = false;
-		(state.HiZPays, state.HiZNextTest, state.HiZTestFrames, state.HiZEligibleFrame) = (false, 0, HiZTestFrames, 0);
+		(state.HiZPays, state.HiZNextTest, state.HiZEligibleFrame) = (false, 0, 0);
 		(state.HiZBuiltFrame, state.HiZBuiltBy) = (0, null);
 		state.Compacted = state.CompactLarge = default;
 		(state.CompactParts, state.CompactLargeFragments) = (0, 0);
@@ -4086,51 +4095,60 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	static int PrepassMost( bool small ) => small ? SmallPrepassIndices : PrepassCompactedIndices;
 
 	/// <summary>
-	/// At a frame's start: what each view asked of its buffers in the frame the GPU surely finished (<see cref="VisibilityView.Demand"/>),
-	/// and those it asked for more than three quarters of made again, doubled until it asks for at most that, up to their
+	/// At a frame's start: what each view asked of its buffers in each frame the GPU has finished since (<see cref="VisibilityView.Demand"/>,
+	/// <see cref="Device.IsFrameComplete"/>; oldest first, a slot used again before its frame finished isn't read), and those it asked for more than three quarters of made again, doubled until it asks for at most that, up to their
 	/// most: its prepass compacted buffers, forward's compacted buffer and its mask's dirty list. Meanwhile fragments
 	/// without room drew whole and a dirty list past its end had the next clear zero the whole mask, as they always did
 	/// past the end. The old buffers go once the GPU is done with them.
 	/// </summary>
 	void GrowByDemand()
 	{
-		if ( !SizeByDemand || GpuDrivenFrame < DemandFrames ) return;
-		var frame = GpuDrivenFrame - (DemandFrames - 1);
-		var at = (int)(frame % DemandFrames);
+		if ( !SizeByDemand ) return;
 		lock ( visibilityViews )
 		{
-			foreach ( var weak in visibilityStates )
+			for ( var frame = GpuDrivenFrame - Math.Min( GpuDrivenFrame, DemandFrames ); frame < GpuDrivenFrame; frame++ )
 			{
-				if ( !weak.TryGetTarget( out var state ) || !state.Demand.IsValid || state.DemandFrame[at] != frame ) continue;
-				var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>( Gpu.Map( state.Demand ).Slice( at * DemandBytes, DemandBytes ) );
-				var kinds = state.DemandKinds[at];
-
-				var asked = (long)Math.Max( words[0], words[1] ) - VisibilityView.CompactedCursorIndices;
-				var most = PrepassMost( state.PrepassSmall );
-				if ( (kinds & DemandPrepass) != 0 && state.PrepassCompacted.IsValid && Outgrown( asked, state.PrepassCapacity, most ) )
-					RemakePrepass( state, Grown( state.PrepassCapacity, asked, most ) );
-
-				asked = (long)words[2] - VisibilityView.CompactedCursorIndices;
-				if ( (kinds & DemandCompacted) != 0 && state.Compacted.IsValid && Outgrown( asked, state.CompactedCapacity, state.CompactedMost ) )
-					RemakeCompacted( state, Grown( state.CompactedCapacity, asked, state.CompactedMost ) );
-
-				asked = words[3];
-				if ( (kinds & DemandDirty) != 0 && state.Dirty.IsValid && Outgrown( asked, state.DirtyCapacity, state.DirtyMost ) )
-					RemakeDirty( state, Grown( state.DirtyCapacity, asked, state.DirtyMost ) );
-
-				// Asked nothing: no mask words its marks set, no triangles compacted or kept by its prepass
-				const byte counted = DemandCompacted | DemandDirty;
-				var nothing = (kinds & counted) == counted && words[3] == 0 && words[2] <= VisibilityView.CompactedCursorIndices
-					&& ((kinds & DemandPrepass) == 0 || Math.Max( words[0], words[1] ) <= VisibilityView.CompactedCursorIndices);
-				if ( !nothing ) state.EmptySince = 0;
-				else if ( state.EmptySince == 0 ) state.EmptySince = frame;
-				else if ( frame - state.EmptySince >= EmptyVisibilityFrames )
+				foreach ( var weak in visibilityStates )
 				{
-					FreeVisibility( state );
-					state.PlainSince = GpuDrivenFrame;
-					VisibilityViewsEmptied++;
+					if ( weak.TryGetTarget( out var state ) ) DemandOf( state, frame );
 				}
 			}
+		}
+	}
+
+	// Under the visibility lock: what a view asked of its buffers in a frame, if it was copied and the GPU has finished it
+	void DemandOf( VisibilityView state, uint frame )
+	{
+		var at = (int)(frame % DemandFrames);
+		if ( frame == 0 || !state.Demand.IsValid || state.DemandFrame[at] != frame || !DeviceFrameDone( state.DemandDeviceFrame[at] ) ) return;
+		state.DemandFrame[at] = 0;
+		var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>( Gpu.Map( state.Demand ).Slice( at * DemandBytes, DemandBytes ) );
+		var kinds = state.DemandKinds[at];
+
+		var asked = (long)Math.Max( words[0], words[1] ) - VisibilityView.CompactedCursorIndices;
+		var most = PrepassMost( state.PrepassSmall );
+		if ( (kinds & DemandPrepass) != 0 && state.PrepassCompacted.IsValid && Outgrown( asked, state.PrepassCapacity, most ) )
+			RemakePrepass( state, Grown( state.PrepassCapacity, asked, most ) );
+
+		asked = (long)words[2] - VisibilityView.CompactedCursorIndices;
+		if ( (kinds & DemandCompacted) != 0 && state.Compacted.IsValid && Outgrown( asked, state.CompactedCapacity, state.CompactedMost ) )
+			RemakeCompacted( state, Grown( state.CompactedCapacity, asked, state.CompactedMost ) );
+
+		asked = words[3];
+		if ( (kinds & DemandDirty) != 0 && state.Dirty.IsValid && Outgrown( asked, state.DirtyCapacity, state.DirtyMost ) )
+			RemakeDirty( state, Grown( state.DirtyCapacity, asked, state.DirtyMost ) );
+
+		// Asked nothing: no mask words its marks set, no triangles compacted or kept by its prepass
+		const byte counted = DemandCompacted | DemandDirty;
+		var nothing = (kinds & counted) == counted && words[3] == 0 && words[2] <= VisibilityView.CompactedCursorIndices
+			&& ((kinds & DemandPrepass) == 0 || Math.Max( words[0], words[1] ) <= VisibilityView.CompactedCursorIndices);
+		if ( !nothing ) state.EmptySince = 0;
+		else if ( state.EmptySince == 0 ) state.EmptySince = frame;
+		else if ( frame - state.EmptySince >= EmptyVisibilityFrames )
+		{
+			FreeVisibility( state );
+			state.PlainSince = GpuDrivenFrame;
+			VisibilityViewsEmptied++;
 		}
 	}
 

@@ -837,7 +837,6 @@ internal sealed partial class BackendContext
 		}
 
 		var hiz = !meshTasks && ids && HiZFor( cull, visibility, totalFragments );
-		if ( hiz ) visibility.HiZUsed( device.GpuDrivenFrame );
 		var hizFirstSlot = hiz ? slotCount : 0;
 		slotCount += hizFirstSlot;
 
@@ -2359,7 +2358,7 @@ internal sealed partial class BackendContext
 				kinds |= BackendDevice.DemandDirty;
 			}
 
-			(visibility.DemandFrame[at], visibility.DemandKinds[at]) = (frame, kinds);
+			(visibility.DemandFrame[at], visibility.DemandDeviceFrame[at], visibility.DemandKinds[at]) = (frame, device.Gpu.FrameNumber, kinds);
 			r.List.Barrier( PipelineStage.Transfer, MemoryAccess.TransferRead, PipelineStage.Transfer | PipelineStage.ComputeShader, MemoryAccess.TransferWrite | MemoryAccess.ShaderWrite );
 		}
 		// The owners' bits and this frame's mesh draws': only the words last frame's marks set (its dirty list), where they all

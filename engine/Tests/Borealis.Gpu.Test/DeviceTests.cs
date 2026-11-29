@@ -1083,6 +1083,33 @@ public class DeviceTests : GpuTest
 	}
 
 	/// <summary>
+	/// A frame is complete once it has closed and the GPU has finished what was submitted up to then; the current frame never
+	/// is. What a frame's lists copied to the CPU is read only then.
+	/// </summary>
+	[TestMethod]
+	public void FramesAreCompleteOnceClosedAndFinished()
+	{
+		Device.BeginFrame();
+		var frame = Device.FrameNumber;
+		var target = Target( 64, 64 );
+		var list = Device.BeginCommandList();
+		list.Barrier( TextureBarrier.Transition( target, ImageLayout.Undefined, ImageLayout.ColorTarget, PipelineStage.TopOfPipe, MemoryAccess.None, PipelineStage.ColorTargetOutput, MemoryAccess.ColorTargetWrite ) );
+		list.BeginRendering( [ColorTarget.Of( target, new Vector4( 1, 0, 0, 1 ) )] );
+		list.EndRendering();
+		var point = Device.Submit( list );
+		Device.Wait( point );
+		Assert.IsFalse( Device.IsFrameComplete( frame ), "the current frame, though its work is done" );
+		Assert.IsFalse( Device.IsFrameComplete( frame + 1 ), "a frame not begun" );
+
+		Device.BeginFrame();
+		Device.WaitIdle();
+		Assert.IsTrue( Device.IsFrameComplete( frame ), "closed and finished" );
+		Assert.IsFalse( Device.IsFrameComplete( frame + 1 ) );
+		for ( int i = 0; i <= Device.FramesInFlight; i++ ) Device.BeginFrame();
+		Assert.IsTrue( Device.IsFrameComplete( frame ), "and still, frames on" );
+	}
+
+	/// <summary>
 	/// Threads waiting at once for one submission, or for an earlier or later one, all return once the GPU reaches theirs
 	/// (the present thread and the latency watcher both wait for each frame).
 	/// </summary>

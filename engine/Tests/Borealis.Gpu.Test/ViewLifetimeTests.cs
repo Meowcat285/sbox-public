@@ -207,7 +207,7 @@ public class ViewLifetimeTests : GpuTest
 
 	/// <summary>
 	/// A view's prepass compacted buffers, forward's compacted buffer and its mask's dirty list start small and double, at a
-	/// frame's start, while what its frames asked of them (their cursors, read back from the frame the GPU surely finished)
+	/// frame's start, while what its frames asked of them (their cursors, read back once the GPU has finished their frame)
 	/// is over three quarters of them, up to their most: Construct's spawn view asks for ~0.5M prepass indices, ~154k
 	/// compacted indices and ~10k dirty words, against the 12M, 4M and 3.7M its buffers held from the start (~100 MiB a view).
 	/// </summary>
@@ -235,6 +235,7 @@ public class ViewLifetimeTests : GpuTest
 			var cursor = BackendDevice.VisibilityView.CompactedCursorIndices;
 			(words[0], words[1], words[2], words[3]) = (cursor, prepass + cursor, compacted + cursor, dirty);
 			state.DemandFrame[at] = frame;
+			state.DemandDeviceFrame[at] = 0; // a device frame long finished
 			state.DemandKinds[at] = BackendDevice.DemandPrepass | BackendDevice.DemandCompacted | BackendDevice.DemandDirty;
 			backend.BeginFrame();
 		}
@@ -287,6 +288,7 @@ public class ViewLifetimeTests : GpuTest
 			var cursor = BackendDevice.VisibilityView.CompactedCursorIndices;
 			(slot[0], slot[1], slot[2], slot[3]) = (cursor, cursor, cursor, words);
 			state.DemandFrame[at] = frame;
+			state.DemandDeviceFrame[at] = 0; // a device frame long finished
 			state.DemandKinds[at] = BackendDevice.DemandPrepass | BackendDevice.DemandCompacted | BackendDevice.DemandDirty;
 			backend.BeginFrame();
 		}

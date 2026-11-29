@@ -1484,6 +1484,25 @@ public sealed unsafe partial class Device
 	/// <summary>Whether the GPU has reached <paramref name="point"/>.</summary>
 	public bool IsComplete( SyncPoint point ) => QueueFor( point.Queue ).HasReached( point.Value );
 
+	/// <summary>
+	/// Whether the GPU has finished frame <paramref name="frameNumber"/> (a <see cref="FrameNumber"/>): it has closed, and each
+	/// queue has reached where it had got when it closed. Never waits. For reading what a frame's lists copied to the CPU.
+	/// </summary>
+	public bool IsFrameComplete( ulong frameNumber )
+	{
+		lock ( frameSwitch )
+		{
+			var now = FrameNumber;
+			if ( frameNumber >= now ) return false;
+
+			// Its slot keeps where the queues had got until the frame that uses it next closes; one before that began only
+			// once the GPU had finished it
+			if ( now - frameNumber > (ulong)FramesInFlight ) return true;
+			var closed = frames[(int)(frameNumber % (ulong)FramesInFlight)];
+			return graphicsQueue.HasReached( closed.Graphics ) && computeQueue.HasReached( closed.Compute );
+		}
+	}
+
 	/// <summary>The last point sent to the GPU on a queue: lists waiting to go with the next submission aren't in it.</summary>
 	public SyncPoint LastFlushed( QueueType queue ) => new( queue, Volatile.Read( ref QueueFor( queue ).Flushed ) );
 
