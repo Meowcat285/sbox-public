@@ -27,6 +27,15 @@ internal static class PackageLoadTime
 		var output = Path.GetFullPath( Args.String( "-package-load-out" ) ?? "package-load" );
 		var check = Args.Has( "-package-load-check" );
 		var embedded = Args.String( "-package-load-embedded" ) is { } given ? Path.GetFullPath( given ) : Path.Combine( output, "embedded-empty" );
+
+		// The device first: nothing is deleted or made on disk for a run that can't start
+		using var gpu = GpuDevice.Create( new DeviceOptions
+		{
+			ApplicationName = "Borealis Lab package load time",
+			Presentation = false,
+			Message = m => { if ( m.Severity == MessageSeverity.Error ) Console.WriteLine( $"Borealis.Gpu: {m.Severity} {m.Text}" ); },
+		} );
+
 		if ( Directory.Exists( output ) ) Directory.Delete( output, true );
 
 		// The package as it's mounted: its files under shaders/, by the names its materials give
@@ -36,13 +45,6 @@ internal static class PackageLoadTime
 		for ( int i = 0; i < files.Count; i++ ) File.Copy( files[i], mounted[i] );
 		Directory.CreateDirectory( embedded );
 		var cache = Path.Combine( output, "passes" );
-
-		using var gpu = GpuDevice.Create( new DeviceOptions
-		{
-			ApplicationName = "Borealis Lab package load time",
-			Presentation = false,
-			Message = m => { if ( m.Severity == MessageSeverity.Error ) Console.WriteLine( $"Borealis.Gpu: {m.Severity} {m.Text}" ); },
-		} );
 
 		var where = Args.String( "-package-load-embedded" ) is null ? $"no offline compiles, run-time compiles {(check ? "checked" : "unchecked")}" : $"offline compiles from {embedded}";
 		Console.WriteLine( $"Package load: {files.Count} shaders, {where}" );
