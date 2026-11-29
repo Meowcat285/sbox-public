@@ -28,8 +28,8 @@ enum ClusterItemType
 // They share the cluster's light count word: the count in the low 16 bits, these above it.
 static const uint ClusterFeature_LightModulators = 1;
 
-// Any type's: an item that reached the cluster was left out, the cluster holding as many as it can (64 lights, 32 probes,
-// 64 decals). The tools' light views show it
+// Lights' and probes': one that reached the cluster was left out, the cluster holding as many as it can (64 lights, 32
+// probes). The tools' light views show it. Decals don't track it
 static const uint ClusterFeature_Overflow = 0x8000;
 
 static const uint ClusterFeatureShift = 16;

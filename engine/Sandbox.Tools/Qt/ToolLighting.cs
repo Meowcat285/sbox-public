@@ -77,7 +77,7 @@ internal static class ToolLighting
 		var cube = LoadTexture( texture ) ?? BlackCube;
 		var color = new Color( envMap.Color.x, envMap.Color.y, envMap.Color.z );
 		var made = new SceneCubemap( world, cube, new BBox( envMap.BoxProjectMins, envMap.BoxProjectMaxs ), ToolModels.ToTransform( envMap.Transform ),
-			color, envMap.Feathering, envMap.ProjectionMode );
+			color, envMap.Feathering, (int)SceneCubemap.ProjectionMode.Box ); // as native drew every map probe, whatever its mode
 		if ( envMap.RenderPriority != 0 ) made.Priority = envMap.RenderPriority;
 		if ( envMap.InfiniteBounds != 0 ) made.KeepInfiniteBounds();
 		if ( envMap.RenderingEnabled == 0 ) made.RenderingEnabled = false;

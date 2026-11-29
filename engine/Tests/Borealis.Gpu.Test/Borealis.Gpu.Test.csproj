@@ -23,6 +23,7 @@
 		<Compile Include="..\..\Launcher\BorealisGpuSample\SampleScene.cs" Link="Sample\SampleScene.cs" />
 		<Compile Include="..\..\Launcher\BorealisGpuSample\BorealisScene.cs" Link="Sample\BorealisScene.cs" />
 		<Compile Include="..\..\Launcher\BorealisLab\Surfaces\*.g.cs" Link="Surfaces\%(Filename)%(Extension)" />
+		<Compile Include="..\..\Launcher\BorealisLab\Maps\PassTotals.cs" Link="Lab\PassTotals.cs" />
 		<EmbeddedResource Include="..\..\Launcher\BorealisGpuSample\Shaders\*.spv" LogicalName="%(Filename)%(Extension)" WithCulture="false" Link="Sample\%(Filename)%(Extension)" />
 	</ItemGroup>
 

@@ -40,12 +40,13 @@ internal sealed class PassTotals
 		double first = double.MaxValue, last = 0;
 		occurrences.Clear();
 		string previous = null;
-		foreach ( var t in timings )
+		for ( int i = 0; i < timings.Count; i++ )
 		{
+			var t = timings[i];
 			first = Math.Min( first, t.Start );
 			last = Math.Max( last, t.End );
 			if ( t.Kind == PassTimer.ScopeKind.List ) inLists += t.Ms;
-			else inPasses += t.Ms;
+			else if ( !Nested( timings, i ) ) inPasses += t.Ms;
 
 			// A layer's shares are consecutive; the same name again after another layer (the 3D skybox's) is another row
 			var name = t.Name;
@@ -72,6 +73,26 @@ internal sealed class PassTotals
 
 		span += last - first;
 	}
+
+	/// <summary>
+	/// Whether pass <paramref name="index"/> lies inside another pass of the frame (light binning inside its view's setup):
+	/// its row is its own, but the time in timed passes counts the outer one only. Of two with the same interval, the first counts.
+	/// </summary>
+	static bool Nested( List<PassTimer.Timing> timings, int index )
+	{
+		var t = timings[index];
+		for ( int i = 0; i < timings.Count; i++ )
+		{
+			var o = timings[i];
+			if ( i == index || o.Kind == PassTimer.ScopeKind.List || o.Start > t.Start || o.End < t.End ) continue;
+			if ( o.Start < t.Start || o.End > t.End || i < index ) return true;
+		}
+
+		return false;
+	}
+
+	/// <summary>GPU ms per frame in timed passes, each nested pass inside the one around it.</summary>
+	public double MsInPasses => frames == 0 ? 0 : inPasses / frames;
 
 	IEnumerable<Total> Ordered => totals.Values.OrderBy( t => t.Kind == PassTimer.ScopeKind.List ? 1 : 0 ).ThenBy( t => t.Start / t.Scopes );
 

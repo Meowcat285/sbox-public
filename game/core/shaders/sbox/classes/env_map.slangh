@@ -88,20 +88,28 @@ float3 CubeMapBoxProjection(float3 vReflectionCubemapLocal, float3 vPositionCube
 
 //--------------------------------------------------------------------------------------------------
 // Sphere projection: where the reflection leaves the sphere about the box's centre through its corners, which holds every
-// position in the box, so the ray always starts inside it. At the centre it's the reflection itself, as the box's is
+// position in the box. A position past the sphere (in the feathering beyond a corner) is taken back onto it first, as box
+// projection clamps to the box, so the ray always starts inside or on it and leaves it ahead, never behind. At the centre
+// it's the reflection itself, as the box's is
 float3 CubeMapSphereProjection( float3 vReflectionCubemapLocal, float3 vPositionCubemapLocal, float3 vBoxMins, float3 vBoxMaxs )
 {
     const float3 vCenter = ( vBoxMins + vBoxMaxs ) * 0.5f;
     const float3 vHalf = ( vBoxMaxs - vBoxMins ) * 0.5f;
-    const float3 vFromCenter = vPositionCubemapLocal - vCenter;
+    const float flRadiusSq = dot( vHalf, vHalf );
 
-    // |p + t r - c| = R for the positive t, r not normalized
+    float3 vFromCenter = vPositionCubemapLocal - vCenter;
+    const float flDistanceSq = dot( vFromCenter, vFromCenter );
+    if ( flDistanceSq > flRadiusSq )
+        vFromCenter *= sqrt( flRadiusSq / flDistanceSq );
+
+    // |p + t r - c| = R for the positive t, r not normalized: with p inside or on the sphere, c <= 0, so the root is real
+    // and t >= 0
     const float a = max( dot( vReflectionCubemapLocal, vReflectionCubemapLocal ), 1e-12f );
     const float b = dot( vFromCenter, vReflectionCubemapLocal );
-    const float c = dot( vFromCenter, vFromCenter ) - dot( vHalf, vHalf );
+    const float c = min( dot( vFromCenter, vFromCenter ) - flRadiusSq, 0.0f );
     const float t = ( -b + sqrt( max( b * b - a * c, 0.0f ) ) ) / a;
 
-    return vPositionCubemapLocal + vReflectionCubemapLocal * t;
+    return vCenter + vFromCenter + vReflectionCubemapLocal * t;
 }
 
 //--------------------------------------------------------------------------------------------------

@@ -411,14 +411,8 @@ public sealed partial class EnvmapProbe : Component, Component.ExecuteInEditor, 
 
 		component.Bounds = new BBox( boundsMin, boundsMax );
 		component.Feathering = feathering * 8.0f;
-		if ( kv.TypeName == "env_combined_light_probe_volume" || kv.TypeName == "env_cubemap_box" )
-		{
-			component.Projection = ProjectionMode.Box;
-		}
-		else
-		{
-			component.Projection = ProjectionMode.Sphere;
-		}
+		// Box for an env_cubemap too: native drew every map probe box-projected, whatever its entity said
+		component.Projection = ProjectionMode.Box;
 
 		//
 		// Because we don't render cubemaps in map compiled anymore, the imported texture is likely BLACK.

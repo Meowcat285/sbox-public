@@ -359,9 +359,10 @@ Mode( Default );
                 while ( any( mask != 0 ) )
                 {
                     const uint slot = PopLowest( mask );
-                    if ( active && clusterBox.TouchesLight( SharedSphere[slot], SharedApex[slot], SharedAxis[slot] ) )
+                    // Once a full cluster has dropped one (ClusterFeature_Overflow, which the tools' light views show), the rest
+                    // can change neither its list nor that: no more tests, though the thread stays in the loop for the barriers
+                    if ( active && ( features & ClusterFeature_Overflow ) == 0 && clusterBox.TouchesLight( SharedSphere[slot], SharedApex[slot], SharedAxis[slot] ) )
                     {
-                        // A full cluster drops the rest, which the tools' views show (ClusterFeature_Overflow)
                         if ( count < capacity )
                         {
                             ClusterItemIndices[baseOffset + count] = first + slot;
@@ -390,7 +391,6 @@ Mode( Default );
             const uint capacity = Cluster::Capacity( ClusterItemType_Decal );
             const uint baseOffset = Cluster::IndexBase( ClusterItemType_Decal, flatIndex );
             uint count = 0;
-            uint features = 0;
 
             for ( uint first = 0; first < itemCount; first += GROUP_SIZE, batch++ )
             {
@@ -410,12 +410,10 @@ Mode( Default );
                 while ( any( mask != 0 ) )
                 {
                     const uint slot = PopLowest( mask );
-                    if ( active && clusterBox.TouchesSphere( SharedSphere[slot] ) )
+                    if ( active && count < capacity && clusterBox.TouchesSphere( SharedSphere[slot] ) )
                     {
-                        if ( count < capacity )
-                            ClusterItemIndices[baseOffset + count++] = first + slot;
-                        else
-                            features |= ClusterFeature_Overflow;
+                        ClusterItemIndices[baseOffset + count] = first + slot;
+                        count++;
                     }
                 }
 
@@ -423,7 +421,7 @@ Mode( Default );
             }
 
             if ( active )
-                ClusterItemCounts[Cluster::CountSlot( ClusterItemType_Decal, flatIndex )] = count | ( features << ClusterFeatureShift );
+                ClusterItemCounts[Cluster::CountSlot( ClusterItemType_Decal, flatIndex )] = count;
         }
 
         //
@@ -478,7 +476,8 @@ Mode( Default );
                 while ( any( mask != 0 ) )
                 {
                     const uint slot = PopLowest( mask );
-                    if ( active )
+                    // As the lights: no more tests once the cluster has dropped one
+                    if ( active && ( features & ClusterFeature_Overflow ) == 0 )
                     {
                         EnvMapBounds envMap = EnvMapBounds::Staged( slot );
                         if ( clusterBox.TouchesEnvMap( envMap ) && ( !boxTest || pixelBox.TouchesEnvMapBox( envMap ) ) )
