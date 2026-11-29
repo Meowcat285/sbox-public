@@ -41,6 +41,34 @@ public partial class Mesh
 		return this;
 	}
 
+	/// <summary>
+	/// The morphs the renderer draws this mesh with, made from its deltas as <see cref="ModelBuilder"/> gives Source 2 their
+	/// layout; null when it has none, or ModelBuilder skipped them.
+	/// </summary>
+	internal Borealis.Source2.Models.MorphSet RenderMorphs()
+	{
+		if ( _morphTargets is not { Count: > 0 } targets || !MorphsFit( VertexCount, targets ) ) return null;
+
+		var morphs = new (string Name, Borealis.Source2.Models.MorphVertexDelta[] Deltas)[targets.Count];
+		var index = 0;
+		foreach ( var (name, deltas) in targets )
+			morphs[index++] = (name, MemoryMarshal.Cast<MorphDelta, Borealis.Source2.Models.MorphVertexDelta>( deltas ).ToArray());
+
+		return Borealis.Source2.Models.MorphSet.FromDeltas( VertexCount, morphs );
+	}
+
+	/// <summary>Whether <see cref="ModelBuilder"/> applies these morphs: their atlas fits a texture and they're not too many deltas.</summary>
+	internal static bool MorphsFit( int vertexCount, IReadOnlyDictionary<string, MorphDelta[]> targets )
+	{
+		if ( !TryGetMorphAtlasSize( vertexCount, targets.Count, out _, out _ ) ) return false;
+
+		long totalDeltas = 0;
+		foreach ( var deltas in targets.Values )
+			totalDeltas += deltas.Length;
+
+		return totalDeltas <= MaxMorphDeltas;
+	}
+
 	internal const int MaxMorphTargets = 4096;
 	internal const int MaxMorphDeltas = 1 << 24;
 

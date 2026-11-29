@@ -418,6 +418,64 @@ public class SkinningTests : RenderGpuTest
 	}
 
 	/// <summary>
+	/// A model built in code morphs as a compiled one does. The mannequin read the way a model built with ModelBuilder is
+	/// read for drawing (its buffers given apart, with morph sets made from its meshes' deltas:
+	/// <see cref="Borealis.Source2.Models.ModelFile.ReadWithMeshBuffers"/>, <see cref="Borealis.Source2.Models.MorphSet.FromDeltas"/>),
+	/// with a morph that raises every vertex, draws at weight 0 as it does unmorphed, and at weight 1 as the mannequin
+	/// moved up that far does.
+	/// </summary>
+	[TestMethod]
+	public void RuntimeMorphsMoveTheModel()
+	{
+		const string Mannequin = "models/citizen_mannequin/mannequin.vmdl";
+		using var backend = new BackendDevice( Device );
+		var previousHost = RenderHost.Current;
+		RenderHost.Current = new BackendRenderHost( backend );
+
+		try
+		{
+			if ( backend.Content.TryRead( Mannequin ) is not { } data ) { Missing.Content( $"{Mannequin} isn't built" ); return; }
+			var compiled = Borealis.Source2.Models.ModelFile.Read( data, backend.Content.TryRead );
+			Assert.IsTrue( compiled.IsSkinned && !compiled.HasMorphs, "the mannequin is skinned, with no morphs of its own" );
+
+			var raise = new System.Numerics.Vector3( 0, 0, 6 );
+			var file = Borealis.Source2.Models.ModelFile.ReadWithMeshBuffers( data, backend.Content.TryRead,
+				i => ([.. compiled.Meshes[i].VertexBuffers], [.. compiled.Meshes[i].IndexBuffers]),
+				i =>
+				{
+					var count = compiled.Meshes[i].VertexBuffers.Sum( x => x.Count );
+					var deltas = Enumerable.Range( 0, count ).Select( v => new Borealis.Source2.Models.MorphVertexDelta( v, raise, default ) ).ToArray();
+					return Borealis.Source2.Models.MorphSet.FromDeltas( count, [("raise", deltas)] );
+				} );
+			Assert.IsTrue( file.Meshes.All( x => x.Morphs?.RuntimeAtlas is not null ), "every mesh has its morph" );
+
+			var mesh = BackendModel.Create( backend, file );
+			var plain = Render( mesh, Transform.Zero, null );
+			var moved = Render( mesh, new Transform( new Vector3( raise.X, raise.Y, raise.Z ) ), null );
+
+			var zero = new BackendMorphs( backend );
+			zero.Set( "raise", 0 );
+			var unweighted = Render( mesh, Transform.Zero, null, zero );
+
+			var full = new BackendMorphs( backend );
+			full.Set( "raise", 1 );
+			var morphed = Render( mesh, Transform.Zero, null, full );
+			Save( morphed, Width, Height, "skinning-runtime-morph" );
+
+			var toPlain = MeanDifference( morphed, plain );
+			var toMoved = MeanDifference( morphed, moved );
+			Assert.IsTrue( MeanDifference( unweighted, plain ) < 0.05, $"at weight 0 nothing moves: mean difference {MeanDifference( unweighted, plain ):F3}" );
+			Assert.IsTrue( toPlain > 1, $"at weight 1 it moves: mean difference {toPlain:F3}" );
+			Assert.IsTrue( toMoved < 0.25, $"at weight 1 it's where the mannequin moved up is: mean difference {toMoved:F3} (unmoved {toPlain:F3})" );
+		}
+		finally
+		{
+			Device.WaitIdle();
+			RenderHost.Current = previousHost;
+		}
+	}
+
+	/// <summary>
 	/// A frame that needs more of the vertex cache than its region after its skinning was recorded (a nested view, here an
 	/// object that draws before the citizen's colour pass) doesn't move the cache to another buffer under it: the draws
 	/// recorded after still read what the skinning wrote, and the citizen draws as in a frame that needed no more.

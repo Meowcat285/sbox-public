@@ -186,6 +186,33 @@ public sealed class BackendModel : GpuMesh, IBackendGeometry, ISkinnedGeometry
 		return texture;
 	}
 
+	Dictionary<MorphSet, BackendTexture> runtimeMorphTextures;
+
+	/// <summary>
+	/// A mesh's morph atlas texture, held by this model from the first draw that needs it: a compiled one's from the content,
+	/// or one made at run time baked from its deltas (<see cref="MorphSet.BakeAtlas"/>).
+	/// </summary>
+	internal BackendTexture MorphTexture( MorphSet set, string meshTexture )
+	{
+		if ( set.RuntimeAtlas is not { } atlas ) return MorphTexture( set.TextureAtlas ?? meshTexture );
+
+		var textures = runtimeMorphTextures ??= new();
+		if ( textures.TryGetValue( set, out var texture ) ) return texture;
+
+		var texels = set.BakeAtlas();
+		textures[set] = texture = (BackendTexture)device.CreateTexture( new TextureDesc
+		{
+			Width = atlas.Width,
+			Height = atlas.Height,
+			Depth = 1,
+			Mips = 1,
+			Samples = 1,
+			Format = TextureFormat.RGBA16161616,
+			Data = System.Runtime.InteropServices.MemoryMarshal.AsBytes( texels.AsSpan() ).ToArray(),
+		}, $"{File.Name} morphs" );
+		return texture;
+	}
+
 	/// <summary>Delayed morph weights by mesh index for this model and the given source.</summary>
 	internal Dictionary<int, (float[] Delayed, float Time)> DelayedMorphs( BackendMorphs source )
 		=> (delayedMorphs ??= new()).GetValue( source, static _ => new() );
@@ -729,6 +756,12 @@ public sealed class BackendModel : GpuMesh, IBackendGeometry, ISkinnedGeometry
 		materialPaths.Clear();
 		if ( morphTextures is not null ) device.ReleaseTextures( morphTextures.Keys );
 		morphTextures = null;
+		if ( runtimeMorphTextures is not null )
+		{
+			foreach ( var texture in runtimeMorphTextures.Values ) texture.Dispose();
+		}
+
+		runtimeMorphTextures = null;
 		delayedMorphs = null;
 	}
 }

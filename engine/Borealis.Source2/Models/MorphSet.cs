@@ -35,8 +35,122 @@ public sealed class MorphSet
 	/// <summary>Flex rules, at most one for each flex desc.</summary>
 	public IReadOnlyList<FlexRule> Rules { get; init; } = [];
 
+	/// <summary>
+	/// The atlas of a morph set made at run time (<see cref="FromDeltas"/>), baked from its deltas when it's first needed
+	/// (<see cref="BakeAtlas"/>); null for a compiled one, whose atlas is <see cref="TextureAtlas"/>.
+	/// </summary>
+	public RuntimeMorphAtlas RuntimeAtlas { get; init; }
+
 	MorphData[] morphsByDesc;
 	FlexRule[] rulesByDesc;
+
+	/// <summary>Most texels across a morph set made at run time: the vertices are laid out in rows this long.</summary>
+	public const int RuntimeRowLength = 512;
+
+	/// <summary>
+	/// A mesh's morphs made at run time from their deltas (a model built in code), laid out as native's
+	/// <c>SetMeshMorphData</c> lays them out: <paramref name="vertexCount"/> texels in rows of up to
+	/// <see cref="RuntimeRowLength"/>, and in the atlas each morph's positions then its normals, a rectangle that size each.
+	/// Each morph is a flex controller of its own name, 0 to 1, that weights it as it is. The atlas holds 16-bit values
+	/// scaled into each bundle's offset and range, with 0 exactly on a step. Null when there are no morphs or the atlas
+	/// would be taller than a texture can be.
+	/// </summary>
+	public static MorphSet FromDeltas( int vertexCount, IReadOnlyList<(string Name, MorphVertexDelta[] Deltas)> morphs )
+	{
+		if ( vertexCount <= 0 || morphs is null || morphs.Count == 0 ) return null;
+		var width = Math.Min( RuntimeRowLength, vertexCount );
+		var height = (vertexCount - 1) / width + 1;
+		var atlasHeight = (long)height * morphs.Count * 2;
+		if ( atlasHeight > short.MaxValue ) return null;
+
+		var datas = new MorphData[morphs.Count];
+		var scales = new (float Offset, float Step)[morphs.Count * 2 * 3];
+		for ( int m = 0; m < morphs.Count; m++ )
+		{
+			var (name, deltas) = morphs[m];
+			var bundles = new MorphBundle[2];
+			for ( int b = 0; b < 2; b++ )
+			{
+				var offsets = new float[4];
+				var ranges = new float[4];
+				for ( int c = 0; c < 3; c++ )
+				{
+					// Every vertex a morph doesn't move is 0, so the range always holds it
+					float min = 0, max = 0;
+					foreach ( var delta in deltas )
+					{
+						if ( (uint)delta.Vertex >= (uint)vertexCount ) continue;
+						var v = Channel( delta, b, c );
+						min = Math.Min( min, v );
+						max = Math.Max( max, v );
+					}
+
+					// 0 on a step: a step short of the full 16 bits, so moving the offset onto one keeps max in range
+					var step = (max - min) / (ushort.MaxValue - 1);
+					var offset = step > 0 ? -MathF.Round( -min / step ) * step : 0;
+					scales[(m * 2 + b) * 3 + c] = (offset, step);
+					offsets[c] = offset;
+					ranges[c] = step * ushort.MaxValue;
+				}
+
+				bundles[b] = new MorphBundle( 0, (float)((m * 2 + b) * height) / atlasHeight, offsets, ranges );
+			}
+
+			datas[m] = new MorphData( name, [new MorphRect( 0, 0, 1, (float)height / atlasHeight, bundles )] );
+		}
+
+		return new MorphSet
+		{
+			Width = width,
+			Height = height,
+			BundleTypes = [MorphBundleType.PositionSpeed, MorphBundleType.NormalWrinkle],
+			Morphs = datas,
+			FlexDescs = morphs.Select( x => x.Name ).ToArray(),
+			Controllers = morphs.Select( x => new FlexController( x.Name, x.Name, 0, 1 ) ).ToArray(),
+			Rules = Enumerable.Range( 0, morphs.Count ).Select( i => new FlexRule( i, [new FlexOp( FlexOpCode.Fetch1, i )] ) ).ToArray(),
+			RuntimeAtlas = new RuntimeMorphAtlas( width, (int)atlasHeight, vertexCount, morphs.Select( x => x.Deltas ).ToArray(), scales ),
+		};
+	}
+
+	static float Channel( in MorphVertexDelta delta, int bundle, int channel )
+	{
+		var v = bundle == 0 ? delta.Position : delta.Normal;
+		return channel switch { 0 => v.X, 1 => v.Y, _ => v.Z };
+	}
+
+	/// <summary>
+	/// A runtime morph set's atlas texels (RGBA, 16-bit unsigned normalized), <see cref="RuntimeMorphAtlas.Width"/> by
+	/// <see cref="RuntimeMorphAtlas.Height"/>: each vertex's delta scaled into its bundle's offset and range, the speed and
+	/// wrinkle 0. Null for a compiled set.
+	/// </summary>
+	public ushort[] BakeAtlas()
+	{
+		if ( RuntimeAtlas is not { } atlas ) return null;
+		var texels = new ushort[(long)atlas.Width * atlas.Height * 4];
+		var regionTexels = Width * Height;
+		Span<ushort> zero = stackalloc ushort[4];
+		for ( int m = 0; m < atlas.Deltas.Length; m++ )
+		{
+			for ( int b = 0; b < 2; b++ )
+			{
+				// Every texel at the code for 0, then the moved vertices'
+				var region = texels.AsSpan( (m * 2 + b) * regionTexels * 4, regionTexels * 4 );
+				for ( int c = 0; c < 3; c++ ) zero[c] = Code( atlas.Scales[(m * 2 + b) * 3 + c], 0 );
+				for ( int t = 0; t < regionTexels; t++ ) zero.CopyTo( region.Slice( t * 4, 4 ) );
+
+				foreach ( var delta in atlas.Deltas[m] )
+				{
+					if ( (uint)delta.Vertex >= (uint)atlas.VertexCount ) continue;
+					for ( int c = 0; c < 3; c++ ) region[delta.Vertex * 4 + c] = Code( atlas.Scales[(m * 2 + b) * 3 + c], Channel( delta, b, c ) );
+				}
+			}
+		}
+
+		return texels;
+	}
+
+	static ushort Code( (float Offset, float Step) scale, float value )
+		=> scale.Step > 0 ? (ushort)Math.Clamp( MathF.Round( (value - scale.Offset) / scale.Step ), 0, ushort.MaxValue ) : (ushort)0;
 
 	/// <summary>The morph a flex desc weights, or null (<c>CMorphSet::FindMorphData</c>).</summary>
 	public MorphData MorphFor( int desc )
@@ -264,6 +378,15 @@ public sealed class MorphSet
 		_ => value.ToString().ToUpperInvariant(),
 	};
 }
+
+/// <summary>A vertex's move in a morph made at run time: its position's and its normal's, in the mesh's space.</summary>
+public readonly record struct MorphVertexDelta( int Vertex, System.Numerics.Vector3 Position, System.Numerics.Vector3 Normal );
+
+/// <summary>
+/// The atlas of a morph set made at run time (<see cref="MorphSet.FromDeltas"/>): its size in texels, and the deltas and
+/// each bundle channel's offset and step it's baked from (<see cref="MorphSet.BakeAtlas"/>).
+/// </summary>
+public sealed record RuntimeMorphAtlas( int Width, int Height, int VertexCount, MorphVertexDelta[][] Deltas, (float Offset, float Step)[] Scales );
 
 /// <summary>A morph bundle's kind (<c>MorphBundleType_t</c>).</summary>
 public enum MorphBundleType

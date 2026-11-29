@@ -416,6 +416,6 @@ public sealed class BackendMorphs( BackendDevice device ) : IMorphSource
 
 		var any = false;
 		for ( int i = 0; i < weights.Length && !any; i++ ) any = (MathF.Abs( weights[i] ) > 1e-5f || MathF.Abs( last.Delayed[i] ) > 1e-5f) && set.MorphFor( i ) is not null;
-		return any ? device.Morphs.Queue( set, model.MorphTexture( set.TextureAtlas ?? source.MorphTexture ), weights, last.Delayed ) : -1;
+		return any ? device.Morphs.Queue( set, model.MorphTexture( set, source.MorphTexture ), weights, last.Delayed ) : -1;
 	}
 }

@@ -389,6 +389,63 @@ public class ModelFileTests
 	}
 
 	/// <summary>
+	/// A morph set made from deltas (a model built in code, <see cref="MorphSet.FromDeltas"/>) is laid out as native's
+	/// <c>SetMeshMorphData</c> lays one out, a controller and a rule for each morph, and its atlas gives back each vertex's
+	/// position and normal delta within a step of 16 bits of the morph's range, and 0 for vertices it doesn't move.
+	/// </summary>
+	[TestMethod]
+	public void RuntimeMorphSetHoldsItsDeltas()
+	{
+		const int Vertices = 700;
+		var smile = new[] { new MorphVertexDelta( 3, new( 1.5f, -2, 0.25f ), new( 0, 0.5f, -0.5f ) ), new MorphVertexDelta( 650, new( -40, 3, 7 ), new( 0.1f, 0, 0 ) ) };
+		var blink = new[] { new MorphVertexDelta( 0, new( 0, 0, -1 ), default ), new MorphVertexDelta( 699, new( 0, 0, 2 ), default ), new MorphVertexDelta( 9999, new( 5, 5, 5 ), default ) };
+		var set = MorphSet.FromDeltas( Vertices, [("smile", smile), ("blink", blink)] );
+
+		Assert.AreEqual( 512, set.Width );
+		Assert.AreEqual( 2, set.Height );
+		CollectionAssert.AreEqual( new[] { "smile", "blink" }, set.FlexDescs.ToArray() );
+		CollectionAssert.AreEqual( new[] { "smile", "blink" }, set.Controllers.Select( x => x.Name ).ToArray() );
+		Span<float> weights = stackalloc float[2];
+		set.RunFlexRules( [0.25f, 1], weights );
+		Assert.AreEqual( 0.25f, weights[0] );
+		Assert.AreEqual( 1f, weights[1] );
+		Assert.AreSame( set.Morphs[1], set.MorphFor( 1 ) );
+
+		var atlas = set.RuntimeAtlas;
+		Assert.AreEqual( 512, atlas.Width );
+		Assert.AreEqual( 2 * 2 * 2, atlas.Height );
+		var texels = set.BakeAtlas();
+		Assert.AreEqual( atlas.Width * atlas.Height * 4, texels.Length );
+
+		for ( int m = 0; m < 2; m++ )
+		{
+			var deltas = m == 0 ? smile : blink;
+			var rect = set.Morphs[m].Rects.Single();
+			for ( int b = 0; b < 2; b++ )
+			{
+				var bundle = rect.Bundles[b];
+				var top = (int)MathF.Round( bundle.VTopSrc * atlas.Height );
+				for ( int v = 0; v < Vertices; v++ )
+				{
+					var at = ((top + v / set.Width) * atlas.Width + v % set.Width) * 4;
+					var hit = Array.FindLast( deltas, x => x.Vertex == v );
+					var expected = b == 0 ? hit.Position : hit.Normal;
+					for ( int c = 0; c < 4; c++ )
+					{
+						var decoded = texels[at + c] / 65535f * bundle.Ranges[c] + bundle.Offsets[c];
+						var want = c switch { 0 => expected.X, 1 => expected.Y, 2 => expected.Z, _ => 0 };
+						var step = bundle.Ranges[c] / 65535f;
+						if ( want == 0 ) Assert.AreEqual( 0, decoded, 1e-5f + MathF.Abs( bundle.Offsets[c] ) * 1e-6f, $"morph {m} bundle {b} vertex {v} channel {c} is 0" );
+						else Assert.AreEqual( want, decoded, step, $"morph {m} bundle {b} vertex {v} channel {c}" );
+					}
+				}
+			}
+		}
+
+		Assert.IsNull( MorphSet.FromDeltas( 512 * 64, Enumerable.Range( 0, 300 ).Select( i => ($"m{i}", smile) ).ToArray() ), "an atlas too tall for a texture makes none" );
+	}
+
+	/// <summary>
 	/// The human's morph sets read (<c>MRPH</c>): positions then normals and wrinkles, every morph's rectangles with both
 	/// bundles' offsets and ranges, flex controllers and rules, and a compiled texture atlas; with no controller set no
 	/// flex desc is weighted, and setting each controller weights some.
