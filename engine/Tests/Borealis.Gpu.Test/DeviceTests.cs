@@ -1081,4 +1081,56 @@ public class DeviceTests : GpuTest
 		CollectionAssert.Contains( TakeValidationErrors(), "Borealis.Gpu.BarrierOldLayout" );
 		Assert.AreEqual( ImageLayout.ShaderRead, Device.LayoutOf( texture ) );
 	}
+
+	/// <summary>
+	/// Threads waiting at once for one submission, or for an earlier or later one, all return once the GPU reaches theirs:
+	/// one waits in the driver for a timeline at a time and the others wait for it (the present thread and the latency
+	/// watcher both wait for each frame).
+	/// </summary>
+	[TestMethod]
+	public void ThreadsWaitingTogetherAllReturn()
+	{
+		var target = Target( 256, 256 );
+		SyncPoint Clears()
+		{
+			var list = Device.BeginCommandList();
+			list.Barrier( TextureBarrier.Transition( target, ImageLayout.Undefined, ImageLayout.ColorTarget, PipelineStage.TopOfPipe, MemoryAccess.None, PipelineStage.ColorTargetOutput, MemoryAccess.ColorTargetWrite ) );
+			for ( int i = 0; i < 64; i++ )
+			{
+				list.BeginRendering( [ColorTarget.Of( target, new Vector4( i / 64f, 0, 0, 1 ) )] );
+				list.EndRendering();
+			}
+
+			return Device.Submit( list );
+		}
+
+		var first = Clears();
+		var second = Clears();
+		var points = new[] { second, first, second, first, second };
+		var reached = new bool[points.Length];
+		var threads = new System.Threading.Thread[points.Length];
+		for ( int i = 0; i < points.Length; i++ )
+		{
+			var n = i;
+			threads[n] = new System.Threading.Thread( () =>
+			{
+				// A throw here would end the test host: say what happened through reached instead
+				try
+				{
+					var waited = true;
+					if ( n % 2 == 0 ) Device.Wait( points[n] );
+					else waited = Device.TryWait( points[n], TimeSpan.FromSeconds( 10 ) );
+					reached[n] = waited && Device.IsComplete( points[n] );
+				}
+				catch ( Exception )
+				{
+					reached[n] = false;
+				}
+			} );
+			threads[n].Start();
+		}
+
+		foreach ( var thread in threads ) Assert.IsTrue( thread.Join( 20_000 ), "a waiting thread returned" );
+		CollectionAssert.AreEqual( new[] { true, true, true, true, true }, reached );
+	}
 }

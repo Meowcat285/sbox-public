@@ -101,15 +101,13 @@ public sealed partial class Device
 	/// </summary>
 	internal unsafe void WaitForTimeline( DeviceQueue queue, ulong value )
 	{
-		var semaphore = queue.Timeline;
-		var info = new VkSemaphoreWaitInfo { sType = VkStructureType.SemaphoreWaitInfo, semaphoreCount = 1, pSemaphores = &semaphore, pValues = &value };
 		var start = Stopwatch.GetTimestamp();
 		var said = false;
 		using var _ = Enter( "vkWaitSemaphores" );
 
 		while ( !IsLost )
 		{
-			var result = Vk.vkWaitSemaphores( Vk.Device, &info, 500_000_000 );
+			var result = queue.WaitShared( value, 500_000_000 );
 			if ( result == VkResult.Success ) return;
 			if ( result != VkResult.Timeout )
 			{
