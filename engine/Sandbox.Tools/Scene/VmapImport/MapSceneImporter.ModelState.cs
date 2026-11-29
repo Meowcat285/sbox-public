@@ -14,6 +14,8 @@ static partial class MapSceneImporter
 		var tint = ReadPropTint( data.GetString( "rendercolor" ), data.GetString( "renderamt" ) );
 		if ( error is not null ) warnings.Add( $"Invalid model settings on '{target.Name}': {error}" );
 		bool isStatic = data.TypeName == "prop_static";
+		// Props Hammer's asset spray placed become painted clutter objects: the Clutter tool erases and reprojects them.
+		if ( source.Sprayed ) target.Tags.Add( "clutter_painted" );
 		bool missing = model is not { IsError: false };
 		bool baked = isStatic && BakesPropToWorld( data, model, source );
 		// Hammer removes these placements from the world draw list before attempting to bake them.

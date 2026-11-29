@@ -27,6 +27,8 @@ static partial class MapSceneImporter
 		public string Name, TypeString, TargetMapPath, ImportWarning;
 		public string PrefabTargetName;
 		public bool FixupEntityNames, StaticWorldMesh, CulledProp;
+		// Placed by Hammer's asset spray tool (isProceduralEntity).
+		public bool Sprayed;
 		public int NodeId;
 		public float GlassMass;
 		public (string Map, string Path, float Opacity)? ImagePlane;

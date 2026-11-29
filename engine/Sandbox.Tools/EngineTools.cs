@@ -19,7 +19,7 @@
 
 		/// <summary>
 		/// Hammer is being retired in favour of the scene editor. It stays loaded, but the editor's menus leave it out
-		/// unless the editor starts with <c>-hammer</c> (or <c>+editor_hammer 1</c>).
+		/// unless the editor starts with <c>-hammer</c>, or the <c>editor_hammer</c> ConVar is set.
 		/// </summary>
 		[ConVar( "editor_hammer", Help = "Show Hammer in the editor's menus and open .vmap files in it. Hammer is being retired: convert maps to scenes instead." )]
 		internal static bool ShowHammer { get; set; } = Sandbox.Utility.CommandLine.HasSwitch( "-hammer" );

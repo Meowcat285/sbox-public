@@ -281,6 +281,7 @@ static partial class MapSceneImporter
 						break;
 					case "CMapEntity":
 						node.Kind = NodeKind.Entity;
+						node.Sprayed = element.Get( "isProceduralEntity", false );
 						var properties = element.GetValueOrDefault( "entity_properties" ) as Element ?? throw new InvalidDataException( $"Missing properties on entity {node.NodeId} in '{filename}'." );
 						var keys = new Dictionary<string, string>( properties.Count, StringComparer.OrdinalIgnoreCase );
 						foreach ( var pair in properties )
