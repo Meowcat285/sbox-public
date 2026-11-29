@@ -580,6 +580,14 @@ public sealed class RenderWorld
 		var index = obj.IndexIn( this );
 		if ( index < 0 ) return;
 
+		var matrix = ToMatrix( obj.Transform );
+		TransformBounds( matrix, obj.LocalBounds, out var center, out var extents );
+
+		// Set again where it already is (a skinned renderer writes its transform every frame): nothing moved, so no static
+		// shadow cache is redrawn for it and a caster that isn't static keeps settling
+		if ( _treeLeaves[index] != NotAdded && _localToWorld[index].Equals( matrix ) && _boundsCenters[index].Equals( center ) && _boundsExtents[index].Equals( extents ) )
+			return;
+
 		// A static caster that was already here leaves its old place too
 		var logged = obj.IsStatic && CastsShadows( obj );
 		if ( logged && _treeLeaves[index] != NotAdded ) StaticChanges.Add( _boundsCenters[index], _boundsExtents[index] );
@@ -589,12 +597,9 @@ public sealed class RenderWorld
 		if ( settled ) SettledChanges.Add( _boundsCenters[index], _boundsExtents[index] );
 		Moved( index, settled );
 
-		var matrix = ToMatrix( obj.Transform );
 		_localToWorld[index] = matrix;
 		_entryVersions[index]++;
 		Changed( index );
-
-		TransformBounds( matrix, obj.LocalBounds, out var center, out var extents );
 
 		_boundsCenters[index] = center;
 		_boundsExtents[index] = extents;
