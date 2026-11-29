@@ -42,6 +42,9 @@ public sealed class CubeCapture : IDisposable
 	readonly ViewTarget[] targets = new ViewTarget[6];
 	readonly BufferHandle staging, red;
 	readonly BackendTexture filterSource;
+
+	// RGBA16F, for cubes kept in another format (CompactFormat): faces, clear and filter happen here, then go to the cube
+	BackendTexture work;
 	readonly ShaderFile filter;
 	readonly ShaderDrawer drawer;
 	readonly ShaderAttributes attributes = new();
@@ -95,6 +98,15 @@ public sealed class CubeCapture : IDisposable
 	}
 
 	/// <summary>
+	/// The format a realtime probe's RGBA16F cube is kept in when the device can: RG11B10 float (no alpha, which nothing reads
+	/// of a probe; four bytes a texel), half the memory (Construct's 141 probes took 145 MiB). Captures still render and filter
+	/// in RGBA16F, in a cube of their own, and copy the result in (<see cref="Render(GpuTexture, Action{int, ViewTarget}, int?, Action{int, ViewTarget})"/>).
+	/// RGBA16F where the device can't draw or blit to RG11B10.
+	/// </summary>
+	public static TextureFormat CompactFormat( BackendDevice device ) => device.Gpu.Supports( Format.RG11B10Float, TextureUsage.Sampled | TextureUsage.ColorTarget )
+		? TextureFormat.R11G11B10F : TextureFormat.RGBA16161616F;
+
+	/// <summary>
 	/// Capture <paramref name="world"/> from <paramref name="position"/> turned by <paramref name="rotation"/> into
 	/// <paramref name="cube"/> (made by <see cref="CreateCube"/> at this capture's size) and filter it, as
 	/// <c>EnvmapProbe.RenderCubemap</c> does. <paramref name="setup"/> gives the faces what a camera's view would: ambient
@@ -130,16 +142,49 @@ public sealed class CubeCapture : IDisposable
 		if ( destination.Width != size ) throw new ArgumentException( $"The cube is {destination.Width} wide; this capture makes {size}", nameof( cube ) );
 
 		using var zone = Zones.CubeCapture.Start();
-		ClearMip0( destination );
+		var into = Into( destination );
+		ClearMip0( into );
+		if ( into != destination ) CopyOut( into, destination, 0, 1 );
 		for ( int i = 0; i < 6; i++ )
 		{
 			var target = Target( i );
 			renderFace( i, target );
-			CopyFace( i, target, destination );
+			CopyFace( i, target, into );
+
+			// Later faces see the earlier ones in the cube, as they do when it's the one drawn into
+			if ( into != destination ) CopyOut( into, destination, 0, 1, i );
 			afterFace?.Invoke( i, target );
 		}
 
-		if ( filterQuality is { } quality ) Filter( destination, quality );
+		if ( filterQuality is { } quality )
+		{
+			Filter( into, quality );
+			if ( into != destination ) CopyOut( into, destination, 1, Mips - 1 );
+		}
+	}
+
+	/// <summary>What a capture into <paramref name="destination"/> draws and filters in: itself when it's RGBA16F, else this capture's work cube.</summary>
+	BackendTexture Into( BackendTexture destination ) => destination.Format == TextureFormat.RGBA16161616F ? destination : work ??= (BackendTexture)CreateCube( device, size, "Cube capture work" );
+
+	/// <summary>
+	/// Mips <paramref name="firstMip"/> on of the work cube (each face, or <paramref name="face"/> alone) into <paramref name="cube"/>,
+	/// converted to its format; both left readable.
+	/// </summary>
+	void CopyOut( BackendTexture from, BackendTexture cube, int firstMip, int mips, int face = -1 )
+	{
+		var list = gpu.BeginCommandList( QueueType.Graphics, "Cube capture copy out" );
+		list.Barrier( Mip( from.Handle, firstMip, mips, ImageLayout.ShaderRead, ImageLayout.CopySource, PipelineStage.AllCommands, MemoryAccess.MemoryWrite, PipelineStage.Transfer, MemoryAccess.TransferRead, face ) );
+		list.Barrier( Mip( cube.Handle, firstMip, mips, ImageLayout.ShaderRead, ImageLayout.CopyDestination, PipelineStage.AllCommands, MemoryAccess.ShaderRead, PipelineStage.Transfer, MemoryAccess.TransferWrite, face ) );
+		for ( int mip = firstMip; mip < firstMip + mips; mip++ )
+		{
+			var side = Math.Max( size >> mip, 1 );
+			for ( int f = face < 0 ? 0 : face; f < (face < 0 ? 6 : face + 1); f++ )
+				list.Blit( from.Handle, (0, 0, side, side), cube.Handle, (0, 0, side, side), Borealis.Gpu.Filter.Nearest, mip, mip, f, f );
+		}
+
+		list.Barrier( Mip( from.Handle, firstMip, mips, ImageLayout.CopySource, ImageLayout.ShaderRead, PipelineStage.Transfer, MemoryAccess.TransferRead, PipelineStage.AllCommands, MemoryAccess.ShaderRead, face ) );
+		list.Barrier( Mip( cube.Handle, firstMip, mips, ImageLayout.CopyDestination, ImageLayout.ShaderRead, PipelineStage.Transfer, MemoryAccess.TransferWrite, PipelineStage.AllCommands, MemoryAccess.ShaderRead, face ) );
+		gpu.Submit( list );
 	}
 
 	// A target of its own per face: a face's render system finds its target as its last frame left it
@@ -163,8 +208,10 @@ public sealed class CubeCapture : IDisposable
 		if ( destination.Width != size ) throw new ArgumentException( $"The cube is {destination.Width} wide; this capture makes {size}", nameof( cube ) );
 
 		using var zone = Zones.CubeCapture.Start();
-		for ( int i = 0; i < 6; i++ ) CopyFace( i, Target( i ), destination );
-		if ( filterQuality is { } quality ) Filter( destination, quality );
+		var into = Into( destination );
+		for ( int i = 0; i < 6; i++ ) CopyFace( i, Target( i ), into );
+		if ( filterQuality is { } quality ) Filter( into, quality );
+		if ( into != destination ) CopyOut( into, destination, 0, filterQuality is null ? 1 : Mips );
 	}
 
 	/// <summary>
@@ -299,6 +346,7 @@ public sealed class CubeCapture : IDisposable
 		foreach ( var face in faces ) face?.Dispose();
 		foreach ( var target in targets ) target?.Dispose();
 		filterSource.Dispose();
+		work?.Dispose();
 		gpu.Destroy( staging );
 		gpu.Destroy( red );
 		drawer.Dispose();

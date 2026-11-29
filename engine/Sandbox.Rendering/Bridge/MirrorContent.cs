@@ -372,6 +372,9 @@ internal static class MirrorContent
 		/// <summary>Whether <see cref="Texture"/> is this capture's own (a cube's), freed once the engine texture is gone.</summary>
 		public bool Owned;
 
+		/// <summary>Whether a probe reflects it (<see cref="CaptureForProbe"/>): its cube is made in <see cref="CubeCapture.CompactFormat"/>.</summary>
+		public bool Probe;
+
 		~Capture()
 		{
 			if ( Owned && Texture is not null ) freedCaptures.Enqueue( Texture );
@@ -432,6 +435,7 @@ internal static class MirrorContent
 		var capture = captures.GetOrCreateValue( texture );
 		lock ( capture )
 		{
+			capture.Probe = true;
 			if ( capture.Owned && capture.Texture is { IsValid: true } made ) return made;
 			(capture.WaitingProbes ??= []).Add( probe );
 			return null;
@@ -448,7 +452,9 @@ internal static class MirrorContent
 	/// The Borealis.Gpu cube that cube captures of <paramref name="texture"/> (an engine cube made at run time, a realtime
 	/// probe's) draw into, and that what reads the engine texture reads: made the first time either asks, as the engine made
 	/// it (size, format, mips), black until captured, and made again if the engine texture's shape changes. Null without a
-	/// device, or for a texture that isn't a square cube in a format Borealis.Gpu has.
+	/// device, or for a texture that isn't a square cube in a format Borealis.Gpu has. An RGBA16F cube a probe reflects
+	/// (<see cref="CaptureForProbe"/>, before its first capture) is made in <see cref="CubeCapture.CompactFormat"/>; others (a
+	/// bake's, which is read back and saved; one a game's compute writes) in the engine's format.
 	/// </summary>
 	public static GpuTexture CaptureCube( Texture texture )
 	{
@@ -459,8 +465,10 @@ internal static class MirrorContent
 		var capture = captures.GetOrCreateValue( texture );
 		lock ( capture )
 		{
-			if ( capture.Owned && capture.Texture is { IsValid: true, IsCube: true } made && made.Width == texture.Width && made.Format == format && made.Mips == mips ) return made;
+			if ( capture.Owned && capture.Texture is { IsValid: true, IsCube: true } made && made.Width == texture.Width && made.Mips == mips
+				&& (made.Format == format || format == TextureFormat.RGBA16161616F && made.Format == TextureFormat.R11G11B10F) ) return made;
 			if ( format == TextureFormat.Unknown ) return null;
+			if ( capture.Probe && format == TextureFormat.RGBA16161616F ) format = CubeCapture.CompactFormat( gpu );
 
 			if ( capture.Owned ) capture.Texture?.Dispose();
 			var cube = gpu.CreateTexture( new TextureDesc
@@ -473,7 +481,8 @@ internal static class MirrorContent
 				Mips = mips,
 				Cube = true,
 				RenderTarget = true,
-				Storage = true,
+				// Captures filter into an RGBA16F cube in place, and into a compact one through a work cube of their own (CubeCapture)
+				Storage = format != TextureFormat.R11G11B10F,
 			}, $"Cube capture {texture.Width}px" );
 			gpu.Clear( cube, Color.Transparent );
 			capture.Texture = cube;

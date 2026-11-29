@@ -199,6 +199,99 @@ public class CubeCaptureTests : RenderGpuTest
 		}
 	}
 
+	/// <summary>
+	/// A cube kept in <see cref="CubeCapture.CompactFormat"/> (RG11B10, a realtime probe's) is drawn and filtered in the
+	/// capture's own RGBA16F cube and copied in: each face lands in its slice as it's drawn (later faces see the earlier
+	/// ones), and the filter's mips follow.
+	/// </summary>
+	[TestMethod]
+	public void CompactCubesGetTheirFacesAndFilteredMips()
+	{
+		using var backend = new BackendDevice( Device );
+		if ( CubeCapture.CompactFormat( backend ) != TextureFormat.R11G11B10F ) Assert.Inconclusive( "the device can't draw RG11B10" );
+		var previousHost = RenderHost.Current;
+		RenderHost.Current = new BackendRenderHost( backend );
+		try
+		{
+			using var capture = new CubeCapture( backend, Size );
+			if ( !capture.CanFilter ) Missing.Content( "envmap_filtering_cs isn't built" );
+
+			var world = new RenderWorld();
+			using var system = new RenderSystem { ParallelRecording = false };
+			var view = new RenderView { Name = "Caller face", FieldOfView = 90, Capture = true, Viewport = new Rect( 0, 0, Size, Size ) };
+			var expected = new float[6];
+			using var cube = backend.CreateTexture( new TextureDesc { Width = Size, Height = Size, Depth = 1, Format = TextureFormat.R11G11B10F, Samples = 1, Mips = CubeCapture.Mips, Cube = true, RenderTarget = true }, "Compact cube" );
+			backend.Clear( cube, Color.Transparent );
+			var handle = BackendDevice.Unwrap( cube ).Texture;
+			void Face( int i, ViewTarget target )
+			{
+				var grey = (i + 1) / 8f;
+				view.ClearColor = new Color( grey, grey, grey, 1 );
+				expected[i] = grey <= 0.04045f ? grey / 12.92f : MathF.Pow( (grey + 0.055f) / 1.055f, 2.4f );
+				system.Render( world, view, target );
+			}
+
+			void After( int i, ViewTarget target )
+			{
+				Device.WaitIdle();
+				Assert.AreEqual( expected[i], ReadCompact( handle, 0, i )[0], 0.01f, $"face {i} is in the cube's slice when its stages run" );
+			}
+
+			backend.BeginFrame();
+			RenderHost.Current.NextFrame();
+			capture.Render( cube, Face, 1, After );
+			Device.WaitIdle();
+
+			for ( int face = 0; face < 6; face++ ) Assert.AreEqual( expected[face], ReadCompact( handle, 0, face )[0], 0.01f, $"slice {face} has its face" );
+			for ( int mip = 1; mip < CubeCapture.Mips; mip++ )
+			{
+				var texels = ReadCompact( handle, mip, 2 );
+				Assert.IsTrue( texels.All( float.IsFinite ) && texels.Average() > 0.01f, $"mip {mip} has the filter's light" );
+			}
+		}
+		finally
+		{
+			Device.WaitIdle();
+			RenderHost.Current = previousHost;
+		}
+	}
+
+	/// <summary>An RG11B10 cube's mip and face as floats, RGB (no alpha).</summary>
+	float[] ReadCompact( TextureHandle texture, int mip, int face )
+	{
+		var size = Math.Max( Size >> mip, 1 );
+		var buffer = Device.CreateBuffer( new BufferInfo { Size = size * size * 4, Memory = MemoryLocation.Readback, Name = "Cube readback" } );
+		var list = Device.BeginCommandList( QueueType.Graphics, "Cube readback" );
+		list.Barrier( new TextureBarrier { Texture = texture, OldLayout = ImageLayout.ShaderRead, NewLayout = ImageLayout.CopySource, SourceStage = PipelineStage.AllCommands, SourceAccess = MemoryAccess.MemoryWrite, DestinationStage = PipelineStage.Transfer, DestinationAccess = MemoryAccess.TransferRead, BaseMip = mip, MipCount = 1, BaseLayer = face, LayerCount = 1 } );
+		list.CopyTextureToBuffer( texture, mip, face, buffer );
+		list.Barrier( new TextureBarrier { Texture = texture, OldLayout = ImageLayout.CopySource, NewLayout = ImageLayout.ShaderRead, SourceStage = PipelineStage.Transfer, SourceAccess = MemoryAccess.TransferRead, DestinationStage = PipelineStage.AllCommands, DestinationAccess = MemoryAccess.ShaderRead, BaseMip = mip, MipCount = 1, BaseLayer = face, LayerCount = 1 } );
+		list.Barrier( new BufferBarrier { Buffer = buffer, SourceStage = PipelineStage.Transfer, SourceAccess = MemoryAccess.TransferWrite, DestinationStage = PipelineStage.Host, DestinationAccess = MemoryAccess.HostRead } );
+		Device.Wait( Device.Submit( list ) );
+
+		var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>( Device.Map( buffer ) ).ToArray();
+		Device.Destroy( buffer );
+
+		// Unsigned small floats with a 5-bit exponent (bias 15): R and G 6-bit mantissas, B 5-bit
+		static float Small( uint bits, int mantissaBits )
+		{
+			var exponent = (int)(bits >> mantissaBits);
+			var mantissa = bits & ((1u << mantissaBits) - 1);
+			if ( exponent == 0 ) return mantissa / (float)(1 << mantissaBits) * MathF.Pow( 2, -14 );
+			if ( exponent == 31 ) return mantissa == 0 ? float.PositiveInfinity : float.NaN;
+			return (1 + mantissa / (float)(1 << mantissaBits)) * MathF.Pow( 2, exponent - 15 );
+		}
+
+		var floats = new float[size * size * 3];
+		for ( int i = 0; i < words.Length; i++ )
+		{
+			floats[i * 3] = Small( words[i] & 0x7ff, 6 );
+			floats[i * 3 + 1] = Small( (words[i] >> 11) & 0x7ff, 6 );
+			floats[i * 3 + 2] = Small( words[i] >> 22, 5 );
+		}
+
+		return floats;
+	}
+
 	/// <summary>A cube's mip and face as floats, RGBA.</summary>
 	float[] Read( TextureHandle texture, int mip, int face )
 	{

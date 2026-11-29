@@ -263,6 +263,54 @@ public class ViewLifetimeTests : GpuTest
 	}
 
 	/// <summary>
+	/// A view whose frames ask nothing of its visibility for <see cref="BackendDevice.EmptyVisibilityFrames"/> (no mask words
+	/// set, no triangles compacted or kept: a 3D skybox whose prepass draws none of its GPU-driven fragments, ~59 MiB on
+	/// rp_downtown at Ultra) lets its resources go and draws plainly; after <see cref="BackendDevice.PlainRetryFrames"/> a
+	/// prepass makes them again. One that asks for anything keeps them.
+	/// </summary>
+	[TestMethod]
+	public void ViewsThatAskNothingDrawPlainly()
+	{
+		using var backend = new BackendDevice( Device ) { PlainRetryFrames = 30 };
+		var view = new object();
+		var depth = TextureInfo.RenderTarget( 64, 32, Format.D32Float );
+		var state = backend.VisibilityFor( view, depth );
+
+		// What the frame that the next frame's start reads asked for: mask words its marks set, with no triangles
+		void Frame( uint words )
+		{
+			Assert.IsNotNull( backend.VisibilityFor( view, depth ) );
+			state.ClearedFrame = backend.GpuDrivenFrame;
+			var frame = backend.GpuDrivenFrame + 1 - (BackendDevice.DemandFrames - 1);
+			var at = (int)(frame % BackendDevice.DemandFrames);
+			var slot = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>( Device.Map( state.Demand ) ).Slice( at * 4, 4 );
+			var cursor = BackendDevice.VisibilityView.CompactedCursorIndices;
+			(slot[0], slot[1], slot[2], slot[3]) = (cursor, cursor, cursor, words);
+			state.DemandFrame[at] = frame;
+			state.DemandKinds[at] = BackendDevice.DemandPrepass | BackendDevice.DemandCompacted | BackendDevice.DemandDirty;
+			backend.BeginFrame();
+		}
+
+		for ( int i = 0; i < BackendDevice.DemandFrames + 1; i++ ) backend.BeginFrame();
+
+		// Marks set words now and then: kept
+		for ( int i = 0; i < BackendDevice.EmptyVisibilityFrames + 20; i++ ) Frame( i % 100 == 0 ? 1u : 0u );
+		Assert.IsTrue( state.Ready, "a view that asks for something keeps its resources" );
+		Assert.AreEqual( 0, backend.VisibilityViewsEmptied );
+
+		// Nothing at all: let go, and no call makes them again for a while
+		for ( int i = 0; i < BackendDevice.EmptyVisibilityFrames + 20 && state.Ready; i++ ) Frame( 0 );
+		Assert.IsFalse( state.Ready );
+		Assert.AreEqual( 1, backend.VisibilityViewsEmptied );
+		Assert.IsNull( backend.VisibilityFor( view, depth ), "drawn plainly" );
+
+		for ( int i = 0; i < 30; i++ ) backend.BeginFrame();
+		Assert.IsNotNull( backend.VisibilityFor( view, depth ), "made again to look once more" );
+		Device.WaitIdle();
+		GC.KeepAlive( view );
+	}
+
+	/// <summary>
 	/// A view's prepass buffers made on one thread while another records with the view: once its meshlet stamps say they're
 	/// cleared, every prepass buffer is there. Recording threads read them without the lock, and a call that bound one
 	/// before it was made threw "No buffer (a default handle)" in the middle of its list.

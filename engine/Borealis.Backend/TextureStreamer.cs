@@ -93,6 +93,12 @@ internal sealed class StreamedTexture
 	/// <summary>When it was last asked for (or added), in <see cref="System.Diagnostics.Stopwatch"/> ticks.</summary>
 	public long LastAskedTime { get; set; }
 
+	/// <summary>
+	/// When its finest resident mip was last asked for (or it was added, or grew), in <see cref="System.Diagnostics.Stopwatch"/>
+	/// ticks: asked only for coarser mips for <see cref="TextureStreamer.IdleSeconds"/>, it gives the finer ones back.
+	/// </summary>
+	public long LastNeededTime { get; set; }
+
 	/// <summary>A build in flight for it, or null.</summary>
 	public TextureStreamer.Build Building { get; set; }
 
@@ -339,6 +345,9 @@ internal sealed class TextureStreamer
 	/// <summary>Textures shrunk to their tail after going unasked for <see cref="IdleSeconds"/>, for tests and soaks.</summary>
 	public int IdleGivenBack { get; private set; }
 
+	/// <summary>Textures shrunk to the mips asked for after being asked only for coarser ones for <see cref="IdleSeconds"/>, for tests and soaks.</summary>
+	public int FinerGivenBack { get; private set; }
+
 	/// <summary>Bytes of an image of a file's mips from <paramref name="top"/>.</summary>
 	public static long Bytes( TextureFile file, int top )
 	{
@@ -399,7 +408,7 @@ internal sealed class TextureStreamer
 		if ( keptImages.Count > keptImagesLive * 2 + 64 ) ForgetDestroyedImages();
 		while ( added.TryDequeue( out var texture ) )
 		{
-			texture.LastAskedTime = updateTime;
+			texture.LastAskedTime = texture.LastNeededTime = updateTime;
 			Volatile.Write( ref texture.Rechecks, rechecks );
 			texture.Coarsest = texture.CoarsestFor( maxSide );
 			textures.Add( texture );
@@ -439,6 +448,7 @@ internal sealed class TextureStreamer
 				}
 				texture.LastAsked = now;
 				texture.LastAskedTime = updateTime;
+				if ( top <= texture.ResidentTop ) texture.LastNeededTime = updateTime;
 			}
 		}
 
@@ -458,14 +468,28 @@ internal sealed class TextureStreamer
 	/// <summary>Frames between looks for textures idle for <see cref="IdleSeconds"/>: a look walks every streamed texture.</summary>
 	const uint IdleCheckFrames = 16;
 
-	// Textures unasked for IdleSeconds back to their tail, a few builds at a time, looked for every IdleCheckFrames frames
+	// Textures unasked for IdleSeconds back to their tail, and those asked only for coarser mips than they hold for as long
+	// back to what's asked, a few builds at a time, looked for every IdleCheckFrames frames
 	void GiveBackIdle( uint frame, long now )
 	{
 		if ( IdleSeconds <= 0 || frame % IdleCheckFrames != 0 ) return;
 		var idle = (long)(IdleSeconds * System.Diagnostics.Stopwatch.Frequency);
 		foreach ( var texture in textures )
 		{
-			if ( texture.Pinned || now - texture.LastAskedTime < idle ) continue;
+			if ( texture.Pinned ) continue;
+			if ( now - texture.LastAskedTime < idle )
+			{
+				// Asked for, but not for its finest mips lately (what it was near or saw closer before): down to what's asked, as
+				// arriving where it's seen now would stream it. Only by this window's or the last's asks: one between asks is left
+				// to the unasked rule below
+				var wanted = texture.Wanted;
+				if ( now - texture.LastNeededTime < idle || Math.Min( texture.Asked, texture.AskedBefore ) == int.MaxValue || wanted <= texture.ResidentTop
+					|| builds.Count >= BuildsAtOnce || texture.Building is not null ) continue;
+				StartBuild( texture, wanted, texture.BytesFrom( wanted ) );
+				FinerGivenBack++;
+				continue;
+			}
+
 			// The wall-clock idle timeout can expire before both frame-based ask windows roll over.
 			texture.Asked = texture.AskedBefore = int.MaxValue;
 			if ( builds.Count >= BuildsAtOnce || texture.Building is not null || texture.ResidentTop >= texture.TailTop ) continue;
@@ -777,6 +801,7 @@ internal sealed class TextureStreamer
 			file.Release();
 			ResidentBytes += build.Bytes - texture.ResidentBytes;
 			texture.Texture.Swap( build.Image );
+			if ( build.Top < texture.ResidentTop ) texture.LastNeededTime = System.Diagnostics.Stopwatch.GetTimestamp();
 			texture.ResidentTop = build.Top;
 			texture.ResidentBytes = build.Bytes;
 			texture.Building = null;

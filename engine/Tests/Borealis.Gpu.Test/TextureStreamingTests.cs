@@ -480,6 +480,66 @@ public class TextureStreamingTests : GpuTest
 	}
 
 	/// <summary>
+	/// A streamed texture asked only for coarser mips than it holds for <see cref="TextureStreamer.IdleSeconds"/> gives the
+	/// finer ones back, down to what's asked: textures something came close to kept their finest mips for good, ~90 MiB on
+	/// Construct at Low. One still asked for its finest keeps them.
+	/// </summary>
+	[TestMethod]
+	public void TexturesAskedForLessGiveTheirFinerMipsBack()
+	{
+		var path = StreamingTextures( 1 )[0];
+		using var backend = new BackendDevice( Device ) { StreamTextures = true };
+		backend.Streamer.WindowFrames = int.MaxValue;
+		var texture = (BackendTexture)backend.MaterialTextureFile( path );
+		var stream = texture.Stream;
+		using var material = new BackendMaterial( "streamed", null, null, new( StringComparer.OrdinalIgnoreCase ) { ["g_tColor"] = texture } );
+
+		for ( int frame = 0; frame < 200 && stream.ResidentTop > 0; frame++ )
+		{
+			backend.AskTextures( material, TextureSizes.All );
+			backend.BeginFrame();
+			Thread.Sleep( 5 );
+		}
+
+		Assert.AreEqual( 0, stream.ResidentTop );
+		var small = Math.Max( texture.Width >> 2, 1 );
+		var top = stream.TopFor( small );
+		if ( top == 0 || top > stream.TailTop ) Assert.Inconclusive( "the texture has too few mips" );
+
+		// Asked for its finest all along: kept
+		backend.Streamer.WindowFrames = 4;
+		backend.Streamer.IdleSeconds = 0.5;
+		for ( int frame = 0; frame < 150; frame++ )
+		{
+			backend.AskTextures( material, TextureSizes.All );
+			backend.BeginFrame();
+			Thread.Sleep( 5 );
+		}
+
+		Assert.AreEqual( 0, stream.ResidentTop, "asked for its finest mips: kept" );
+		Assert.AreEqual( 0, backend.Streamer.FinerGivenBack );
+
+		// Asked for a quarter of its side: once that's all it's been asked for for the idle time, down to it, and no further
+		for ( int frame = 0; frame < 400 && stream.ResidentTop < top; frame++ )
+		{
+			backend.AskTextures( material, small );
+			backend.BeginFrame();
+			Thread.Sleep( 5 );
+		}
+
+		Assert.AreEqual( top, stream.ResidentTop );
+		Assert.IsTrue( backend.Streamer.FinerGivenBack > 0 );
+		for ( int frame = 0; frame < 50; frame++ )
+		{
+			backend.AskTextures( material, small );
+			backend.BeginFrame();
+		}
+
+		Assert.AreEqual( top, stream.ResidentTop, "kept at what's asked" );
+		Device.WaitIdle();
+	}
+
+	/// <summary>
 	/// A disposed streamed texture is forgotten at the next frame's start, and frames with nothing of the device's disposed
 	/// don't walk the streamed textures looking for disposed ones.
 	/// </summary>

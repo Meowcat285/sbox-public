@@ -3211,6 +3211,16 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		/// </summary>
 		public int CompactedMost, DirtyMost;
 
+		/// <summary>
+		/// The first frame of the current run of frames whose readback (<see cref="Demand"/>) shows it asked for nothing: no
+		/// prepass or compacted triangles, no mask words (0 when the last asked for something). Past <see cref="EmptyVisibilityFrames"/>
+		/// its resources go and it draws plainly (<see cref="PlainSince"/>).
+		/// </summary>
+		public uint EmptySince;
+
+		/// <summary>The frame it let its resources go for asking nothing (<see cref="EmptySince"/>), or 0: until <see cref="PlainRetryFrames"/> on, no call makes them again.</summary>
+		public uint PlainSince;
+
 		/// <summary>Whether its prepass buffers were made for a small view (<see cref="SmallViewSamples"/>), which they grow no larger than.</summary>
 		public bool PrepassSmall;
 
@@ -3397,6 +3407,19 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 
 	/// <summary>Views' visibility buffers grown by what they asked for (<see cref="GrowByDemand"/>), for tests and reports.</summary>
 	public int PrepassBuffersGrown { get; private set; }
+
+	/// <summary>
+	/// GPU-driven frames a view's frames may ask nothing of its visibility (<see cref="VisibilityView.EmptySince"/>) before
+	/// its resources go: a 3D skybox whose prepass draws none of its GPU-driven fragments (rp_downtown's, at Ultra) held ~59 MiB
+	/// (its 4x ids target, stamps, mask) that culled nothing. Its calls then draw plainly, as a view's first frame does.
+	/// </summary>
+	internal const uint EmptyVisibilityFrames = 600;
+
+	/// <summary>GPU-driven frames a view that let its resources go for asking nothing draws plainly before a prepass makes them again, to look once more.</summary>
+	internal uint PlainRetryFrames { get; set; } = 3600;
+
+	/// <summary>Views whose resources went for asking nothing (<see cref="EmptyVisibilityFrames"/>), for tests and reports.</summary>
+	public int VisibilityViewsEmptied { get; private set; }
 
 	/// <summary>Views' forward compacted buffers grown (<see cref="GrowByDemand"/>), for tests and reports.</summary>
 	public int CompactedBuffersGrown { get; private set; }
@@ -3726,6 +3749,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		state.KeptCapacity = 0;
 		state.StampsCleared = state.MeshletStampsCleared = false;
 		state.ClearedFrame = state.UsedFrame = 0;
+		state.EmptySince = 0;
 	}
 
 	void FreeRetiredVisibility()
@@ -3793,6 +3817,13 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		}
 
 		if ( !make && made is not { Ready: true } ) return null;
+
+		// Let go for asking nothing: drawn plainly for a while, then made again to look once more
+		if ( made is { Ready: false, PlainSince: > 0 } plain )
+		{
+			if ( GpuDrivenFrame - plain.PlainSince < PlainRetryFrames ) return null;
+			plain.PlainSince = 0;
+		}
 
 		if ( MakeVisibilityAhead && AsyncModels && depth.Width != 0 && (made is null || !made.Ready) )
 		{
@@ -4047,6 +4078,19 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 				asked = words[3];
 				if ( (kinds & DemandDirty) != 0 && state.Dirty.IsValid && Outgrown( asked, state.DirtyCapacity, state.DirtyMost ) )
 					RemakeDirty( state, Grown( state.DirtyCapacity, asked, state.DirtyMost ) );
+
+				// Asked nothing: no mask words its marks set, no triangles compacted or kept by its prepass
+				const byte counted = DemandCompacted | DemandDirty;
+				var nothing = (kinds & counted) == counted && words[3] == 0 && words[2] <= VisibilityView.CompactedCursorIndices
+					&& ((kinds & DemandPrepass) == 0 || Math.Max( words[0], words[1] ) <= VisibilityView.CompactedCursorIndices);
+				if ( !nothing ) state.EmptySince = 0;
+				else if ( state.EmptySince == 0 ) state.EmptySince = frame;
+				else if ( frame - state.EmptySince >= EmptyVisibilityFrames )
+				{
+					FreeVisibility( state );
+					state.PlainSince = GpuDrivenFrame;
+					VisibilityViewsEmptied++;
+				}
 			}
 		}
 	}
