@@ -118,14 +118,14 @@ public sealed partial class PassModules
 							best[key] = planned.Count;
 							planned.Add( entry );
 						}
-						else if ( (rank, set + offset).CompareTo( (planned[at].Rank, planned[at].Set) ) < 0 ) planned[at] = entry;
+						else if ( Order( entry ).CompareTo( Order( planned[at] ) ) < 0 ) planned[at] = entry;
 					}
 				}
 			}
 
 			// The default mode of every shader's most used combination first, so a first frame's draws are the first done
 			var started = new List<(PassModule Module, string Shader, string Key, Task<CompiledPassStage> Task)>();
-			foreach ( var (_, _, module, shader, kind, values) in planned.OrderBy( p => p.Rank ).ThenBy( p => p.Set ).Take( MaxMountStages ) )
+			foreach ( var (_, _, module, shader, kind, values) in planned.OrderBy( Order ).Take( MaxMountStages ) )
 			{
 				var key = StageKey( module, kind, values );
 				if ( StartForMount( module, kind, values ) is { } task ) started.Add( (module, shader, key, task) );
@@ -157,6 +157,13 @@ public sealed partial class PassModules
 			return new MountedShaders( compiledFiles.Count, modules, started.Count, failedStages, noModule, System.Diagnostics.Stopwatch.GetElapsedTime( start ) );
 		} );
 	}
+
+	/// <summary>
+	/// Where a planned stage comes in a mount: every stage of a combination some material uses (any mode) before any of a
+	/// shader no material names, then by mode (default, depth, the rest), then by how many materials use the combination.
+	/// </summary>
+	internal static (int Speculative, int Rank, int Set) Order( (int Rank, int Set, PassModule Module, string Shader, StageKind Kind, Dictionary<string, int> Values) p ) =>
+		(p.Set >= MaxMountFeatureSets ? 1 : 0, p.Rank, p.Set);
 
 	/// <summary>A shader's name as a package's files and materials both give it: <c>shaders/x.shader</c> and <c>x.0123abcd.shader_c</c> are <c>x</c>.</summary>
 	static string Stem( string path ) => Path.GetFileName( path.Replace( '\\', '/' ) ).Split( '.' )[0];

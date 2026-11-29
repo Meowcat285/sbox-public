@@ -877,7 +877,7 @@ public sealed partial class PassModules : IShaderModules
 	/// (<paramref name="asked"/>) is kept for the next run's <see cref="Prewarm"/>, and moves the stage ahead of every
 	/// background compile (<paramref name="priority"/>: a mount's or a prewarm's) when one is already queued for it.
 	/// </summary>
-	internal Task<CompiledPassStage> Start( PassModule module, StageKind kind, Dictionary<string, int> values, bool asked = true, CompilePriority priority = null )
+	internal Task<CompiledPassStage> Start( PassModule module, StageKind kind, Dictionary<string, int> values, bool asked = true, CompilePriority priority = null, bool forMount = false )
 	{
 		var key = StageKey( module, kind, values );
 		if ( asked ) Remember( key, module, kind, values );
@@ -915,17 +915,25 @@ public sealed partial class PassModules : IShaderModules
 			running[key] = reserved.Task;
 			runningSince[key] = generation;
 			if ( priority is not null ) priorities.AddOrUpdate( reserved.Task, priority );
+
+			// Marked a mount's with the reservation, so a load counting Compiling never sees it unmarked
+			if ( forMount && priority is { Urgent: false } ) mountOnly.AddOrUpdate( reserved.Task, priority );
 		}
 
 		System.Threading.Interlocked.Increment( ref compilesStarted );
 		try
 		{
-			Compiler().CompilePassAsync( module, kind, values, priority ).ContinueWith( t =>
+			static void Forward( Task<CompiledPassStage> t, TaskCompletionSource<CompiledPassStage> to )
 			{
-				if ( t.IsFaulted ) reserved.TrySetException( t.Exception.InnerExceptions );
-				else if ( t.IsCanceled ) reserved.TrySetCanceled();
-				else reserved.TrySetResult( t.Result );
-			}, TaskScheduler.Default );
+				if ( t.IsFaulted ) to.TrySetException( t.Exception.InnerExceptions );
+				else if ( t.IsCanceled ) to.TrySetCanceled();
+				else to.TrySetResult( t.Result );
+			}
+
+			// A cache hit comes back finished: the reservation is finished at once, so the draw asking now has it
+			var compile = Compiler().CompilePassAsync( module, kind, values, priority );
+			if ( compile.IsCompleted ) Forward( compile, reserved );
+			else compile.ContinueWith( t => Forward( t, reserved ), TaskScheduler.Default );
 		}
 		catch ( Exception e )
 		{
@@ -946,9 +954,7 @@ public sealed partial class PassModules : IShaderModules
 	/// </summary>
 	internal Task<CompiledPassStage> StartForMount( PassModule module, StageKind kind, Dictionary<string, int> values )
 	{
-		var task = Start( module, kind, values, asked: false, priority: CompilePriority.Background() );
-		if ( task is not null && priorities.TryGetValue( task, out var priority ) && !priority.Urgent ) mountOnly.AddOrUpdate( task, priority );
-		return task;
+		return Start( module, kind, values, asked: false, priority: CompilePriority.Background(), forMount: true );
 	}
 
 	// Mount compiles no draw has asked for yet (their priority still background)

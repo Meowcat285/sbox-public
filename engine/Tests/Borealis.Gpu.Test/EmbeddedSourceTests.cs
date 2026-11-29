@@ -540,6 +540,74 @@ public class EmbeddedSourceTests : GpuTest
 	}
 
 	/// <summary>
+	/// A stage the cache already has is drawn by the first background draw of a fresh device: its compile comes back finished,
+	/// so the stage isn't left pending behind a continuation.
+	/// </summary>
+	[TestMethod]
+	public void CachedStageDrawsOnTheFirstBackgroundDraw()
+	{
+		var folder = Folder();
+		try
+		{
+			using ( var first = Backend( folder, out var current ) )
+			{
+				first.Passes.UseOffline = false;
+				first.Passes.StandIns = false;
+				Write( folder, Outdated( current, Embedded( File.ReadAllText( Source() ) ) ) );
+				Assert.IsTrue( first.Shaders.Variant( first.Shaders.Load( "shaders/package_vignette.shader" ), "Default", [] ) is { FromModule: true } );
+			}
+
+			using var backend = Backend( folder, out _ );
+			backend.Passes.UseOffline = false;
+			backend.Passes.StandIns = false;
+			backend.Passes.CompileInBackground = true;
+			var shader = backend.Shaders.Load( "shaders/package_vignette.shader" );
+			Assert.IsTrue( backend.Shaders.Variant( shader, "Default", [] ) is { FromModule: true }, "drawn at once from the cache" );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// A mount's stage is never counted in <see cref="PassModules.Compiling"/>, even while its compile is being started: a load
+	/// polling it from another thread never sees it.
+	/// </summary>
+	[TestMethod]
+	public void MountStagesAreNeverCountedWhileStarting()
+	{
+		var folder = Folder();
+		try
+		{
+			using var backend = Backend( folder, out var current );
+			backend.Passes.UseOffline = false;
+			backend.Passes.StandIns = false;
+			Write( folder, Outdated( current, Embedded( File.ReadAllText( Source() ) ) ) );
+			var shader = backend.Shaders.Load( "shaders/package_vignette.shader" );
+			var module = backend.Passes.ModuleOf( shader );
+			var stages = PassModules.FirstStages( module, shader, true ).ToList();
+
+			var done = false;
+			var seen = 0;
+			var poll = new Thread( () =>
+			{
+				while ( !System.Threading.Volatile.Read( ref done ) ) seen = Math.Max( seen, backend.Passes.Compiling );
+			} );
+			poll.Start();
+			var tasks = stages.Select( s => backend.Passes.StartForMount( module, s.Kind, s.Values ) ).ToList();
+			foreach ( var t in tasks ) t?.GetAwaiter().GetResult();
+			System.Threading.Volatile.Write( ref done, true );
+			poll.Join();
+			Assert.AreEqual( 0, seen );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
 	/// A package shader compiled offline from its <c>.shader_c</c> (<see cref="PassModules.CompileEmbeddedOfflineAsync"/>, as
 	/// publishing or a backend job could for every package): the module made from its embedded source and its offline compile
 	/// beside it, in the device's embedded folder, are read like any <c>_c</c>: the package mounts and draws with no compile at

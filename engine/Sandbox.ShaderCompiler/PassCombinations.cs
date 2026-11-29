@@ -7,7 +7,9 @@ namespace Sandbox.ShaderCompiler;
 /// every combo at its first value. Only combinations the stage's rules allow, that set at most one mode
 /// (<see cref="SlangCompiler.OtherModes"/>, as the offline compile takes them) and that have its entry point are given; a pair
 /// some allowed combination has is never left out. A combo of more than <see cref="MaxValues"/> values is checked at its
-/// first, last and evenly spaced values between. The editor's upgrade check and the shader corpus use it.
+/// first, last and evenly spaced values between. A pair the search for an allowed combination gave up on (after
+/// <c>MaxSearch</c> tries) is told to the caller as unchecked rather than taken to be forbidden. The editor's upgrade check and
+/// the shader corpus use it.
 /// </summary>
 public static class PassCombinations
 {
@@ -15,19 +17,19 @@ public static class PassCombinations
 	public const int EveryUpTo = 8;
 
 	/// <summary>The most values of one combo a check takes.</summary>
-	public const int MaxValues = 16;
+	public const int MaxValues = 64;
 
 	/// <summary>Combinations tried in looking for an allowed one that has a pair, before the pair is taken to be forbidden.</summary>
 	const int MaxSearch = 4096;
 
 	/// <summary>The combinations to compile <paramref name="stage"/> of <paramref name="module"/> with (see <see cref="PassCombinations"/>).</summary>
-	public static List<Dictionary<string, int>> ToCheck( PassModule module, StageKind stage, int everyUpTo = EveryUpTo )
+	public static List<Dictionary<string, int>> ToCheck( PassModule module, StageKind stage, int everyUpTo = EveryUpTo, Action<string> unchecked_ = null )
 	{
 		if ( !module.Has( stage ) ) return [];
 		var declared = module.Combos( stage );
 		var combos = declared.Select( c => (c.Name, c.Min, Max: Math.Max( c.Min, c.Max )) ).ToList();
 		bool Usable( Dictionary<string, int> values ) => !SlangCompiler.OtherModes( declared, values ) && module.AllowsStatic( stage, values ) && module.Allows( stage, values ) && module.Has( stage, values );
-		return ToCheck( combos, Usable, everyUpTo );
+		return ToCheck( combos, Usable, everyUpTo, unchecked_ );
 	}
 
 	/// <summary>The values of a combo a check takes: all of them, or at most <see cref="MaxValues"/> from first to last.</summary>
@@ -42,7 +44,7 @@ public static class PassCombinations
 	/// The combinations of <paramref name="combos"/> to check: all of them up to <paramref name="everyUpTo"/>, else all pairs;
 	/// each taken only when <paramref name="usable"/>.
 	/// </summary>
-	public static List<Dictionary<string, int>> ToCheck( IReadOnlyList<(string Name, int Min, int Max)> combos, Func<Dictionary<string, int>, bool> usable, int everyUpTo = EveryUpTo )
+	public static List<Dictionary<string, int>> ToCheck( IReadOnlyList<(string Name, int Min, int Max)> combos, Func<Dictionary<string, int>, bool> usable, int everyUpTo = EveryUpTo, Action<string> unchecked_ = null )
 	{
 		var values = combos.Select( c => Values( c.Min, Math.Max( c.Min, c.Max ) ) ).ToArray();
 		var sets = new List<Dictionary<string, int>>();
@@ -165,6 +167,8 @@ public static class PassCombinations
 				if ( n == others.Length ) return false;
 			}
 
+			// Not shown forbidden, only not found: said so
+			unchecked_?.Invoke( $"{combos[pi].Name}={values[pi][at[pi]]} with {combos[pj].Name}={values[pj][at[pj]]}" );
 			return false;
 		}
 	}

@@ -157,9 +157,10 @@ public static partial class ShaderUpgrade
 
 		string errors;
 		var checkedSets = new List<(StageKind Stage, IReadOnlyDictionary<string, int> Values)>();
+		var uncheckedPairs = new List<string>();
 		try
 		{
-			errors = compile is not null ? compile( shaderPath ) : await Task.Run( () => CompileModule( shaderPath, SearchFolders( shaderPath ), checkedSets ) );
+			errors = compile is not null ? compile( shaderPath ) : await Task.Run( () => CompileModule( shaderPath, SearchFolders( shaderPath ), checkedSets, uncheckedPairs ) );
 		}
 		catch ( Exception e )
 		{
@@ -177,7 +178,7 @@ public static partial class ShaderUpgrade
 
 		var kept = $"original kept as {Path.GetFileName( legacy )}";
 		var report = ConversionReport.Of( file, ConversionSource.Vfx, module, SearchFolders( shaderPath ) ) with { Checked = checkedSets };
-		var tried = checkedSets.Count > 0 ? $" ({checkedSets.Count} combination{(checkedSets.Count == 1 ? "" : "s")} checked)" : "";
+		var tried = checkedSets.Count > 0 ? $" ({checkedSets.Count} combination{(checkedSets.Count == 1 ? "" : "s")} checked{(uncheckedPairs.Count > 0 ? $"; {uncheckedPairs.Count} pair{(uncheckedPairs.Count == 1 ? "" : "s")} the rules may allow not checked: {string.Join( ", ", uncheckedPairs.Take( 3 ) )}" : "")})" : "";
 		return notes.Count == 0
 			? new UpgradeResult( UpgradeKind.Upgraded, shaderPath, notes, null, $"upgraded and compiles{tried}; {kept}" ) { Report = report }
 			: new UpgradeResult( UpgradeKind.UpgradedWithNotes, shaderPath, notes, null, $"upgraded and compiles{tried}, {notes.Count} note{(notes.Count == 1 ? "" : "s")}: {string.Join( "; ", notes )}; {kept}" ) { Report = report };
@@ -240,7 +241,7 @@ public static partial class ShaderUpgrade
 	}
 
 	/// <summary>
-	/// The module's stages, each compiled with the combinations <see cref="PassCombinations.ToCheck(PassModule, StageKind, int)"/>
+	/// The module's stages, each compiled with the combinations <see cref="PassCombinations.ToCheck(PassModule, StageKind, int, Action{string})"/>
 	/// gives (all of a few; else every pair of combos at every pair of values, so features that break only together are
 	/// found); the first error, after the stage and combination it's from, or null.
 	/// </summary>
@@ -249,7 +250,7 @@ public static partial class ShaderUpgrade
 	/// <summary>The most combinations an upgrade check has queued at once.</summary>
 	static int MaxCompilesAtOnce => Math.Clamp( Environment.ProcessorCount / 2, 2, 8 );
 
-	static string CompileModule( string path, List<string> folders, List<(StageKind Stage, IReadOnlyDictionary<string, int> Values)> checkedSets )
+	static string CompileModule( string path, List<string> folders, List<(StageKind Stage, IReadOnlyDictionary<string, int> Values)> checkedSets, List<string> uncheckedPairs = null )
 	{
 		try
 		{
@@ -258,7 +259,7 @@ public static partial class ShaderUpgrade
 			var all = new List<(StageKind Stage, Dictionary<string, int> Values)>();
 			foreach ( var stage in new[] { StageKind.Vertex, StageKind.Pixel, StageKind.Compute } )
 			{
-				foreach ( var values in PassCombinations.ToCheck( module, stage ) ) all.Add( (stage, values) );
+				foreach ( var values in PassCombinations.ToCheck( module, stage, unchecked_: pair => uncheckedPairs?.Add( $"{stage} {pair}" ) ) ) all.Add( (stage, values) );
 			}
 
 			// A few at a time, at background priority so the editor's own compiles go first; none more once one fails, so a

@@ -1,3 +1,4 @@
+using Borealis.Backend;
 using Sandbox.ShaderCompiler;
 
 namespace BorealisGpuTests;
@@ -85,5 +86,39 @@ public class PassCombinationsTests
 
 		var wide = PassCombinations.ToCheck( [("S_W", 0, int.MaxValue)], Any );
 		Assert.IsTrue( wide.Count >= 2 && wide.Any( s => s["S_W"] == 0 ) && wide.Any( s => s["S_W"] == int.MaxValue ), string.Join( ",", wide.Select( s => s["S_W"] ) ) );
+	}
+
+	/// <summary>A combo of 17 values with a switch is checked at every value with the switch on (QUALITY == 15 included).</summary>
+	[TestMethod]
+	public void EveryValueOfATractableRangeIsChecked()
+	{
+		var sets = PassCombinations.ToCheck( [("QUALITY", 0, 16), ("ENABLED", 0, 1)], Any );
+		for ( int q = 0; q <= 16; q++ ) Assert.IsTrue( sets.Any( s => s["QUALITY"] == q && s["ENABLED"] == 1 ), $"QUALITY={q} with ENABLED=1" );
+	}
+
+	/// <summary>A pair whose only allowed combination lies past the search budget is told as unchecked, not left out silently.</summary>
+	[TestMethod]
+	public void APairTheSearchGaveUpOnIsTold()
+	{
+		var combos = new List<(string Name, int Min, int Max)> { ("A", 0, 1) };
+		for ( int i = 0; i < 14; i++ ) combos.Add( ($"O{i}", 0, 1) );
+		// A only with every other combo set: the one allowed combination is the search's last
+		bool Usable( Dictionary<string, int> v ) => v["A"] == 0 || combos.Skip( 1 ).All( c => v[c.Name] == 1 );
+		var told = new List<string>();
+		var sets = PassCombinations.ToCheck( combos, Usable, unchecked_: told.Add );
+		Assert.IsTrue( sets.All( Usable ) );
+		Assert.IsTrue( told.Count > 0 && told.TrueForAll( p => p.StartsWith( "A=1", StringComparison.Ordinal ) ), string.Join( "; ", told ) );
+	}
+
+	/// <summary>
+	/// A mount puts every stage of a combination some material uses before any stage of a shader no material names: a used
+	/// material's depth stage comes before an unused shader's default stage.
+	/// </summary>
+	[TestMethod]
+	public void MountOrderPutsUsedMaterialsFirst()
+	{
+		var usedDepth = (Rank: 1, Set: 0, Module: (PassModule)null, Shader: "used", Kind: StageKind.Vertex, Values: new Dictionary<string, int>());
+		var unusedDefault = (Rank: 0, Set: PassModules.MaxMountFeatureSets, Module: (PassModule)null, Shader: "unused", Kind: StageKind.Vertex, Values: new Dictionary<string, int>());
+		Assert.IsTrue( PassModules.Order( usedDepth ).CompareTo( PassModules.Order( unusedDefault ) ) < 0 );
 	}
 }
