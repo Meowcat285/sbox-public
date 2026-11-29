@@ -32,7 +32,6 @@ internal enum GpuOp
 	TextureBarrier,
 	BufferBarrier,
 	CopyTexture,
-	CopyTextureRegions,
 	CopyFrameBuffer,
 	CopyToOutput,
 	Resolve,

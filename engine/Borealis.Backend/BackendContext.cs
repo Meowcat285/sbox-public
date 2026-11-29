@@ -1562,25 +1562,6 @@ internal sealed partial class BackendContext : GpuContext
 		List.CopyTextureRegion( from.Handle, to.Handle, sourceX, sourceY, destinationX, destinationY, width, height );
 	}
 
-	public override void CopyTextureRegions( GpuTexture source, GpuTexture destination, ReadOnlySpan<TextureRegion> regions )
-	{
-		if ( recording is null || regions.IsEmpty || source is not BackendTexture from || destination is not BackendTexture to ) return;
-		CloseScope();
-		Transition( from, ImageLayout.CopySource, always: true );
-		Transition( to, ImageLayout.CopyDestination, always: true );
-		Span<(int Layer, int X, int Y, int Width, int Height)> rects = stackalloc (int, int, int, int, int)[Math.Min( regions.Length, 64 )];
-		for ( int start = 0; start < regions.Length; start += rects.Length )
-		{
-			var count = Math.Min( rects.Length, regions.Length - start );
-			for ( int i = 0; i < count; i++ )
-			{
-				var r = regions[start + i];
-				rects[i] = (r.Slice, r.X, r.Y, r.Width, r.Height);
-			}
-			List.CopyTextureRegions( from.Handle, to.Handle, rects[..count] );
-		}
-	}
-
 	public override void CopyToOutput( in RenderOutput output, Rect viewport )
 	{
 		// Only texture outputs: windows present what a ViewTarget holds themselves (BackendDevice.Unwrap)

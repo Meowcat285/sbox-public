@@ -2097,35 +2097,6 @@ public sealed unsafe class CommandList
 	}
 
 	/// <summary>
-	/// Copy rectangles of mip 0, each of one array layer (a cube's face), to the same place in a texture of the same format,
-	/// in one command, from <see cref="ImageLayout.CopySource"/> to <see cref="ImageLayout.CopyDestination"/>.
-	/// </summary>
-	public void CopyTextureRegions( TextureHandle source, TextureHandle destination, ReadOnlySpan<(int Layer, int X, int Y, int Width, int Height)> rects )
-	{
-		if ( rects.IsEmpty ) return;
-		OutsideRendering();
-		FlushBarriers();
-		ref var src = ref device.Get( source );
-		ref var dst = ref device.Get( destination );
-		var regions = stackalloc VkImageCopy[rects.Length];
-		var count = 0u;
-		foreach ( var r in rects )
-		{
-			if ( r.Width <= 0 || r.Height <= 0 ) continue;
-			regions[count++] = new VkImageCopy
-			{
-				srcSubresource = new VkImageSubresourceLayers { aspectMask = src.Aspect, baseArrayLayer = (uint)r.Layer, layerCount = 1 },
-				srcOffset = new VkOffset3D { x = r.X, y = r.Y },
-				dstSubresource = new VkImageSubresourceLayers { aspectMask = dst.Aspect, baseArrayLayer = (uint)r.Layer, layerCount = 1 },
-				dstOffset = new VkOffset3D { x = r.X, y = r.Y },
-				extent = new VkExtent3D { width = (uint)r.Width, height = (uint)r.Height, depth = 1 },
-			};
-		}
-
-		if ( count > 0 ) vk.vkCmdCopyImage( Handle, src.Image, VkImageLayout.TransferSrcOptimal, dst.Image, VkImageLayout.TransferDstOptimal, count, regions );
-	}
-
-	/// <summary>
 	/// Scale one texture region into another with filtering, converting formats, from <see cref="ImageLayout.CopySource"/>
 	/// to <see cref="ImageLayout.CopyDestination"/>.
 	/// </summary>

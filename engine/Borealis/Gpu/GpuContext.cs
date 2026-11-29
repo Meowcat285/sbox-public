@@ -235,15 +235,6 @@ internal abstract class GpuContext : IDisposable
 	/// <summary>Copy a rectangle of the first slice between textures of the same format.</summary>
 	public abstract void CopyTextureRegion( GpuTexture source, GpuTexture destination, int sourceX, int sourceY, int destinationX, int destinationY, int width, int height );
 
-	/// <summary>
-	/// Copy rectangles of mip 0, each of one slice or cube face, to the same place in a texture of the same size and format:
-	/// one copy for them all.
-	/// </summary>
-	public abstract void CopyTextureRegions( GpuTexture source, GpuTexture destination, ReadOnlySpan<TextureRegion> regions );
-
-	/// <summary>A rectangle of one slice or cube face of a texture's mip 0 (<see cref="CopyTextureRegions"/>).</summary>
-	public readonly record struct TextureRegion( int Slice, int X, int Y, int Width, int Height );
-
 	/// <summary>Make depth writable after pixel-shader reads.</summary>
 	public abstract void BarrierToDepthWrite( GpuTexture depth );
 
