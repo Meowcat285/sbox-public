@@ -119,14 +119,19 @@ public class DisplacementEditingTests : SceneTest
 		var c = verts[Cells / 2, Cells / 2];
 		Assert.AreEqual( 8f, mesh.GetVertexPosition( c ).z, 1e-3f );
 
-		Stroke( mesh, Center ).Dab( Brush( SculptMode.Lower ), Center, Vector3.Up );
-		foreach ( var v in mesh.VertexHandles )
-			Assert.AreEqual( 0f, mesh.GetVertexPosition( v ).z, 1e-3f, "lower undoes raise" );
+		var raised = Positions( mesh );
+
+		var lowered = Grid( out _ );
+		Stroke( lowered, Center ).Dab( Brush( SculptMode.Lower ), Center, Vector3.Up );
+		foreach ( var v in lowered.VertexHandles )
+			Assert.AreEqual( -raised[v.Index].z, lowered.GetVertexPosition( v ).z, 1e-3f, "lower mirrors raise" );
 
 		var inverted = Brush( SculptMode.Raise );
 		inverted.Invert = true;
-		Stroke( mesh, Center ).Dab( inverted, Center, Vector3.Up );
-		Assert.AreEqual( -8f, mesh.GetVertexPosition( c ).z, 1e-3f, "inverted raise lowers" );
+		var invertedMesh = Grid( out _ );
+		Stroke( invertedMesh, Center ).Dab( inverted, Center, Vector3.Up );
+		foreach ( var v in invertedMesh.VertexHandles )
+			Assert.AreEqual( -raised[v.Index].z, invertedMesh.GetVertexPosition( v ).z, 1e-3f, "inverted raise lowers" );
 	}
 
 	[TestMethod]
