@@ -184,9 +184,10 @@ internal abstract class RenderBackend
 	public virtual void ShaderCompiled( string path, byte[] compiled ) { }
 
 	/// <summary>
-	/// A package with shaders an older engine compiled is mounting (<paramref name="files"/>, their compiled files on disk):
-	/// start compiling them for this device, on workers, without waiting. True when this device draws them that way (from the
-	/// source embedded in each), so nothing needs to recompile the files themselves.
+	/// A package with shaders an older engine compiled is mounting (<paramref name="files"/>: its compiled shaders and
+	/// materials on disk, <see cref="PackageShaderWarmup"/>): start compiling what its materials draw first for this device, on
+	/// workers, without waiting. True when this device draws them that way (from the source embedded in each), so nothing
+	/// needs to recompile the files themselves.
 	/// </summary>
 	public virtual bool CompilePackageShaders( string package, IReadOnlyList<string> files ) => false;
 

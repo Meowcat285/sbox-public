@@ -374,6 +374,7 @@ public sealed partial class PassModules : IShaderModules
 	PassModule EmbeddedModule( ShaderFile shader )
 	{
 		if ( !FromEmbeddedSource ) return null;
+		if ( embedded.TryGetValue( shader, out var known ) ) return known.Value;
 		var source = shader.EmbeddedSource ?? (StandIns ? StandInSource( shader ) : null);
 		if ( source is null || PassConverter.RefuseEmbedded( source ) is not null ) return null;
 		return embedded.GetValue( shader, s => new( MakeEmbedded( s, source ) ) ).Value;
@@ -475,12 +476,23 @@ public sealed partial class PassModules : IShaderModules
 		{
 		}
 
-		lock ( embeddedPaths ) embeddedPaths.Add( Path.GetFullPath( path ) );
+		lock ( embeddedPaths )
+		{
+			embeddedPaths.Add( Path.GetFullPath( path ) );
+			if ( embeddedModules.TryGetValue( path, out var weak ) && weak.TryGetTarget( out var known ) && known.Text == text ) return known;
+		}
+
 		ReportNotes( Path.GetFileName( shader.Name ), text );
-		return Kept( PassModule.FromText( path, text, [Path.Combine( Core, "shaders" )] ) );
+		var module = Kept( PassModule.FromText( path, text, [Path.Combine( Core, "shaders" )] ) );
+		lock ( embeddedPaths ) embeddedModules[path] = new( module );
+		return module;
 	}
 
 	readonly HashSet<string> embeddedPaths = new( StringComparer.OrdinalIgnoreCase );
+
+	// The modules made from embedded source by file (name and contents): a package's mount and its draws read the same
+	// .shader_c into two ShaderFiles, which share one module and so one parse
+	readonly Dictionary<string, WeakReference<PassModule>> embeddedModules = new( StringComparer.OrdinalIgnoreCase );
 
 	/// <summary>
 	/// What converting an older shader left out or stubbed (<see cref="PassConverter.Notes"/>: a dropped geometry stage), said
@@ -767,21 +779,30 @@ public sealed partial class PassModules : IShaderModules
 
 	/// <summary>
 	/// Start compiling a stage on the compile threads unless it's compiled, failed or compiling; its task. A draw's ask
-	/// (<paramref name="asked"/>) is kept for the next run's <see cref="Prewarm"/>.
+	/// (<paramref name="asked"/>) is kept for the next run's <see cref="Prewarm"/>, and moves the stage ahead of every
+	/// background compile (<paramref name="priority"/>: a mount's or a prewarm's) when one is already queued for it.
 	/// </summary>
-	Task<CompiledPassStage> Start( PassModule module, StageKind kind, Dictionary<string, int> values, bool asked = true, CompilePriority priority = null )
+	internal Task<CompiledPassStage> Start( PassModule module, StageKind kind, Dictionary<string, int> values, bool asked = true, CompilePriority priority = null )
 	{
 		var key = StageKey( module, kind, values );
 		if ( asked ) Remember( key, module, kind, values );
 		lock ( stages )
 		{
 			if ( stages.ContainsKey( key ) || failed.ContainsKey( key ) ) return null;
-			if ( running.TryGetValue( key, out var known ) ) return known;
+			if ( running.TryGetValue( key, out var known ) )
+			{
+				if ( asked && priorities.TryGetValue( known, out var queued ) ) queued.Urgent = true;
+				return known;
+			}
 		}
 
 		var task = Compiler().CompilePassAsync( module, kind, values, priority );
+		if ( priority is not null ) priorities.AddOrUpdate( task, priority );
 		lock ( stages ) return running.TryAdd( key, task ) ? task : running[key];
 	}
+
+	// A background compile's priority, by its task, for a draw that comes to want it to raise
+	readonly System.Runtime.CompilerServices.ConditionalWeakTable<Task<CompiledPassStage>, CompilePriority> priorities = new();
 
 	ModuleStage Compiled( ShaderFile shader, PassModule module, StageKind kind, Dictionary<string, int> values, Func<string, int?> attributes, Dictionary<string, int> featureValues, out string featureKey )
 	{

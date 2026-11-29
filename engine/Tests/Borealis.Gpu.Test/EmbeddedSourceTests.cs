@@ -153,6 +153,96 @@ public class EmbeddedSourceTests : GpuTest
 	}
 
 	/// <summary>
+	/// A mount compiles each shader for the feature combinations its package's materials give it, the most used first, so a
+	/// material's first draw finds its stages made and compiles nothing; with no material naming a shader, its features'
+	/// first values.
+	/// </summary>
+	[TestMethod]
+	public void PackageShadersCompileOnMountForTheirMaterials()
+	{
+		var folder = Folder();
+		try
+		{
+			using var backend = Backend( folder, out var current );
+			var errors = new List<string>();
+			backend.Passes.Error = errors.Add;
+			var compiles = new List<string>();
+			backend.Passes.Info = compiles.Add;
+			backend.Passes.UseOffline = false;
+			backend.Passes.StandIns = false;
+
+			Write( folder, Outdated( current, Embedded( File.ReadAllText( Source() ) ) ) );
+			var file = Path.Combine( folder, "shaders", "package_vignette.shader_c" );
+			static Borealis.Source2.Materials.MaterialFile Material( string name, int translucent ) => new()
+			{
+				Name = name,
+				Shader = "shaders/package_vignette.shader",
+				Ints = new Dictionary<string, int> { ["F_TRANSLUCENT"] = translucent },
+				Floats = new Dictionary<string, float>(),
+				Vectors = new Dictionary<string, float[]>(),
+				Textures = new Dictionary<string, string>(),
+				IntAttributes = new Dictionary<string, int>(),
+				ShaderVersion = 1,
+			};
+
+			var sets = PassModules.FeatureSets( ShaderFile.LoadOutdated( file ), [Material( "a", 1 ), Material( "b", 0 ), Material( "c", 1 )] );
+			Assert.AreEqual( 2, sets.Count, "each combination once" );
+			var translucent = ShaderFile.LoadOutdated( file ).FeatureIndex( "F_TRANSLUCENT" );
+			Assert.AreEqual( 1, sets[0][translucent], "the most used first" );
+
+			var mounted = backend.Passes.CompileMounted( "Test Package", [file], () => [Material( "glass", 1 )] ).GetAwaiter().GetResult();
+			Assert.IsTrue( mounted.Stages > 0 && mounted.Failed == 0, $"{mounted}" );
+
+			compiles.Clear();
+			var shader = backend.Shaders.Load( "shaders/package_vignette.shader" );
+			var features = new int[shader.Features.StaticCombos.Length];
+			features[shader.FeatureIndex( "F_TRANSLUCENT" )] = 1;
+			Assert.IsTrue( backend.Shaders.Variant( shader, "Default", features ) is { FromModule: true }, "drawn from its embedded source" );
+			Assert.AreEqual( 0, compiles.Count( c => c.Contains( "run-time shader compile", StringComparison.Ordinal ) ), string.Join( "\n", compiles ) );
+			Assert.AreEqual( 0, errors.Count, string.Join( "\n", errors ) );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// A stage a mount queued behind the draws' compiles (a background priority) is moved ahead of the rest when a draw asks
+	/// for it, and the draw takes the same compile; and the module a mount made is the one the draw uses, not made again.
+	/// </summary>
+	[TestMethod]
+	public void DrawAskingForAMountedStageMovesItAhead()
+	{
+		var folder = Folder();
+		try
+		{
+			using var backend = Backend( folder, out var current );
+			backend.Passes.UseOffline = false;
+			backend.Passes.StandIns = false;
+			Write( folder, Outdated( current, Embedded( File.ReadAllText( Source() ) ) ) );
+
+			var mountedShader = ShaderFile.LoadOutdated( Path.Combine( folder, "shaders", "package_vignette.shader_c" ) );
+			var module = backend.Passes.ModuleOf( mountedShader );
+			var drawn = backend.Shaders.Load( "shaders/package_vignette.shader" );
+			Assert.AreSame( module, backend.Passes.ModuleOf( drawn ), "one module for both reads of the file" );
+
+			var (kind, values) = PassModules.FirstStages( module, mountedShader, true ).First();
+			var priority = Sandbox.ShaderCompiler.CompilePriority.Background();
+			var queued = backend.Passes.Start( module, kind, values, asked: false, priority: priority );
+			Assert.IsNotNull( queued );
+			var asked = backend.Passes.Start( module, kind, new Dictionary<string, int>( values ) );
+			Assert.AreSame( queued, asked, "the same compile" );
+			Assert.IsTrue( priority.Urgent, "moved ahead once a draw asked" );
+			queued.GetAwaiter().GetResult();
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
 	/// A package shader compiled offline from its <c>.shader_c</c> (<see cref="PassModules.CompileEmbeddedOfflineAsync"/>, as
 	/// publishing or a backend job could for every package): the module made from its embedded source and its offline compile
 	/// beside it, in the device's embedded folder, are read like any <c>_c</c>: the package mounts and draws with no compile at

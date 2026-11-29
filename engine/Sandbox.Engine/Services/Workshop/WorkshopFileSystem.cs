@@ -98,6 +98,8 @@ internal sealed class WorkshopFileSystem : AggregateFileSystem, IDisposable
 					AssetDownloadCache.Mount( redirect, path, file );
 				}
 
+				// Its shaders an older engine compiled start compiling now, behind the loading screen; the mount doesn't wait
+				PackageShaderWarmup.Start( redirect, title );
 				token.ThrowIfCancellationRequested();
 				lock ( mounted ) return new WorkshopFileSystem( item );
 			}

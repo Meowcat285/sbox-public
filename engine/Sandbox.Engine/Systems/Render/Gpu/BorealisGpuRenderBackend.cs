@@ -2372,7 +2372,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 
 	/// <summary>
 	/// A package's outdated shaders draw from modules made from their embedded source (<see cref="PassModules.FromEmbeddedSource"/>):
-	/// their first stages start compiling now, on the compile threads, and the files aren't recompiled through vfx.
+	/// the stages its materials draw first start compiling now, on the compile threads (<see cref="PassModules.CompileMounted(string, IEnumerable{string})"/>).
 	/// </summary>
 	public override bool CompilePackageShaders( string package, IReadOnlyList<string> files )
 	{

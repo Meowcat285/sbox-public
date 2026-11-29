@@ -153,6 +153,10 @@ internal static partial class PackageManager
 				throw new WebException( $"Unable to download package '{Package.FullIdent}'" );
 			}
 
+			// Its shaders an older engine compiled start compiling now, behind the loading screen; the mount doesn't wait
+			// (a Workshop-backed package's started as its item mounted)
+			if ( ContentFileSystem is PackageFileSystem downloaded ) PackageShaderWarmup.Start( downloaded.Redirect, Package.Title );
+
 			//
 			// Mount downloaded filesystem as our main filesystem
 			//
