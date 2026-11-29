@@ -286,6 +286,8 @@ public sealed partial class PassModule
 	public static PassModule FromText( string path, string text, IReadOnlyList<string> searchPaths = null )
 	{
 		text = ShaderFormat.ModuleText( path, text );
+		// A module written out of a compiled file finds its package's other files as the package's content root found them
+		if ( SlangCompiler.PackageFolders( path ) is { Count: > 0 } package ) searchPaths = [.. searchPaths ?? [], .. package];
 		return new( path, SurfaceDeclarations.Append( path, text, searchPaths ), searchPaths );
 	}
 

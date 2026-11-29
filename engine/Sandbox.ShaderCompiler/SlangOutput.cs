@@ -339,6 +339,27 @@ public sealed class SlangOutput
 	internal bool Current( string compiler, string text, DependencyPaths paths ) =>
 		complete && problem is null && apiLevel == ShaderApi.Level && identity == compiler && textHash == CompileCache.Hash( text ) && dependencies.TrueForAll( d => paths.Resolve( d.Name ) is { } path && PassCache.FileHash( path ) == d.Hash );
 
+	/// <summary>The names of the files its compiles read (<see cref="DependencyPaths"/>).</summary>
+	internal IEnumerable<string> DependencyNames => dependencies.Select( d => d.Name );
+
+	/// <summary>The keys of its entries.</summary>
+	internal IEnumerable<string> Keys => entries.Keys;
+
+	/// <summary>Whether it embeds exactly <paramref name="wanted"/>, names and texts in order.</summary>
+	internal bool Embeds( IReadOnlyList<(string Name, string Text)> wanted ) =>
+		sources.Count == wanted.Count && sources.Zip( wanted ).All( p => p.First.Name == p.Second.Name && p.First.Text == p.Second.Text );
+
+	/// <summary>
+	/// Write it again at <paramref name="path"/> with <paramref name="embedded"/> as its source, its compiles, dependencies and
+	/// declarations as they are: an archive that is current but embeds less than its package's files (one written before
+	/// a header named through a content root was embedded) is made whole without compiling anything.
+	/// </summary>
+	internal void Reseal( string path, string text, IReadOnlyList<(string Name, string Text)> embedded )
+	{
+		var kept = entries.Keys.Select( k => new KeyValuePair<string, byte[]>( k, data.AsSpan( entries[k].Offset, entries[k].Length ).ToArray() ) ).ToList();
+		Write( path, identity, text, complete, dependencies, kept, declarations.Length > 0 ? declarations : null, embedded, apiLevel );
+	}
+
 	/// <summary>
 	/// Why a compile missed these offline compiles of a source with <paramref name="text"/> and asked for entry
 	/// <paramref name="key"/> (<see cref="RuntimeCompileCause"/>): none there, one made by this compiler from this text without
@@ -473,6 +494,28 @@ public sealed class SlangOutput
 	/// <summary>Compiled files whose embedded source was written out (<see cref="SourceOf"/>), by the module's path there.</summary>
 	static readonly Dictionary<string, string> extracted = new( StringComparer.OrdinalIgnoreCase );
 
+	/// <summary>The folders compiled files' package files were written to (<see cref="SourceOf"/>).</summary>
+	static readonly HashSet<string> extractedRoots = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>
+	/// The folder a file of a module written out of a compiled file (<see cref="SourceOf"/>: the module, or what a compile of it
+	/// writes beside it) has its package's files under, as they were under the package's content root; null for any other
+	/// file. Its content folders are searched as the package's were.
+	/// </summary>
+	public static string ExtractedRootOf( string file )
+	{
+		var full = Path.GetFullPath( file );
+		lock ( extracted )
+		{
+			foreach ( var root in extractedRoots )
+			{
+				if ( DependencyPaths.Under( full, root ) is not null ) return root;
+			}
+		}
+
+		return null;
+	}
+
 	/// <summary>
 	/// The offline compile of the source at <paramref name="source"/>: the file beside it, or for a source written out of a
 	/// compiled file (<see cref="SourceOf"/>), that file. Null when there's none or it can't be read.
@@ -532,8 +575,9 @@ public sealed class SlangOutput
 				}
 			}
 
-			var module = Path.Combine( place, output.sources[0].Name );
+			var module = Path.GetFullPath( Path.Combine( place, output.sources[0].Name ) );
 			extracted[module] = compiled;
+			extractedRoots.Add( place );
 			return module;
 		}
 	}

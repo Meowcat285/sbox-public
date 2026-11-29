@@ -93,6 +93,17 @@ public sealed record SurfaceStateRule( SurfaceStateKind State, int[] Values )
 	}
 
 	/// <summary>
+	/// Whether some value of its field makes a material blend or draw translucent: a blend rule that can give a blend other
+	/// than opaque, a translucent one that can give true. <c>"Blend: Opaque"</c> and <c>"Translucent: false"</c> can't.
+	/// </summary>
+	public bool CanMakeTranslucent => State switch
+	{
+		SurfaceStateKind.Blend => Values is null || Values.Any( v => v is > (int)SurfaceBlend.Opaque and <= (int)SurfaceBlend.ModulateAdd ),
+		SurfaceStateKind.Translucent => Values is null || Values.Any( v => v != 0 ),
+		_ => false,
+	};
+
+	/// <summary>
 	/// Parse a <c>[RenderState]</c> argument: <c>"Blend"</c>, <c>"Blend: Alpha"</c>, <c>"Blend: Opaque, Alpha"</c>, several
 	/// separated by <c>;</c>.
 	/// </summary>
@@ -183,10 +194,10 @@ public sealed record SurfaceStateLayout( SurfaceRenderDefaults Defaults, IReadOn
 
 	/// <summary>
 	/// Whether any material of it can draw translucent (<see cref="SurfaceRenderState.DrawsTranslucent"/>): its defaults blend
-	/// or are translucent, or a field can change either. Nothing outside the record does, so a surface that can't has no use
+	/// or are translucent, or a field can make it (<see cref="SurfaceStateRule.CanMakeTranslucent"/>). Nothing outside the record does, so a surface that can't has no use
 	/// for a translucent colour pass.
 	/// </summary>
-	public bool CanDrawTranslucent => Defaults.Blend != SurfaceBlend.Opaque || Defaults.Translucent || Fields.Any( f => f.Rule.State is SurfaceStateKind.Blend or SurfaceStateKind.Translucent );
+	public bool CanDrawTranslucent => Defaults.Blend != SurfaceBlend.Opaque || Defaults.Translucent || Fields.Any( f => f.Rule.CanMakeTranslucent );
 
 	/// <summary>A stable text for layout fingerprints.</summary>
 	public override string ToString() => $"{Defaults}|{string.Join( ";", Fields.Select( f => $"{f.Rule}@{f.Offset}" ) )}";

@@ -84,7 +84,7 @@ public sealed partial class SlangCompiler
 		var directory = Path.GetDirectoryName( module.Path );
 		var read = new ReadFiles( module.Path, keepTexts: true );
 		var validate = Unvalidated?.Invoke( module.Path ) != true;
-		using var request = Request( stage, [directory], read, defines, Legacy( module.Path, module.Text ), validate );
+		using var request = Request( stage, [directory], read, defines, Legacy( module.Path, module.Text ), validate, PackageFolders( module.Path ) );
 		var source = VfxIncludes.Rewrite( module.Text, request.Annotations );
 		if ( stage == StageKind.Pixel ) source = ForwardNormalsEntry( source );
 

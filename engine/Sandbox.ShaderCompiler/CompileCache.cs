@@ -125,10 +125,11 @@ internal static class CompileCache
 
 /// <summary>
 /// The files a compile read, named in a cache entry relative to where the compiler finds them: <c>&lt;0&gt;/sbox/surface.slang</c>
-/// under its first search path, <c>&lt;m&gt;/rock.shader</c> beside the module. A file elsewhere has no name, and its entry
-/// isn't kept.
+/// under its first search path, <c>&lt;m&gt;/rock.shader</c> beside the module, and for a module written out of a compiled
+/// file (<see cref="SlangOutput.SourceOf"/>) <c>&lt;p&gt;/shaders/tint.slangh</c> under the folder its package's files were written
+/// to. A file elsewhere has no name, and its entry isn't kept.
 /// </summary>
-internal sealed class DependencyPaths( IReadOnlyList<string> searchPaths, string moduleDirectory )
+internal sealed class DependencyPaths( IReadOnlyList<string> searchPaths, string moduleDirectory, string packageRoot = null )
 {
 	public string Name( string path )
 	{
@@ -138,12 +139,14 @@ internal sealed class DependencyPaths( IReadOnlyList<string> searchPaths, string
 			if ( Under( full, searchPaths[i] ) is { } relative ) return $"<{i}>/{relative}";
 		}
 
-		return Under( full, moduleDirectory ) is { } local ? $"<m>/{local}" : null;
+		if ( Under( full, moduleDirectory ) is { } local ) return $"<m>/{local}";
+		return Under( full, packageRoot ) is { } packaged ? $"<p>/{packaged}" : null;
 	}
 
 	public string Resolve( string name )
 	{
 		if ( name.StartsWith( "<m>/", StringComparison.Ordinal ) ) return Path.Combine( moduleDirectory, name[4..] );
+		if ( name.StartsWith( "<p>/", StringComparison.Ordinal ) ) return packageRoot is null ? null : Path.Combine( packageRoot, name[4..] );
 		var end = name.IndexOf( ">/", StringComparison.Ordinal );
 		if ( !name.StartsWith( '<' ) || end < 0 || !int.TryParse( name.AsSpan( 1, end - 1 ), out var index ) || index >= searchPaths.Count ) return null;
 		return Path.Combine( searchPaths[index], name[(end + 2)..] );

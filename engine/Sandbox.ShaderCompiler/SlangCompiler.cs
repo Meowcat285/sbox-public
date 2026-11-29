@@ -398,7 +398,14 @@ public sealed partial class SlangCompiler
 	}
 
 	/// <summary>Where a compile of the module at <paramref name="path"/> found what it read, for naming it in cache entries.</summary>
-	DependencyPaths Paths( string path ) => new( searchPaths, Path.GetDirectoryName( Path.GetFullPath( path ) ) );
+	DependencyPaths Paths( string path ) => new( searchPaths, Path.GetDirectoryName( Path.GetFullPath( path ) ), SlangOutput.ExtractedRootOf( path ) );
+
+	/// <summary>
+	/// The include folders of the package a module written out of a compiled file came from (<see cref="SlangOutput.ExtractedRootOf"/>):
+	/// its <c>shaders</c> folder and its root, as the package's content root was searched where it was compiled. Searched after
+	/// everything else, as content roots are. Empty for any other module.
+	/// </summary>
+	internal static IReadOnlyList<string> PackageFolders( string path ) => SlangOutput.ExtractedRootOf( path ) is { } root ? ContentFolders( [root] ).ToList() : [];
 
 	/// <summary>Told of every cache entry made or found, while an offline compile is made (<see cref="CompileOfflineAsync"/>).</summary>
 	Action<string, byte[], List<(string Name, string Hash)>> saved;
@@ -533,13 +540,13 @@ public sealed partial class SlangCompiler
 	sealed record SourceFile( string Hash, string Text, string Rewritten, KeyValuePair<string, Annotations>[] Annotations );
 	static readonly Dictionary<string, SourceFile> sources = new( StringComparer.OrdinalIgnoreCase );
 
-	SlangRequest Request( StageKind stage, IReadOnlyList<string> extraSearchPaths, ReadFiles read, IReadOnlyDictionary<string, string> extraDefines = null, bool legacy = false, bool validateUniformity = true )
+	SlangRequest Request( StageKind stage, IReadOnlyList<string> extraSearchPaths, ReadFiles read, IReadOnlyDictionary<string, string> extraDefines = null, bool legacy = false, bool validateUniformity = true, IReadOnlyList<string> packageFolders = null )
 	{
 		Dictionary<string, Annotations> annotations = null;
 		var defines = Defines( stage );
 		foreach ( var (name, value) in extraDefines ?? new Dictionary<string, string>() ) defines[name] = value;
 		// Legacy source finds the legacy include set after everything else; the engine's own Slang doesn't see it
-		List<string> paths = [.. extraSearchPaths, .. searchPaths];
+		List<string> paths = [.. extraSearchPaths, .. searchPaths, .. packageFolders ?? []];
 		if ( legacy && legacyFolder is not null ) paths.Add( legacyFolder );
 		var request = new SlangRequest( slangDirectory, paths, defines, stage == StageKind.Vertex, SpirvOptimizer.Available( slangDirectory ), path =>
 		{
@@ -807,7 +814,7 @@ public sealed partial class SlangCompiler
 	MaterialLayout ReflectMaterial( string path, string source, string type, string directory, ReadFiles read, string varyingsType = null, List<string> varyingFields = null )
 	{
 		using var zone = Zone( CompilePhase.Reflect );
-		using var request = Request( StageKind.Pixel, [directory], read, legacy: Legacy( path ) );
+		using var request = Request( StageKind.Pixel, [directory], read, legacy: Legacy( path ), packageFolders: PackageFolders( path ) );
 		request.AddSource( path, source );
 		request.SkipCodegen();
 		request.Compile( path );
@@ -859,7 +866,7 @@ public sealed partial class SlangCompiler
 	{
 		using var zone = Zone( CompilePhase.Stage );
 		Interlocked.Increment( ref stages );
-		using var request = Request( stage, [directory], read, defines, Legacy( path ) );
+		using var request = Request( stage, [directory], read, defines, Legacy( path ), packageFolders: PackageFolders( path ) );
 		request.AddSource( path, source );
 		request.AddEntryPoint( entry, stage );
 		request.Compile( path );

@@ -56,8 +56,18 @@ public sealed partial class SlangCompiler
 		// engine's own shaders, always checked) keeps the identity it always had
 		var checking = Unvalidated is null ? "" : Unvalidated( source ) ? "|unchecked" : "|checked";
 		// A text the compiler read differently before comments and strings stopped counting keeps no compile from then
-		var identity = $"{CompileCache.Identity( slangDirectory )}|{(pass ? "pass" : raw ? "raw" : "surface")}{checking}{ShaderDeclaration.CacheSalt( text )}";
-		if ( SlangOutput.At( output ) is { } existing && existing.Current( identity, text, paths ) ) return OfflineResult.UpToDate;
+		// A surface's offline compile names which passes it holds (SurfaceStages): one made before a change to them is compiled
+		// again by build-shaders and the editor, while its entries (keyed by the compiler's identity alone) still serve players
+		var identity = $"{CompileCache.Identity( slangDirectory )}|{(pass ? "pass" : raw ? "raw" : SurfaceStages)}{checking}{ShaderDeclaration.CacheSalt( text )}";
+		if ( SlangOutput.At( output ) is { } existing && existing.Current( identity, text, paths ) )
+		{
+			// Current, but it may embed less than the package's files it read (made before they were embedded by where they
+			// are): its compiles stand, its source is written again whole
+			var whole = EmbeddedSources( source, text, paths, existing.DependencyNames );
+			if ( existing.Embeds( whole ) ) return OfflineResult.UpToDate;
+			existing.Reseal( output, text, whole );
+			return OfflineResult.Compiled;
+		}
 
 		var entries = new ConcurrentDictionary<string, byte[]>( StringComparer.Ordinal );
 		var read = new ConcurrentDictionary<(string, string), bool>();
@@ -112,19 +122,30 @@ public sealed partial class SlangCompiler
 	}
 
 	/// <summary>
-	/// What an offline compile embeds (<see cref="SlangOutput.Sources"/>): the module's text, then each file of its package that
-	/// its compiles read, so the compiled file alone can be compiled again (<see cref="SlangOutput.SourceOf"/>). A file is the
-	/// package's by where it is, not by the name the compile found it under (<see cref="PackageName"/>). Files the engine ships
-	/// (its folders') aren't: the install has them.
+	/// The kind a surface's offline compile is made as, with the passes it holds: raised with any change to which passes a
+	/// surface compiles (2: no translucent colour passes where no material of it can draw translucent).
 	/// </summary>
-	List<(string Name, string Text)> EmbeddedSources( string source, string text, DependencyPaths paths, IEnumerable<string> read )
+	const string SurfaceStages = "surface;stages 2";
+
+	/// <summary>
+	/// What an offline compile embeds (<see cref="SlangOutput.Sources"/>): the module's text, then every file of its package that
+	/// its compiles read, so the compiled file alone can be compiled again (<see cref="SlangOutput.SourceOf"/>). Each is named
+	/// by its path from the package's root (<see cref="PackageRoot"/>), the module first, so written out they keep the tree
+	/// they were in: an include beside it, below it, above it or through the package's content folders finds the same file
+	/// (<see cref="PackageFolders"/>). A file is the package's by where it is, not by the name the compile found it under.
+	/// Files the engine ships (its folders') aren't: the install has them.
+	/// </summary>
+	internal List<(string Name, string Text)> EmbeddedSources( string source, string text, DependencyPaths paths, IEnumerable<string> read )
 	{
-		var self = Path.GetFileName( source );
-		var sources = new List<(string Name, string Text)> { (self, text) };
-		var names = new HashSet<string>( StringComparer.OrdinalIgnoreCase ) { self };
+		var root = PackageRoot( source );
+		var sources = new List<(string Name, string Text)> { (DependencyPaths.Under( source, root ), text) };
+		var names = new HashSet<string>( StringComparer.OrdinalIgnoreCase ) { sources[0].Name };
 		foreach ( var name in read.Distinct( StringComparer.Ordinal ).Order( StringComparer.Ordinal ) )
 		{
-			if ( paths.Resolve( name ) is not { } file || !File.Exists( file ) || PackageName( source, name, file ) is not { } embedded || !names.Add( embedded ) ) continue;
+			if ( paths.Resolve( name ) is not { } resolved || !File.Exists( resolved ) ) continue;
+			var file = Path.GetFullPath( resolved );
+			if ( engineFolders.Exists( f => DependencyPaths.Under( file, f ) is not null ) || DependencyPaths.Under( file, legacyFolder ) is not null ) continue;
+			if ( DependencyPaths.Under( file, root ) is not { } embedded || !names.Add( embedded ) ) continue;
 			sources.Add( (embedded, File.ReadAllText( file )) );
 		}
 
@@ -132,23 +153,12 @@ public sealed partial class SlangCompiler
 	}
 
 	/// <summary>
-	/// The name the module at <paramref name="source"/> embeds a file it read under (<paramref name="name"/>, at <paramref name="file"/>),
-	/// or null when it isn't the package's: one beside the module or below it by its path from there (<c>&lt;m&gt;/</c>, or a
-	/// content root's name for the module's own folder, as an editor that searches the project's assets gives it), and another
-	/// of the content root the module is in by its path from the search folder that found it, where the module's folder finds
-	/// it first when the embedded source compiles. Never the engine's.
+	/// The root of the package the module at <paramref name="source"/> is in: the innermost content root holding it (a
+	/// project's assets), or, outside every one, its own folder.
 	/// </summary>
-	internal string PackageName( string source, string name, string file )
-	{
-		if ( name.StartsWith( "<m>/", StringComparison.Ordinal ) ) return name[4..];
-		file = Path.GetFullPath( file );
-		if ( engineFolders.Exists( f => DependencyPaths.Under( file, f ) is not null ) || DependencyPaths.Under( file, legacyFolder ) is not null ) return null;
-		if ( DependencyPaths.Under( file, Path.GetDirectoryName( Path.GetFullPath( source ) ) ) is { } local ) return local;
-
-		var end = name.IndexOf( ">/", StringComparison.Ordinal );
-		var owned = ContentRoots.Any( r => DependencyPaths.Under( source, r ) is not null && DependencyPaths.Under( file, r ) is not null );
-		return owned && end > 0 ? name[(end + 2)..] : null;
-	}
+	static string PackageRoot( string source ) =>
+		ContentRoots.Where( r => !string.IsNullOrEmpty( r ) && DependencyPaths.Under( source, r ) is not null ).Select( r => Path.GetFullPath( r ).TrimEnd( '\\', '/' ) ).OrderByDescending( r => r.Length ).FirstOrDefault()
+		?? Path.GetDirectoryName( source );
 
 	/// <summary>
 	/// The combinations of a pass module's combos that <see cref="CompileOfflineAsync"/> compiles for a stage: one mode at a
