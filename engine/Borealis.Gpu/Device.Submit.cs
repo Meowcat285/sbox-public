@@ -95,81 +95,6 @@ internal sealed unsafe class DeviceQueue : IDisposable
 	/// <summary>Reuse the last known progress before asking Vulkan for the current counter.</summary>
 	public bool HasReached( ulong value ) => CompletedSeen >= value || Completed >= value;
 
-	// One thread at a time waits in the driver for this timeline: another wanting that value or a later one sleeps until it
-	// returns. NVIDIA's driver polls on a short sleep while it waits for a frame behind an X11 present (Xvfb), so two threads
-	// waiting on the same frame (the present thread and the latency watcher) polled it twice.
-	readonly object waitGate = new();
-	ulong driverWaitFor;
-
-	/// <summary>
-	/// Wait on the CPU until the GPU reaches <paramref name="value"/> (which must have been sent to it) or
-	/// <paramref name="timeoutNanoseconds"/> pass: <c>vkWaitSemaphores</c>'s result. While another thread waits in the driver for
-	/// this value or an earlier one, this one waits for it to return first.
-	/// </summary>
-	public VkResult WaitShared( ulong value, ulong timeoutNanoseconds )
-	{
-		var start = Stopwatch.GetTimestamp();
-		while ( true )
-		{
-			if ( HasReached( value ) ) return VkResult.Success;
-
-			var left = timeoutNanoseconds - Math.Min( timeoutNanoseconds, (ulong)Stopwatch.GetElapsedTime( start ).Ticks * 100 );
-			bool lead;
-			lock ( waitGate )
-			{
-				if ( driverWaitFor == 0 )
-				{
-					driverWaitFor = value;
-					lead = true;
-				}
-				else if ( driverWaitFor <= value )
-				{
-					if ( left == 0 ) return VkResult.Timeout;
-					Monitor.Wait( waitGate, (int)Math.Min( (left + 999_999) / 1_000_000, int.MaxValue ) );
-					continue;
-				}
-				else lead = false;
-			}
-
-			// Waiting for an earlier value than the thread in the driver: wait beside it rather than for it
-			if ( !lead ) return DriverWait( value, left );
-
-			try
-			{
-				return DriverWait( value, left );
-			}
-			finally
-			{
-				lock ( waitGate )
-				{
-					driverWaitFor = 0;
-					Monitor.PulseAll( waitGate );
-				}
-			}
-		}
-	}
-
-	VkResult DriverWait( ulong value, ulong timeoutNanoseconds )
-	{
-		var semaphore = Timeline;
-		var info = new VkSemaphoreWaitInfo { sType = VkStructureType.SemaphoreWaitInfo, semaphoreCount = 1, pSemaphores = &semaphore, pValues = &value };
-		var result = vk.vkWaitSemaphores( vk.Device, &info, timeoutNanoseconds );
-
-		// Reached: what HasReached reads, so the threads waiting on this one see it without asking the driver
-		if ( result == VkResult.Success )
-		{
-			var seen = Volatile.Read( ref completed );
-			while ( value > seen )
-			{
-				var was = Interlocked.CompareExchange( ref completed, value, seen );
-				if ( was == seen ) break;
-				seen = was;
-			}
-		}
-
-		return result;
-	}
-
 	/// <summary>Take the next value for a submission. Call with <see cref="SubmitLock"/> held.</summary>
 	public ulong Next() => ++submitted;
 
@@ -1573,7 +1498,10 @@ public sealed unsafe partial class Device
 		if ( IsLost || queue.HasReached( point.Value ) ) return true;
 		if ( point.Value > Volatile.Read( ref queue.Flushed ) ) throw new InvalidOperationException( $"{queue.Type} {point.Value} hasn't been sent to the GPU" );
 
-		return TryWaitDone( queue.WaitShared( point.Value, (ulong)Math.Max( 0, timeout.Ticks ) * 100 ) );
+		var semaphore = queue.Timeline;
+		var value = point.Value;
+		var info = new VkSemaphoreWaitInfo { sType = VkStructureType.SemaphoreWaitInfo, semaphoreCount = 1, pSemaphores = &semaphore, pValues = &value };
+		return TryWaitDone( Vk.vkWaitSemaphores( Vk.Device, &info, (ulong)Math.Max( 0, timeout.Ticks ) * 100 ) );
 	}
 
 	/// <summary>

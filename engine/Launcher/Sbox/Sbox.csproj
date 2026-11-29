@@ -33,12 +33,6 @@
 		<CETCompat>false</CETCompat>
 	</PropertyGroup>
 
-	<!-- Thread pool workers (where the runtime's own pool is used: not on Windows, with UseWindowsThreadPool) sleep without
-	     spinning first. Borealis queues a small job to it every frame, and the default spin of 70 was a third of their time. -->
-	<ItemGroup>
-		<RuntimeHostConfigurationOption Include="System.Threading.ThreadPool.UnfairSemaphoreSpinLimit" Value="0" />
-	</ItemGroup>
-
 	<ItemGroup>
 		<ProjectReference Include="..\..\Sandbox.AppSystem\Sandbox.AppSystem.csproj" Private="false"/>
 		<ProjectReference Include="..\..\Sandbox.Engine\Sandbox.Engine.csproj"  Private="false"/>

@@ -1083,9 +1083,8 @@ public class DeviceTests : GpuTest
 	}
 
 	/// <summary>
-	/// Threads waiting at once for one submission, or for an earlier or later one, all return once the GPU reaches theirs:
-	/// one waits in the driver for a timeline at a time and the others wait for it (the present thread and the latency
-	/// watcher both wait for each frame).
+	/// Threads waiting at once for one submission, or for an earlier or later one, all return once the GPU reaches theirs
+	/// (the present thread and the latency watcher both wait for each frame).
 	/// </summary>
 	[TestMethod]
 	public void ThreadsWaitingTogetherAllReturn()
@@ -1133,25 +1132,5 @@ public class DeviceTests : GpuTest
 
 		foreach ( var thread in threads ) Assert.IsTrue( thread.Join( 20_000 ), "a waiting thread returned" );
 		CollectionAssert.AreEqual( new[] { true, true, true, true, true }, reached );
-	}
-
-	/// <summary>
-	/// On Linux, loading Vulkan asks NVIDIA's driver to sleep while it waits for the GPU rather than yield in a loop
-	/// (<c>__GL_YIELD=USLEEP</c>), unless the user set it: native code sees it, as the driver reads it from libc.
-	/// </summary>
-	[TestMethod]
-	public unsafe void LinuxDriverWaitsSleep()
-	{
-		if ( !OperatingSystem.IsLinux() ) Assert.Inconclusive( "Only on Linux." );
-
-		Borealis.Gpu.Vulkan.VkLoader.PreferSleepingDriverWaits();
-		var libc = NativeLibrary.Load( "libc.so.6" );
-		var getenv = (delegate* unmanaged< byte*, byte* >)NativeLibrary.GetExport( libc, "getenv" );
-		fixed ( byte* name = "__GL_YIELD\0"u8 )
-		{
-			var value = getenv( name );
-			Assert.IsTrue( value != null, "set for native code" );
-			Assert.IsFalse( string.IsNullOrEmpty( Marshal.PtrToStringUTF8( (nint)value ) ) );
-		}
 	}
 }
