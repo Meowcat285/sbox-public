@@ -111,6 +111,12 @@ internal abstract class MeshLayer : RenderLayer
 	public bool DepthDrawnFirst { get; protected init; }
 
 	/// <summary>
+	/// The layer's opaque list and aggregates had their depth drawn by the frame's depth prepass, when it ran: alpha-tested
+	/// surfaces' colour tests it equal (<see cref="GpuContext.CutoutsDepthDrawnFirst"/>), so their cut-out is the prepass's.
+	/// </summary>
+	public bool CutoutsDepthDrawnFirst { get; protected init; }
+
+	/// <summary>
 	/// Which occlusion cull result this layer draws with.
 	/// </summary>
 	public OcclusionPhase OcclusionPhase { get; protected init; }

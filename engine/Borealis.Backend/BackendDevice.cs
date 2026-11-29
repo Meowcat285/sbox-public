@@ -874,40 +874,49 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	uint objectMotionFrame;
 
 	/// <summary>
-	/// <paramref name="view"/>'s frame reads object motion this frame (<c>BackendContext.WantObjectMotion</c>): its prepass draws
-	/// its skinned meshes' ids, and the next frames keep each view's ids resolvable (<see cref="ObjectMotionIds"/>).
+	/// A frame read object motion this frame (<c>BackendContext.WantObjectMotion</c>): skinned base entries track their last
+	/// slots from the next frame to two after the last that did (<see cref="ObjectMotionIds"/>). What each view's ids hold is
+	/// its own frame's request (<see cref="DecideIds"/>).
 	/// </summary>
-	internal void WantObjectMotion( object view )
-	{
-		var frame = GpuDrivenFrame;
-		Volatile.Write( ref objectMotionFrame, frame );
-		if ( ExistingVisibility( view ) is { } visibility ) visibility.MotionFrame = frame;
-	}
+	internal void WantObjectMotion( object view ) => Volatile.Write( ref objectMotionFrame, GpuDrivenFrame );
 
-	/// <summary>Whether <paramref name="visibility"/>'s frame asked for object motion this frame or the last two.</summary>
-	internal bool WantsObjectMotion( VisibilityView visibility ) => ObjectMotionIds && visibility.MotionFrame != 0 && GpuDrivenFrame - visibility.MotionFrame <= 2;
+	/// <summary>
+	/// Frames a view's two-word ids target and owner depth are kept after its frames stop reading them, so a reader that comes
+	/// and goes doesn't make them again each time; what's written each frame follows that frame's reads alone.
+	/// </summary>
+	internal const uint IdsHoldFrames = 30;
 
 	/// <summary>Whether any view's ids may be resolved this frame: into normals (<see cref="IdsNormals"/>) or object motion (<see cref="ObjectMotionIds"/>).</summary>
 	internal bool ResolvingIds => IdsNormals || ObjectMotionIds;
 
 	/// <summary>
-	/// What a view's ids hold this frame, decided for each view as its frame begins (<c>BackendContext.BeginGpuDrivenView</c>,
-	/// before any of its calls record), from what that view reads: resolved (<see cref="VisibilityView.Resolves"/>) with
-	/// <see cref="IdsNormals"/> or while its own frame reads object motion (<see cref="WantsObjectMotion"/>), and kept whole
-	/// (<see cref="VisibilityView.Whole"/>: two words, cleared once a frame and loaded by every call that draws them) when
-	/// resolved or while a tools view shows its ids (<see cref="ShowIds"/>, docs/reference/borealis.md, "Visibility ids
-	/// views"). Other views keep one word, each call's own, whatever another view reads.
+	/// What a view's ids hold this frame, decided as its frame begins (<c>BackendContext.BeginGpuDrivenView</c>, before any of
+	/// its calls record) from what this frame of that view reads (<paramref name="reads"/>): resolved
+	/// (<see cref="VisibilityView.Resolves"/>, with their calls' table) for its normals or object motion; kept whole
+	/// (<see cref="VisibilityView.Whole"/>: cleared once a frame and loaded by every call that draws them) when resolved or
+	/// shown by a tools view (docs/reference/borealis.md, "Visibility ids views"); with the instance record as a second word
+	/// when resolved or when a tools view shows records. The target stays two words for <see cref="IdsHoldFrames"/> after
+	/// the last frame that needed it (<see cref="VisibilityView.Wide"/>). Other views keep what they read, whatever another
+	/// view reads.
 	/// </summary>
-	internal void DecideIds( VisibilityView state )
+	internal void DecideIds( VisibilityView state, IdsReads reads )
 	{
-		state.Resolves = IdsNormals || WantsObjectMotion( state );
-		state.Whole = state.Resolves || state.ShownFrame != 0 && GpuDrivenFrame - state.ShownFrame <= 2;
+		var frame = GpuDrivenFrame;
+		if ( state.ReadsFrame == frame ) reads |= state.Reads;
+		var normals = (reads & IdsReads.Normals) != 0 && IdsNormals && ResolvesIds;
+		state.Motion = (reads & IdsReads.Motion) != 0 && ResolvesIds;
+		state.Resolves = normals || state.Motion;
+		state.Whole = state.Resolves || (reads & (IdsReads.Triangles | IdsReads.Records)) != 0;
+		if ( state.Motion ) state.MotionFrame = frame;
+		if ( state.Resolves || (reads & IdsReads.Records) != 0 ) state.WideFrame = frame;
+		state.Wide = state.WideFrame != 0 && frame - state.WideFrame <= IdsHoldFrames;
 	}
 
-	/// <summary>A tools view showed the view's ids this frame: its next frames keep its whole prepass in them (<see cref="VisibilityView.Whole"/>).</summary>
-	internal void ShowIds( object view )
+	/// <summary>What this frame of <paramref name="view"/> reads of its ids, said before its frame begins it (<see cref="DecideIds"/>).</summary>
+	internal void ReadIds( object view, IdsReads reads )
 	{
-		if ( ExistingVisibility( view ) is { } visibility ) visibility.ShownFrame = GpuDrivenFrame;
+		if ( ExistingVisibility( view ) is not { } state ) return;
+		(state.Reads, state.ReadsFrame) = (reads, GpuDrivenFrame);
 	}
 
 	/// <summary>The format of the ids <paramref name="view"/>'s calls draw this frame (<see cref="VisibilityView.IdsFormat"/>), for tests and reports.</summary>
@@ -3421,26 +3430,28 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		public BufferHandle IdsCalls;
 		public int IdsCallCount;
 
-		/// <summary>The last frame its frame read object motion (<see cref="WantObjectMotion"/>), or 0.</summary>
-		public uint MotionFrame;
+		/// <summary>The last frames its frame read object motion, and needed its ids' second word (<see cref="DecideIds"/>), or 0.</summary>
+		public uint MotionFrame, WideFrame;
 
-		/// <summary>The last frame a tools view showed its ids (<see cref="ShowIds"/>), or 0.</summary>
-		public uint ShownFrame;
+		/// <summary>What its frame said it reads of its ids (<see cref="ReadIds"/>), and which frame said it.</summary>
+		public IdsReads Reads;
+		public uint ReadsFrame;
 
 		/// <summary>
-		/// This frame's decision (<see cref="DecideIds"/>): whether its ids are resolved (normals, object motion), with the table of
-		/// the calls that drew them, and whether they're kept whole: the whole prepass's, two words (<see cref="IdsFormat"/>).
+		/// This frame's decision (<see cref="DecideIds"/>): whether its frame reads object motion from its ids, whether they're
+		/// resolved (normals, object motion), with the table of the calls that drew them, whether they're kept whole (the whole
+		/// prepass's), and whether its ids target has the second word (<see cref="IdsFormat"/>).
 		/// </summary>
-		public bool Resolves, Whole;
+		public bool Motion, Resolves, Whole, Wide;
 
 		/// <summary>
-		/// The ids target's format this frame: the vertex bit + 1, and while <see cref="Whole"/> the instance record. Its ids
+		/// The ids target's format this frame: the vertex bit + 1, and while <see cref="Wide"/> the instance record. Its ids
 		/// targets are made again when it changes (<see cref="PrepareIdsTargets"/>), and ids pipelines are keyed by it.
 		/// </summary>
-		public Format IdsFormat => Whole ? Format.RG32Uint : Format.R32Uint;
+		public Format IdsFormat => Wide ? Format.RG32Uint : Format.R32Uint;
 
 		/// <summary>
-		/// While the view resolves object motion (<see cref="WantsObjectMotion"/>): each pixel's sample 0 depth as the ids call
+		/// While the view resolves object motion (<see cref="Motion"/> and <see cref="IdsHoldFrames"/>): each pixel's sample 0 depth as the ids call
 		/// that wrote its id left it, written right after each call's ids (<c>BackendContext.RecordOwnerDepth</c>), R32_SFLOAT
 		/// at <see cref="Width"/> by <see cref="Height"/>, one sample. A later depth draw without ids (a custom object, a depth
 		/// bucket that writes none) that wins the pixel changes its depth, so the resolve gives no object motion of the id's
@@ -3449,12 +3460,10 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		public TextureHandle OwnerDepth;
 		public int OwnerWidth, OwnerHeight;
 
-		/// <summary>Whether <see cref="OwnerDepth"/> is in the general layout, where its writes and reads leave it.</summary>
-		public bool OwnerInGeneral;
-
 		/// <summary>
-		/// The frame (<see cref="GpuDrivenFrame"/>) whose every ids call wrote <see cref="OwnerDepth"/>, or 0: set as the
-		/// view's frame begins, cleared by a call that couldn't. The resolve gives object motion only for this frame's.
+		/// The frame (<see cref="GpuDrivenFrame"/>) whose calls write <see cref="OwnerDepth"/>, or 0: set as the view's frame
+		/// begins, which clears it on the GPU first, so a call that can't write it leaves its pixels at 0 (no owner) and the
+		/// resolve gives them no object motion. The resolve gives object motion only for this frame's.
 		/// </summary>
 		public uint OwnerFrame;
 
@@ -3894,7 +3903,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		state.Compacted = state.CompactLarge = default;
 		(state.CompactParts, state.CompactLargeFragments) = (0, 0);
 		state.Ids = state.Scratch = state.PendingIds = state.PendingScratch = state.OwnerDepth = default;
-		(state.OwnerWidth, state.OwnerHeight, state.OwnerInGeneral, state.OwnerFrame) = (0, 0, false, 0);
+		(state.OwnerWidth, state.OwnerHeight, state.OwnerFrame) = (0, 0, 0);
 		state.IdsWanted = false;
 		state.IdsCalls = default;
 		state.IdsCallCount = 0;
@@ -3965,7 +3974,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	{
 		// Made already, for a depth target of this size: found without a lock, as every GPU-driven call of the view asks. One
 		// made before its ids were resolved (object motion asked for since) takes the lock once more for its calls' table
-		if ( visibilityViews.TryGetValue( view, out var made ) && made.Ready && (depth.Width == 0 || made.Width == depth.Width && made.Height == depth.Height && made.Samples == depth.Samples) && (made.IdsCalls.IsValid || !ResolvingIds) )
+		if ( visibilityViews.TryGetValue( view, out var made ) && made.Ready && (depth.Width == 0 || made.Width == depth.Width && made.Height == depth.Height && made.Samples == depth.Samples) )
 		{
 			made.UsedFrame = GpuDrivenFrame;
 			return made;
@@ -4002,12 +4011,6 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 				state.Stamps = VisibilityStamps();
 				visibilityBuffers.Add( state.Mask );
 				visibilityBuffers.Add( state.Stamps );
-			}
-
-			if ( ResolvingIds && !state.IdsCalls.IsValid )
-			{
-				state.IdsCalls = VisibilityIdsCalls();
-				visibilityBuffers.Add( state.IdsCalls );
 			}
 
 			if ( !state.Demand.IsValid )
@@ -4072,7 +4075,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			var buffer = VisibilityCompacted( capacity );
 			var dirty = VisibilityDirty( words );
 			var demand = VisibilityDemand();
-			var idsCalls = ResolvingIds ? VisibilityIdsCalls() : default;
+			var idsCalls = default( BufferHandle );
 
 			VisibilityView state;
 			lock ( visibilityViews )
@@ -4521,7 +4524,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		}
 
 		state.Ids = state.Scratch = state.PendingIds = state.PendingScratch = state.OwnerDepth = default;
-		(state.OwnerWidth, state.OwnerHeight, state.OwnerInGeneral, state.OwnerFrame) = (0, 0, false, 0);
+		(state.OwnerWidth, state.OwnerHeight, state.OwnerFrame) = (0, 0, 0);
 	}
 
 	/// <summary>
@@ -4531,23 +4534,36 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// </summary>
 	internal void PrepareOwnerDepth( VisibilityView state )
 	{
-		var wanted = state.Whole && WantsObjectMotion( state ) && state.Ready && state.IdsReady && state.Width > 0 && state.Height > 0;
+		// The view's call table, which its resolve finds each id's call in, made once the view first resolves its ids
+		if ( state.Resolves && !state.IdsCalls.IsValid && state.Ready )
+		{
+			lock ( visibilityViews )
+			{
+				if ( !state.IdsCalls.IsValid )
+				{
+					state.IdsCalls = VisibilityIdsCalls();
+					visibilityBuffers.Add( state.IdsCalls );
+				}
+			}
+		}
+
+		var wanted = state.MotionFrame != 0 && GpuDrivenFrame - state.MotionFrame <= IdsHoldFrames && state.Ready && state.IdsReady && state.Width > 0 && state.Height > 0;
 		if ( wanted != state.OwnerDepth.IsValid || wanted && (state.OwnerWidth, state.OwnerHeight) != (state.Width, state.Height) )
 		{
 			lock ( visibilityViews )
 			{
 				if ( state.OwnerDepth.IsValid && visibilityTextures.Remove( state.OwnerDepth ) ) Gpu.Destroy( state.OwnerDepth );
-				(state.OwnerDepth, state.OwnerWidth, state.OwnerHeight, state.OwnerInGeneral) = (default, 0, 0, false);
+				(state.OwnerDepth, state.OwnerWidth, state.OwnerHeight) = (default, 0, 0);
 				if ( wanted )
 				{
-					state.OwnerDepth = Gpu.CreateTexture( new TextureInfo { Width = state.Width, Height = state.Height, Depth = 1, Layers = 1, Mips = 1, Samples = 1, Dimension = TextureDimension.Texture2D, Format = Format.R32Float, Usage = TextureUsage.Storage, Name = "Borealis visibility owner depth" } );
+					state.OwnerDepth = Gpu.CreateTexture( new TextureInfo { Width = state.Width, Height = state.Height, Depth = 1, Layers = 1, Mips = 1, Samples = 1, Dimension = TextureDimension.Texture2D, Format = Format.R32Float, Usage = TextureUsage.Storage | TextureUsage.CopyDestination, Name = "Borealis visibility owner depth" } );
 					visibilityTextures.Add( state.OwnerDepth );
 					(state.OwnerWidth, state.OwnerHeight) = (state.Width, state.Height);
 				}
 			}
 		}
 
-		state.OwnerFrame = state.OwnerDepth.IsValid ? GpuDrivenFrame : 0;
+		state.OwnerFrame = state.Motion && state.OwnerDepth.IsValid ? GpuDrivenFrame : 0;
 	}
 
 	/// <summary>

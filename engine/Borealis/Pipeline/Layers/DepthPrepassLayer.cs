@@ -40,7 +40,10 @@ internal class DepthPrepassLayer : MeshLayer
 	/// Before any segment records: the view's visibility state for the GPU-driven draws, cleared once for every call that
 	/// writes ids into it, whichever worker records them.
 	/// </summary>
-	public override void BeforeSegments( RenderFrame frame, GpuContext frameContext ) => frameContext.BeginGpuDrivenView( frame.MainPass );
+	public override void BeforeSegments( RenderFrame frame, GpuContext frameContext ) => frameContext.BeginGpuDrivenView( frame.MainPass, ReadsOf( frame ) );
+
+	/// <summary>What <paramref name="frame"/> reads of its prepass's ids: its normals, object motion and tools views'.</summary>
+	internal static IdsReads ReadsOf( RenderFrame frame ) => IdsNormalsLayer.ReadsOf( frame ) | IdsViewLayer.ReadsOf( frame );
 	public override bool HasSideEffects => true;
 
 	/// <summary>

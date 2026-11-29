@@ -16,6 +16,7 @@ internal sealed class OpaqueLayer : MeshLayer
 		Runs = MeshRuns.Opaque | MeshRuns.OpaqueNoPrepass | MeshRuns.Faded;
 		OcclusionPhase = OcclusionPhase.Final;
 		TakesToolsPass = true;
+		CutoutsDepthDrawnFirst = true;
 	}
 
 	public override void Begin( RenderFrame frame, GpuContext rc, ViewPass view, bool start )

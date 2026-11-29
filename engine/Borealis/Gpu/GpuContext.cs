@@ -446,11 +446,28 @@ internal abstract class GpuContext : IDisposable
 
 	/// <summary>
 	/// Before a frame's segments record: get <paramref name="view"/>'s state for <see cref="DrawGpuDriven"/>'s
-	/// visibility-driven pass ready (cleared once, here, for every call that then writes into it).
+	/// visibility-driven pass ready (cleared once, here, for every call that then writes into it), its ids made for what this
+	/// frame of the view reads of them (<paramref name="reads"/>).
 	/// </summary>
-	internal virtual void BeginGpuDrivenView( object view )
+	internal virtual void BeginGpuDrivenView( object view, IdsReads reads = IdsReads.None )
 	{
 	}
+
+	/// <summary>
+	/// What this frame of <paramref name="view"/> reads of its prepass's ids, said before anything of the frame begins the view
+	/// (<see cref="BeginGpuDrivenView"/>, which resident culling calls before the prepass does).
+	/// </summary>
+	internal virtual void ReadIds( object view, IdsReads reads )
+	{
+	}
+
+	/// <summary>
+	/// The draws now recording are ones the frame's depth prepass drew (the opaque list's, and the aggregates', in a layer
+	/// after a prepass: <see cref="MeshLayer.CutoutsDepthDrawnFirst"/>): an alpha-tested surface's colour tests the prepass's
+	/// depth equal and writes none, so the prepass's coverage is the cut-out's, as the visibility-driven pass's lists, which
+	/// only hold what the prepass drew, always draw them. Not the faded or no-prepass lists, nor custom objects.
+	/// </summary>
+	internal bool CutoutsDepthDrawnFirst { get; set; }
 
 	/// <summary>
 	/// Whether <paramref name="view"/>'s ids this frame can be resolved (<see cref="GpuDevice.ResolvesIds"/>): its state was
@@ -714,4 +731,26 @@ internal enum OverlayStencil
 
 	/// <summary>Exclude claimed overlay pixels from the world prepass.</summary>
 	Test,
+}
+
+/// <summary>
+/// What a frame of a view reads of its depth prepass's visibility ids, known before the prepass records
+/// (<see cref="GpuContext.BeginGpuDrivenView"/>): the device makes and keeps them for that.
+/// </summary>
+[Flags]
+internal enum IdsReads
+{
+	None = 0,
+
+	/// <summary>Normals from the ids (<c>-ids-normals</c>, <c>IdsNormalsLayer</c>).</summary>
+	Normals = 1,
+
+	/// <summary>Object motion (<see cref="RenderView.ObjectMotion"/>, <c>IdsNormalsLayer</c>).</summary>
+	Motion = 2,
+
+	/// <summary>A tools view of the ids themselves, the whole prepass's (<c>IdsViewLayer</c>, triangles).</summary>
+	Triangles = 4,
+
+	/// <summary>A tools view of the instance or draw records the ids name: their second word too.</summary>
+	Records = 8,
 }

@@ -113,8 +113,9 @@ internal sealed partial class BackendContext
 		var vertexConstants = SurfaceConstants( pass.Pass.Vertex, out var vertexKey );
 		ulong pixelKey = 0;
 		var pixelConstants = pass.Pass.Pixel is { } pixel ? SurfaceConstants( pixel, out pixelKey ) : null;
-		// Opaque colour whose depth the layer before drew (DepthDrawnFirst): tested, not written again, keeping early depth testing
-		var depthEqual = DepthDrawnFirst && BackendDevice.ColourAfterDepthDrawn && !noColor && state.DepthWrite && !state.DrawsTranslucent;
+		// Opaque colour whose depth the layer before drew (DepthDrawnFirst), or an alpha-tested one whose depth the prepass drew
+		// (CutoutsDepthDrawnFirst): tested, not written again, keeping early depth testing; the prepass's coverage is the cut-out's
+		var depthEqual = (DepthDrawnFirst || CutoutsDepthDrawnFirst && state.AlphaTest) && BackendDevice.ColourAfterDepthDrawn && !noColor && state.DepthWrite && !state.DrawsTranslucent;
 		var pipeline = program.Pipeline( pass, geometry.Layout, color, depth, (r.Color ?? r.Depth).Samples, vertexConstants, pixelConstants, vertexKey * 31 + pixelKey, state, opaqueFade: LookupCombo( OpaqueFadeCombo ) is > 0, depthEqual: depthEqual, specialized: program.Features( material ), normals: r.Normals is not null, tools: noColor ? ToolsPass.None : ToolsPass, stencil: OverlayStencil );
 		if ( r.Pipeline != pipeline )
 		{
@@ -260,13 +261,12 @@ internal sealed partial class BackendContext
 		var r = recording;
 		var pass = bucket.Surface;
 
-		// Opaque colour in the visibility-driven forward pass, or in a layer whose depth the layer before drew (DepthDrawnFirst):
-		// the prepass wrote these triangles' depth, so colour doesn't write it again; alpha-tested buckets, whose ids the prepass drew with their own vertex stage, test it equal, keeping early
-		// depth testing. Not alpha-tested ones in the visibility-driven pass: their colour writes depth as it does without
-		// visibility, so its own coverage (alpha to coverage, multisampled) is the cut-out's there too, not the prepass's,
-		// which differed from it at edge samples
-		var depthFromIds = surfaceDepthFromIds && !bucket.SurfaceState.AlphaTest;
-		var depthEqual = (depthFromIds || (DepthDrawnFirst && BackendDevice.ColourAfterDepthDrawn)) && !ids && color != Format.Unknown && !bucket.NoColor && !bucket.IdsShader
+		// Opaque colour in the visibility-driven forward pass, or in a layer whose depth the layer before drew (DepthDrawnFirst),
+		// or alpha-tested colour whose depth the prepass drew (CutoutsDepthDrawnFirst): the prepass wrote these triangles' depth,
+		// so colour doesn't write it again; alpha-tested buckets, whose ids the prepass drew with their own vertex stage, test it
+		// equal, keeping early depth testing. The prepass's coverage is then the cut-out's, with visibility or without: colour's
+		// own alpha to coverage covered a few more edge samples than the prepass's (multisampled)
+		var depthEqual = (surfaceDepthFromIds || ((DepthDrawnFirst || CutoutsDepthDrawnFirst && bucket.SurfaceState.AlphaTest) && BackendDevice.ColourAfterDepthDrawn)) && !ids && color != Format.Unknown && !bucket.NoColor && !bucket.IdsShader
 			&& bucket.SurfaceState.DepthWrite && !bucket.SurfaceState.DrawsTranslucent;
 		var vertexConstants = SurfaceConstants( pass.Pass.Vertex, out var vertexKey, gpuDriven: true );
 		ulong pixelKey = 0;

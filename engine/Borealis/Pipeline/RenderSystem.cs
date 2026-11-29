@@ -798,6 +798,9 @@ public sealed partial class RenderSystem : IDisposable
 			if ( square ) frame.UseFrameConstants( context );
 		}
 
+		// What this frame of the view reads of its prepass's ids, before anything of the frame begins the view (resident culling)
+		context.ReadIds( mainPass, DepthPrepassLayer.ReadsOf( frame ) );
+
 		// Both worlds have prepared. Resident culling uses the device's tables, not the skybox's view bindings.
 		if ( !isSkybox )
 		{
@@ -1027,6 +1030,7 @@ public sealed partial class RenderSystem : IDisposable
 
 		rc.ToolsPass = layer.TakesToolsPass && !view.IsShadow ? ToolsViews.PassOf( view.View ) : ToolsPass.None;
 		rc.DepthDrawnFirst = layer.DepthDrawnFirst;
+		rc.CutoutsDepthDrawnFirst = layer.CutoutsDepthDrawnFirst && DepthPrepass;
 		try
 		{
 			DrawFeatures( rc, view, layer, first, count, ref stats );
@@ -1035,6 +1039,7 @@ public sealed partial class RenderSystem : IDisposable
 		{
 			rc.ToolsPass = ToolsPass.None;
 			rc.DepthDrawnFirst = false;
+			rc.CutoutsDepthDrawnFirst = false;
 		}
 	}
 

@@ -34,6 +34,17 @@ internal sealed class IdsViewLayer : RenderLayer
 	public override bool IsNeeded( RenderFrame frame ) => ToolsViews.IdsViewOf( frame.View ) != IdsView.None && !frame.IsSkybox && !frame.View.Reflection
 		&& !frame.View.Capture && (frame.Stages is not null || frame.World.Rendering <= 1);
 
+	/// <summary>
+	/// What this layer reads of <paramref name="frame"/>'s ids, known before its prepass records: the whole prepass's ids, and
+	/// their second word for the instance and draw views.
+	/// </summary>
+	internal static IdsReads ReadsOf( RenderFrame frame )
+	{
+		var mode = ToolsViews.IdsViewOf( frame.View );
+		if ( mode == IdsView.None || frame.IsSkybox || frame.View.Reflection || frame.View.Capture || !(frame.Stages is not null || frame.World.Rendering <= 1) ) return IdsReads.None;
+		return mode == IdsView.Triangles ? IdsReads.Triangles : IdsReads.Triangles | IdsReads.Records;
+	}
+
 	public override void BeforeSegments( RenderFrame frame, GpuContext frameContext )
 		=> _ = RenderHost.Current.Device.PassMaterial( GpuPassMaterial.IdsView );
 

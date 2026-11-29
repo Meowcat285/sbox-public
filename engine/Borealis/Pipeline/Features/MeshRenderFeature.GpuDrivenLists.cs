@@ -43,6 +43,21 @@ internal sealed partial class MeshRenderFeature
 	{
 		if ( items.IsEmpty ) return;
 
+		// None of these lists is in the prepass
+		var cutouts = context.CutoutsDepthDrawnFirst;
+		context.CutoutsDepthDrawnFirst = false;
+		try
+		{
+			DrawListGpuDrivenOf( context, view, runs, items, layer, ref stats, list );
+		}
+		finally
+		{
+			context.CutoutsDepthDrawnFirst = cutouts;
+		}
+	}
+
+	void DrawListGpuDrivenOf( GpuContext context, ViewPass view, ReadOnlySpan<Run> runs, ReadOnlySpan<DrawItem> items, MeshLayer layer, ref RenderStats stats, MeshRuns list )
+	{
 		var skinned = RenderHost.Current?.Device is { DrawsSkinnedGpuDriven: true };
 		var inOrder = list == MeshRuns.Translucent && !layer.Depth;
 		var shadow = layer.LayerType == MeshLayerType.Shadow;

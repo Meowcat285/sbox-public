@@ -2053,8 +2053,9 @@ internal sealed partial class AggregateRenderFeature
 	}
 
 	/// <summary>
-	/// The unforced depth prefix, grouped by source material and whether it strips pixels off the fast path.
-	/// Each group has the same outcome in <see cref="MaterialFor"/>; its members are a chain of batch indices.
+	/// The unforced depth prefix, grouped by source material and the draw flags <see cref="MaterialFor"/> reads (fast path,
+	/// translucent, alpha-tested): each group has the same outcome there, whatever its material says now (a fast-path draw
+	/// whose material alpha tests since takes it rather than the depth-only material); its members are a chain of batch indices.
 	/// </summary>
 	internal sealed class DepthBatchGroups
 	{
@@ -2064,14 +2065,15 @@ internal sealed partial class AggregateRenderFeature
 		public DepthBatchGroups( ReadOnlySpan<GpuContext.GpuDrivenBatch> batches )
 		{
 			next = new int[batches.Length];
-			var groups = new Dictionary<GpuMaterial, (int KeepsPixel, int StripsPixel)>( ReferenceEqualityComparer.Instance );
+			var groups = new Dictionary<GpuMaterial, int[]>( ReferenceEqualityComparer.Instance );
 			for ( int i = 0; i < batches.Length; i++ )
 			{
 				var draw = batches[i].Draw;
-				if ( draw.ShadowFastPath || draw.Material is not { } material ) continue;
+				if ( draw.Material is not { } material ) continue;
 
-				ref var pair = ref CollectionsMarshal.GetValueRefOrAddDefault( groups, material, out _ );
-				ref var group = ref (!MeshRenderFeature.StripsDepthPixel( draw ) ? ref pair.KeepsPixel : ref pair.StripsPixel);
+				ref var byFlags = ref CollectionsMarshal.GetValueRefOrAddDefault( groups, material, out _ );
+				byFlags ??= new int[8];
+				ref var group = ref byFlags[(draw.ShadowFastPath ? 1 : 0) | (draw.Translucent ? 2 : 0) | (draw.AlphaTest ? 4 : 0)];
 				if ( group == 0 )
 				{
 					next[i] = -1;
@@ -2209,6 +2211,9 @@ internal sealed partial class AggregateRenderFeature
 				var groups = list.DepthBatches ??= new DepthBatchGroups( prefix );
 				changed |= groups.Refresh( this, prefix, rebuilt );
 			}
+
+			// Mesh groups' batches asked their materials too: asked again when the answer may have changed
+			if ( depth && !forceDepthOnly && !rebuilt && list.DeviceDepthEpoch[kind] != epoch ) list.DeviceMeshes[kind] = false;
 
 			list.DeviceInstances[kind] = residentInstances;
 			list.DeviceDepthEpoch[kind] = epoch;

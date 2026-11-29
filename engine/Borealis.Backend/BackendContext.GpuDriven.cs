@@ -357,7 +357,7 @@ internal sealed partial class BackendContext
 
 			// An id prepass whose object motion the ids resolve reads (only a view whose frame reads motion): skinned depth draws
 			// write their ids with depth_only's pixel stage (D_BOREALIS_IDS)
-			var skinnedIds = device.ObjectMotionIds && cull is { Ids: true, View: { } idsView } && r.Color is null && device.ExistingVisibility( idsView ) is { } idsVisibility && device.WantsObjectMotion( idsVisibility );
+			var skinnedIds = cull is { Ids: true, View: { } idsView } && r.Color is null && device.ExistingVisibility( idsView ) is { Motion: true } idsVisibility && idsVisibility.ClearedFrame == device.GpuDrivenFrame;
 			var idsCombo = false;
 			ShaderParameters lastAttributes = null, lastOwn = null;
 			var lastAttributesSet = false;
@@ -2473,7 +2473,9 @@ internal sealed partial class BackendContext
 	/// last frame's mesh draws took; stale bits beyond only draw a triangle more) and, the first time, its stamps, so every
 	/// GPU-driven call of its passes, whichever worker records it, marks into the same cleared mask.
 	/// </summary>
-	internal override void BeginGpuDrivenView( object view )
+	internal override void ReadIds( object view, IdsReads reads ) => device.ReadIds( view, reads );
+
+	internal override void BeginGpuDrivenView( object view, IdsReads reads = IdsReads.None )
 	{
 		if ( !GpuDriven || !device.GpuDrivenVisibility || recording is null || device.ExistingVisibility( view ) is not { } visibility ) return;
 		var frame = device.GpuDrivenFrame;
@@ -2481,7 +2483,7 @@ internal sealed partial class BackendContext
 
 		// What the view's ids hold this frame, then the ids targets a prepass asked for, in place before this frame's calls and
 		// cleared below with the rest
-		device.DecideIds( visibility );
+		device.DecideIds( visibility, reads );
 		device.PrepareIdsTargets( visibility );
 		device.PrepareOwnerDepth( visibility );
 		visibility.ClearedFrame = frame;
@@ -2490,11 +2492,13 @@ internal sealed partial class BackendContext
 		var r = recording;
 		CloseScope( flushClears: false );
 
-		// A new owner depth into the general layout its writes and reads keep it in, before any call writes it
-		if ( visibility.OwnerDepth.IsValid && !visibility.OwnerInGeneral )
+		// The owner depth cleared to 0 (no owner) before any call writes it, then in the general layout its writes and the resolve's
+		// reads keep it in: a call that can't write it leaves its pixels without object motion, decided on the GPU
+		if ( visibility.OwnerFrame == frame )
 		{
-			r.List.Barrier( Borealis.Gpu.TextureBarrier.Transition( visibility.OwnerDepth, ImageLayout.Undefined, ImageLayout.General, PipelineStage.ComputeShader, MemoryAccess.None, PipelineStage.ComputeShader, MemoryAccess.ShaderWrite | MemoryAccess.ShaderRead ) );
-			visibility.OwnerInGeneral = true;
+			r.List.Barrier( Borealis.Gpu.TextureBarrier.Transition( visibility.OwnerDepth, ImageLayout.Undefined, ImageLayout.CopyDestination, PipelineStage.ComputeShader, MemoryAccess.None, PipelineStage.Transfer, MemoryAccess.TransferWrite ) );
+			r.List.ClearTexture( visibility.OwnerDepth );
+			r.List.Barrier( Borealis.Gpu.TextureBarrier.Transition( visibility.OwnerDepth, ImageLayout.CopyDestination, ImageLayout.General, PipelineStage.Transfer, MemoryAccess.TransferWrite, PipelineStage.ComputeShader, MemoryAccess.ShaderWrite | MemoryAccess.ShaderRead ) );
 		}
 		// Only the view's compute, index and mesh-shader accesses can overlap reuse of its buffers.
 		var meshStages = device.Gpu.Capabilities.MeshShaders ? PipelineStage.TaskShader | PipelineStage.MeshShader : 0;
@@ -2979,8 +2983,9 @@ internal sealed partial class BackendContext
 		r.Binder = null;
 		SetObjectAttributes( null );
 
-		// Before any later draw can win depth over these ids: the depth each pixel's id was drawn at, for object motion
-		RecordOwnerDepth( visibility, depthTexture );
+		// Before any later draw can win depth over these ids: the depth each pixel's id was drawn at, for object motion. Once a
+		// call: a first Hi-Z phase's ids (unmarked) are the second's call's too, recorded after it
+		if ( mark ) RecordOwnerDepth( visibility, depthTexture );
 		if ( !mark ) return;
 
 		// Left for the view's next call to mark with its own, or marked here: every id when it marks an earlier call's too

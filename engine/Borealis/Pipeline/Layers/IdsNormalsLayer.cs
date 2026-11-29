@@ -29,12 +29,22 @@ internal sealed class IdsNormalsLayer : RenderLayer
 
 	public IdsNormalsLayer() : base( "Normals From Ids" ) { }
 
+	/// <summary>
+	/// What this layer reads of <paramref name="frame"/>'s ids: normals with <c>-ids-normals</c>, object motion while the view
+	/// reads it. Not for reflections, captures, the 3D skybox, or a child view drawn inside another's frame with no camera
+	/// stages of its own: AO and the motion's readers run for a camera's own view. Known before the prepass records, which
+	/// makes the ids for it.
+	/// </summary>
+	internal static IdsReads ReadsOf( RenderFrame frame )
+	{
+		if ( !((frame.Stages is not null || frame.World.Rendering <= 1) && frame.System.DepthPrepass && !frame.IsSkybox && !frame.View.Reflection && !frame.View.Capture)
+			|| RenderHost.Current?.Device is not { ResolvesIds: true } device ) return IdsReads.None;
+		return (device.ResolvesIdsNormals ? IdsReads.Normals : 0) | (frame.View.ObjectMotion ? IdsReads.Motion : 0);
+	}
+
 	public override bool IsNeeded( RenderFrame frame )
 	{
-		// Not for reflections, captures, or a child view drawn inside another's frame with no camera stages of its own: AO and
-		// the motion's readers run for a camera's own view
-		if ( (frame.Stages is not null || frame.World.Rendering <= 1) && frame.System.DepthPrepass && !frame.IsSkybox && !frame.View.Reflection && !frame.View.Capture
-			&& RenderHost.Current.Device is { } device && (frame.View.ObjectMotion || device.ResolvesIdsNormals) && device.ResolvesIds ) return true;
+		if ( ReadsOf( frame ) != IdsReads.None ) return true;
 		LastResolved = LastMotion = null;
 
 		// The system's attributes outlive the frame: an earlier frame's targets were given back

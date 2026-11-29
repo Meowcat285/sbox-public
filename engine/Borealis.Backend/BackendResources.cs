@@ -898,8 +898,8 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 		Interlocked.Increment( ref version );
 		Restamp();
 
-		// Which depth-only material its fast path takes
-		if ( sidesChanged ) DepthOnlyMayHaveChanged();
+		// Which depth-only material its fast path takes, and whether it takes one: its features (an alpha test set in code) changed
+		DepthOnlyMayHaveChanged();
 	}
 
 	// Feature values set in code (SetFeatures), over the file's

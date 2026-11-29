@@ -235,7 +235,7 @@ public class IdsNormalsTests : RenderGpuTest
 	/// Object motion is the motion of the surface that won depth: a box slid since last frame behind a still box that draws its
 	/// depth without ids (an opaque custom object, drawn after the GPU-driven call's ids, as terrain is, wins depth without
 	/// writing one) has the slide only where it shows. The still box's pixels have none, inside and, multisampled, at
-	/// its silhouette, where a pixel's motion is its first sample's surface's: the slide or nothing, never another.
+	/// its silhouette, where a pixel's motion is its sample 0's surface's (read per sample): the slide or nothing.
 	/// </summary>
 	[TestMethod]
 	[DataRow( 1 )]
@@ -266,7 +266,7 @@ public class IdsNormalsTests : RenderGpuTest
 		{
 			var slide = new Vector3( 0, 2, 0 );
 			slider.Transform = slider.Transform.WithPosition( slider.Transform.Position + slide );
-			var (motion, colour) = frame();
+			var (motion, colour, sampled) = frame();
 			var texels = Texels( motion );
 			// RGBA16F colour: the still box is red, the background grey; a silhouette pixel is between
 			(float R, float G) Colour( int i ) => ((float)BitConverter.ToHalf( colour, i * 8 ), (float)BitConverter.ToHalf( colour, i * 8 + 2 ));
@@ -279,8 +279,16 @@ public class IdsNormalsTests : RenderGpuTest
 			Assert.IsTrue( grey.Count( t => Slid( t.Motion ) ) > grey.Length * 9 / 10, $"the background moves by the slide back where it shows ({grey.Count( t => Slid( t.Motion ) )} of {grey.Length})" );
 			Assert.AreEqual( 0, red.Count( t => t.Motion != Vector3.Zero ), "the still box in front has no motion of the background's" );
 			Assert.IsTrue( samples == 1 || edge.Length > 20, $"multisampled, the still box has a silhouette between the two ({edge.Length} pixels)" );
-			Assert.IsTrue( edge.All( t => t.Motion == Vector3.Zero || Slid( t.Motion ) ), "a silhouette pixel has its first sample's surface's motion" );
-		}, samples );
+
+			// Each silhouette pixel's motion is its sample 0's surface's: none where the still box covers sample 0, the slide
+			// where the background does, and silhouettes of both kinds
+			SampleReadback.Sample SampleZero( (int X, int Y, Vector3 Motion, bool Known) t ) => sampled[(t.Y * Width + t.X) * samples];
+			var ownedByRed = edge.Where( t => SampleZero( t ) is { R: > 0.05f } c && c.G < c.R * 0.02f ).ToArray();
+			var ownedByGrey = edge.Where( t => SampleZero( t ) is { G: > 0.05f } c && MathF.Abs( c.R - c.G ) < c.G * 0.02f ).ToArray();
+			Assert.AreEqual( 0, ownedByRed.Count( t => t.Motion != Vector3.Zero ), "silhouette pixels whose sample 0 is the still box have no motion" );
+			Assert.AreEqual( 0, ownedByGrey.Count( t => !Slid( t.Motion ) ), "silhouette pixels whose sample 0 is the background have its slide" );
+			Assert.IsTrue( samples == 1 || ownedByRed.Length > 5 && ownedByGrey.Length > 5, $"silhouette pixels of both ({ownedByRed.Length} the still box's, {ownedByGrey.Length} the background's)" );
+		}, samples, readSamples: true );
 	}
 
 	/// <summary>
@@ -344,8 +352,9 @@ public class IdsNormalsTests : RenderGpuTest
 				var resolved = backend.ObjectMotionResolved;
 				Assert.IsTrue( resolved > 0, "object motion was resolved" );
 
+				// The two-word target is kept for the hold after the last reader, written as one word's worth from the first frame
 				view.ObjectMotion = false;
-				Frames( 4 );
+				Frames( (int)BackendDevice.IdsHoldFrames + 2 );
 				NoMotionWork( "after reading stopped" );
 				var settled = backend.ObjectMotionResolved;
 				Frames( 4 );
@@ -423,6 +432,197 @@ public class IdsNormalsTests : RenderGpuTest
 		}
 	}
 
+	/// <summary>A box to slide on the left of the view and one that stays on the right, as <see cref="MovedBoxesGetTheirOwnMotion"/> draws.</summary>
+	static (RenderWorld World, RenderView View, MeshObject Slider) SliderScene( BackendDevice backend )
+	{
+		var model = backend.LoadModel( "models/dev/box.vmdl" );
+		if ( model is null ) Missing.Content( "models/dev/box.vmdl isn't built" );
+		var draw = model.DrawsForLod( 0 ).ToArray().MaxBy( d => d.IndexCount ) with { Material = backend.CreateMaterial( "Object motion box", new Color( 0.6f, 0.6f, 0.6f ) ) };
+		var mesh = new RenderMesh( model.Geometry, model.Bounds, [[draw]] );
+		var scale = 90 / MathF.Max( MathF.Max( model.Bounds.Size.x, model.Bounds.Size.y ), model.Bounds.Size.z );
+		var world = new RenderWorld();
+		world.Lighting.SunShadowCascades = 0;
+		MeshObject slider;
+		world.Add( slider = new MeshObject( mesh, new Transform( new Vector3( 0, 120, 0 ), Rotation.From( 10, 25, 0 ), scale ) ) );
+		world.Add( new MeshObject( mesh, new Transform( new Vector3( 0, -120, 0 ), Rotation.From( 20, 40, 10 ), scale ) ) );
+		var view = new RenderView { Name = "Object motion test", FieldOfView = 70, ZNear = 4, ZFar = 4000, ClearColor = Color.Black, Viewport = new Rect( 0, 0, Width, Height ) };
+		view.Position = new Vector3( -480, 0, 120 );
+		view.Rotation = Rotation.LookAt( new Vector3( 480, 0, -120 ).Normal );
+		return (world, view, slider);
+	}
+
+	/// <summary>
+	/// A warmed view that starts reading object motion gets it on that very frame: its prepass made its ids for that frame's
+	/// reads, two words kept whole with the owner depth (made in place, no ids made ahead), so the slid box has this frame's
+	/// slide, not camera motion and not a motion target left from before. With <c>-ids-normals</c> on too, whose resolve ran
+	/// already; there the frames before had motion of an older slide that stopped, and none of it shows.
+	/// </summary>
+	[TestMethod]
+	[DataRow( false )]
+	[DataRow( true )]
+	public void MotionOnTheFrameThatReadsIt( bool normals )
+	{
+		var core = ContentFiles.FindGame().Roots.FirstOrDefault();
+		if ( core is not null ) Borealis.Backend.Meshlets.MeshOptimizer.Directory = EngineFolders.NativeIn( Path.GetDirectoryName( core ) );
+
+		var ahead = BackendDevice.MakeVisibilityAhead;
+		BackendDevice.MakeVisibilityAhead = false;
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, Meshlets = true, IdsNormals = normals };
+		GpuDrivenTests.RequireGpuDrivenDepth( backend );
+		if ( backend.IdsNormalsShader is null ) Assert.Inconclusive( "borealis_ids_normals_cs isn't built, or pass modules are off" );
+
+		var previousHost = RenderHost.Current;
+		RenderHost.Current = new BackendRenderHost( backend );
+		try
+		{
+			using var system = new RenderSystem { ParallelRecording = false };
+			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "First motion frame test" );
+			var (world, view, slider) = SliderScene( backend );
+			var layer = system.Layers.OfType<IdsNormalsLayer>().First();
+			byte[] Frame( bool motion, Vector3 slide )
+			{
+				view.ObjectMotion = motion;
+				slider.Transform = slider.Transform.WithPosition( slider.Transform.Position + slide );
+				backend.BeginFrame();
+				RenderHost.Current.NextFrame();
+				system.Render( world, view, target );
+				Device.WaitIdle();
+				if ( layer.LastMotion is not { } texture ) return null;
+				var (handle, layout) = BackendDevice.Unwrap( texture );
+				var pixels = ReadBack( handle, layout );
+				BackendDevice.SetLayout( texture, ImageLayout.CopySource );
+				return pixels;
+			}
+
+			// With normals, an older slide's motion first, then frames that read none of it
+			var old = new Vector3( 0, 9, 0 );
+			if ( normals ) for ( int i = 0; i < 6; i++ ) Frame( true, old );
+			for ( int i = 0; i < 40; i++ ) Frame( false, Vector3.Zero );
+			Assert.AreEqual( normals ? Format.RG32Uint : Format.R32Uint, backend.IdsFormatOf( system.MainPass ), "one-word ids while nothing reads them, past the hold, but for the normals" );
+
+			var slide = new Vector3( 0, 4, 0 );
+			var resolved = backend.ObjectMotionResolved;
+			var motion = Frame( true, slide );
+			Assert.IsNotNull( motion, "the frame that reads motion has it" );
+			Assert.AreEqual( resolved + 1, backend.ObjectMotionResolved, "resolved on that frame" );
+			var texels = Texels( motion );
+			var slid = texels.Where( t => t.Known && t.X < Width / 2 ).ToArray();
+			Assert.IsTrue( slid.Length > 1000, $"the slid box's pixels know their motion on the first frame ({slid.Length})" );
+			Assert.IsTrue( slid.All( t => (t.Motion + slide).Length < 0.05f ), "each by this frame's slide back" );
+			Assert.AreEqual( 0, texels.Count( t => (t.Motion + old).Length < 0.05f ), "none of the older slide's motion" );
+		}
+		finally
+		{
+			Device.WaitIdle();
+			RenderHost.Current = previousHost;
+			BackendDevice.MakeVisibilityAhead = ahead;
+		}
+	}
+
+	/// <summary>
+	/// With <c>-ids-normals</c>, a view whose frames don't resolve them (a reflection, as the 3D skybox) keeps
+	/// one-word ids, each call's own, with no calls' table, while the camera's view resolves its normals.
+	/// </summary>
+	[TestMethod]
+	public void NormalsLeaveViewsThatDontReadThem()
+	{
+		var core = ContentFiles.FindGame().Roots.FirstOrDefault();
+		if ( core is not null ) Borealis.Backend.Meshlets.MeshOptimizer.Directory = EngineFolders.NativeIn( Path.GetDirectoryName( core ) );
+
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, Meshlets = true, IdsNormals = true };
+		GpuDrivenTests.RequireGpuDrivenDepth( backend );
+		if ( backend.IdsNormalsShader is null ) Assert.Inconclusive( "borealis_ids_normals_cs isn't built, or pass modules are off" );
+
+		var previousHost = RenderHost.Current;
+		RenderHost.Current = new BackendRenderHost( backend );
+		try
+		{
+			using var camera = new RenderSystem { ParallelRecording = false };
+			using var capture = new RenderSystem { ParallelRecording = false };
+			using var cameraTarget = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Normals view" );
+			using var captureTarget = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Capture view" );
+			var (world, view, _, _) = BoxScene( backend );
+			var other = new RenderView { Name = "Capture view", FieldOfView = view.FieldOfView, ZNear = view.ZNear, ZFar = view.ZFar, ClearColor = view.ClearColor, Viewport = view.Viewport, Position = view.Position, Rotation = view.Rotation, Reflection = true };
+			var layer = camera.Layers.OfType<IdsNormalsLayer>().First();
+			for ( int i = 0; i < 6; i++ )
+			{
+				backend.BeginFrame();
+				RenderHost.Current.NextFrame();
+				camera.Render( world, view, cameraTarget );
+				capture.Render( world, other, captureTarget );
+				Device.WaitIdle();
+			}
+
+			Assert.IsNotNull( layer.LastResolved, "the camera's view resolves its normals" );
+			Assert.AreEqual( Format.RG32Uint, backend.IdsFormatOf( camera.MainPass ) );
+			var captured = backend.ExistingVisibility( capture.MainPass );
+			Assert.IsNotNull( captured, "the reflection view draws ids" );
+			Assert.AreEqual( Format.R32Uint, backend.IdsFormatOf( capture.MainPass ), "one-word ids in the reflection view" );
+			Assert.IsFalse( captured.Whole || captured.Resolves, "each of its calls' own, not resolved" );
+			Assert.IsFalse( captured.IdsCalls.IsValid, "and no calls' table" );
+		}
+		finally
+		{
+			Device.WaitIdle();
+			RenderHost.Current = previousHost;
+		}
+	}
+
+	/// <summary>
+	/// Recorded in parallel, calls that write no owner depth (as one that can't, a layered depth target) leave their pixels
+	/// without object motion: the owner depth is cleared on the GPU before the calls, so the resolve, whichever worker records
+	/// it, finds no owner there.
+	/// </summary>
+	[TestMethod]
+	public void CallsWithoutOwnerDepthGiveNoMotion()
+	{
+		var core = ContentFiles.FindGame().Roots.FirstOrDefault();
+		if ( core is not null ) Borealis.Backend.Meshlets.MeshOptimizer.Directory = EngineFolders.NativeIn( Path.GetDirectoryName( core ) );
+
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, Meshlets = true };
+		GpuDrivenTests.RequireGpuDrivenDepth( backend );
+		if ( backend.IdsNormalsShader is null ) Assert.Inconclusive( "borealis_ids_normals_cs isn't built, or pass modules are off" );
+
+		var previousHost = RenderHost.Current;
+		RenderHost.Current = new BackendRenderHost( backend );
+		try
+		{
+			using var system = new RenderSystem { ParallelRecording = true };
+			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "No owner depth test" );
+			var (world, view, slider) = SliderScene( backend );
+			view.ObjectMotion = true;
+			var layer = system.Layers.OfType<IdsNormalsLayer>().First();
+			byte[] Frame()
+			{
+				slider.Transform = slider.Transform.WithPosition( slider.Transform.Position + new Vector3( 0, 4, 0 ) );
+				backend.BeginFrame();
+				RenderHost.Current.NextFrame();
+				system.Render( world, view, target );
+				Device.WaitIdle();
+				if ( layer.LastMotion is not { } texture ) return null;
+				var (handle, layout) = BackendDevice.Unwrap( texture );
+				var pixels = ReadBack( handle, layout );
+				BackendDevice.SetLayout( texture, ImageLayout.CopySource );
+				return pixels;
+			}
+
+			for ( int i = 0; i < 6; i++ ) Frame();
+			Assert.IsTrue( Texels( Frame() ).Count( t => t.Known ) > 1000, "with owner depth, the boxes' pixels have motion" );
+
+			BackendContext.SkipOwnerDepth = true;
+			var resolved = backend.ObjectMotionResolved;
+			var texels = Texels( Frame() );
+			Assert.IsTrue( backend.ObjectMotionResolved > resolved, "the resolve ran" );
+			Assert.AreEqual( 0, texels.Count( t => t.Known || t.Motion != Vector3.Zero ), "without it, none" );
+		}
+		finally
+		{
+			BackendContext.SkipOwnerDepth = false;
+			Device.WaitIdle();
+			RenderHost.Current = previousHost;
+		}
+	}
+
 	/// <summary><c>Motion::Get</c>'s callers bind the object motion: <c>motion_vectors</c>, the upscalers' input, reads it.</summary>
 	[TestMethod]
 	public void MotionVectorsReadObjectMotion()
@@ -442,10 +642,13 @@ public class IdsNormalsTests : RenderGpuTest
 	void WithMotion( Func<BackendDevice, (RenderWorld World, RenderView View)> scene, Action<Func<byte[]>> test )
 		=> WithMotion( scene, frame => test( () => frame().Motion ), 1 );
 
+	void WithMotion( Func<BackendDevice, (RenderWorld World, RenderView View)> scene, Action<Func<(byte[] Motion, byte[] Colour)>> test, int samples )
+		=> WithMotion( scene, frame => test( () => { var f = frame(); return (f.Motion, f.Colour); } ), samples, readSamples: false );
+
 	/// <summary>
 	/// The same at <paramref name="samples"/> samples, each frame's colour (resolved, RGBA16F texels) with its object motion.
 	/// </summary>
-	void WithMotion( Func<BackendDevice, (RenderWorld World, RenderView View)> scene, Action<Func<(byte[] Motion, byte[] Colour)>> test, int samples )
+	void WithMotion( Func<BackendDevice, (RenderWorld World, RenderView View)> scene, Action<Func<(byte[] Motion, byte[] Colour, SampleReadback.Sample[] Samples)>> test, int samples, bool readSamples )
 	{
 		var core = ContentFiles.FindGame().Roots.FirstOrDefault();
 		if ( core is not null ) Borealis.Backend.Meshlets.MeshOptimizer.Directory = EngineFolders.NativeIn( Path.GetDirectoryName( core ) );
@@ -463,7 +666,7 @@ public class IdsNormalsTests : RenderGpuTest
 			view.ObjectMotion = true;
 			using var system = new RenderSystem { ParallelRecording = false };
 			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), samples, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Object motion test" );
-			(byte[] Motion, byte[] Colour) Frame()
+			(byte[] Motion, byte[] Colour, SampleReadback.Sample[] Samples) Frame()
 			{
 				backend.BeginFrame();
 				RenderHost.Current.NextFrame();
@@ -477,7 +680,7 @@ public class IdsNormalsTests : RenderGpuTest
 				(texture, layout) = BackendDevice.Unwrap( resolved );
 				var colour = ReadBack( texture, layout );
 				BackendDevice.SetLayout( resolved, ImageLayout.CopySource );
-				return (pixels, colour);
+				return (pixels, colour, readSamples ? SampleReadback.Read( backend, target, default, Width, Height, samples ) : null);
 			}
 
 			for ( int i = 0; i < 300 && (i < 4 || backend.MeshletStore is { Pending: > 0 }); i++ )
@@ -492,18 +695,6 @@ public class IdsNormalsTests : RenderGpuTest
 		{
 			Device.WaitIdle();
 			RenderHost.Current = previousHost;
-		}
-	}
-
-	/// <summary>An opaque custom object drawing a mesh at its transform, in the prepass and forward, the classic way: no ids.</summary>
-	sealed class DepthBox( RenderMesh mesh ) : CustomObject
-	{
-		internal override void Render( GpuContext context, ViewPass view, MeshLayer layer ) { }
-
-		internal override void RenderRun( GpuContext context, ViewPass view, MeshLayer layer, ReadOnlySpan<CustomDraw> run )
-		{
-			var draw = mesh.Draws[0];
-			foreach ( var each in run ) context.DrawModel( draw.Material, layer.ShaderMode, mesh, draw, each.FirstInstance, 1, stripPixelShader: layer.Depth );
 		}
 	}
 

@@ -1584,6 +1584,21 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 	/// </summary>
 	void DrawItems( GpuContext context, ViewPass view, ReadOnlySpan<Run> runs, ReadOnlySpan<DrawItem> items, MeshLayer layer, ref RenderStats stats, MeshRuns list, bool left = false )
 	{
+		// Only the opaque list's runs had their depth drawn by the prepass
+		var cutouts = context.CutoutsDepthDrawnFirst;
+		if ( list != MeshRuns.Opaque ) context.CutoutsDepthDrawnFirst = false;
+		try
+		{
+			DrawItemsOf( context, view, runs, items, layer, ref stats, list, left );
+		}
+		finally
+		{
+			context.CutoutsDepthDrawnFirst = cutouts;
+		}
+	}
+
+	void DrawItemsOf( GpuContext context, ViewPass view, ReadOnlySpan<Run> runs, ReadOnlySpan<DrawItem> items, MeshLayer layer, ref RenderStats stats, MeshRuns list, bool left )
+	{
 		var depth = layer.Depth;
 		var mode = layer.ShaderMode;
 		var shadow = layer.LayerType == MeshLayerType.Shadow;
@@ -1643,7 +1658,9 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 
 				// Nor does a custom object's colour count on its depth having been drawn as the layer's meshes' was
 				var customDepthDrawn = context.DepthDrawnFirst;
+				var customCutouts = context.CutoutsDepthDrawnFirst;
 				context.DepthDrawnFirst = false;
+				context.CutoutsDepthDrawnFirst = false;
 
 				// The custom objects straight after it that draw as it does go with it, in one run (CustomObject.RenderRun): on
 				// Borealis.Gpu one lent block for them all, rather than one each
@@ -1670,6 +1687,7 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 				}
 				context.ToolsPass = tools;
 				context.DepthDrawnFirst = customDepthDrawn;
+				context.CutoutsDepthDrawnFirst = customCutouts;
 				context.SetCombo( CsVertexAnimation, 0 );
 				context.RestoreBound();
 				stats.CustomDraws += customDraws;

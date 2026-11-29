@@ -2430,10 +2430,12 @@ public class GpuDrivenTests : RenderGpuTest
 	/// <summary>
 	/// The material's coverage decides depth, ids and forward alike: a material alpha-tested in code after the meshes were made
 	/// (foliage with the rail's colour and <c>F_ALPHA_TEST</c>, as its surface and as its <c>.shader</c>), so their draws
-	/// aren't flagged alpha-tested, as an aggregate and as a static mesh, draws the same colour and the same depth with visibility off, on its first frame with
-	/// visibility (no ids yet) and once it draws ids, at 1x and 4x. Its depth-only
-	/// bucket draws ids with its variant's pixel shader and has a pixel material record for it (record 0 there read another
-	/// material's words, which lost the device).
+	/// aren't flagged alpha-tested, as an aggregate and as a static mesh in front of a wall that draws classic depth (no ids),
+	/// draws every sample's colour and depth as the classic path does (GPU-driven off), with visibility off, on its first frame
+	/// with visibility (no ids yet), once it draws ids and the frame after, at 1x and 4x. With ids, each sample the cut-out's ids
+	/// own is one its forward colour covers (nearer than the wall alone), and no other: the prepass's coverage is forward's,
+	/// at partly covered edges too. Its depth-only bucket draws ids with its variant's pixel shader and has a pixel material
+	/// record for it (record 0 there read another material's words, which lost the device).
 	/// </summary>
 	[TestMethod]
 	[DataRow( 1, true )]
@@ -2442,7 +2444,8 @@ public class GpuDrivenTests : RenderGpuTest
 	[DataRow( 4, false )]
 	public void CutoutsMatchWithVisibilityOnAndOff( int samples, bool surface )
 	{
-		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDrivenVisibility = true };
+		// One call draws every id (no resident call before the view's own), so the ids hold the whole prepass's
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDrivenVisibility = true, GpuDrivenResident = false };
 		var previousHost = RenderHost.Current;
 		RenderHost.Current = new BackendRenderHost( backend );
 		try
@@ -2461,7 +2464,9 @@ public class GpuDrivenTests : RenderGpuTest
 			Assert.IsFalse( material.IsAlphaTest, "it doesn't alpha test yet" );
 
 			using var system = new RenderSystem { ParallelRecording = false };
+			using var wallSystem = new RenderSystem { ParallelRecording = false };
 			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), samples, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "GPU-driven cut-out test" );
+			using var wallTarget = ViewTarget.Create( new Vector2Int( Width, Height ), samples, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "GPU-driven cut-out test wall" );
 			var world = new RenderWorld();
 			world.Lighting.SunShadowCascades = 0;
 			var (mesh, fragments) = Boxes( backend, material, 0 );
@@ -2469,9 +2474,14 @@ public class GpuDrivenTests : RenderGpuTest
 			world.Add( new AggregateObject( mesh, fragments ) );
 			var (meshBoxes, _) = Boxes( backend, material, 120 );
 			world.Add( new MeshObject( meshBoxes, Transform.Zero ) );
-			// Behind them, so the cut-out holes show something with depth of its own
-			var (wall, _) = Boxes( backend, backend.CreateMaterial( "Cut-out test wall", new Color( 0.9f, 0.9f, 0.9f ) ), 260 );
-			world.Add( new MeshObject( wall, new Transform( Vector3.Zero, Rotation.Identity, new Vector3( 1, 1, 3 ) ) ) );
+			// Behind them, so the cut-out holes show something with depth of its own: drawn the classic way, writing no ids, so the
+			// ids are the cut-out's alone. Alone in a world of its own, it gives each sample's depth without the cut-out
+			var (wallMesh, _) = Boxes( backend, backend.CreateMaterial( "Cut-out test wall", new Color( 0.9f, 0.9f, 0.9f ) ), 260 );
+			DepthBox Wall() => new( wallMesh ) { Transform = new Transform( Vector3.Zero, Rotation.Identity, new Vector3( 1, 1, 3 ) ), LocalBounds = wallMesh.Bounds, IsOpaque = true };
+			world.Add( Wall() );
+			var wallWorld = new RenderWorld();
+			wallWorld.Lighting.SunShadowCascades = 0;
+			wallWorld.Add( Wall() );
 			// It alpha tests once code sets the feature, after the meshes were made
 			backend.SetFeaturesOnMaterial( material, new Dictionary<string, int> { ["F_ALPHA_TEST"] = 1 } );
 			Assert.IsTrue( material.IsAlphaTest, "the feature set in code alpha tests" );
@@ -2479,36 +2489,58 @@ public class GpuDrivenTests : RenderGpuTest
 			view.Position = new Vector3( -500, -300, 300 );
 			view.Rotation = Rotation.LookAt( -view.Position.WithZ( view.Position.z - 40 ) );
 
-			// The frame's colour, and its depth as the depth chain's first mip holds it
-			(byte[] Colour, byte[] Depth) Frame( bool visibility )
+			// Every sample of a frame, with the view's ids where its prepass drew them this frame
+			SampleReadback.Sample[] Frame( bool gpuDriven, bool visibility, out bool drewIds )
 			{
-				backend.GpuDriven = true;
+				backend.GpuDriven = gpuDriven;
 				backend.GpuDrivenVisibility = visibility;
 				backend.BeginFrame();
 				RenderHost.Current.NextFrame();
 				system.Render( world, view, target );
 				Device.WaitIdle();
-				var resolved = samples > 1 ? target.Resolved : target.Color;
-				var (texture, layout) = BackendDevice.Unwrap( resolved );
-				var pixels = ReadBack( texture, layout );
-				BackendDevice.SetLayout( resolved, ImageLayout.CopySource );
-				return (pixels, DepthOf( backend, target, samples ));
+				var state = backend.ExistingVisibility( system.MainPass );
+				drewIds = visibility && state is { IdsReady: true } && state.IdsFrame == backend.GpuDrivenFrame;
+				return SampleReadback.Read( backend, target, drewIds ? state.Ids : default, Width, Height, samples );
 			}
 
-			Frame( false );
-			var off = Frame( false );
-			var cold = Frame( true );
-			var ids = Frame( true );
-			var again = Frame( true );
-			var offAgain = Frame( false );
+			Frame( false, false, out _ );
+			var classic = Frame( false, false, out _ );
+			Frame( true, false, out _ );
+			var off = Frame( true, false, out _ );
+			var cold = Frame( true, true, out var coldIds );
+			var ids = Frame( true, true, out var drewIds );
+			var again = Frame( true, true, out var drewAgain );
+
+			backend.GpuDriven = false;
+			backend.BeginFrame();
+			RenderHost.Current.NextFrame();
+			wallSystem.Render( wallWorld, view, wallTarget );
+			Device.WaitIdle();
+			var wallOnly = SampleReadback.Read( backend, wallTarget, default, Width, Height, samples );
+
+			int Unlike( SampleReadback.Sample[] a ) => Enumerable.Range( 0, a.Length ).Count( i => a[i].Depth != classic[i].Depth || a[i].R != classic[i].R || a[i].G != classic[i].G );
 			Assert.AreEqual( 0, Device.ValidationErrors, "no validation errors" );
-			Assert.AreEqual( 0, Different( off.Colour, offAgain.Colour ), "visibility off draws the same twice" );
-			Assert.AreEqual( 0, Different( off.Depth, cold.Depth ), "the first frame with visibility has visibility off's depth" );
-			Assert.AreEqual( 0, Different( off.Depth, ids.Depth ), "a frame with ids has visibility off's depth" );
-			Assert.AreEqual( 0, Different( off.Depth, again.Depth ), "and the next" );
-			Assert.AreEqual( 0, Different( off.Colour, cold.Colour ), "the first frame with visibility draws visibility off's pixels" );
-			Assert.AreEqual( 0, Different( off.Colour, ids.Colour ), "a frame with ids draws visibility off's pixels" );
-			Assert.AreEqual( 0, Different( off.Colour, again.Colour ), "and the next" );
+			Assert.IsFalse( coldIds, "the first frame with visibility draws no ids yet" );
+			Assert.IsTrue( drewIds && drewAgain, "the next frames draw ids" );
+			Assert.AreEqual( 0, Unlike( off ), "GPU-driven without visibility draws the classic samples" );
+			Assert.AreEqual( 0, Unlike( cold ), "the first frame with visibility draws the classic samples" );
+			Assert.AreEqual( 0, Unlike( ids ), "a frame with ids draws the classic samples" );
+			Assert.AreEqual( 0, Unlike( again ), "and the next" );
+
+			// The cut-out's samples: those nearer than the wall alone. Its ids own exactly those
+			var covered = Enumerable.Range( 0, ids.Length ).Where( i => ids[i].Depth > wallOnly[i].Depth ).ToHashSet();
+			var owned = Enumerable.Range( 0, ids.Length ).Where( i => ids[i].IdX != 0 ).ToHashSet();
+			var walls = Enumerable.Range( 0, ids.Length ).Count( i => wallOnly[i].Depth > 0 && ids[i].Depth == wallOnly[i].Depth );
+			Assert.IsTrue( owned.Count > 1000, $"the cut-out drew ids ({owned.Count} samples)" );
+			Assert.IsTrue( walls > 1000, $"the wall shows through ({walls} samples)" );
+			Assert.AreEqual( 0, covered.Except( owned ).Count(), "no sample the cut-out's colour covers without its prepass's id" );
+			Assert.AreEqual( 0, owned.Except( covered ).Count(), "no sample its prepass's id owns without its colour" );
+			if ( samples > 1 )
+			{
+				// Partly covered pixels, where the samples' owners differ, take part
+				var mixed = Enumerable.Range( 0, Width * Height ).Count( p => Enumerable.Range( 0, samples ).Select( s => owned.Contains( p * samples + s ) ).Distinct().Count() > 1 );
+				Assert.IsTrue( mixed > 100, $"partly covered pixels ({mixed})" );
+			}
 		}
 		finally
 		{
@@ -2517,24 +2549,88 @@ public class GpuDrivenTests : RenderGpuTest
 		}
 	}
 
-	/// <summary>A frame's depth as its depth chain's first mip holds it (RG32F; sample 0 of a multisampled one).</summary>
-	static byte[] DepthOf( BackendDevice backend, ViewTarget target, int samples )
+	/// <summary>
+	/// A static aggregate and a static mesh of an opaque material, whose draws took the depth fast path when they were made
+	/// (the shared depth-only material), draw resident; once code sets the material's alpha test their very next frame draws
+	/// the cut-out in depth and colour, sample for sample as a scene made after the change does: the resident batches and mesh
+	/// groups ask their material again rather than keep the depth-only material.
+	/// </summary>
+	[TestMethod]
+	public void ResidentDepthFollowsAnAlphaTestSetLater()
 	{
-		using var chain = backend.CreateTexture( SharedPasses.DepthChainDesc( Width, Height ), "Cut-out test depth" );
-		using ( var context = new BackendContext( backend, null ) )
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDrivenVisibility = true, GpuDriven = true };
+		RequireGpuDrivenDepth( backend );
+		var previousHost = RenderHost.Current;
+		RenderHost.Current = new BackendRenderHost( backend );
+		try
 		{
-			context.Begin();
-			SharedPasses.BuildDepthChain( context, target.Depth, chain, msaaInput: samples > 1, Width, Height );
-			context.BarrierComputeToPixelShaderRead( chain );
-			context.Submit();
-		}
+			const string rail = "materials/dev/simple/simple_rail_32.vmat";
+			if ( backend.Content.Find( rail ) is null ) { Missing.Content( "The rail isn't built" ); return; }
+			var color = (backend.LoadMaterial( rail ) as ConvertedMaterial)?.Texture( "g_tColor" );
+			Assert.IsNotNull( color, "the rail's colour" );
+			var material = backend.CreateRawMaterial( "Resident cut-out test", "shaders/complex.shader" );
+			Assert.IsInstanceOfType<SurfaceMaterial>( material, "complex draws as the standard surface" );
+			backend.SetOnMaterial( material, null, new Dictionary<string, GpuTexture> { ["g_tColor"] = color } );
 
-		backend.Gpu.WaitIdle();
-		var (handle, layout) = BackendDevice.Unwrap( chain );
-		var texels = ReadBack( backend.Gpu, handle, layout );
-		BackendDevice.SetLayout( chain, ImageLayout.CopySource );
-		// The first mip alone
-		return texels[..(Width * Height * 8)];
+			// The scene: draws flagged for the fast path as a compiled model's are when their material had it, in front of a wall
+			var (mesh, fragments) = Boxes( backend, material, 0 );
+			var (meshBoxes, _) = Boxes( backend, material, 120 );
+			var (wallMesh, _) = Boxes( backend, backend.CreateMaterial( "Resident cut-out wall", new Color( 0.9f, 0.9f, 0.9f ) ), 260 );
+			static RenderMesh FastPath( RenderMesh m ) => new( m.Geometry, m.Bounds, [[m.Draws[0] with { ShadowFastPath = true }]] );
+			RenderWorld Scene()
+			{
+				var world = new RenderWorld();
+				world.Lighting.SunShadowCascades = 0;
+				world.Add( new AggregateObject( FastPath( mesh ), fragments ) { IsStatic = true } );
+				world.Add( new MeshObject( FastPath( meshBoxes ), Transform.Zero ) { IsStatic = true } );
+				world.Add( new DepthBox( wallMesh ) { Transform = new Transform( Vector3.Zero, Rotation.Identity, new Vector3( 1, 1, 3 ) ), LocalBounds = wallMesh.Bounds, IsOpaque = true } );
+				return world;
+			}
+
+			var view = new RenderView { Name = "Resident cut-out test", FieldOfView = 70, ZNear = 4, ZFar = 4000, ClearColor = new Color( 0.3f, 0.4f, 0.5f ), Viewport = new Rect( 0, 0, Width, Height ) };
+			view.Position = new Vector3( -500, -300, 300 );
+			view.Rotation = Rotation.LookAt( -view.Position.WithZ( view.Position.z - 40 ) );
+			using var system = new RenderSystem { ParallelRecording = false };
+			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Resident cut-out test" );
+			var world = Scene();
+			SampleReadback.Sample[] Frame( RenderSystem with, RenderWorld scene, ViewTarget into )
+			{
+				backend.BeginFrame();
+				RenderHost.Current.NextFrame();
+				with.Render( scene, view, into );
+				Device.WaitIdle();
+				return SampleReadback.Read( backend, into, default, Width, Height, 1 );
+			}
+
+			var aggregates = system.GetFeature<Borealis.Features.AggregateRenderFeature>();
+			SampleReadback.Sample[] solid = null;
+			for ( int i = 0; i < 8; i++ ) solid = Frame( system, world, target );
+			Assert.IsNotNull( aggregates.ResidentFor( system.MainPass ), "the scene draws resident" );
+			Assert.IsTrue( material.DepthOnlyNow, "opaque, its depth takes the depth-only material" );
+
+			backend.SetFeaturesOnMaterial( material, new Dictionary<string, int> { ["F_ALPHA_TEST"] = 1 } );
+			Assert.IsTrue( material.IsAlphaTest && !material.DepthOnlyNow, "alpha-tested now, without the depth-only material" );
+			// The same scene made after the change, warmed: its pipelines are the device's, made before the resident scene's
+			// next frame, which is then the first to draw its kept batches since
+			using var fresh = new RenderSystem { ParallelRecording = false };
+			using var freshTarget = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Resident cut-out test, made after" );
+			var freshWorld = Scene();
+			SampleReadback.Sample[] reference = null;
+			for ( int i = 0; i < 8; i++ ) reference = Frame( fresh, freshWorld, freshTarget );
+			Device.WaitForPendingPipelines( TimeSpan.FromSeconds( 30 ) );
+			reference = Frame( fresh, freshWorld, freshTarget );
+			var next = Frame( system, world, target );
+
+			int Unlike( SampleReadback.Sample[] a, SampleReadback.Sample[] b ) => Enumerable.Range( 0, a.Length ).Count( i => a[i].Depth != b[i].Depth || a[i].R != b[i].R || a[i].G != b[i].G );
+			Assert.IsTrue( Unlike( solid, reference ) > 1000, $"the cut-out shows: the frames before the change differ ({Unlike( solid, reference )} samples)" );
+			Assert.AreEqual( 0, Unlike( next, reference ), "the first frame after the change draws the cut-out" );
+			Assert.AreEqual( 0, Device.ValidationErrors, "no validation errors" );
+		}
+		finally
+		{
+			Device.WaitIdle();
+			RenderHost.Current = previousHost;
+		}
 	}
 
 	/// <summary>

@@ -28,16 +28,13 @@ internal sealed partial class BackendContext
 	{
 		if ( recording is null || target is not BackendTexture output || mode == IdsView.None ) return IdsViewResult.NoIds;
 
-		// The view's next frames keep its whole prepass in its ids (VisibilityView.Whole), not only its last call's
-		device.ShowIds( view );
-
 		// Ids the view's prepass drew this frame, after its clear
 		if ( device.IdsViewShader is not { } shader || device.ExistingVisibility( view ) is not { } visibility || visibility.ClearedFrame != device.GpuDrivenFrame
-			|| visibility.IdsFrame != device.GpuDrivenFrame || !visibility.IdsReady || !Gpu.IsAlive( visibility.Ids ) )
+			|| visibility.IdsFrame != device.GpuDrivenFrame || !visibility.IdsReady || !visibility.Whole || !Gpu.IsAlive( visibility.Ids ) )
 			return IdsViewResult.NoIds;
 
-		// An instance record is the ids' second word, which only two-word ids keep: with -ids-normals, and from a frame or two
-		// after an ids view starts (VisibilityView.IdsFormat), once the view's ids target is made again with it
+		// An instance record is the ids' second word, which only two-word ids keep: the view's prepass made them for this frame's
+		// reads (VisibilityView.IdsFormat), once its ids target is made again with it
 		if ( mode != IdsView.Triangles && Gpu.InfoOf( visibility.Ids ).Format != Format.RG32Uint ) return IdsViewResult.NoInstances;
 
 		var r = recording;

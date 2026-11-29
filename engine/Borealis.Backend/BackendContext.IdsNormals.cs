@@ -37,7 +37,7 @@ internal sealed partial class BackendContext
 	byte[] idsNormalsConstants, idsNormalsTables;
 
 	/// <inheritdoc/>
-	internal override bool IdsNormalsReady( object view ) => device.ResolvingIds && device.ResolvesIds && device.ExistingVisibility( view ) is { } visibility && IdsNormalsReady( visibility );
+	internal override bool IdsNormalsReady( object view ) => device.ResolvesIds && device.ExistingVisibility( view ) is { } visibility && IdsNormalsReady( visibility );
 
 	/// <inheritdoc/>
 	internal override void WantObjectMotion( object view ) => device.WantObjectMotion( view );
@@ -68,15 +68,21 @@ internal sealed partial class BackendContext
 		var previous = previousTransforms?.Resource as BackendBuffer;
 		if ( motionOutput is not null && previous is null ) motionOutput = null;
 		if ( output is null && motionOutput is null ) return false;
-		if ( !device.ResolvingIds || !device.ResolvesIds || device.ExistingVisibility( view ) is not { } visibility || !IdsNormalsReady( visibility ) )
+		if ( !device.ResolvesIds || device.ExistingVisibility( view ) is not { } visibility || !IdsNormalsReady( visibility ) )
 		{
 			System.Threading.Interlocked.Increment( ref device.IdsNormalsSkipped );
 			return false;
 		}
 
-		// Object motion only where it can be checked against the depth that won (the owner depth every call of this frame
-		// wrote): before then, or where a call couldn't write it, the frame takes the camera's
-		if ( motionOutput is not null && (visibility.OwnerFrame != device.GpuDrivenFrame || !visibility.OwnerDepth.IsValid) ) motionOutput = null;
+		// Object motion only where it can be checked against the depth that won (the owner depth this frame's calls write, its
+		// frame's own request): otherwise zeros, the camera's motion, written here when the normals are resolved anyway, as the
+		// layer only clears what a failed resolve leaves
+		if ( motionOutput is not null && (!visibility.Motion || visibility.OwnerFrame != device.GpuDrivenFrame || !visibility.OwnerDepth.IsValid) )
+		{
+			if ( output is not null ) ClearTexture( motionOutput, Color.Transparent );
+			motionOutput = null;
+		}
+
 		if ( output is null && motionOutput is null )
 		{
 			System.Threading.Interlocked.Increment( ref device.IdsNormalsSkipped );
@@ -155,6 +161,9 @@ internal sealed partial class BackendContext
 		return true;
 	}
 
+	/// <summary>For the tests: calls write no owner depth, as one that can't does.</summary>
+	internal static bool SkipOwnerDepth { get; set; }
+
 	ShaderAttributes ownerAttributes;
 	byte[] ownerConstants;
 
@@ -163,18 +172,15 @@ internal sealed partial class BackendContext
 	/// this frame): <c>borealis_ids_normals_cs</c> with <c>D_IDS_OWNER</c> writes each pixel's sample 0 depth where its sample 0
 	/// id is the call's (<see cref="idsCall"/>) into the view's owner depth. The ids are left as colour targets and the depth
 	/// as a depth target, as the call left them. A call it can't do this for (no call recorded, a layered or other-sized
-	/// depth) leaves the frame's object motion to the camera.
+	/// depth, no compute variant) leaves its pixels at the cleared 0, without object motion.
 	/// </summary>
 	void RecordOwnerDepth( BackendDevice.VisibilityView visibility, BackendTexture depthTexture )
 	{
 		if ( visibility.OwnerFrame != device.GpuDrivenFrame ) return;
 		var call = idsCall;
 		if ( call.Instances == 0 || device.IdsNormalsShader is not { } shader || depthTexture is null || depthTexture.IsArray || depthTexture.IsCube || bound.DepthSlice != 0
-			|| depthTexture.Width != visibility.Width || depthTexture.Height != visibility.Height || !visibility.OwnerDepth.IsValid || !visibility.IdsCalls.IsValid )
-		{
-			visibility.OwnerFrame = 0;
+			|| depthTexture.Width != visibility.Width || depthTexture.Height != visibility.Height || !visibility.OwnerDepth.IsValid || !visibility.IdsCalls.IsValid || SkipOwnerDepth )
 			return;
-		}
 
 		var r = recording;
 		var timer = device.PassTimer;
