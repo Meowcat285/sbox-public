@@ -43,7 +43,7 @@ internal static partial class MaterialSource
 
 			// The struct's engine-bound fields become globals ahead of it, each on a line of its own in place of the field's
 			var globals = new System.Text.StringBuilder();
-			var body = Fields( text.Substring( open + 1, close - open - 1 ), globals );
+			var body = Fields( text.Substring( open + 1, close - open - 1 ), declaration.Bare.Substring( open + 1, close - open - 1 ), globals );
 			result.Append( text, at, material.HeadIndex - at );
 			result.Append( globals );
 			result.Append( text, material.HeadIndex, open + 1 - material.HeadIndex );
@@ -63,23 +63,17 @@ internal static partial class MaterialSource
 	{
 		if ( !text.Contains( "[Engine", StringComparison.Ordinal ) && !text.Contains( "[Sampler", StringComparison.Ordinal ) ) return text;
 		var lines = text.Split( '\n' );
+		var bare = ShaderDeclaration.Masked( text ).Bare.Split( '\n' );
 		var depth = 0;
 		for ( int i = 0; i < lines.Length; i++ )
 		{
-			if ( depth == 0 && EngineField().Match( lines[i] ) is { Success: true } engine )
+			if ( depth == 0 && EngineField().IsMatch( bare[i] ) && EngineField().Match( lines[i] ) is { Success: true } engine )
 			{
 				lines[i] = $"{engine.Groups["indent"].Value}{engine.Groups["type"].Value} {engine.Groups["name"].Value} < {Annotations( engine.Groups["attributes"].Value )}>;{engine.Groups["rest"].Value}";
 				continue;
 			}
 
-			var code = lines[i];
-			var comment = code.IndexOf( "//", StringComparison.Ordinal );
-			if ( comment >= 0 ) code = code[..comment];
-			foreach ( var c in code )
-			{
-				if ( c == '{' ) depth++;
-				else if ( c == '}' ) depth--;
-			}
+			depth += Depth( bare[i] );
 		}
 
 		return string.Join( '\n', lines );
@@ -104,27 +98,34 @@ internal static partial class MaterialSource
 	static string PublicMembers( string body )
 	{
 		var lines = body.Split( '\n' );
+		var bare = ShaderDeclaration.Masked( body ).Bare.Split( '\n' );
 		var depth = 0;
 		for ( int i = 0; i < lines.Length; i++ )
 		{
-			var code = lines[i];
-			var comment = code.IndexOf( "//", StringComparison.Ordinal );
-			if ( comment >= 0 ) code = code[..comment];
-			var trimmed = code.Trim();
+			var trimmed = bare[i].Trim();
 			if ( depth == 0 && trimmed.EndsWith( ';' ) && !trimmed.StartsWith( "public ", StringComparison.Ordinal ) && !trimmed.StartsWith( "static ", StringComparison.Ordinal ) && !trimmed.StartsWith( "typealias ", StringComparison.Ordinal ) )
 			{
 				var lead = lines[i].Length - lines[i].TrimStart().Length;
 				lines[i] = lines[i][..lead] + "public " + lines[i][lead..];
 			}
 
-			foreach ( var c in code )
-			{
-				if ( c == '{' ) depth++;
-				else if ( c == '}' ) depth--;
-			}
+			depth += Depth( bare[i] );
 		}
 
 		return string.Join( '\n', lines );
+	}
+
+	/// <summary>How far a masked line (comments and strings blanked: <see cref="ShaderDeclaration.Masked"/>) opens or closes braces.</summary>
+	static int Depth( string bare )
+	{
+		var depth = 0;
+		foreach ( var c in bare )
+		{
+			if ( c == '{' ) depth++;
+			else if ( c == '}' ) depth--;
+		}
+
+		return depth;
 	}
 
 	// A field declaration at the start of a line: optional attributes, a type, a name, an optional initializer
@@ -133,15 +134,17 @@ internal static partial class MaterialSource
 
 	/// <summary>
 	/// A [Material] struct's body with its fields rewritten: textures as bindless slots, and every field public, since the
-	/// engine's passes read the record and the generated class writes it. Only lines at the body's own depth are fields.
+	/// engine's passes read the record and the generated class writes it. Only lines at the body's own depth are fields, the
+	/// depth counted on <paramref name="bare"/>, the body masked (a brace in a string or comment doesn't count).
 	/// </summary>
-	static string Fields( string body, StringBuilder globals )
+	static string Fields( string body, string bare, StringBuilder globals )
 	{
 		var lines = body.Split( '\n' ).ToList();
+		var masked = bare.Split( '\n' ).ToList();
 		var depth = 0;
 		for ( int i = 0; i < lines.Count; i++ )
 		{
-			if ( depth == 0 && EngineField().Match( lines[i] ) is { Success: true } engine )
+			if ( depth == 0 && EngineField().IsMatch( masked[i] ) && EngineField().Match( lines[i] ) is { Success: true } engine )
 			{
 				// What the engine binds rather than the material: a module global the passes bind by attribute, on a line of
 				// its own before the struct (a specialization constant is a #define); the field's line goes, so the lines
@@ -155,7 +158,8 @@ internal static partial class MaterialSource
 				}
 				else
 				{
-					lines.RemoveAt( i-- );
+					lines.RemoveAt( i );
+					masked.RemoveAt( i-- );
 				}
 
 				continue;
@@ -169,14 +173,7 @@ internal static partial class MaterialSource
 				lines[i] = Field().Replace( line, "${lead}public ${decl}" );
 			}
 
-			var code = lines[i];
-			var comment = code.IndexOf( "//", StringComparison.Ordinal );
-			if ( comment >= 0 ) code = code[..comment];
-			foreach ( var c in code )
-			{
-				if ( c == '{' ) depth++;
-				else if ( c == '}' ) depth--;
-			}
+			depth += Depth( masked[i] );
 		}
 
 		return string.Join( '\n', lines );

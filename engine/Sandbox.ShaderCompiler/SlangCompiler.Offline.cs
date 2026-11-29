@@ -45,7 +45,9 @@ public sealed partial class SlangCompiler
 			return OfflineResult.Failed;
 		}
 
-		var kind = ShaderDeclaration.KindOf( text );
+		// Read once: its kind and the salt of its identity
+		var declaration = ShaderDeclaration.Parse( text );
+		var kind = declaration.Kind;
 		if ( kind == ShaderModuleKind.None ) return OfflineResult.Skipped;
 		var pass = kind == ShaderModuleKind.Pass;
 		var raw = kind == ShaderModuleKind.Raw;
@@ -58,7 +60,7 @@ public sealed partial class SlangCompiler
 		// A text the compiler read differently before comments and strings stopped counting keeps no compile from then
 		// A surface's offline compile names which passes it holds (SurfaceStages): one made before a change to them is compiled
 		// again by build-shaders and the editor, while its entries (keyed by the compiler's identity alone) still serve players
-		var identity = $"{CompileCache.Identity( slangDirectory )}|{(pass ? "pass" : raw ? "raw" : SurfaceStages)}{checking}{ShaderDeclaration.CacheSalt( text )}";
+		var identity = $"{CompileCache.Identity( slangDirectory )}|{(pass ? "pass" : raw ? "raw" : SurfaceStages)}{checking}{ShaderDeclaration.CacheSalt( declaration )}";
 		if ( SlangOutput.At( output ) is { } existing && existing.Current( identity, text, paths ) )
 		{
 			// Current, but it may embed less than the package's files it read (made before they were embedded by where they

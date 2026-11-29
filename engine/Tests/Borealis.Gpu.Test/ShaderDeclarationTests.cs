@@ -163,6 +163,15 @@ public class ShaderDeclarationTests
 
 		Assert.AreEqual( -1, ShaderDeclaration.Parse( "[Material, ClipDistances( 2147483648 )]\nstruct S : IVertexStageSurface\n{\n}\n" ).ClipDistances, "too big: reported by the compile" );
 		Assert.AreEqual( 0, ShaderDeclaration.Parse( "[Material]\nstruct S : ISurface\n{\n\tfloat f() { return ClipDistances( 3 ); }\n}\n" ).ClipDistances, "a call isn't the attribute" );
+		Assert.AreEqual( 0, ShaderDeclaration.Parse( "[Material]\nstruct S : ISurface\n{\n\tfloat f() { return max( 0, ClipDistances( 3 ) ); }\n}\n" ).ClipDistances, "nor a call's argument" );
+		Assert.AreEqual( 0, ShaderDeclaration.Parse( "[Material, Default( max( 0, ClipDistances( 3 ) ) )]\nstruct S : ISurface\n{\n}\n" ).ClipDistances, "nor another attribute's argument" );
+		Assert.AreEqual( 2, ShaderDeclaration.Parse( "[ClipDistances( 2 )]\n[Material]\nstruct S : IVertexStageSurface\n{\n}\n" ).ClipDistances, "an attribute list of its own before [Material] is the struct's" );
+		Assert.AreEqual( 0, ShaderDeclaration.Parse( "[ClipDistances( 2 )]\nstruct Other\n{\n};\n[Material]\nstruct S : ISurface\n{\n}\n" ).ClipDistances, "another struct's isn't" );
+
+		// A brace in a label doesn't hide the fields after it from the rewrite
+		var braced = ShaderDeclaration.Parse( "[Material]\nstruct S : ISurface\n{\n\t[Group( \"Layer {\" )] float A;\n\tTexture2D Color;\n\tfloat B;\n}\n" ).Source;
+		StringAssert.Contains( braced, "\tpublic MaterialTexture2D Color;" );
+		StringAssert.Contains( braced, "\tpublic float B;" );
 		Assert.AreEqual( ShaderModuleKind.None, ShaderDeclaration.KindOf( "static const string Note = \"[Material] struct T : ISurface {\";\n" ), "a string naming a struct isn't one" );
 	}
 
@@ -178,6 +187,11 @@ public class ShaderDeclarationTests
 		Assert.AreEqual( "", ShaderDeclaration.CacheSalt( "// shading notes\n" + surface ), "a comment that names nothing the compiler acts on" );
 		Assert.AreEqual( "|declared", ShaderDeclaration.CacheSalt( "// [Lighting( \"S_DIFFUSE_TWO_SIDED\" )]\n" + surface ) );
 		Assert.AreEqual( "|declared", ShaderDeclaration.CacheSalt( surface.Replace( "\"Color\"", "\"ClipDistances( 2 )\"" ) ) );
+		// With neither comments nor strings: a call the earlier compiler took for the attribute
+		Assert.AreEqual( "|declared", ShaderDeclaration.CacheSalt( "import sbox.surface;\n[Material]\npublic struct S : IVertexStageSurface\n{\n\tfloat A;\n\tstatic float ClipDistances( float n ) { return n; }\n\tfloat f() { return ClipDistances( 2 ); }\n}\n" ) );
+		Assert.AreEqual( "", ShaderDeclaration.CacheSalt( "import sbox.surface;\n[Material, ClipDistances( 1 )]\npublic struct S : IVertexStageSurface\n{\n\tfloat A;\n}\n" ), "the attribute itself reads as it did" );
+		var declaration = ShaderDeclaration.Parse( "// [Lighting( \"S_X\" )]\n" + surface );
+		Assert.AreEqual( ShaderDeclaration.CacheSalt( declaration.Text ), ShaderDeclaration.CacheSalt( declaration ), "from a declaration read already, the same" );
 
 		// The engine's own Slang shaders keep their keys: none of their compiles goes stale
 		var core = ContentFiles.FindGame().Roots.FirstOrDefault( r => File.Exists( Path.Combine( r, "shaders", "sbox", "pass.slangh" ) ) );
@@ -185,6 +199,22 @@ public class ShaderDeclarationTests
 		var salted = Directory.EnumerateFiles( Path.Combine( core, "shaders" ), "*.shader", SearchOption.AllDirectories )
 			.Where( f => ShaderDeclaration.CacheSalt( File.ReadAllText( f ) ).Length > 0 ).ToList();
 		CollectionAssert.AreEqual( Array.Empty<string>(), salted );
+	}
+
+	/// <summary>
+	/// A surface's own material inputs are the lines active only with <c>MATERIAL_INPUTS</c> defined, by the preprocessor's
+	/// branches: an <c>#else</c> of <c>#ifndef</c> is one, <c>#if !MATERIAL_INPUTS</c> alone or the word in a comment isn't.
+	/// </summary>
+	[TestMethod]
+	public void OwnMaterialInputsFollowThePreprocessor()
+	{
+		const string own = "float OwnKnob < Default( 1.0 ); UiGroup( \"Own\" ); >;\n";
+		Assert.IsTrue( SurfaceDeclarations.HasOwnBlock( "s.shader", Surface + "#if MATERIAL_INPUTS\n" + own + "#endif\n" ) );
+		Assert.IsTrue( SurfaceDeclarations.HasOwnBlock( "s.shader", Surface + "#ifdef MATERIAL_INPUTS\n" + own + "#endif\n" ) );
+		Assert.IsTrue( SurfaceDeclarations.HasOwnBlock( "s.shader", Surface + "#ifndef MATERIAL_INPUTS\nfloat Other;\n#else\n" + own + "#endif\n" ), "its #else" );
+		Assert.IsFalse( SurfaceDeclarations.HasOwnBlock( "s.shader", Surface + "#if !MATERIAL_INPUTS\nfloat Other;\n#endif\n" ), "inactive where inputs are read" );
+		Assert.IsFalse( SurfaceDeclarations.HasOwnBlock( "s.shader", Surface + "#ifndef MATERIAL_INPUTS\nfloat Other;\n#endif\n" ) );
+		Assert.IsFalse( SurfaceDeclarations.HasOwnBlock( "s.shader", "// MATERIAL_INPUTS are generated\n" + Surface ) );
 	}
 
 	/// <summary>

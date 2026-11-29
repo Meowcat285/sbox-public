@@ -21,6 +21,12 @@ public sealed partial class PassModule
 
 	ShaderDeclaration declaration;
 
+	/// <summary>
+	/// A surface's material layout, reflected, that its generated material inputs were made from
+	/// (<see cref="SurfaceDeclarations"/>); null for any other module, or a surface with inputs of its own.
+	/// </summary>
+	internal MaterialLayout SurfaceLayout { get; private init; }
+
 	/// <summary>What its text declares (<see cref="ShaderDeclaration"/>), read once.</summary>
 	public ShaderDeclaration Declaration => declaration ??= ShaderDeclaration.Parse( Text );
 
@@ -288,7 +294,8 @@ public sealed partial class PassModule
 		text = ShaderFormat.ModuleText( path, text );
 		// A module written out of a compiled file finds its package's other files as the package's content root found them
 		if ( SlangCompiler.PackageFolders( path ) is { Count: > 0 } package ) searchPaths = [.. searchPaths ?? [], .. package];
-		return new( path, SurfaceDeclarations.Append( path, text, searchPaths ), searchPaths );
+		var appended = SurfaceDeclarations.Append( path, text, searchPaths, out var layout );
+		return new( path, appended, searchPaths ) { SurfaceLayout = layout };
 	}
 
 	IReadOnlyCollection<string> bindingNames;

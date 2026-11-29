@@ -36,11 +36,11 @@ internal static class CompileCache
 	internal static string Hash( string text ) => Convert.ToHexString( SHA256.HashData( Encoding.UTF8.GetBytes( text ) ) );
 
 	/// <summary>
-	/// An entry's key: the compiler, the tier (with <see cref="ShaderDeclaration.CacheSalt"/> for a text read differently
-	/// before), the file's name and its text; whether it's the layout entry.
+	/// An entry's key: the compiler, the tier (with <see cref="ShaderDeclaration.CacheSalt(string)"/> for a text read differently
+	/// before; <paramref name="salt"/> when it's known already), the file's name and its text; whether it's the layout entry.
 	/// </summary>
-	public static string Key( string slangDirectory, ShaderTier tier, string path, string text, bool layout ) =>
-		Hash( $"{Format}|{Identity( slangDirectory )}|{tier}{ShaderDeclaration.CacheSalt( text )}|{Path.GetFileName( path ).ToLowerInvariant()}|{layout}|{text}" );
+	public static string Key( string slangDirectory, ShaderTier tier, string path, string text, bool layout, string salt = null ) =>
+		Hash( $"{Format}|{Identity( slangDirectory )}|{tier}{salt ?? ShaderDeclaration.CacheSalt( text )}|{Path.GetFileName( path ).ToLowerInvariant()}|{layout}|{text}" );
 
 	/// <summary>The file an entry for <paramref name="path"/> lives in, and the prefix every entry for that file shares.</summary>
 	static (string File, string Prefix) Place( string folder, string path, string key, bool layout )
@@ -52,12 +52,15 @@ internal static class CompileCache
 	/// <summary>
 	/// The compiled <paramref name="path"/> from its offline compile (<paramref name="offline"/>), else from <paramref name="folder"/>,
 	/// or null. With <paramref name="layout"/>, its small entry of the name and material layout alone (no passes), which every
-	/// compile writes too.
+	/// compile writes too. <paramref name="declaration"/> is the text read already, when it is. An entry written before
+	/// compiles kept their hooks takes them from the text's declaration, every hook, so a compile made from it (an offline
+	/// compile from an older cache) keeps them whole.
 	/// </summary>
-	public static CompiledShader Load( string folder, IReadOnlyList<SlangOutput> offline, DependencyPaths paths, string slangDirectory, ShaderTier tier, string path, string text, bool layout = false )
+	public static CompiledShader Load( string folder, IReadOnlyList<SlangOutput> offline, DependencyPaths paths, string slangDirectory, ShaderTier tier, string path, string text, bool layout = false, ShaderDeclaration declaration = null, string salt = null )
 	{
-		var key = Key( slangDirectory, tier, path, text, layout );
-		CompiledShader Read( ReadOnlySpan<byte> bytes, bool fromOffline ) => ShaderCacheFile.TryRead( bytes, fromOffline ? "" : key, paths.Resolve, ( r, dependencies ) => ShaderBinary.ReadShader( r, path, dependencies, fromOffline ), out var shader ) ? shader : null;
+		var key = Key( slangDirectory, tier, path, text, layout, salt ?? (declaration is null ? null : ShaderDeclaration.CacheSalt( declaration )) );
+		SurfaceHooks Declared() => tier == ShaderTier.Surface ? (declaration ??= ShaderDeclaration.Parse( text )).Material?.Hooks ?? SurfaceHooks.None : SurfaceHooks.None;
+		CompiledShader Read( ReadOnlySpan<byte> bytes, bool fromOffline ) => ShaderCacheFile.TryRead( bytes, fromOffline ? "" : key, paths.Resolve, ( r, dependencies ) => ShaderBinary.ReadShader( r, path, dependencies, fromOffline, Declared ), out var shader ) ? shader : null;
 
 		foreach ( var output in offline )
 		{
@@ -83,7 +86,7 @@ internal static class CompileCache
 	/// An entry for <paramref name="shader"/>, compiled from <paramref name="text"/>: its key, bytes and the files it read as
 	/// named there, or null when it read a file <paramref name="paths"/> can't name.
 	/// </summary>
-	public static (string Key, byte[] Bytes, List<(string Name, string Hash)> Dependencies)? Entry( DependencyPaths paths, string slangDirectory, string path, string text, CompiledShader shader, bool layout )
+	public static (string Key, byte[] Bytes, List<(string Name, string Hash)> Dependencies)? Entry( DependencyPaths paths, string slangDirectory, string path, string text, CompiledShader shader, bool layout, string salt = null )
 	{
 		var dependencies = new List<(string, string)>();
 		foreach ( var dependency in shader.Dependencies )
@@ -92,7 +95,7 @@ internal static class CompileCache
 			dependencies.Add( (name, PassCache.FileHash( dependency )) );
 		}
 
-		var key = Key( slangDirectory, shader.Tier, path, text, layout );
+		var key = Key( slangDirectory, shader.Tier, path, text, layout, salt );
 		var saved = layout ? new CompiledShader { Name = shader.Name, Tier = shader.Tier, Material = shader.Material, Passes = new Dictionary<string, CompiledPass>() } : shader;
 		return (key, ShaderCacheFile.Write( key, dependencies, w => ShaderBinary.WriteShader( w, saved ) ), dependencies);
 	}
@@ -101,10 +104,11 @@ internal static class CompileCache
 	/// Keep <paramref name="shader"/>, compiled from <paramref name="text"/>, replacing older entries for its file, and its
 	/// layout entry (<see cref="Load"/>); with <paramref name="layout"/>, only that. <paramref name="saved"/> is told of each.
 	/// </summary>
-	public static void Save( string folder, DependencyPaths paths, string slangDirectory, string path, string text, CompiledShader shader, bool layout = false, Action<string, byte[], List<(string Name, string Hash)>> saved = null )
+	public static void Save( string folder, DependencyPaths paths, string slangDirectory, string path, string text, CompiledShader shader, bool layout = false, Action<string, byte[], List<(string Name, string Hash)>> saved = null, string salt = null )
 	{
-		if ( !layout ) Save( folder, paths, slangDirectory, path, text, shader, true, saved );
-		if ( Entry( paths, slangDirectory, path, text, shader, layout ) is not var (key, bytes, dependencies) ) return;
+		salt ??= ShaderDeclaration.CacheSalt( text );
+		if ( !layout ) Save( folder, paths, slangDirectory, path, text, shader, true, saved, salt );
+		if ( Entry( paths, slangDirectory, path, text, shader, layout, salt ) is not var (key, bytes, dependencies) ) return;
 		saved?.Invoke( key, bytes, dependencies );
 		if ( folder is null ) return;
 

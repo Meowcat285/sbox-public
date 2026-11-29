@@ -63,7 +63,11 @@ internal static class ShaderBinary
 		}
 	}
 
-	public static CompiledShader ReadShader( BinaryReader r, string path, IReadOnlyList<string> dependencies, bool offline )
+	/// <summary>
+	/// A shader <see cref="WriteShader"/> wrote. One written before hooks were takes them from <paramref name="declared"/>
+	/// (its source's declaration) when given, else its vertex hooks from its instance file.
+	/// </summary>
+	public static CompiledShader ReadShader( BinaryReader r, string path, IReadOnlyList<string> dependencies, bool offline, Func<SurfaceHooks> declared = null )
 	{
 		var tier = (ShaderTier)r.ReadByte();
 		var name = Str( r );
@@ -90,7 +94,7 @@ internal static class ShaderBinary
 			Material = layout,
 			Passes = passes,
 			Generated = generated,
-			Hooks = Hooks( r ) ?? SlangCompiler.InstanceHooks( generated ),
+			Hooks = Hooks( r ) ?? declared?.Invoke() ?? SlangCompiler.InstanceHooks( generated ),
 			GpuDrivenError = gpuDrivenError,
 			Dependencies = dependencies,
 			FromCache = true,

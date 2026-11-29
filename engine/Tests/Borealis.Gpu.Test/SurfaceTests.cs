@@ -1047,7 +1047,8 @@ public class SurfaceTests : GpuTest
 
 	/// <summary>
 	/// A plain surface whose struct is named like the engine's vertex calls (<c>SurfaceStageVertexPaint</c>) has no vertex
-	/// hook fresh, from the cache, or from its offline compile; a lit one keeps its hook through both.
+	/// hook fresh, from the cache, or from its offline compile. (A lit surface's hook through an older cache:
+	/// <see cref="OlderCacheEntriesPublishEveryHook"/>.)
 	/// </summary>
 	[TestMethod]
 	[TestCategory( "Slow" )]
@@ -1077,6 +1078,202 @@ public class SurfaceTests : GpuTest
 		}
 		finally
 		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>An entry in a disk cache as an engine before hooks were kept wrote it: the same, without the hooks after its passes.</summary>
+	static void WithoutHooks( string file )
+	{
+		var bytes = File.ReadAllBytes( file );
+		using var r = new BinaryReader( new MemoryStream( bytes ) );
+		r.ReadInt32();
+		r.ReadInt32();
+		var key = r.ReadString();
+		var dependencies = new List<(string, string)>();
+		for ( int i = r.ReadInt32(); i > 0; i-- ) dependencies.Add( (r.ReadString(), r.ReadString()) );
+		var body = r.ReadBytes( r.ReadInt32() );
+		using var unzip = new System.IO.Compression.ZLibStream( new MemoryStream( body ), System.IO.Compression.CompressionMode.Decompress );
+		var payload = new MemoryStream();
+		unzip.CopyTo( payload );
+		var older = payload.ToArray()[..^8];
+		File.WriteAllBytes( file, ShaderCacheFile.Write( key, dependencies, w => w.Write( older ) ) );
+	}
+
+	/// <summary>
+	/// A lit surface whose compile sits in a disk cache from before compiles kept their hooks keeps every hook when an
+	/// offline compile is made from that cache: the compiled file alone, loaded elsewhere, is still lit.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void OlderCacheEntriesPublishEveryHook()
+	{
+		Compiler();
+		var folder = Path.Combine( Path.GetTempPath(), "borealis-lit-hooks-test-" + Guid.NewGuid().ToString( "N" ) );
+		var shaders = Path.Combine( folder, "shaders" );
+		Directory.CreateDirectory( shaders );
+		try
+		{
+			var bin = EngineFolders.NativeIn( Path.GetDirectoryName( Core ) );
+			var path = Path.Combine( shaders, "rock_lit.shader" );
+			File.Copy( Path.Combine( Surfaces, "rock_lit.shader" ), path );
+			SlangCompiler New( string cache, bool offline ) => new( bin, [shaders, Path.Combine( Core, "shaders" )] ) { CacheFolder = Path.Combine( folder, cache ), UseOffline = offline };
+
+			Assert.IsTrue( New( "older", false ).CompileSurface( path ).Hooks.HasFlag( SurfaceHooks.Lit ) );
+			var entries = Directory.GetFiles( Path.Combine( folder, "older" ), "rock_lit.*.bin" ).Where( f => !Path.GetFileName( f ).Contains( ".layout.", StringComparison.Ordinal ) ).ToList();
+			Assert.AreEqual( 1, entries.Count );
+			WithoutHooks( entries[0] );
+
+			Assert.AreEqual( OfflineResult.Compiled, New( "older", false ).CompileOfflineAsync( path ).GetAwaiter().GetResult() );
+			var alone = New( "empty", true ).CompileSurface( path );
+			Assert.IsTrue( alone.Offline );
+			Assert.AreEqual( SurfaceHooks.Lit, alone.Hooks, "from the compiled file alone" );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// The material compiler and editor take a surface's texture fields by what it reflects, whatever type it declares them
+	/// as: <c>Texture2D&lt;float4&gt; Color;</c> and <c>TextureCube Color;</c> make and show <c>g_tColor</c> as bare
+	/// <c>Texture2D Color;</c> does, and game code's description has the field.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void TexturesOfEveryDeclaredTypeReachTheMaterial()
+	{
+		Compiler();
+		var folder = Path.Combine( Path.GetTempPath(), "borealis-texture-types-test-" + Guid.NewGuid().ToString( "N" ) );
+		Directory.CreateDirectory( folder );
+		var slang = SurfaceDeclarations.SlangDirectory;
+		try
+		{
+			var bin = EngineFolders.NativeIn( Path.GetDirectoryName( Core ) );
+			SurfaceDeclarations.SlangDirectory = bin;
+			foreach ( var (name, field) in new[] { ("typed_texture", "Texture2D<float4> Color;"), ("cube_texture", "TextureCube Color;") } )
+			{
+				var path = Path.Combine( folder, name + ".shader" );
+				File.WriteAllText( path, Plain( name == "typed_texture" ? "TypedTexture" : "CubeTexture", fields: "\t[Group( \"Color\" )] " + field + "\n" ) );
+				var module = PassModule.Read( path, [folder, Path.Combine( Core, "shaders" )] );
+				var inputs = MaterialInputs.Read( module, new Dictionary<string, int>() );
+				CollectionAssert.Contains( inputs.Textures.Select( t => t.Name ).ToList(), "g_tColor", $"{field}: the material compiler makes it" );
+				CollectionAssert.Contains( inputs.ShownTextures.Select( t => t.Name ).ToList(), "g_tColor", $"{field}: the editor shows it" );
+				StringAssert.Contains( MaterialEditorDescription.Describe( module, new Dictionary<string, int>() ), "variable	TextureColor	", $"{field}: the editor shows its input" );
+
+				var shader = new SlangCompiler( bin, [folder, Path.Combine( Core, "shaders" )] ) { CacheFolder = Path.Combine( folder, "cache" ), UseOffline = false }.ReflectAsync( path ).GetAwaiter().GetResult();
+				StringAssert.Contains( MaterialClassWriter.Describe( shader, "shaders/" + name + ".shader" ), "field\tColor\tColor\ttexture\t", $"{field}: game code's class has it" );
+			}
+		}
+		finally
+		{
+			SurfaceDeclarations.SlangDirectory = slang;
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>A field after a label with a brace in it compiles as the field it is: the texture stays a texture through reflection.</summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void FieldsAfterABracedLabelSurviveReflection()
+	{
+		Compiler();
+		var folder = Path.Combine( Path.GetTempPath(), "borealis-braced-test-" + Guid.NewGuid().ToString( "N" ) );
+		Directory.CreateDirectory( folder );
+		try
+		{
+			var path = Path.Combine( folder, "braced.shader" );
+			File.WriteAllText( path, Plain( "Braced", fields: "\t[Group( \"Layer {\" )] float A;\n\t[Group( \"Color\" )] Texture2D Color;\n\tfloat B;\n" ) );
+			var bin = EngineFolders.NativeIn( Path.GetDirectoryName( Core ) );
+			var layout = new SlangCompiler( bin, [folder, Path.Combine( Core, "shaders" )] ) { UseOffline = false }.ReflectAsync( path ).GetAwaiter().GetResult().Material;
+			Assert.AreEqual( MaterialFieldKind.Texture2D, layout.Fields.Single( f => f.Name == "Color" ).Kind );
+			Assert.IsTrue( layout.Fields.Any( f => f.Name == "B" ) );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// A vertex-stage surface with neither comments nor strings, calling a function named <c>ClipDistances( 1 )</c>, which
+	/// the earlier compiler took for the attribute: a compile made then (with a clip distance) isn't served for it now;
+	/// it compiles again with none.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void ClipDistanceCallsFromBeforeCompileAgain()
+	{
+		Compiler();
+		var folder = Path.Combine( Path.GetTempPath(), "borealis-clip-call-test-" + Guid.NewGuid().ToString( "N" ) );
+		Directory.CreateDirectory( folder );
+		try
+		{
+			var bin = EngineFolders.NativeIn( Path.GetDirectoryName( Core ) );
+			static string Surface( string attributes ) => "import sbox.surface;\n\npublic struct ClipCallVertex\n{\n\tfloat3 Position : POSITION;\n\tfloat3 Normal : NORMAL;\n\tfloat2 Uv : TEXCOORD0;\n}\n\npublic struct ClipCallVaryings\n{\n\tfloat2 Uv;\n}\n\n"
+				+ "[Material" + attributes + "]\npublic struct ClipCall : IVertexStageSurface\n{\n\ttypealias VertexInput = ClipCallVertex;\n\ttypealias Varyings = ClipCallVaryings;\n\n\tfloat Height;\n\n\tstatic float ClipDistances( float n ) { return n; }\n\n"
+				+ "\tpublic SurfaceVertex Vertex( ClipCallVertex v, VertexStageInput s, out ClipCallVaryings varyings )\n\t{\n\t\tSurfaceVertex o = {};\n\t\to.Position = mul( s.ObjectToWorld, float4( v.Position, 1 ) );\n\t\to.Normal = normalize( mul( (float3x3)s.ObjectToWorld, v.Normal ) );\n\t\to.TangentU = float3( 1, 0, 0 );\n\t\to.TangentV = float3( 0, 1, 0 );\n\t\to.Uv = v.Uv;\n\t\to.ClipDistance.x = ClipDistances( 1 ) - Height;\n\t\tvaryings.Uv = v.Uv;\n\t\treturn o;\n\t}\n\n"
+				+ "\tpublic Material Evaluate( SurfaceInput i, ClipCallVaryings v, Derivatives<ClipCallVaryings> d )\n\t{\n\t\tMaterial m = {};\n\t\tm.Albedo = float3( 1, 1, 1 );\n\t\tm.Opacity = 1;\n\t\tm.Roughness = 0.5;\n\t\treturn m;\n\t}\n}\n";
+
+			// What the earlier compiler made of it: as with [ClipDistances( 1 )], under the key it had then (no salt)
+			var path = Path.Combine( folder, "clip_call.shader" );
+			var withAttribute = Path.Combine( folder, "clip_attribute.shader" );
+			File.WriteAllText( withAttribute, Surface( ", ClipDistances( 1 )" ) );
+			var then = new SlangCompiler( bin, [folder, Path.Combine( Core, "shaders" )] ) { UseOffline = false }.CompileSurface( withAttribute );
+			StringAssert.Contains( then.Generated, "SURFACE_CLIP_DISTANCES 1" );
+
+			var text = Surface( "" );
+			Assert.IsFalse( text.Contains( '"' ) || text.Contains( "//", StringComparison.Ordinal ) );
+			File.WriteAllText( path, text );
+			var format = (int)typeof( CompileCache ).GetField( "Format", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static ).GetRawConstantValue();
+			var before = CompileCache.Hash( $"{format}|{CompileCache.Identity( bin )}|{ShaderTier.Surface}|clip_call.shader|{false}|{text}" );
+			var entry = ShaderCacheFile.WithoutKey( ShaderCacheFile.Write( before, [], w => ShaderBinary.WriteShader( w, then ) ) );
+			SlangOutput.Write( SlangOutput.PathOf( path ), "earlier", text, true, [], [new KeyValuePair<string, byte[]>( before, entry )], null, [("clip_call.shader", text)] );
+
+			var now = new SlangCompiler( bin, [folder, Path.Combine( Core, "shaders" )] ) { CacheFolder = Path.Combine( folder, "cache" ) }.CompileSurface( path );
+			Assert.IsFalse( now.Offline, "the earlier compile isn't served" );
+			Assert.IsFalse( now.Generated.Contains( "SURFACE_CLIP_DISTANCES", StringComparison.Ordinal ), "compiled again: a call isn't the attribute" );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// Material inputs of a surface's own in an <c>#else</c> of <c>#ifndef MATERIAL_INPUTS</c> are what the editor reads,
+	/// with nothing generated beside them; a <c>#if !MATERIAL_INPUTS</c> block alone leaves the generated inputs.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void OwnMaterialInputsFollowTheirBranches()
+	{
+		Compiler();
+		var folder = Path.Combine( Path.GetTempPath(), "borealis-own-inputs-test-" + Guid.NewGuid().ToString( "N" ) );
+		Directory.CreateDirectory( folder );
+		var slang = SurfaceDeclarations.SlangDirectory;
+		try
+		{
+			SurfaceDeclarations.SlangDirectory = EngineFolders.NativeIn( Path.GetDirectoryName( Core ) );
+			const string brightness = "\t[Group( \"Color\" ), Range( 0, 4 ), Default( 2 )] float Brightness;\n";
+			string Editor( string name, string tail )
+			{
+				var path = Path.Combine( folder, name + ".shader" );
+				File.WriteAllText( path, Plain( name == "own_else" ? "OwnElse" : "NotInputs", fields: brightness ) + tail );
+				return MaterialEditorDescription.Describe( PassModule.Read( path, [folder, Path.Combine( Core, "shaders" )] ), new Dictionary<string, int>() );
+			}
+
+			var own = Editor( "own_else", "#ifndef MATERIAL_INPUTS\nstatic const float Unused = 0;\n#else\nfloat OwnKnob < Default( 1.0 ); Range( 0.0, 2.0 ); UiGroup( \"Own\" ); >;\n#endif\n" );
+			StringAssert.Contains( own, "OwnKnob" );
+			Assert.IsFalse( own.Contains( "Brightness", StringComparison.Ordinal ), "nothing generated beside its own" );
+
+			var generated = Editor( "not_inputs", "#if !MATERIAL_INPUTS\nstatic const float Unused = 0;\n#endif\n" );
+			StringAssert.Contains( generated, "Brightness" );
+		}
+		finally
+		{
+			SurfaceDeclarations.SlangDirectory = slang;
 			Directory.Delete( folder, true );
 		}
 	}

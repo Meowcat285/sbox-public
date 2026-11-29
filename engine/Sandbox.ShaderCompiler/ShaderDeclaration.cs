@@ -235,9 +235,14 @@ public sealed partial class ShaderDeclaration
 	/// <summary>
 	/// Whether the attributes, entry points and Varyings alias the compiler acts on read differently with comments and
 	/// strings counted, as the compiler before this type read them (a commented <c>[Lighting( ... )]</c> was a define): its
-	/// compiles from then are stale (<see cref="CacheSalt"/>).
+	/// compiles from then are stale (<see cref="CacheSalt(string)"/>). Worked out on first use.
 	/// </summary>
-	public bool ReadDifferentlyBefore { get; }
+	public bool ReadDifferentlyBefore => readDifferently ??= ReadsDifferentlyRaw();
+
+	bool? readDifferently;
+
+	/// <summary>Where the <c>[Material]</c> structs' attribute lists are: from the end of what precedes each to its name.</summary>
+	readonly List<(int Start, int End)> attributeLists = new();
 
 	ShaderDeclaration( string text )
 	{
@@ -251,6 +256,11 @@ public sealed partial class ShaderDeclaration
 				? m.Groups["bases"].Value.Split( ',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries )
 				: [];
 			materials.Add( new MaterialDeclaration( m.Groups["name"].Value, interfaces, LineAt( Bare, m.Index ), m.Index, m.Length ) );
+
+			// Its attributes: any list before the struct back to the end of the declaration before it, [Material]'s own included
+			var start = m.Index;
+			while ( start > 0 && Bare[start - 1] is not (';' or '}' or '{') ) start--;
+			attributeLists.Add( (start, m.Groups["name"].Index) );
 		}
 
 		Materials = materials;
@@ -264,8 +274,6 @@ public sealed partial class ShaderDeclaration
 			: RawEntry().IsMatch( Bare ) ? ShaderModuleKind.Raw
 			: materials.Count > 0 ? ShaderModuleKind.Surface
 			: ShaderModuleKind.None;
-
-		ReadDifferentlyBefore = ReadsDifferentlyRaw();
 	}
 
 	/// <summary>A <c>[ClipDistances( n )]</c> match's count: 0 without one, -1 when it isn't an <c>int</c>.</summary>
@@ -274,7 +282,8 @@ public sealed partial class ShaderDeclaration
 
 	/// <summary>
 	/// The matches of <paramref name="pattern"/> in <see cref="Code"/> that start outside string literals and, for an
-	/// <paramref name="attribute"/>, in an attribute list (after <c>[</c> or <c>,</c>): what a string or a call can't fake.
+	/// <paramref name="attribute"/>, as an attribute of a <c>[Material]</c> struct: in one of its attribute lists, not inside
+	/// another attribute's arguments (<see cref="InAttributeList"/>). What a string or a call can't fake.
 	/// </summary>
 	List<Match> Declared( Regex pattern, bool attribute )
 	{
@@ -282,17 +291,41 @@ public sealed partial class ShaderDeclaration
 		foreach ( Match m in pattern.Matches( Code ) )
 		{
 			if ( Bare[m.Index] != Code[m.Index] ) continue;
-			if ( attribute )
-			{
-				var before = m.Index - 1;
-				while ( before >= 0 && char.IsWhiteSpace( Bare[before] ) ) before--;
-				if ( before < 0 || Bare[before] is not ('[' or ',') ) continue;
-			}
-
+			if ( attribute && !InAttributeList( m.Index ) ) continue;
 			declared.Add( m );
 		}
 
 		return declared;
+	}
+
+	/// <summary>
+	/// Whether <paramref name="index"/> starts an attribute of a <c>[Material]</c> struct: in its attribute lists, inside
+	/// brackets but no parentheses (<c>[Material, ClipDistances( 3 )]</c>, not <c>[Default( max( 0, ClipDistances( 3 ) ) )]</c>),
+	/// after <c>[</c> or <c>,</c>.
+	/// </summary>
+	bool InAttributeList( int index )
+	{
+		foreach ( var (start, end) in attributeLists )
+		{
+			if ( index < start || index >= end ) continue;
+			int brackets = 0, parentheses = 0;
+			for ( int i = start; i < index; i++ )
+			{
+				switch ( Bare[i] )
+				{
+					case '[': brackets++; break;
+					case ']': brackets--; break;
+					case '(': parentheses++; break;
+					case ')': parentheses--; break;
+				}
+			}
+
+			var before = index - 1;
+			while ( before >= start && char.IsWhiteSpace( Bare[before] ) ) before--;
+			return brackets > 0 && parentheses == 0 && before >= start && Bare[before] is '[' or ',';
+		}
+
+		return false;
 	}
 
 	/// <summary>
@@ -301,7 +334,6 @@ public sealed partial class ShaderDeclaration
 	/// </summary>
 	bool ReadsDifferentlyRaw()
 	{
-		if ( ReferenceEquals( Bare, Text ) ) return false;
 		var entries = EntryPoint().Matches( Text ).Select( e => (e.Groups["stage"].Value, e.Groups["name"].Value) );
 		var varyings = VaryingsAlias().Match( Text ) is { Success: true } a ? a.Groups["type"].Value : null;
 		return Count( ClipDistancesAttribute().Match( Text ) is { Success: true } m ? m : null ) != ClipDistances || varyings != VaryingsType || !entries.SequenceEqual( Entries )
@@ -315,6 +347,10 @@ public sealed partial class ShaderDeclaration
 	/// </summary>
 	public static string CacheSalt( string text ) =>
 		text is not null && SaltWords.Any( w => text.Contains( w, StringComparison.Ordinal ) ) && Parse( text ).ReadDifferentlyBefore ? "|declared" : "";
+
+	/// <summary><see cref="CacheSalt(string)"/> of a text read already, so it isn't parsed again.</summary>
+	public static string CacheSalt( ShaderDeclaration declaration ) =>
+		SaltWords.Any( w => declaration.Text.Contains( w, StringComparison.Ordinal ) ) && declaration.ReadDifferentlyBefore ? "|declared" : "";
 
 	/// <summary>What a text must name for its reading to have changed: one of the attributes, an entry point or the alias.</summary>
 	static readonly string[] SaltWords = ["Combiner", "Lighting", "ClipDistances", "Varyings", "shader"];

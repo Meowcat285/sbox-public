@@ -415,18 +415,20 @@ public sealed partial class SlangCompiler
 		path = Path.GetFullPath( path );
 		var text = File.ReadAllText( path );
 		CheckIncludes( path, text );
+		// Worked out once for every key below (a parse only for a text naming what the compiler used to read differently)
+		var salt = ShaderDeclaration.CacheSalt( text );
 		using ( Zone( CompilePhase.CacheLoad ) )
 		{
-			if ( CompileCache.Load( CacheFolder, Offline( path ), Paths( path ), slangDirectory, tier, path, text ) is { } cached )
+			if ( CompileCache.Load( CacheFolder, Offline( path ), Paths( path ), slangDirectory, tier, path, text, salt: salt ) is { } cached )
 			{
 				Interlocked.Increment( ref cachedSurfaces );
-				if ( saved is not null ) CompileCache.Save( null, Paths( path ), slangDirectory, path, text, cached, saved: saved );
+				if ( saved is not null ) CompileCache.Save( null, Paths( path ), slangDirectory, path, text, cached, saved: saved, salt: salt );
 				return cached;
 			}
 		}
 
 		Compiling?.Invoke( path );
-		var cause = Compiled is null ? default : MissCause( path, text, CompileCache.Key( slangDirectory, tier, path, text, false ) );
+		var cause = Compiled is null ? default : MissCause( path, text, CompileCache.Key( slangDirectory, tier, path, text, false, salt ) );
 		var clock = Stopwatch.StartNew();
 		CompiledShader compiled;
 		try
@@ -440,7 +442,7 @@ public sealed partial class SlangCompiler
 		}
 
 		Compiled?.Invoke( new RuntimeCompile( Path.GetFileName( path ), path, cause, clock.Elapsed.TotalMilliseconds, false ) );
-		using ( Zone( CompilePhase.CacheSave ) ) CompileCache.Save( CacheFolder, Paths( path ), slangDirectory, path, text, compiled, saved: saved );
+		using ( Zone( CompilePhase.CacheSave ) ) CompileCache.Save( CacheFolder, Paths( path ), slangDirectory, path, text, compiled, saved: saved, salt: salt );
 		return compiled;
 	}
 
@@ -463,7 +465,7 @@ public sealed partial class SlangCompiler
 		var tier = declaration.Kind == ShaderModuleKind.Raw ? ShaderTier.Raw : ShaderTier.Surface;
 		using ( Zone( CompilePhase.CacheLoad ) )
 		{
-			if ( CompileCache.Load( CacheFolder, Offline( path ), Paths( path ), slangDirectory, tier, path, text, layout: true ) is { } cached ) return Task.FromResult( cached );
+			if ( CompileCache.Load( CacheFolder, Offline( path ), Paths( path ), slangDirectory, tier, path, text, layout: true, declaration: declaration ) is { } cached ) return Task.FromResult( cached );
 		}
 
 		var declared = declaration.Materials;
@@ -795,7 +797,7 @@ public sealed partial class SlangCompiler
 		if ( CacheFolder is null ) return layout;
 
 		var shader = new CompiledShader { Name = type, Tier = tier, Path = path, Material = layout, Passes = new Dictionary<string, CompiledPass>(), Dependencies = read.Sorted() };
-		using ( Zone( CompilePhase.CacheSave ) ) CompileCache.Save( CacheFolder, Paths( path ), slangDirectory, path, declaration.Text, shader, layout: true );
+		using ( Zone( CompilePhase.CacheSave ) ) CompileCache.Save( CacheFolder, Paths( path ), slangDirectory, path, declaration.Text, shader, layout: true, salt: ShaderDeclaration.CacheSalt( declaration ) );
 		return layout;
 	}
 

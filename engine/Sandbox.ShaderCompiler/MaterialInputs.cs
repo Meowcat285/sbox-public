@@ -161,7 +161,7 @@ public sealed partial class MaterialInputs
 				// Only textures the code reads are made, as vfx keeps only the variables a combo uses: the name once more
 				// than its declaration
 				// A surface's are the ones its fields take: g_tColor for Color, or one a field names as its [Source]
-				if ( surface ? SurfaceTakes( module.Text, name ) : Regex.Matches( text, $@"\b{Regex.Escape( name )}\b" ).Count > 1 ) used.Add( name );
+				if ( surface ? SurfaceTakes( module, name ) : Regex.Matches( text, $@"\b{Regex.Escape( name )}\b" ).Count > 1 ) used.Add( name );
 
 				// An ActiveIf is the editor's alone (the material compiler makes the texture whatever it says): where it holds the
 				// editor shows the texture's inputs even if the code doesn't read it yet, where it doesn't it hides them
@@ -577,13 +577,22 @@ public sealed partial class MaterialInputs
 	/// <summary>
 	/// Whether a surface has a field a made texture fills: named as it without vfx's <c>g_t</c>, or naming it as its source.
 	/// A numbered variant is the same texture made another way (vr_shared_standard_ps_code.fxc's <c>g_tColor2</c>, which
-	/// <c>g_tColor</c> names where it's the one declared).
+	/// <c>g_tColor</c> names where it's the one declared). Read from the surface's reflected fields
+	/// (<see cref="PassModule.SurfaceLayout"/>), as the compiler laid them out, whatever the texture's declared type
+	/// (<c>Texture2D</c>, <c>Texture2D&lt;float4&gt;</c>, <c>TextureCube</c>, <c>Rma</c>); from its text only for a surface
+	/// with inputs of its own, which wasn't reflected.
 	/// </summary>
-	static bool SurfaceTakes( string surface, string texture )
+	static bool SurfaceTakes( PassModule module, string texture )
 	{
 		var stem = texture.StartsWith( "g_t", StringComparison.Ordinal ) ? texture[3..] : texture;
 		var unnumbered = stem.TrimEnd( '0', '1', '2', '3', '4', '5', '6', '7', '8', '9' );
-		const string types = @"\b(?:Texture2D|Rma)\s+";
+		if ( module.SurfaceLayout is { } layout )
+		{
+			return layout.Fields.Any( f => f.IsTexture && (f.Name == stem || f.Source == texture || (unnumbered.Length > 0 && unnumbered != stem && f.Name == unnumbered)) );
+		}
+
+		var surface = module.Text;
+		const string types = @"\b(?:Texture2D|TextureCube|Rma)(?:\s*<[^>]*>)?\s+";
 		return Regex.IsMatch( surface, $@"{types}{Regex.Escape( stem )}\s*;" ) || Regex.IsMatch( surface, $@"\bSource\(\s*""{Regex.Escape( texture )}""\s*\)" )
 			|| (unnumbered.Length > 0 && unnumbered != stem && Regex.IsMatch( surface, $@"{types}{Regex.Escape( unnumbered )}\s*;" ));
 	}

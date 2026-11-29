@@ -26,35 +26,59 @@ public static partial class SurfaceDeclarations
 	public static string SlangDirectory { get; set; }
 
 	// A Lazy each, so a thread asking for a block another is generating waits for that one rather than reflecting again
-	static readonly ConcurrentDictionary<string, Lazy<string>> generated = new();
+	static readonly ConcurrentDictionary<string, Lazy<(string Block, MaterialLayout Layout)>> generated = new();
 	static readonly ConcurrentDictionary<string, SlangCompiler> compilers = new( StringComparer.OrdinalIgnoreCase );
 
 	/// <summary>
 	/// <paramref name="text"/> with its generated block appended, when it's a surface (a <c>[Material]</c> struct) without
-	/// a block of its own (an <c>#if MATERIAL_INPUTS</c> in code, not the word in a comment); otherwise the text as it is.
-	/// Generated once per text.
+	/// a block of its own (<see cref="HasOwnBlock"/>); otherwise the text as it is. Generated once per text.
 	/// </summary>
-	public static string Append( string path, string text, IReadOnlyList<string> searchPaths )
+	public static string Append( string path, string text, IReadOnlyList<string> searchPaths ) => Append( path, text, searchPaths, out _ );
+
+	/// <summary>
+	/// <see cref="Append(string, string, IReadOnlyList{string})"/>, with the reflected layout the block was generated from
+	/// (<paramref name="layout"/>; null where none was), which the material compiler reads the surface's fields from.
+	/// </summary>
+	public static string Append( string path, string text, IReadOnlyList<string> searchPaths, out MaterialLayout layout )
 	{
+		layout = null;
 		var declaration = ShaderDeclaration.Parse( text );
-		if ( !declaration.HasMaterial ) return text;
-		if ( text.Contains( BlockDefine, StringComparison.Ordinal ) && OwnBlock().IsMatch( declaration.Code ) ) return text;
+		if ( !declaration.HasMaterial || HasOwnBlock( path, text ) ) return text;
 
 		var key = path + "\n" + string.Join( "\n", searchPaths ?? [] ) + "\n" + Hash( text );
-		var block = generated.GetOrAdd( key, _ => new Lazy<string>( () => Block( path, declaration, searchPaths ) ) ).Value;
-		return block is null ? text : text + "\n#if " + BlockDefine + "\n" + block + "#endif\n";
+		var (block, reflected) = generated.GetOrAdd( key, _ => new Lazy<(string, MaterialLayout)>( () => Block( path, declaration, searchPaths ) ) ).Value;
+		if ( block is null ) return text;
+		layout = reflected;
+		return text + "\n#if " + BlockDefine + "\n" + block + "#endif\n";
+	}
+
+	/// <summary>
+	/// Whether a surface's text holds material inputs of its own: lines that are active only with <see cref="BlockDefine"/>
+	/// defined, as the material compiler and editor read it, by the preprocessor's own branches (<c>#ifndef MATERIAL_INPUTS
+	/// ... #else</c> counts; <c>#if !MATERIAL_INPUTS</c> alone, or the word in a comment, doesn't).
+	/// </summary>
+	internal static bool HasOwnBlock( string path, string text )
+	{
+		if ( !text.Contains( BlockDefine, StringComparison.Ordinal ) ) return false;
+		var without = PassPreprocessor.ActiveLines( path, text, new Dictionary<string, int>() );
+		var with = PassPreprocessor.ActiveLines( path, text, new Dictionary<string, int> { [BlockDefine] = 1 } );
+		var left = without.Where( l => !string.IsNullOrWhiteSpace( l ) ).GroupBy( l => l ).ToDictionary( g => g.Key, g => g.Count() );
+		foreach ( var line in with )
+		{
+			if ( string.IsNullOrWhiteSpace( line ) ) continue;
+			if ( !left.TryGetValue( line, out var count ) || count == 0 ) return true;
+			left[line] = count - 1;
+		}
+
+		return false;
 	}
 
 	static string Hash( string text ) => Convert.ToHexString( System.Security.Cryptography.SHA256.HashData( Encoding.UTF8.GetBytes( text ) ) );
 
-	/// <summary>A block of the module's own: a preprocessor line testing <see cref="BlockDefine"/>.</summary>
-	[GeneratedRegex( @"^[ \t]*#[ \t]*(?:if|ifdef|elif)\b[^\r\n]*\bMATERIAL_INPUTS\b", RegexOptions.Multiline )]
-	private static partial Regex OwnBlock();
-
-	static string Block( string path, ShaderDeclaration declaration, IReadOnlyList<string> searchPaths )
+	static (string Block, MaterialLayout Layout) Block( string path, ShaderDeclaration declaration, IReadOnlyList<string> searchPaths )
 	{
 		var directory = SlangDirectory ?? FindSlang( Path.GetDirectoryName( Path.GetFullPath( path ) ) ) ?? FindSlang( AppContext.BaseDirectory );
-		if ( directory is null ) return null;
+		if ( directory is null ) return (null, null);
 
 		// The engine's shaders (sbox.surface, the shared headers) are found beside the native folder: game/core/shaders
 		var paths = (searchPaths ?? []).Append( Path.GetDirectoryName( Path.GetFullPath( path ) ) ).ToList();
@@ -64,10 +88,10 @@ public static partial class SurfaceDeclarations
 
 		var compiler = compilers.GetOrAdd( directory + "|" + string.Join( "|", paths ), _ => new SlangCompiler( directory, paths ) );
 		var layout = compiler.ReflectLayout( path, declaration );
-		if ( layout is null ) return null;
+		if ( layout is null ) return (null, null);
 		// The block is vfx-flavoured text on the legacy names (common/features.hlsl), which only the legacy include set has
 		var includes = LegacyShaders.With( paths );
-		return Generate( layout, Path.GetFileNameWithoutExtension( path ), name => ReadInclude( name, includes ) );
+		return (Generate( layout, Path.GetFileNameWithoutExtension( path ), name => ReadInclude( name, includes ) ), layout);
 	}
 
 	/// <summary>The engine's native folder above <paramref name="start"/> with Slang in it (<c>game/bin/win64</c>).</summary>
