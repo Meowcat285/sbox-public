@@ -542,9 +542,9 @@ internal static class JobDispatcher
 	}
 
 	/// <summary>
-	/// What the workers sleep on: the runtime thread pool's internal LIFO semaphore when it can be bound, which spins
-	/// before sleeping and wakes the most recent sleeper, else a <see cref="SemaphoreSlim"/>. The runtime's semaphore
-	/// changed shape in .NET 11, so both shapes are tried.
+	/// What the workers sleep on: the runtime thread pool's internal LIFO semaphore when it can be bound, which wakes the
+	/// most recent sleeper (without spinning first where the runtime's shape takes a spin count), else a
+	/// <see cref="SemaphoreSlim"/>. The runtime's semaphore changed shape in .NET 11, so both shapes are tried.
 	/// </summary>
 	[SkipHotload]
 	internal sealed class Semaphore
@@ -589,16 +589,16 @@ internal static class JobDispatcher
 		internal static Semaphore Bind( Type type ) => Net10( type ) ?? Net11( type );
 
 		/// <summary>
+		/// The spins a worker makes before it sleeps: none. The thread pool's 70 had every worker yield the core some 60
+		/// times between batches, about a quarter of their CPU time on Construct; ten short pauses still cost 0.15 ms a
+		/// frame across the workers, and the render thread draws no slower without them.
+		/// </summary>
+		internal const int SpinCount = 0;
+
+		/// <summary>
 		/// .NET 10: <c>LowLevelLifoSemaphore( int initialSignalCount, int maximumSignalCount, int spinCount, Action onWait )</c>,
 		/// <c>bool Wait( int timeoutMs, bool spinWait )</c> and <c>void Release( int count )</c>.
 		/// </summary>
-		/// <summary>
-		/// The spins a worker makes before it sleeps: the first ten are short pauses (tens of microseconds in all), the rest
-		/// yield the core. The thread pool's 70 had every worker yield some 60 times between batches, about a quarter of
-		/// their CPU time on Construct, for no faster wake than the pauses give.
-		/// </summary>
-		internal const int SpinCount = 10;
-
 		static Semaphore Net10( Type type )
 		{
 			try
