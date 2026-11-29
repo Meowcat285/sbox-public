@@ -55,7 +55,7 @@ public static class ShaderCorpus
 		Directory.CreateDirectory( modules );
 		var compilers = new ConcurrentDictionary<string, SlangCompiler>( StringComparer.OrdinalIgnoreCase );
 		Parallel.ForEach( packages, new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount }, p =>
-			found.Add( Package( compilers.GetOrAdd( p.Root, r => new SlangCompiler( native, [shaders, r] ) { CacheFolder = Path.Combine( work, "cache" ), UseOffline = false } ), p.Id, p.Path, shaders, p.Root, modules ) ) );
+			found.Add( Package( compilers.GetOrAdd( p.Root, r => new SlangCompiler( native, Folders( shaders, r ) ) { CacheFolder = Path.Combine( work, "cache" ), UseOffline = false } ), p.Id, p.Path, shaders, p.Root, modules ) ) );
 
 		var now = found.OrderBy( r => r.Id, StringComparer.Ordinal ).ToList();
 		Directory.CreateDirectory( Path.GetDirectoryName( Path.GetFullPath( results ) ) );
@@ -220,7 +220,8 @@ public static class ShaderCorpus
 		}
 
 		if ( shader is null ) return new Result( id, "error", "unreadable" );
-		var (_, report) = PassModules.Conversion( shader, standIns: true, [shaders, .. SlangCompiler.ContentFolders( [root] )] );
+		var folders = Folders( shaders, root );
+		var (_, report) = PassModules.Conversion( shader, standIns: true, folders );
 		if ( report.SourceProblem is not null ) return new Result( id, "error", First( report.SourceProblem ) );
 		if ( report.Module is null ) return report.Source == ConversionSource.None ? new Result( id, "skip", First( report.Refused ?? "no module" ) ) : new Result( id, "refused", First( report.Refused ?? "no module" ) );
 
@@ -229,7 +230,7 @@ public static class ShaderCorpus
 			var stem = Regex.Replace( Path.GetFileName( path ).Split( '.' )[0], "[^a-zA-Z0-9_]", "_" );
 			var module = Path.Combine( modules, $"{stem}.{Hash( id )}.shader" );
 			File.WriteAllText( module, report.Module );
-			var pass = PassModule.FromText( module, report.Module, [shaders, root] );
+			var pass = PassModule.FromText( module, report.Module, folders );
 			var checkedSets = new List<(StageKind, IReadOnlyDictionary<string, int>)>();
 			foreach ( var stage in new[] { StageKind.Vertex, StageKind.Pixel, StageKind.Compute } )
 			{
@@ -254,6 +255,12 @@ public static class ShaderCorpus
 			return new Result( id, "fail", First( e.Message ) );
 		}
 	}
+
+	/// <summary>
+	/// Where a package's includes are found, the same for its conversion, its parse and its compile: the core shaders, then
+	/// the package root's <c>shaders</c> folder and the root (<see cref="SlangCompiler.ContentFolders"/>), as the device finds them.
+	/// </summary>
+	internal static IReadOnlyList<string> Folders( string shaders, string root ) => [shaders, .. SlangCompiler.ContentFolders( [root] )];
 
 	static string Relative( string folder, string file ) => Path.GetRelativePath( folder, file ).Replace( '\\', '/' );
 

@@ -51,4 +51,39 @@ public class PassCombinationsTests
 		Assert.IsFalse( sets.Any( s => s["S_A"] == 1 && s["S_B"] == 1 ) );
 		Assert.IsTrue( sets.Any( s => s["S_A"] == 1 && s["S_C"] == 1 ) && sets.Any( s => s["S_B"] == 1 && s["S_D"] == 1 ), "the other pairs are still checked" );
 	}
+
+	/// <summary>
+	/// A rule that needs one combo's others set (<c>Requires1( A, B, C )</c>) leaves no pair some allowed combination has
+	/// unchecked: when the greedy choice and the pair alone are both refused, the others are searched for an allowed one.
+	/// </summary>
+	[TestMethod]
+	public void EveryPairAnAllowedCombinationHasIsChecked()
+	{
+		var combos = new List<(string Name, int Min, int Max)> { ("A", 0, 1), ("B", 0, 1), ("C", 0, 1), ("D", 0, 1) };
+		static bool Requires( Dictionary<string, int> v ) => v["A"] == 0 || (v["B"] == 1 && v["C"] == 1);
+		var sets = PassCombinations.ToCheck( combos, Requires );
+		Assert.IsTrue( sets.All( Requires ) );
+		for ( int n = 0; n < 16; n++ )
+		{
+			var all = new Dictionary<string, int> { ["A"] = n & 1, ["B"] = (n >> 1) & 1, ["C"] = (n >> 2) & 1, ["D"] = (n >> 3) & 1 };
+			if ( !Requires( all ) ) continue;
+			foreach ( var x in all.Keys )
+			{
+				foreach ( var y in all.Keys.Where( y => string.CompareOrdinal( x, y ) < 0 ) )
+					Assert.IsTrue( sets.Any( s => s[x] == all[x] && s[y] == all[y] ), $"{x}={all[x]} with {y}={all[y]}" );
+			}
+		}
+	}
+
+	/// <summary>Ranges at the ends of int are checked at both ends, without wrapping or overflowing.</summary>
+	[TestMethod]
+	public void RangesAtTheEndsOfIntTerminate()
+	{
+		var sets = PassCombinations.ToCheck( [("S_A", int.MaxValue - 8, int.MaxValue), ("S_B", 0, 1)], Any );
+		Assert.IsTrue( sets.Any( s => s["S_A"] == int.MaxValue ) && sets.Any( s => s["S_A"] == int.MaxValue - 8 ) );
+		Assert.IsTrue( sets.Any( s => s["S_A"] == int.MaxValue && s["S_B"] == 1 ) );
+
+		var wide = PassCombinations.ToCheck( [("S_W", 0, int.MaxValue)], Any );
+		Assert.IsTrue( wide.Count >= 2 && wide.Any( s => s["S_W"] == 0 ) && wide.Any( s => s["S_W"] == int.MaxValue ), string.Join( ",", wide.Select( s => s["S_W"] ) ) );
+	}
 }

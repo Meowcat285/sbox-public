@@ -158,7 +158,7 @@ public sealed partial class SlangCompiler
 		module.Has( stage ) ? Combinations( module.Combos( stage ) ).Where( v => !OtherModes( module.Combos( stage ), v ) && module.Allows( stage, v ) && module.Has( stage, v ) ) : [];
 
 	/// <summary>Whether more than one mode's combo (<c>S_MODE_*</c>) is set: no mode draws with two.</summary>
-	static bool OtherModes( IReadOnlyList<PassCombo> combos, Dictionary<string, int> values ) =>
+	internal static bool OtherModes( IReadOnlyList<PassCombo> combos, Dictionary<string, int> values ) =>
 		combos.Count( c => c.Feature is null && c.Name.StartsWith( "S_MODE_", StringComparison.Ordinal ) && values[c.Name] != c.Min ) > 1;
 
 	/// <summary>Every combination of the combos' values, the first combo changing fastest.</summary>

@@ -246,30 +246,41 @@ public static partial class ShaderUpgrade
 	/// </summary>
 	public static string CompileModule( string path ) => CompileModule( path, SearchFolders( path ), null );
 
+	/// <summary>The most combinations an upgrade check has queued at once.</summary>
+	static int MaxCompilesAtOnce => Math.Clamp( Environment.ProcessorCount / 2, 2, 8 );
+
 	static string CompileModule( string path, List<string> folders, List<(StageKind Stage, IReadOnlyDictionary<string, int> Values)> checkedSets )
 	{
 		try
 		{
 			var compiler = Compiler( folders );
 			var module = PassModule.Read( path, folders );
-			var compiles = new List<(StageKind Stage, Dictionary<string, int> Values, Task<CompiledPassStage> Task)>();
+			var all = new List<(StageKind Stage, Dictionary<string, int> Values)>();
 			foreach ( var stage in new[] { StageKind.Vertex, StageKind.Pixel, StageKind.Compute } )
 			{
-				foreach ( var values in PassCombinations.ToCheck( module, stage ) ) compiles.Add( (stage, values, compiler.CompilePassAsync( module, stage, values )) );
+				foreach ( var values in PassCombinations.ToCheck( module, stage ) ) all.Add( (stage, values) );
 			}
 
+			// A few at a time, at background priority so the editor's own compiles go first; none more once one fails, so a
+			// broken shader rolls back after its first batch
 			string first = null;
-			foreach ( var (stage, values, task) in compiles )
+			foreach ( var batch in all.Chunk( MaxCompilesAtOnce ) )
 			{
-				checkedSets?.Add( (stage, values) );
-				try
+				var compiles = batch.Select( c => (c.Stage, c.Values, Task: compiler.CompilePassAsync( module, c.Stage, c.Values, CompilePriority.Background() )) ).ToList();
+				foreach ( var (stage, values, task) in compiles )
 				{
-					task.GetAwaiter().GetResult();
+					checkedSets?.Add( (stage, values) );
+					try
+					{
+						task.GetAwaiter().GetResult();
+					}
+					catch ( Sandbox.ShaderCompiler.ShaderCompileException e )
+					{
+						first ??= $"{stage} stage{(values.Count == 0 ? "" : $" with {string.Join( ' ', values.Select( v => $"{v.Key}={v.Value}" ) )}")}: {e.Errors}";
+					}
 				}
-				catch ( Sandbox.ShaderCompiler.ShaderCompileException e )
-				{
-					first ??= $"{stage} stage{(values.Count == 0 ? "" : $" with {string.Join( ' ', values.Select( v => $"{v.Key}={v.Value}" ) )}")}: {e.Errors}";
-				}
+
+				if ( first is not null ) break;
 			}
 
 			return first;

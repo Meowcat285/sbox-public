@@ -17,7 +17,7 @@ namespace Sandbox.BorealisLab;
 /// under the roots (workshop items, the download cache) read as Borealis.Gpu reads an outdated one, then sorted: what its
 /// embedded source is (geometry or tessellation stage, compute, a pixel stage), whether the pass module made from it compiles
 /// (today's route; unchecked as the device compiles it, <c>-package-validate</c> for Slang's uniformity check) and how long
-/// that took, and whether <see cref="ShaderConverter"/> makes a surface of it (<see cref="Reconstruct"/>)
+/// that took, and whether <see cref="ShaderConverter"/> makes a surface of it (<see cref="ShaderConverter.ReconstructEmbedded"/>)
 /// that compiles. <c>-package-draw</c> also draws each surface that compiles beside its <c>.shader_c</c> on a Borealis.Gpu
 /// device, with the rope's textures in every texture. <c>-package-list file</c> takes only the files it names (one path a
 /// line), <c>-package-skip-today</c> leaves the module compile out, <c>-package-skip-surfaces</c> the surface conversion;
@@ -143,7 +143,7 @@ internal static class PackageShaders
 		if ( row.Kind != "pixel" || Args.Has( "-package-skip-surfaces" ) ) return;
 
 		// The converter over the .shader made again from the embedded source
-		var reconstructed = Reconstruct( source, features );
+		var reconstructed = ShaderConverter.ReconstructEmbedded( source, features );
 		var surfaceName = $"{stem}_{Hash( row.Path )}";
 		File.WriteAllText( Path.Combine( converted, surfaceName + ".shader.txt" ), reconstructed );
 		var result = ShaderConverter.Convert( reconstructed, stem, include => Include( include, shaders, row.Root ) );
@@ -485,58 +485,4 @@ internal static class PackageShaders
 	static string FirstError( string errors ) => Flat( errors.Split( '\n' ).FirstOrDefault( l => l.Contains( "error", StringComparison.OrdinalIgnoreCase ) ) ?? errors.Split( '\n' ).FirstOrDefault( l => l.Trim().Length > 0 ) ?? "" );
 
 	static string Flat( string text ) => text.Replace( '\t', ' ' ).Replace( "\r", "" ).Replace( '\n', ' ' ).Trim();
-
-	/// <summary>
-	/// A <c>.shader</c>'s text again from the source a compiled file embeds (a package's <c>.shader_c</c>), for
-	/// <see cref="ShaderConverter.Convert"/>: each program's text is the whole file with the other programs' blocks and every block's
-	/// header blanked in place, so the programs line up line for line. A line the vertex and pixel text share is
-	/// <c>COMMON</c>, one only the vertex text has is <c>VS</c>, one only the pixel text has <c>PS</c>; the features come from
-	/// the compiled file, since no program's text has the FEATURES block. Null without a pixel program.
-	/// </summary>
-	static string Reconstruct( IReadOnlyDictionary<string, string> programs, IEnumerable<(string Name, int Min, int Max)> features )
-	{
-		if ( programs is null || !programs.TryGetValue( "VFX_PROGRAM_PS", out var pixel ) ) return null;
-		programs.TryGetValue( "VFX_PROGRAM_VS", out var vertex );
-
-		var ps = Lines( pixel );
-		var vs = vertex is null ? null : Lines( vertex );
-		var common = new StringBuilder();
-		var vsBlock = new StringBuilder();
-		var psBlock = new StringBuilder();
-
-		if ( vs is null || vs.Length != ps.Length )
-		{
-			// Not lined up (no vertex program, or a compiler that didn't blank in place): each program whole in its block
-			psBlock.AppendJoin( '\n', ps );
-			if ( vs is not null ) vsBlock.AppendJoin( '\n', vs );
-		}
-		else
-		{
-			for ( int n = 0; n < ps.Length; n++ )
-			{
-				var (v, p) = (vs[n], ps[n]);
-				var (vBlank, pBlank) = (string.IsNullOrWhiteSpace( v ), string.IsNullOrWhiteSpace( p ));
-				if ( vBlank && pBlank ) continue;
-				if ( v == p ) common.Append( p ).Append( '\n' );
-				else
-				{
-					if ( !vBlank ) vsBlock.Append( v ).Append( '\n' );
-					if ( !pBlank ) psBlock.Append( p ).Append( '\n' );
-				}
-			}
-		}
-
-		var text = new StringBuilder();
-		text.Append( "FEATURES\n{\n" );
-		foreach ( var (name, min, max) in features ?? [] ) text.Append( "\tFeature( " ).Append( name ).Append( ", " ).Append( min ).Append( ".." ).Append( max ).Append( ", \"\" );\n" );
-		text.Append( "}\n\nCOMMON\n{\n" ).Append( common ).Append( "}\n\n" );
-		if ( vs is not null ) text.Append( "VS\n{\n" ).Append( vsBlock ).Append( "}\n\n" );
-		text.Append( "PS\n{\n" ).Append( psBlock ).Append( "}\n" );
-		return text.ToString();
-	}
-
-	/// <summary>A program's lines with the compiler's <c>#line</c> directives blanked (they name the <c>.shader</c>, which isn't here).</summary>
-	static string[] Lines( string program ) => LineDirective.Replace( program.Replace( "\r\n", "\n" ), "" ).Split( '\n' );
-
-	static readonly Regex LineDirective = new( @"^[ \t]*#line\b[^\n]*", RegexOptions.Multiline );
 }

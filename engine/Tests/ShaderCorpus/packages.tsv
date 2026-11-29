@@ -1,7 +1,8 @@
 # The pinned package shader corpus (borealislab -package-corpus, run by SboxBuild borealis-render-tests): published
 # package .shader_c files older engines compiled, each by its content address on the CDN (the URL never changes what it
 # serves), its size and its SHA-256, drawn as the game draws them and checked against engine/Tests/GoldenTruth/PackageShaders.
-# A file that can't be downloaded or isn't the pinned one is reported unavailable and doesn't fail the check.
+# Each file is committed in packages/<first 16 hex of its sha256>/ (LFS), so the check needs no network; the URL is where
+# it was published, used only when the fixture is missing. Every kind (cutout, outline, post, compute, decal) must be here.
 # grass_sprite's vertex stage builds the game's grass cards, so on the lab's meshes it draws nothing yet: it guards the
 # conversion against errors only, until a pinnable alpha-tested material that draws on plain meshes replaces it.
 # id	kind	path in its package	url	bytes	sha256

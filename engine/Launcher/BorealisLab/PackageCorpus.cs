@@ -14,11 +14,12 @@ namespace Sandbox.BorealisLab;
 /// the pinned corpus of published package shaders (<c>engine/Tests/ShaderCorpus/packages.tsv</c>: each file by its content
 /// address on the CDN, its size and SHA-256) drawn as the game draws them, each picture checked against its approved image
 /// (<see cref="GoldenTruthRun"/>): a cut-out material on meshes, an outline whose geometry stage is dropped, a post-processing
-/// effect over the frame, a compute shader's output texture, and a decal with no embedded source (its stand-in draws
-/// nothing). It checks what they draw, not only that they compile. Files are kept in the cache by their hash (default
-/// <c>SBOX_PACKAGE_CORPUS_CACHE</c>, else <c>.source2/packagecorpus</c>) and downloaded only when missing; one that can't
-/// be had (no network, a changed file) is reported as unavailable and doesn't fail the run, so the network never turns
-/// it red. Writes each picture and <c>results.txt</c> into the folder; returns the number of pictures that don't match.
+/// effect over the frame, a compute shader's output texture (all four channels, signed), and a decal with no embedded source (its stand-in draws
+/// nothing). It checks what they draw, not only that they compile. The files are committed beside the list
+/// (<c>packages/&lt;hash&gt;/</c>), so the check needs no network; one missing there is taken from the cache (default
+/// <c>SBOX_PACKAGE_CORPUS_CACHE</c>, else <c>.source2/packagecorpus</c>) or downloaded (two minutes at most in all). A list
+/// that lacks a required kind or has a line that isn't an entry fails, as does a file it can't have. Writes each picture and
+/// <c>results.txt</c> into the folder; returns the number of failures.
 /// </summary>
 internal static class PackageCorpus
 {
@@ -27,10 +28,38 @@ internal static class PackageCorpus
 	/// <summary>A pinned file: its id, what it checks, its path in its package, where it's published, its size and SHA-256.</summary>
 	internal sealed record Entry( string Id, string Kind, string Path, string Url, long Bytes, string Sha256 );
 
-	/// <summary>The pinned files of a list: one a line, tab-separated, <c>#</c> for comments.</summary>
-	internal static List<Entry> Read( string file ) =>
-		File.ReadAllLines( file ).Where( l => l.Trim().Length > 0 && !l.StartsWith( '#' ) ).Select( l => l.Split( '\t' ) ).Where( p => p.Length >= 6 )
-			.Select( p => new Entry( p[0].Trim(), p[1].Trim(), p[2].Trim(), p[3].Trim(), long.Parse( p[4].Trim(), System.Globalization.CultureInfo.InvariantCulture ), p[5].Trim().ToLowerInvariant() ) ).ToList();
+	/// <summary>The kinds of shader the corpus has to check, each at least once.</summary>
+	internal static readonly string[] RequiredKinds = ["cutout", "outline", "post", "compute", "decal"];
+
+	/// <summary>
+	/// The pinned files of a list: one a line, tab-separated, <c>#</c> for comments. A line that isn't a whole entry, or a list
+	/// without every one of <see cref="RequiredKinds"/>, is an error rather than an entry left out.
+	/// </summary>
+	internal static List<Entry> Read( string file )
+	{
+		var entries = new List<Entry>();
+		foreach ( var line in File.ReadAllLines( file ).Where( l => l.Trim().Length > 0 && !l.StartsWith( '#' ) ) )
+		{
+			var p = line.Split( '\t' );
+			if ( p.Length < 6 || !long.TryParse( p[4].Trim(), System.Globalization.CultureInfo.InvariantCulture, out var bytes ) || p[5].Trim().Length != 64 )
+				throw new InvalidDataException( $"{Path.GetFileName( file )}: not an entry (id, kind, path, url, bytes, sha256): {line}" );
+			entries.Add( new Entry( p[0].Trim(), p[1].Trim(), p[2].Trim(), p[3].Trim(), bytes, p[5].Trim().ToLowerInvariant() ) );
+		}
+
+		if ( RequiredKinds.FirstOrDefault( k => !entries.Any( e => e.Kind == k ) ) is { } missing )
+			throw new InvalidDataException( $"{Path.GetFileName( file )}: no {missing} entry; the corpus checks one of each of {string.Join( ", ", RequiredKinds )}" );
+		return entries;
+	}
+
+	/// <summary>
+	/// A pinned file from the fixtures committed beside the list (<c>packages/&lt;hash&gt;/&lt;file&gt;</c>), so the check needs
+	/// no network; null when it isn't there or isn't the pinned file.
+	/// </summary>
+	internal static string Fixture( Entry entry, string fixtures )
+	{
+		var path = System.IO.Path.Combine( fixtures, entry.Sha256[..16], System.IO.Path.GetFileName( entry.Path ) );
+		return File.Exists( path ) && Matches( File.ReadAllBytes( path ), entry ) ? path : null;
+	}
 
 	/// <summary>
 	/// The pinned file in <paramref name="cache"/>, downloaded with <paramref name="download"/> (the CDN by default) when it isn't
@@ -44,7 +73,7 @@ internal static class PackageCorpus
 		if ( File.Exists( path ) && Matches( File.ReadAllBytes( path ), entry ) ) return path;
 
 		download ??= Download;
-		for ( int attempt = 1; attempt <= 3; attempt++ )
+		for ( int attempt = 1; attempt <= 2 && DateTime.UtcNow < downloadDeadline; attempt++ )
 		{
 			try
 			{
@@ -73,7 +102,10 @@ internal static class PackageCorpus
 	static bool Matches( byte[] bytes, Entry entry ) =>
 		bytes.Length == entry.Bytes && Convert.ToHexString( System.Security.Cryptography.SHA256.HashData( bytes ) ).Equals( entry.Sha256, StringComparison.OrdinalIgnoreCase );
 
-	static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds( 60 ) };
+	static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds( 30 ) };
+
+	// Downloads stop being tried after this: a run never waits on the network for more than two minutes in all
+	static DateTime downloadDeadline = DateTime.UtcNow.AddMinutes( 2 );
 
 	static byte[] Download( string url ) => Http.GetByteArrayAsync( url ).GetAwaiter().GetResult();
 
@@ -88,7 +120,19 @@ internal static class PackageCorpus
 		var gameFolder = Path.GetDirectoryName( core );
 		var list = Args.String( "-package-corpus-list" ) ?? Path.Combine( gameFolder, "..", "engine", "Tests", "ShaderCorpus", "packages.tsv" );
 		var cache = Args.String( "-package-corpus-cache" ) ?? Environment.GetEnvironmentVariable( "SBOX_PACKAGE_CORPUS_CACHE" ) ?? Path.Combine( gameFolder, ".source2", "packagecorpus" );
-		var entries = Read( list );
+		var fixtures = Path.Combine( Path.GetDirectoryName( Path.GetFullPath( list ) ), "packages" );
+		List<Entry> entries;
+		try
+		{
+			entries = Read( list );
+		}
+		catch ( Exception e ) when ( e is IOException or InvalidDataException or UnauthorizedAccessException )
+		{
+			Console.WriteLine( $"Package corpus: {e.Message}" );
+			return 1;
+		}
+
+		downloadDeadline = DateTime.UtcNow.AddMinutes( 2 );
 
 		using var gpu = GpuDevice.Create( new DeviceOptions
 		{
@@ -113,11 +157,15 @@ internal static class PackageCorpus
 			foreach ( var entry in entries )
 			{
 				string result;
-				if ( Fetch( entry, cache, out var why ) is not { } file )
+				// The committed fixture first (no network), else the cache or the CDN; a file it can't have fails the check,
+				// since the fixtures are in the checkout
+				string why = null;
+				if ( (Fixture( entry, fixtures ) ?? Fetch( entry, cache, out why )) is not { } file )
 				{
 					result = $"unavailable: {why}";
-					Console.WriteLine( $"warning: package corpus: {entry.Id}: {result}" );
+					Console.WriteLine( $"package corpus: {entry.Id}: {result}" );
 					results.Add( $"{entry.Id}\t{entry.Kind}\t{result}" );
+					failed++;
 					continue;
 				}
 
@@ -212,6 +260,9 @@ internal static class PackageCorpus
 
 	const int ComputeSize = 64;
 
+	/// <summary>A float of a compute result as a byte: -1 is 0, 0 is 128, 1 is 255; past them, the ends.</summary>
+	static byte Signed( float v ) => (byte)Math.Clamp( (int)MathF.Round( (v + 1) * 127.5f ), 0, 255 );
+
 	/// <summary>
 	/// A compute shader's output: its <c>Result</c> texture, filled white first, after one dispatch over it (8x8 threads a group,
 	/// as the corpus's compute shaders declare).
@@ -250,10 +301,21 @@ internal static class PackageCorpus
 			}
 
 			var floats = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>( gpu.Map( readback ) );
-			var pixels = new Color32[ComputeSize * ComputeSize];
-			static byte Byte( float v ) => (byte)Math.Clamp( (int)MathF.Round( v * 255 ), 0, 255 );
-			for ( int i = 0; i < pixels.Length; i++ ) pixels[i] = new Color32( Byte( floats[i * 4] ), Byte( floats[i * 4 + 1] ), Byte( floats[i * 4 + 2] ), 255 );
-			return (pixels, ComputeSize, ComputeSize);
+			// All four channels, signed (-1..1 over the bytes): red, green and blue on the left, alpha as grey on the right, so a
+			// result that leaves alpha or writes a negative value doesn't look like the right one
+			var pixels = new Color32[ComputeSize * 2 * ComputeSize];
+			for ( int y = 0; y < ComputeSize; y++ )
+			{
+				for ( int x = 0; x < ComputeSize; x++ )
+				{
+					var i = (y * ComputeSize + x) * 4;
+					pixels[y * ComputeSize * 2 + x] = new Color32( Signed( floats[i] ), Signed( floats[i + 1] ), Signed( floats[i + 2] ), 255 );
+					var a = Signed( floats[i + 3] );
+					pixels[y * ComputeSize * 2 + ComputeSize + x] = new Color32( a, a, a, 255 );
+				}
+			}
+
+			return (pixels, ComputeSize * 2, ComputeSize);
 		}
 		finally
 		{

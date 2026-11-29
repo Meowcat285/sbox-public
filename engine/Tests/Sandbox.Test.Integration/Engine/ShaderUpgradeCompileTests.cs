@@ -145,6 +145,22 @@ public class ShaderUpgradeCompileTests
 		StringAssert.Contains( result.Errors, "g_vOnlyWhenBoth" );
 	}
 
+	/// <summary>
+	/// Two modes' switches set together are a combination no mode draws (the offline compile leaves it out): code that only
+	/// breaks there doesn't fail the upgrade.
+	/// </summary>
+	[TestMethod]
+	public async Task CodeOnlyTwoModesTogetherReachDoesntFailTheUpgrade()
+	{
+		var text = Vfx.ReplaceLineEndings( "\n" )
+			.Replace( "\t#include \"common/pixel.hlsl\"\n", "\t#include \"common/pixel.hlsl\"\n\n\tStaticCombo( S_MODE_DEPTH, 0..1, Sys( ALL ) );\n\tStaticCombo( S_MODE_FORWARD, 0..1, Sys( ALL ) );\n" )
+			.Replace( "\t\treturn float4( i.vVertexColor.rgb, 1 );", "\t\t#if S_MODE_DEPTH && S_MODE_FORWARD\n\t\treturn g_vNeverBoth;\n\t\t#endif\n\t\treturn float4( i.vVertexColor.rgb, 1 );" );
+		Assert.IsTrue( text.Contains( "S_MODE_DEPTH && S_MODE_FORWARD", StringComparison.Ordinal ), "the test shader's text has changed" );
+
+		var result = await Upgrade( "modes.shader", text );
+		Assert.AreEqual( ShaderUpgrade.UpgradeKind.Upgraded, result.Kind, $"{result.Message}\n{result.Errors}" );
+	}
+
 	[TestMethod]
 	public async Task ShaderThatDoesntCompileIsLeftAsItWas()
 	{

@@ -131,12 +131,15 @@ internal class BorealisRenderTests( string[] presets, bool update, bool pullRequ
 
 		foreach ( var line in lines ) Log.Info( line );
 
-		// The pinned package shader corpus, drawn and checked on Lavapipe the same way (the whole suite only). Its files are
-		// kept by hash in SBOX_PACKAGE_CORPUS_CACHE, else game/.source2/packagecorpus, which a self-hosted runner keeps between
-		// runs, and downloaded only when missing: one that can't be had is reported, never a failure, so the network can't
-		// turn the job red
+		// The pinned package shader corpus, drawn and checked on Lavapipe the same way (the whole suite only), from the files
+		// committed beside its list: no network
 		var packagesPassed = true;
-		if ( presets.Length == 0 && File.Exists( Path.Combine( root, PackageCorpusList ) ) )
+		if ( presets.Length == 0 && !File.Exists( Path.Combine( root, PackageCorpusList ) ) )
+		{
+			Log.Error( $"Package shader corpus: {PackageCorpusList} isn't there" );
+			packagesPassed = false;
+		}
+		else if ( presets.Length == 0 )
 		{
 			var packageOutput = Path.Combine( output, "packages" );
 			var packageLog = new List<string>();
@@ -151,8 +154,7 @@ internal class BorealisRenderTests( string[] presets, bool update, bool pullRequ
 			var table = Path.Combine( packageOutput, "results.txt" );
 			foreach ( var line in File.Exists( table ) ? File.ReadAllLines( table ) : [] )
 			{
-				if ( line.Contains( "\tunavailable", StringComparison.Ordinal ) ) Log.Warning( $"Package corpus: {line}" );
-				else Log.Info( $"Package corpus: {line}" );
+				Log.Info( $"Package corpus: {line}" );
 			}
 
 			if ( !packagesPassed ) Log.Error( $"Package shader corpus: a picture doesn't match its approved image, or the run failed; pictures and packages.log are in {output}" );

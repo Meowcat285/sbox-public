@@ -131,13 +131,16 @@ public sealed partial class PassModules : IShaderModules
 		public void Dispose() => System.Threading.Interlocked.Decrement( ref modules.unseen );
 	}
 
-	/// <summary>Stages compiling on the compile threads now (started by a draw that didn't wait, or waiting for), for loads and reports.</summary>
+	/// <summary>
+	/// Stages compiling on the compile threads now (started by a draw that didn't wait, or waiting for), for loads and reports;
+	/// a mount's (<see cref="CompileMounted(string, IEnumerable{string})"/>) only once a draw has asked for it.
+	/// </summary>
 	public int Compiling
 	{
 		get
 		{
 			int count;
-			lock ( stages ) count = running.Values.Count( t => !t.IsCompleted );
+			lock ( stages ) count = running.Values.Count( t => !t.IsCompleted && !(mountOnly.TryGetValue( t, out var p ) && !p.Urgent) );
 			return count + (prewarming is { IsCompleted: false } ? 1 : 0);
 		}
 	}
@@ -396,6 +399,7 @@ public sealed partial class PassModules : IShaderModules
 		var folders = IncludeFolders();
 		var (file, report) = Conversion( shader, StandIns, folders );
 		Tell( report );
+		fileReports.AddOrUpdate( shader, report );
 		if ( report.Module is null ) return null;
 		return embedded.GetValue( shader, s => new( MakeEmbedded( s, file, report, folders ) ) ).Value;
 	}
@@ -424,6 +428,9 @@ public sealed partial class PassModules : IShaderModules
 
 	readonly System.Runtime.CompilerServices.ConditionalWeakTable<PassModule, ConversionReport> reports = new();
 
+	// Each file's own report: files with the same module text (two stand-ins) can differ in why their source wasn't used
+	readonly System.Runtime.CompilerServices.ConditionalWeakTable<ShaderFile, ConversionReport> fileReports = new();
+
 	/// <summary>
 	/// What converting an outdated shader found (<see cref="Conversion"/>), as its module was made; null for a shader that
 	/// isn't outdated, or with <see cref="FromEmbeddedSource"/> off.
@@ -431,7 +438,8 @@ public sealed partial class PassModules : IShaderModules
 	public ConversionReport ReportOf( ShaderFile shader )
 	{
 		if ( shader?.Outdated is null || !FromEmbeddedSource ) return null;
-		if ( EmbeddedModule( shader ) is { } module && reports.TryGetValue( module, out var report ) ) return report;
+		EmbeddedModule( shader );
+		if ( fileReports.TryGetValue( shader, out var report ) ) return report;
 		return Conversion( shader, StandIns, IncludeFolders() ).Report;
 	}
 
@@ -521,7 +529,8 @@ public sealed partial class PassModules : IShaderModules
 			return null;
 		}
 
-		var (name, text) = EmbeddedModuleFile( shader, source );
+		// The content's headers as the device resolves them (IncludeFolders), so the module is named as the device names it
+		var (name, text) = EmbeddedModuleFile( shader, source, [.. SlangCompiler.ContentFolders( SlangCompiler.ContentRoots )] );
 		Directory.CreateDirectory( folder );
 		var path = Path.Combine( folder, name );
 		if ( !File.Exists( path ) ) File.WriteAllText( path, text );
@@ -891,15 +900,59 @@ public sealed partial class PassModules : IShaderModules
 			}
 		}
 
-		var task = Compiler().CompilePassAsync( module, kind, values, priority );
-		if ( priority is not null ) priorities.AddOrUpdate( task, priority );
+		// The stage's entry is reserved before its compile starts (that can read the cache from disk, so not under the lock):
+		// whoever asks meanwhile, a mount or a draw, gets the same task, and one compile runs
+		var reserved = new TaskCompletionSource<CompiledPassStage>( TaskCreationOptions.RunContinuationsAsynchronously );
 		lock ( stages )
 		{
-			if ( !running.TryAdd( key, task ) ) return running[key];
+			if ( stages.ContainsKey( key ) || failed.ContainsKey( key ) ) return null;
+			if ( running.TryGetValue( key, out var raced ) && !(raced.IsFaulted && runningSince.GetValueOrDefault( key ) != generation) )
+			{
+				if ( asked && priorities.TryGetValue( raced, out var queued ) ) queued.Urgent = true;
+				return raced;
+			}
+
+			running[key] = reserved.Task;
 			runningSince[key] = generation;
-			return task;
+			if ( priority is not null ) priorities.AddOrUpdate( reserved.Task, priority );
 		}
+
+		System.Threading.Interlocked.Increment( ref compilesStarted );
+		try
+		{
+			Compiler().CompilePassAsync( module, kind, values, priority ).ContinueWith( t =>
+			{
+				if ( t.IsFaulted ) reserved.TrySetException( t.Exception.InnerExceptions );
+				else if ( t.IsCanceled ) reserved.TrySetCanceled();
+				else reserved.TrySetResult( t.Result );
+			}, TaskScheduler.Default );
+		}
+		catch ( Exception e )
+		{
+			reserved.TrySetException( e );
+		}
+
+		return reserved.Task;
 	}
+
+	int compilesStarted;
+
+	/// <summary>Stage compiles started here (<see cref="Start"/>), for tests.</summary>
+	internal int CompilesStarted => System.Threading.Volatile.Read( ref compilesStarted );
+
+	/// <summary>
+	/// <see cref="Start"/> for a mount: at background priority, and not counted in <see cref="Compiling"/> until a draw asks
+	/// for it, so stages no draw needs don't hold a load's screen.
+	/// </summary>
+	internal Task<CompiledPassStage> StartForMount( PassModule module, StageKind kind, Dictionary<string, int> values )
+	{
+		var task = Start( module, kind, values, asked: false, priority: CompilePriority.Background() );
+		if ( task is not null && priorities.TryGetValue( task, out var priority ) && !priority.Urgent ) mountOnly.AddOrUpdate( task, priority );
+		return task;
+	}
+
+	// Mount compiles no draw has asked for yet (their priority still background)
+	readonly System.Runtime.CompilerServices.ConditionalWeakTable<Task<CompiledPassStage>, CompilePriority> mountOnly = new();
 
 	// A background compile's priority, by its task, for a draw that comes to want it to raise
 	readonly System.Runtime.CompilerServices.ConditionalWeakTable<Task<CompiledPassStage>, CompilePriority> priorities = new();

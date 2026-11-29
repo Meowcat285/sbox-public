@@ -4,21 +4,38 @@ namespace Sandbox.ShaderCompiler;
 /// The combo values a check compiles a module's stage with, so features that only break together are found without
 /// compiling every combination: every combination when there are few (<see cref="EveryUpTo"/>), else each pair of combos
 /// at each pair of their values at least once (all pairs, which also takes every value of each combo once), starting with
-/// every combo at its first value. Only combinations the stage's rules allow and that have its entry point are given.
-/// The editor's upgrade check and the shader corpus use it.
+/// every combo at its first value. Only combinations the stage's rules allow, that set at most one mode
+/// (<see cref="SlangCompiler.OtherModes"/>, as the offline compile takes them) and that have its entry point are given; a pair
+/// some allowed combination has is never left out. A combo of more than <see cref="MaxValues"/> values is checked at its
+/// first, last and evenly spaced values between. The editor's upgrade check and the shader corpus use it.
 /// </summary>
 public static class PassCombinations
 {
 	/// <summary>Up to this many combinations, a check compiles them all.</summary>
 	public const int EveryUpTo = 8;
 
+	/// <summary>The most values of one combo a check takes.</summary>
+	public const int MaxValues = 16;
+
+	/// <summary>Combinations tried in looking for an allowed one that has a pair, before the pair is taken to be forbidden.</summary>
+	const int MaxSearch = 4096;
+
 	/// <summary>The combinations to compile <paramref name="stage"/> of <paramref name="module"/> with (see <see cref="PassCombinations"/>).</summary>
 	public static List<Dictionary<string, int>> ToCheck( PassModule module, StageKind stage, int everyUpTo = EveryUpTo )
 	{
 		if ( !module.Has( stage ) ) return [];
-		var combos = module.Combos( stage ).Select( c => (c.Name, c.Min, Max: Math.Max( c.Min, c.Max )) ).ToList();
-		bool Usable( Dictionary<string, int> values ) => module.AllowsStatic( stage, values ) && module.Allows( stage, values ) && module.Has( stage, values );
+		var declared = module.Combos( stage );
+		var combos = declared.Select( c => (c.Name, c.Min, Max: Math.Max( c.Min, c.Max )) ).ToList();
+		bool Usable( Dictionary<string, int> values ) => !SlangCompiler.OtherModes( declared, values ) && module.AllowsStatic( stage, values ) && module.Allows( stage, values ) && module.Has( stage, values );
 		return ToCheck( combos, Usable, everyUpTo );
+	}
+
+	/// <summary>The values of a combo a check takes: all of them, or at most <see cref="MaxValues"/> from first to last.</summary>
+	internal static int[] Values( int min, int max )
+	{
+		var width = (long)max - min + 1;
+		if ( width <= MaxValues ) return [.. Enumerable.Range( 0, (int)width ).Select( i => (int)(min + (long)i) )];
+		return [.. Enumerable.Range( 0, MaxValues ).Select( i => (int)(min + (width - 1) * i / (MaxValues - 1)) ).Distinct()];
 	}
 
 	/// <summary>
@@ -27,122 +44,128 @@ public static class PassCombinations
 	/// </summary>
 	public static List<Dictionary<string, int>> ToCheck( IReadOnlyList<(string Name, int Min, int Max)> combos, Func<Dictionary<string, int>, bool> usable, int everyUpTo = EveryUpTo )
 	{
-		var first = combos.ToDictionary( c => c.Name, c => c.Min, StringComparer.Ordinal );
+		var values = combos.Select( c => Values( c.Min, Math.Max( c.Min, c.Max ) ) ).ToArray();
 		var sets = new List<Dictionary<string, int>>();
 		var seen = new HashSet<string>( StringComparer.Ordinal );
-		void Add( Dictionary<string, int> values )
+		Dictionary<string, int> Make( int[] at ) => Enumerable.Range( 0, combos.Count ).ToDictionary( k => combos[k].Name, k => values[k][at[k]], StringComparer.Ordinal );
+		bool Add( int[] at )
 		{
-			if ( seen.Add( string.Join( ',', combos.Select( c => values[c.Name] ) ) ) && usable( values ) ) sets.Add( values );
+			var set = Make( at );
+			if ( !usable( set ) ) return false;
+			if ( seen.Add( string.Join( ',', at ) ) ) sets.Add( set );
+			return true;
 		}
 
+		// How many combinations, counted only up to past the limit
 		long count = 1;
-		foreach ( var c in combos ) count = Math.Min( count * (c.Max - c.Min + 1), long.MaxValue / 1024 );
+		foreach ( var v in values )
+		{
+			count *= v.Length;
+			if ( count > everyUpTo ) break;
+		}
 
 		if ( count <= everyUpTo )
 		{
-			// Every combination, the first values first
-			var values = new Dictionary<string, int>( first, StringComparer.Ordinal );
-			for ( var n = 0L; n < count; n++ )
+			// Every combination, the first values first, the last combo changing fastest
+			var at = new int[combos.Count];
+			while ( true )
 			{
-				Add( new Dictionary<string, int>( values, StringComparer.Ordinal ) );
-				for ( int i = combos.Count - 1; i >= 0; i-- )
+				Add( (int[])at.Clone() );
+				var i = combos.Count - 1;
+				for ( ; i >= 0; i-- )
 				{
-					var (name, min, max) = combos[i];
-					if ( values[name] < max )
-					{
-						values[name]++;
-						break;
-					}
-
-					values[name] = min;
+					if ( ++at[i] < values[i].Length ) break;
+					at[i] = 0;
 				}
-			}
 
-			return sets;
+				if ( i < 0 ) return sets;
+			}
 		}
 
+		var first = new int[combos.Count];
 		Add( first );
 		if ( combos.Count == 1 )
 		{
-			var (name, min, max) = combos[0];
-			for ( int v = min + 1; v <= max; v++ ) Add( new Dictionary<string, int>( first, StringComparer.Ordinal ) { [name] = v } );
+			for ( int v = 1; v < values[0].Length; v++ ) Add( [v] );
 			return sets;
 		}
 
 		// All pairs, greedily: each set made for the first pair still uncovered, its other combos chosen to cover the most
-		// pairs still uncovered with the combos already chosen. A set the rules don't allow is tried again with only the
-		// pair set; a pair no allowed set has is left out
+		// pairs still uncovered with the combos already chosen. When the rules refuse that, the other combos are searched
+		// for an allowed combination with the pair; a pair none has is left out
 		var uncovered = new HashSet<(int, int, int, int)>();
 		for ( int i = 0; i < combos.Count; i++ )
 		{
 			for ( int j = i + 1; j < combos.Count; j++ )
 			{
-				for ( int a = combos[i].Min; a <= combos[i].Max; a++ )
+				for ( int a = 0; a < values[i].Length; a++ )
 				{
-					for ( int b = combos[j].Min; b <= combos[j].Max; b++ ) uncovered.Add( (i, a, j, b) );
+					for ( int b = 0; b < values[j].Length; b++ ) uncovered.Add( (i, a, j, b) );
 				}
 			}
 		}
 
-		void Cover( int[] chosen )
+		void Cover( int[] at )
 		{
-			for ( int i = 0; i < chosen.Length; i++ )
+			for ( int i = 0; i < at.Length; i++ )
 			{
-				for ( int j = i + 1; j < chosen.Length; j++ ) uncovered.Remove( (i, chosen[i], j, chosen[j]) );
+				for ( int j = i + 1; j < at.Length; j++ ) uncovered.Remove( (i, at[i], j, at[j]) );
 			}
 		}
 
-		Dictionary<string, int> Values( int[] chosen ) => Enumerable.Range( 0, combos.Count ).ToDictionary( k => combos[k].Name, k => chosen[k], StringComparer.Ordinal );
-
-		Cover( combos.Select( c => c.Min ).ToArray() );
+		if ( sets.Count > 0 ) Cover( first );
 		while ( uncovered.Count > 0 )
 		{
 			var (pi, pa, pj, pb) = uncovered.First();
-			var chosen = combos.Select( c => c.Min ).ToArray();
+			uncovered.Remove( (pi, pa, pj, pb) );
+			var at = new int[combos.Count];
 			var set = new bool[combos.Count];
-			chosen[pi] = pa;
-			chosen[pj] = pb;
-			set[pi] = set[pj] = true;
+			(at[pi], at[pj], set[pi], set[pj]) = (pa, pb, true, true);
 			for ( int k = 0; k < combos.Count; k++ )
 			{
 				if ( set[k] ) continue;
-				var best = combos[k].Min;
-				var bestCovers = -1;
-				for ( int v = combos[k].Min; v <= combos[k].Max; v++ )
+				var (best, bestCovers) = (0, -1);
+				for ( int v = 0; v < values[k].Length; v++ )
 				{
 					var covers = 0;
 					for ( int m = 0; m < combos.Count; m++ )
 					{
-						if ( !set[m] ) continue;
-						if ( uncovered.Contains( m < k ? (m, chosen[m], k, v) : (k, v, m, chosen[m]) ) ) covers++;
+						if ( set[m] && uncovered.Contains( m < k ? (m, at[m], k, v) : (k, v, m, at[m]) ) ) covers++;
 					}
 
-					if ( covers > bestCovers )
-					{
-						best = v;
-						bestCovers = covers;
-					}
+					if ( covers > bestCovers ) (best, bestCovers) = (v, covers);
 				}
 
-				chosen[k] = best;
-				set[k] = true;
+				(at[k], set[k]) = (best, true);
 			}
 
-			var values = Values( chosen );
-			if ( !usable( values ) )
+			if ( Add( at ) || Search( at, pi, pj ) )
 			{
-				// Only the pair away from the first values
-				chosen = combos.Select( c => c.Min ).ToArray();
-				chosen[pi] = pa;
-				chosen[pj] = pb;
-				values = Values( chosen );
+				Cover( at );
 			}
-
-			Add( values );
-			uncovered.Remove( (pi, pa, pj, pb) );
-			if ( usable( values ) ) Cover( chosen );
 		}
 
 		return sets;
+
+		// An allowed combination with the pair at pi and pj: the other combos' values tried in turn (odometer), at most MaxSearch
+		bool Search( int[] at, int pi, int pj )
+		{
+			var others = Enumerable.Range( 0, combos.Count ).Where( k => k != pi && k != pj ).ToArray();
+			foreach ( var k in others ) at[k] = 0;
+			for ( int tries = 0; tries < MaxSearch; tries++ )
+			{
+				if ( Add( at ) ) return true;
+				var n = 0;
+				for ( ; n < others.Length; n++ )
+				{
+					if ( ++at[others[n]] < values[others[n]].Length ) break;
+					at[others[n]] = 0;
+				}
+
+				if ( n == others.Length ) return false;
+			}
+
+			return false;
+		}
 	}
 }

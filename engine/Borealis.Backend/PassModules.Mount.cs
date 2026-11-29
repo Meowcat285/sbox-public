@@ -80,6 +80,7 @@ public sealed partial class PassModules
 			}
 
 			var planned = new List<(int Rank, int Set, PassModule Module, string Shader, StageKind Kind, Dictionary<string, int> Values)>();
+			var best = new Dictionary<string, int>( StringComparer.Ordinal );
 			int modules = 0, noModule = 0;
 			foreach ( var file in compiledFiles )
 			{
@@ -101,13 +102,23 @@ public sealed partial class PassModules
 				}
 
 				modules++;
-				var sets = FeatureSets( shader, used.GetValueOrDefault( Stem( file ) ) );
-				var seen = new HashSet<string>( StringComparer.Ordinal );
+				// A shader no material names is compiled at its features' first values, after every combination a material uses
+				var materialsOf = used.GetValueOrDefault( Stem( file ) );
+				var sets = FeatureSets( shader, materialsOf );
+				var offset = materialsOf is { Count: > 0 } ? 0 : MaxMountFeatureSets;
 				for ( int set = 0; set < sets.Count; set++ )
 				{
 					foreach ( var (rank, kind, values) in MountStages( module, shader, device.Gpu.Capabilities.VertexWaveOps, sets[set] ) )
 					{
-						if ( seen.Add( StageKey( module, kind, values ) ) ) planned.Add( (rank, set, module, Path.GetFileName( file ), kind, values) );
+						// A stage two combinations or modes share keeps the earliest place either gives it
+						var key = StageKey( module, kind, values );
+						var entry = (rank, set + offset, module, Path.GetFileName( file ), kind, values);
+						if ( !best.TryGetValue( key, out var at ) )
+						{
+							best[key] = planned.Count;
+							planned.Add( entry );
+						}
+						else if ( (rank, set + offset).CompareTo( (planned[at].Rank, planned[at].Set) ) < 0 ) planned[at] = entry;
 					}
 				}
 			}
@@ -117,7 +128,7 @@ public sealed partial class PassModules
 			foreach ( var (_, _, module, shader, kind, values) in planned.OrderBy( p => p.Rank ).ThenBy( p => p.Set ).Take( MaxMountStages ) )
 			{
 				var key = StageKey( module, kind, values );
-				if ( Start( module, kind, values, asked: false, priority: CompilePriority.Background() ) is { } task ) started.Add( (module, shader, key, task) );
+				if ( StartForMount( module, kind, values ) is { } task ) started.Add( (module, shader, key, task) );
 			}
 
 			var failedStages = 0;
@@ -182,7 +193,9 @@ public sealed partial class PassModules
 	internal static IEnumerable<(int Rank, StageKind Kind, Dictionary<string, int> Values)> MountStages( PassModule module, ShaderFile shader, bool vertexWaves, int[] features )
 	{
 		var featureValues = FeatureValues( module, shader, features );
-		var seen = new HashSet<string>( StringComparer.Ordinal );
+		// A stage two modes share (a vertex stage of Depth and Default) is given once, with the better mode's rank
+		var found = new List<(int Rank, StageKind Kind, Dictionary<string, int> Values)>();
+		var at = new Dictionary<string, int>( StringComparer.Ordinal );
 		foreach ( var mode in shader.Modes.Count > 0 ? shader.Modes : [new ShaderMode { Name = "Default", Fallback = "", Settings = [] }] )
 		{
 			if ( ModeRank( mode ) is not { } rank ) continue;
@@ -193,9 +206,17 @@ public sealed partial class PassModules
 				var values = StageValues( module, kind, settings, featureValues, null );
 				if ( !module.Has( kind, values ) ) continue;
 				if ( kind == StageKind.Vertex && !vertexWaves ) values[NoVertexWaves] = 1;
-				if ( seen.Add( StageKey( module, kind, values ) ) ) yield return (rank, kind, values);
+				var key = StageKey( module, kind, values );
+				if ( !at.TryGetValue( key, out var i ) )
+				{
+					at[key] = found.Count;
+					found.Add( (rank, kind, values) );
+				}
+				else if ( rank < found[i].Rank ) found[i] = (rank, kind, values);
 			}
 		}
+
+		return found;
 	}
 
 	/// <summary>When a mount compiles a mode's stages (<see cref="MountStages"/>): 0 first; null not at all.</summary>

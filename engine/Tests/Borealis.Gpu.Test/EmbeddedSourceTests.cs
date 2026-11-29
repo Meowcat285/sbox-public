@@ -364,6 +364,182 @@ public class EmbeddedSourceTests : GpuTest
 	}
 
 	/// <summary>
+	/// Many threads asking for the same cold stage at once (a mount and the first draws) start one compile and share its task.
+	/// </summary>
+	[TestMethod]
+	public void OverlappingAsksForAColdStageCompileOnce()
+	{
+		var folder = Folder();
+		try
+		{
+			using var backend = Backend( folder, out var current );
+			backend.Passes.UseOffline = false;
+			backend.Passes.StandIns = false;
+			Write( folder, Outdated( current, Embedded( File.ReadAllText( Source() ) ) ) );
+			var shader = backend.Shaders.Load( "shaders/package_vignette.shader" );
+			var module = backend.Passes.ModuleOf( shader );
+			var (kind, values) = PassModules.FirstStages( module, shader, true ).First();
+
+			var before = backend.Passes.CompilesStarted;
+			var tasks = new System.Threading.Tasks.Task<Sandbox.ShaderCompiler.CompiledPassStage>[16];
+			using var go = new ManualResetEventSlim();
+			var threads = Enumerable.Range( 0, tasks.Length ).Select( i => new Thread( () =>
+			{
+				go.Wait();
+				tasks[i] = i % 2 == 0 ? backend.Passes.StartForMount( module, kind, new Dictionary<string, int>( values ) ) : backend.Passes.Start( module, kind, new Dictionary<string, int>( values ) );
+			} ) ).ToList();
+			threads.ForEach( t => t.Start() );
+			go.Set();
+			threads.ForEach( t => t.Join() );
+
+			Assert.AreEqual( 1, backend.Passes.CompilesStarted - before, "one compile" );
+			var started = tasks.Where( t => t is not null ).Distinct().ToList();
+			Assert.AreEqual( 1, started.Count, "one task for every ask" );
+			started[0].GetAwaiter().GetResult();
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// A mount's compiles no draw has asked for don't count in <see cref="PassModules.Compiling"/>, so a scene that's ready
+	/// isn't held behind a package's unused variants; once a draw asks for one, it counts.
+	/// </summary>
+	[TestMethod]
+	public void UnusedMountCompilesDontHoldALoad()
+	{
+		var folder = Folder();
+		try
+		{
+			using var backend = Backend( folder, out var current );
+			backend.Passes.UseOffline = false;
+			backend.Passes.StandIns = false;
+			Write( folder, Outdated( current, Embedded( File.ReadAllText( Source() ) ) ) );
+			var shader = backend.Shaders.Load( "shaders/package_vignette.shader" );
+			var module = backend.Passes.ModuleOf( shader );
+			var stages = PassModules.FirstStages( module, shader, true ).ToList();
+
+			var tasks = stages.Select( s => backend.Passes.StartForMount( module, s.Kind, s.Values ) ).ToList();
+			var compiling = backend.Passes.Compiling;
+			var pending = tasks.Count( t => t is { IsCompleted: false } );
+			Assert.AreEqual( 0, compiling, $"{pending} mount compiles still running, none asked for" );
+
+			var asked = backend.Passes.Start( module, stages[0].Kind, new Dictionary<string, int>( stages[0].Values ) );
+			if ( !asked.IsCompleted ) Assert.IsTrue( backend.Passes.Compiling >= 1, "asked for: it counts" );
+			foreach ( var t in tasks ) t?.GetAwaiter().GetResult();
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// With a stage budget just big enough for the default draw of the shader a material uses, that's what the mount compiles,
+	/// whatever the order of the files: a shader no material names comes after.
+	/// </summary>
+	[TestMethod]
+	public void MountBudgetGoesToTheShadersMaterialsUse()
+	{
+		var folder = Folder();
+		var budget = PassModules.MaxMountStages;
+		try
+		{
+			using var backend = Backend( folder, out var current );
+			var compiles = new List<string>();
+			backend.Passes.Info = compiles.Add;
+			backend.Passes.UseOffline = false;
+			backend.Passes.StandIns = false;
+			var source = Embedded( File.ReadAllText( Source() ) );
+			Write( folder, Outdated( current, source ), "a_unused" );
+			Write( folder, Outdated( current, source ), "package_vignette" );
+			var material = new Borealis.Source2.Materials.MaterialFile
+			{
+				Name = "used",
+				Shader = "shaders/package_vignette.shader",
+				Ints = new Dictionary<string, int> { ["F_TRANSLUCENT"] = 1 },
+				Floats = new Dictionary<string, float>(),
+				Vectors = new Dictionary<string, float[]>(),
+				Textures = new Dictionary<string, string>(),
+				IntAttributes = new Dictionary<string, int>(),
+				ShaderVersion = 1,
+			};
+
+			var shader = ShaderFile.LoadOutdated( Path.Combine( folder, "shaders", "package_vignette.shader_c" ) );
+			var features = new int[shader.Features.StaticCombos.Length];
+			features[shader.FeatureIndex( "F_TRANSLUCENT" )] = 1;
+			PassModules.MaxMountStages = PassModules.MountStages( backend.Passes.ModuleOf( shader ), shader, true, features ).Count( s => s.Rank == 0 );
+
+			var files = new[] { "a_unused", "package_vignette" }.Select( n => Path.Combine( folder, "shaders", $"{n}.shader_c" ) ).ToList();
+			backend.Passes.CompileMounted( "Test Package", files, () => [material] ).GetAwaiter().GetResult();
+
+			compiles.Clear();
+			var drawn = backend.Shaders.Load( "shaders/package_vignette.shader" );
+			Assert.IsTrue( backend.Shaders.Variant( drawn, "Default", features ) is { FromModule: true } );
+			Assert.AreEqual( 0, compiles.Count( c => c.Contains( "run-time shader compile", StringComparison.Ordinal ) ), string.Join( "\n", compiles ) );
+		}
+		finally
+		{
+			PassModules.MaxMountStages = budget;
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// Two files whose stand-ins are the same module (one with no source, one damaged) each keep their own report, in either
+	/// load order.
+	/// </summary>
+	[TestMethod]
+	[DataRow( true )]
+	[DataRow( false )]
+	public void FilesSharingAModuleKeepTheirOwnReports( bool damagedFirst )
+	{
+		var folder = Folder();
+		try
+		{
+			using var backend = Backend( folder, out var current );
+			backend.Passes.UseOffline = false;
+			Directory.CreateDirectory( Path.Combine( folder, "shaders", "a" ) );
+			Directory.CreateDirectory( Path.Combine( folder, "shaders", "b" ) );
+			File.WriteAllBytes( Path.Combine( folder, "shaders", "a", "same.shader_c" ), Outdated( current, null ) );
+			File.WriteAllBytes( Path.Combine( folder, "shaders", "b", "same.shader_c" ), OutdatedBlock( current, Encoding.UTF8.GetBytes( "not json" ) ) );
+
+			Sandbox.ShaderCompiler.ConversionReport Report( string sub ) => backend.Passes.ReportOf( backend.Shaders.Load( $"shaders/{sub}/same.shader" ) );
+			var (missing, damaged) = damagedFirst ? (Report( "b" ) is var d ? (Report( "a" ), d) : default) : (Report( "a" ), Report( "b" ));
+			Assert.IsNull( missing.SourceProblem );
+			StringAssert.Contains( damaged.SourceProblem, "damaged" );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	const string Rock = "shaders/surface_test_rock.shader";
+
+	/// <summary>
+	/// A package's material shader made into a <c>.shader</c> again from its embedded source (each program blanked in place)
+	/// converts to the same surface as its own <c>.shader</c> does.
+	/// </summary>
+	[TestMethod]
+	public void EmbeddedSourceConvertsAsItsShaderDoes()
+	{
+		var text = File.ReadAllText( Source( Rock ) );
+		var compiled = ShaderFile.Read( ShaderFileTests.Files.Read( Rock ), Rock );
+		var features = (compiled.Features?.StaticCombos ?? []).Select( c => (c.Name, c.Min, c.Max) );
+
+		var direct = Sandbox.ShaderCompiler.ShaderConverter.Convert( text, "surface_test_rock" );
+		var shader = Sandbox.ShaderCompiler.ShaderConverter.ReconstructEmbedded( Embedded( text ), features );
+		var embedded = Sandbox.ShaderCompiler.ShaderConverter.Convert( shader, "surface_test_rock" );
+		Assert.IsNotNull( direct.Source, string.Join( "; ", direct.Notes ) );
+		Assert.AreEqual( Normalized( direct.Source ), Normalized( embedded.Source ) );
+
+		static string Normalized( string source ) => Regex.Replace( source, @"\s+", " " ).Trim();
+	}
+
+	/// <summary>
 	/// A package shader compiled offline from its <c>.shader_c</c> (<see cref="PassModules.CompileEmbeddedOfflineAsync"/>, as
 	/// publishing or a backend job could for every package): the module made from its embedded source and its offline compile
 	/// beside it, in the device's embedded folder, are read like any <c>_c</c>: the package mounts and draws with no compile at
