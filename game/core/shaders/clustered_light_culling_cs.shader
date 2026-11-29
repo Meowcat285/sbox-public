@@ -359,10 +359,10 @@ Mode( Default );
                 while ( any( mask != 0 ) )
                 {
                     const uint slot = PopLowest( mask );
-                    // Once a full cluster has dropped one (ClusterFeature_Overflow, which the tools' light views show), the rest
-                    // can change neither its list nor that: no more tests, though the thread stays in the loop for the barriers
-                    if ( active && ( features & ClusterFeature_Overflow ) == 0 && clusterBox.TouchesLight( SharedSphere[slot], SharedApex[slot], SharedAxis[slot] ) )
+                    if ( active && clusterBox.TouchesLight( SharedSphere[slot], SharedApex[slot], SharedAxis[slot] ) )
                     {
+                        // A full cluster drops the rest, which the tools' views show (ClusterFeature_Overflow). Testing on after
+                        // the first dropped one measured the same as skipping (A10, saturated and ordinary views)
                         if ( count < capacity )
                         {
                             ClusterItemIndices[baseOffset + count] = first + slot;
@@ -476,8 +476,7 @@ Mode( Default );
                 while ( any( mask != 0 ) )
                 {
                     const uint slot = PopLowest( mask );
-                    // As the lights: no more tests once the cluster has dropped one
-                    if ( active && ( features & ClusterFeature_Overflow ) == 0 )
+                    if ( active )
                     {
                         EnvMapBounds envMap = EnvMapBounds::Staged( slot );
                         if ( clusterBox.TouchesEnvMap( envMap ) && ( !boxTest || pixelBox.TouchesEnvMapBox( envMap ) ) )

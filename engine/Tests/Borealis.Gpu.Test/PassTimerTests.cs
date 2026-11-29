@@ -37,6 +37,43 @@ public class PassTimerTests : GpuTest
 	}
 
 	/// <summary>
+	/// A scope begun while another of its list's is open is nested in it (light binning inside setup); one in another list
+	/// that runs meanwhile isn't, whatever its timestamps (async compute beside graphics), nor is the list's own scope's.
+	/// </summary>
+	[TestMethod]
+	public void NestingFollowsTheList()
+	{
+		if ( !Device.Capabilities.Timestamps ) Assert.Inconclusive( "No timestamps on this device" );
+
+		using var timer = new PassTimer( Device );
+		timer.BeginFrame( 1 );
+		var graphics = Device.BeginCommandList( QueueType.Graphics, "Graphics" );
+		timer.ResetIn( graphics );
+		var list = timer.Begin( graphics, "List", PassTimer.ScopeKind.List );
+		var setup = timer.Begin( graphics, "Setup", PassTimer.ScopeKind.Pass );
+		var other = Device.BeginCommandList( QueueType.Graphics, "Other" );
+		var beside = timer.Begin( other, "Beside", PassTimer.ScopeKind.Pass );
+		var binning = timer.Begin( graphics, "Light binning", PassTimer.ScopeKind.Pass );
+		timer.End( graphics, binning );
+		timer.End( other, beside );
+		timer.End( graphics, setup );
+		var after = timer.Begin( graphics, "After", PassTimer.ScopeKind.Pass );
+		timer.End( graphics, after );
+		timer.End( graphics, list );
+		Device.Submit( other );
+		Device.Submit( graphics );
+		Device.WaitIdle();
+
+		var timings = new List<PassTimer.Timing>();
+		Assert.IsTrue( timer.TryRead( 1, timings ) );
+		bool Nested( string name ) => timings.Single( t => t.Name == name ).Nested;
+		Assert.IsTrue( Nested( "Light binning" ), "inside setup, in its list" );
+		Assert.IsFalse( Nested( "Setup" ), "inside only the list's own scope" );
+		Assert.IsFalse( Nested( "Beside" ), "in another list" );
+		Assert.IsFalse( Nested( "After" ), "after setup ended" );
+	}
+
+	/// <summary>
 	/// A frame's queries are reset as it begins, so a list that reaches the GPU before the one that would have reset them
 	/// writes reset queries (validation fails the test otherwise).
 	/// </summary>

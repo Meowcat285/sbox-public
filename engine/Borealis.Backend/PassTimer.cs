@@ -29,6 +29,9 @@ internal sealed class PassTimer : IDisposable
 	{
 		/// <summary>Whether it's a GPU counter sample too (<see cref="Device.Counters"/>).</summary>
 		public bool Sampled { get; init; }
+
+		/// <summary>Whether it began inside another scope of its list that isn't the list's own (light binning inside setup).</summary>
+		public bool Nested { get; init; }
 	}
 
 	/// <summary>Draw calls, pipeline binds, descriptor set binds, rendering scopes and barrier calls recorded.</summary>
@@ -50,7 +53,14 @@ internal sealed class PassTimer : IDisposable
 	public readonly record struct Timing( string Name, ScopeKind Kind, double Start, double End, PipelineCounts Counts, Recorded Recorded )
 	{
 		public double Ms => End - Start;
+
+		/// <summary>Whether it ran inside another of its list's scopes (<see cref="Scope.Nested"/>), whose time holds its own.</summary>
+		public bool Nested { get; init; }
 	}
+
+	// Each list's scopes open now, besides the list's own: whether a scope begins inside another, which another list's
+	// timestamps can't say (async compute overlaps graphics)
+	readonly Dictionary<CommandList, int> openScopes = new();
 
 	/// <summary>A scope in the GPU's absolute timestamp domain, for joining an external trace.</summary>
 	public readonly record struct TickTiming( string Name, ScopeKind Kind, ulong Start, ulong End, int Draws );
@@ -181,9 +191,20 @@ internal sealed class PassTimer : IDisposable
 		// GPU counters sample passes and the caller's own scopes, not whole lists, outermost first
 		var sampled = counters is not null && kind != ScopeKind.List && counters.BeginScope( list, name );
 
+		var nested = false;
+		if ( kind != ScopeKind.List )
+		{
+			lock ( openScopes )
+			{
+				var open = openScopes.GetValueOrDefault( list );
+				nested = open > 0;
+				openScopes[list] = open + 1;
+			}
+		}
+
 		lock ( scopes[slot] )
 		{
-			scopes[slot].Add( new Scope( name, kind, begin, -1, query, Recorded.Of( list ), default ) { Sampled = sampled } );
+			scopes[slot].Add( new Scope( name, kind, begin, -1, query, Recorded.Of( list ), default ) { Sampled = sampled, Nested = nested } );
 			return slot * PerSlot + scopes[slot].Count - 1;
 		}
 	}
@@ -211,6 +232,15 @@ internal sealed class PassTimer : IDisposable
 		}
 
 		if ( s.Sampled ) counters.EndScope( list );
+		if ( s.Kind != ScopeKind.List )
+		{
+			lock ( openScopes )
+			{
+				var open = openScopes.GetValueOrDefault( list ) - 1;
+				if ( open > 0 ) openScopes[list] = open;
+				else openScopes.Remove( list );
+			}
+		}
 
 		// Out of timestamps: still end the query, which began
 		var end = Interlocked.Increment( ref usedTimestamps[at] ) - 1;
@@ -267,7 +297,7 @@ internal sealed class PassTimer : IDisposable
 		{
 			if ( scope.End < 0 || scope.End >= used ) continue;
 			var c = scope.Query >= 0 && scope.Query < counts.Length ? counts[scope.Query] : default;
-			into.Add( new Timing( scope.Name, scope.Kind, (ticks[scope.Begin] - origin) * period, (ticks[scope.End] - origin) * period, c, scope.Recorded ) );
+			into.Add( new Timing( scope.Name, scope.Kind, (ticks[scope.Begin] - origin) * period, (ticks[scope.End] - origin) * period, c, scope.Recorded ) { Nested = scope.Nested } );
 			absolute?.Add( new TickTiming( scope.Name, scope.Kind, ticks[scope.Begin], ticks[scope.End], scope.Recorded.Draws ) );
 		}
 

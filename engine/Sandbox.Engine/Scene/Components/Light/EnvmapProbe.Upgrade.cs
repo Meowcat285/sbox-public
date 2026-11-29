@@ -23,20 +23,12 @@ public partial class EnvmapProbe
 
 	/// <summary>
 	/// v2
-	/// - Projection is drawn as it says. Before, every probe was box-projected whatever it said, so a saved Sphere probe (the
-	///   default) becomes Box and looks as it did.
+	/// - Projection is drawn as it says. Before, every probe was box-projected whatever it said (however it was spelt), so
+	///   every saved probe becomes Box and looks as it did.
 	/// </summary>
 	[Expose, JsonUpgrader( typeof( EnvmapProbe ), 2 )]
 	internal static void Upgrader_v2( JsonObject obj )
 	{
-		var sphere = !obj.TryGetPropertyValue( "Projection", out var projection ) || projection is null
-			|| projection.GetValueKind() switch
-			{
-				System.Text.Json.JsonValueKind.String => (string)projection == nameof( ProjectionMode.Sphere ),
-				System.Text.Json.JsonValueKind.Number => (int)projection == (int)ProjectionMode.Sphere,
-				_ => false,
-			};
-
-		if ( sphere ) obj["Projection"] = nameof( ProjectionMode.Box );
+		obj["Projection"] = nameof( ProjectionMode.Box );
 	}
 }

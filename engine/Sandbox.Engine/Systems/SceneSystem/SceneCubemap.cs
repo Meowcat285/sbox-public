@@ -27,7 +27,8 @@ public sealed class SceneCubemap : SceneLight
 	{
 	}
 
-	internal SceneCubemap( SceneWorld sceneWorld, Texture texture, BBox bounds, Transform transform, Color tint, float feathering, int projectionMode = 0 ) : base()
+	// Box unless asked: every probe was drawn box-projected before projection was honoured (SkyBox2D's sky probe is made here)
+	internal SceneCubemap( SceneWorld sceneWorld, Texture texture, BBox bounds, Transform transform, Color tint, float feathering, int projectionMode = (int)ProjectionMode.Box ) : base()
 	{
 		Assert.IsValid( sceneWorld );
 

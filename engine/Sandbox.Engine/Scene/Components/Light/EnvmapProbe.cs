@@ -86,6 +86,10 @@ public sealed partial class EnvmapProbe : Component, Component.ExecuteInEditor, 
 		}
 	}
 
+	/// <summary>
+	/// How reflections are corrected for where they're seen from: against the probe's box, or the sphere through its corners.
+	/// Box by default, as every probe was drawn before projection was honoured, so a probe made in code looks as it did.
+	/// </summary>
 	[Property, Space]
 	public ProjectionMode Projection
 	{
@@ -97,8 +101,8 @@ public sealed partial class EnvmapProbe : Component, Component.ExecuteInEditor, 
 
 			UpdateSceneObject();
 		}
+	} = ProjectionMode.Box;
 
-	}
 	[Property]
 	public Color TintColor
 	{
