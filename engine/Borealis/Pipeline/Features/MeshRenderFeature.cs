@@ -176,12 +176,6 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 		public FrameBufferReadArea ReadArea = FrameBufferReadArea.Empty;
 
 		/// <summary>
-		/// A main view's objects drawn lit outside its depth prepass (translucent, faded, unprepassed, overlays, custom objects):
-		/// receivers of the sun's shadows the depth doesn't hold, by their bounds (<see cref="Shadows.ShadowReceiverMasks"/>).
-		/// </summary>
-		public readonly List<(Vector3 Center, Vector3 Extents)> Receivers = new();
-
-		/// <summary>
 		/// Whether anything the view draws needs a stencil in its depth (<see cref="GpuMaterial.NeedsStencil"/>).
 		/// </summary>
 		public bool Stencil;
@@ -235,7 +229,6 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 			Callbacks = 0;
 			FrameBufferReads = 0;
 			ReadArea = FrameBufferReadArea.Empty;
-			Receivers.Clear();
 			Stencil = false;
 		}
 	}
@@ -602,7 +595,6 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 				var customDistance = (customRuns & DistanceSortedLists) != 0 ? TranslucentSortDistance( centers[index], extents[index], sortCamera ) : 0;
 				AddToLists( customRuns, k, index, c.Bin.Key, customDistance, !custom.IsOpaque, custom.RenderOrder );
 				layers.Custom |= customRuns;
-				if ( !pass.IsShadow ) layers.Receivers.Add( (centers[index], extents[index]) );
 				if ( custom.WantsFrameBufferCopy && !pass.IsShadow && (customRuns & FrameBufferCopyingLists) != 0 )
 				{
 					// Its shader may read anywhere
@@ -623,8 +615,6 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 				c.Bin = keep.Class.Bin = BinFor( (MeshObject)objects[index], keep.Lod, keep.Probe );
 			}
 
-			// Anything but the opaque list (which the prepass draws) and static overlays (on the surfaces it drew) is a receiver it doesn't hold
-			if ( !pass.IsShadow && (c.Runs & ~(MeshRuns.Opaque | MeshRuns.StaticOverlay)) != 0 ) layers.Receivers.Add( (centers[index], extents[index]) );
 			frameBufferReads |= c.FrameBufferReads;
 			if ( keepArea && c.FrameBufferReads != 0 ) readArea.Add( centers[index], extents[index], worldToProjection );
 			stencil |= c.Stencil;
@@ -1491,9 +1481,6 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 
 	/// <summary>Where a prepared view's frame-buffer readers are on its screen.</summary>
 	internal FrameBufferReadArea ReadArea( ViewPass view ) => view.State<RunLists>( this ).ReadArea;
-
-	/// <summary>The view's receivers its depth prepass doesn't hold (<see cref="RunLists.Receivers"/>).</summary>
-	internal List<(Vector3 Center, Vector3 Extents)> NonDepthReceivers( ViewPass view ) => view.State<RunLists>( this ).Receivers;
 
 	/// <summary>
 	/// The first run that copies the frame where <see cref="Draw"/> draws it (a reader drawn in colour), in its run order.

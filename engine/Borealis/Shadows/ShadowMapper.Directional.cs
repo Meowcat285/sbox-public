@@ -85,13 +85,6 @@ internal partial class ShadowMapper
 		/// that view exactly takes them.
 		/// </summary>
 		public bool Culled;
-
-		/// <summary>
-		/// Their casters may be culled by <see cref="Fit"/>'s receiver masks too (<see cref="ShadowReceiverMasks"/>): its depth. Only that
-		/// view and a refraction from its camera (<see cref="SameFrustum"/>) take them; the refraction sees the surfaces that depth holds
-		/// under the translucent water, whose box the CPU marks.
-		/// </summary>
-		public bool Masked;
 	}
 
 	/// <summary>
@@ -511,8 +504,7 @@ internal partial class ShadowMapper
 			&& (cache.LastCascades.SubWorlds == fit.SubWorlds || fit.SharesCascades && (fit.SubWorlds & ~cache.LastCascades.SubWorlds) == 0)
 			&& cameraPosition.DistanceSquared( cache.LastCascades.CameraPosition ) <= cache.LastCascades.RadiusSquared
 			&& (!cache.LastCascades.ForLead || SameView( cache.LastCascades.Fit, fit ))
-			&& (!cache.LastCascades.Culled || SameView( cache.LastCascades.Fit, fit ) || SameFrustum( cache.LastCascades.Fit, fit ))
-			&& (!cache.LastCascades.Masked || SameView( cache.LastCascades.Fit, fit ) || SameFrustum( cache.LastCascades.Fit, fit )) )
+			&& (!cache.LastCascades.Culled || SameView( cache.LastCascades.Fit, fit ) || SameFrustum( cache.LastCascades.Fit, fit )) )
 		{
 			// The lead took its own: they're its cascades now, for the views after it as any view's are
 			if ( !leading ) cache.LastCascades.ForLead = false;
@@ -637,7 +629,6 @@ internal partial class ShadowMapper
 			ForLead = leading,
 			Fit = fit,
 			Culled = culled,
-			Masked = culled && ShadowReceiverMasks.Enabled,
 		};
 
 		GPUDirectionalLightData = gpuShadowData;

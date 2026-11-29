@@ -342,12 +342,6 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	public bool GpuDrivenResidentCull { get; set; } = !HasSwitch( "-no-resident-cull" );
 
 	/// <summary>
-	/// Sun shadow views' resident culls wait for their receiver masks, dispatched after the depth prepass instead of in setup
-	/// (<c>BackendContext.DispatchDeferredResidentCulls</c>), so the masks cull their resident casters too. <c>-no-deferred-resident-culls</c> turns it off.
-	/// </summary>
-	public bool DeferredResidentCulls { get; set; } = !HasSwitch( "-no-deferred-resident-culls" );
-
-	/// <summary>
 	/// In the resident cull, a forward pass that compacts lists what its prepass draws ids for from its plan's records, in the
 	/// same dispatch (<see cref="GpuDrivenPlan.IdsFrom"/>). On by default; <c>-resident-cull-stamps</c> turns it off, and such
 	/// passes cull in a second dispatch that reads the stamps their prepass's culling wrote.
@@ -2755,8 +2749,6 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	}
 
 	internal override void ReleaseCullStats( int slot ) => CullStats?.Release( slot );
-
-	internal override long ReceiverMaskCulledTriangles => CullStats?.MaskCulledTriangles ?? -1;
 
 	internal override CulledCounts CullCounts( int slot ) => CullStats is { } stats && slot > 0 ? stats.Counts( slot ) : default;
 

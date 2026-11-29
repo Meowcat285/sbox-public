@@ -130,14 +130,9 @@ internal sealed partial class BackendContext
 	/// resident filter, whether resident meshes skip the size test, the filter's settled and restless stamps), LOD camera
 	/// and LOD width, and how fragments pick generated levels (<see cref="LodMode"/>).
 	/// </summary>
-	void WriteCullView( in GpuDrivenCull cull, Span<byte> bytes, bool noColor, uint hizBits = uint.MaxValue, uint hizCandidates = 0, bool receivers = false )
+	void WriteCullView( in GpuDrivenCull cull, Span<byte> bytes, bool noColor, uint hizBits = uint.MaxValue, uint hizCandidates = 0 )
 	{
 		ref var view = ref MemoryMarshal.AsRef<CullViewRecord>( bytes[..CullViewRecord.Size] );
-
-		// A sun shadow view's receiver mask, only for a cull recorded after the mask is made (not the setup's resident cull)
-		var mask = receivers ? ReceiverMaskSlot( cull ) : -1;
-		view.ReceiverMask = mask >= 0 ? (uint)mask : uint.MaxValue;
-		view.ReceiverMaskAt = mask >= 0 ? (uint)cull.ReceiverMaskAt : 0;
 		var planes = view.Planes;
 		(planes[0], planes[1], planes[2], planes[3], planes[4], planes[5]) = (cull.Left, cull.Right, cull.Bottom, cull.Top, cull.Near, cull.Far);
 		view.CameraAndThreshold = cull.CameraAndThreshold;
@@ -183,92 +178,8 @@ internal sealed partial class BackendContext
 	/// for the calls to draw from. A forward pass that compacts lists what its prepass draws ids for, from its plan's records;
 	/// one whose records don't name its prepass's plan reads the stamps its prepass's culling wrote, in a second dispatch.
 	/// </summary>
-	/// <summary>The bindless slot of a view's receiver masks' buffer (<c>GpuDrivenCull.ReceiverMasks</c>), or -1 for none.</summary>
-	int ReceiverMaskSlot( in GpuDrivenCull cull ) => cull.Shadow && cull.ReceiverMasks is { Resource: BackendBuffer { Live: true } buffer } ? Gpu.BindlessIndex( buffer.Handle ) : -1;
-
-	/// <summary>
-	/// Whether a view's resident cull waits for its receiver masks (<c>GpuDrivenCull.ReceiverMasks</c>): a sun shadow view's, whose
-	/// casters the masks cull, dispatched by <see cref="DispatchDeferredResidentCulls"/> once they're made.
-	/// </summary>
-	bool DefersResident( in GpuDrivenCull cull ) => ReceiverMaskSlot( cull ) >= 0 && device.DeferredResidentCulls;
-
-	/// <summary>The resident culls this setup left for after the receiver masks, until taken.</summary>
-	readonly DeferredResidentCulls residentDeferred = new();
-
-	internal override object TakeDeferredResidentCulls() => residentDeferred.Count > 0 ? residentDeferred : null;
-
-	/// <summary>
-	/// Dispatch the resident culls a setup left for after the receiver masks (<see cref="TakeDeferredResidentCulls"/>), and make
-	/// their regions ready for the shadow views' draws, in this context's list after the masks.
-	/// </summary>
-	internal override void DispatchDeferredResidentCulls( object deferred )
-	{
-		if ( recording is null || deferred is not DeferredResidentCulls culls ) return;
-		CloseScope( flushClears: false );
-		var list = recording.List;
-		const PipelineStage compute = PipelineStage.ComputeShader;
-		const MemoryAccess shaderReadWrite = MemoryAccess.ShaderRead | MemoryAccess.ShaderWrite;
-		var levels = device.LodStore?.State ?? default;
-		var stats = device.CullStats?.Buffer ?? default;
-		var timer = device.PassTimer;
-		var scope = timer?.Begin( list, "Resident cull (receivers)", PassTimer.ScopeKind.Own, count: false ) ?? -1;
-		residentConstants ??= new byte[Marshal.SizeOf<ResidentCullConstants>()];
-		for ( int i = 0; i < culls.Count; i++ )
-		{
-			var cull = culls[i];
-			if ( levels.IsValid ) ResidentBufferReady( list, levels, compute, shaderReadWrite );
-			if ( stats.IsValid ) ResidentBufferReady( list, stats, compute, shaderReadWrite );
-			cull.Constants.CopyTo( residentConstants, 0 );
-			DispatchResidentShader( cull.Shader, cull.Buffer, default, cull.Entries, cull.LodFade );
-			if ( cull.SqueezeRuns > 0 )
-			{
-				ResidentBufferReady( list, cull.Buffer, compute, shaderReadWrite );
-				MemoryMarshal.Write( residentConstants, new ResidentCullConstants { Squeeze = cull.SqueezeAt, SqueezeRuns = (uint)cull.SqueezeRuns, Merge = 1 } );
-				DispatchResidentShader( cull.Shader, cull.Buffer, default, cull.SqueezeRuns * 64, default );
-			}
-
-			// The shadow views' draws read their indirect arguments and instance records
-			foreach ( var (buffer, offset, bytes) in cull.Regions )
-				ResidentBufferReady( list, buffer, PipelineStage.DrawIndirect | PipelineStage.VertexShader, MemoryAccess.IndirectRead | MemoryAccess.ShaderRead, offset, bytes );
-		}
-
-		if ( levels.IsValid ) ResidentBufferReady( list, levels, compute, shaderReadWrite );
-		if ( stats.IsValid ) ResidentBufferReady( list, stats, compute, shaderReadWrite );
-		timer?.End( list, scope );
-		culls.Clear();
-	}
-
-	/// <summary>A setup's resident culls left for after the receiver masks: each dispatch's inputs, kept between frames.</summary>
-	internal sealed class DeferredResidentCulls
-	{
-		internal sealed class Cull
-		{
-			public ShaderFile Shader;
-			public BufferHandle Buffer, LodFade;
-			public int Entries, SqueezeRuns;
-			public uint SqueezeAt;
-			public readonly byte[] Constants = new byte[Marshal.SizeOf<ResidentCullConstants>()];
-			public readonly List<(BufferHandle Buffer, long Offset, long Bytes)> Regions = new();
-		}
-
-		readonly List<Cull> culls = new();
-		public int Count { get; private set; }
-		public Cull this[int i] => culls[i];
-
-		public Cull Add()
-		{
-			if ( Count == culls.Count ) culls.Add( new Cull() );
-			var cull = culls[Count++];
-			cull.Regions.Clear();
-			return cull;
-		}
-
-		public void Clear() => Count = 0;
-	}
-
 	internal override void CullResident( ReadOnlySpan<GpuDrivenCull> views )
 	{
-		residentDeferred.Clear();
 		if ( !GpuDriven || recording is null || !UsesPlans || !device.GpuDrivenResidentCull || device.ResidentCullShader is not { } shader ) return;
 
 		var frame = device.GpuDrivenFrame;
@@ -364,17 +275,12 @@ internal sealed partial class BackendContext
 		// one view's stamps, and culls that touch none join whichever
 		foreach ( var group in residentGroups ) group.Clear();
 		var groups = 0;
-		var deferredFrom = -1;
-		for ( int phase = 0; phase < 3; phase++ )
+		for ( int phase = 0; phase < 2; phase++ )
 		{
 			var phaseStart = groups;
-			if ( phase == 2 ) deferredFrom = groups;
 			foreach ( var work in residentWork )
 			{
-				// Phase 2: sun shadow views culled by receiver masks, dispatched once the masks are made (DispatchDeferredResidentCulls)
-				var deferred = DefersResident( views[work.ViewIndex] );
-				if ( deferred != (phase == 2) ) continue;
-				if ( !deferred && (work.Lists && !work.FromPrepass) != (phase == 1) ) continue;
+				if ( (work.Lists && !work.FromPrepass) != (phase == 1) ) continue;
 				var found = -1;
 				for ( int g = phaseStart; g < groups && found < 0; g++ )
 				{
@@ -441,7 +347,7 @@ internal sealed partial class BackendContext
 				PublishResidentStamps( r.List, MemoryAccess.ShaderRead );
 				if ( levels.IsValid ) ResidentBufferReady( r.List, levels, compute, shaderReadWrite );
 			}
-			DispatchResident( shader, residentGroups[g], views, frame, defer: deferredFrom >= 0 && g >= deferredFrom );
+			DispatchResident( shader, residentGroups[g], views, frame );
 		}
 
 		// The later lists read indirect arguments and instance records, not index data, from these regions.
@@ -541,7 +447,7 @@ internal sealed partial class BackendContext
 	}
 
 	/// <summary>One dispatch over a group's plans: the items, the views, and each view's region, in one allocation.</summary>
-	void DispatchResident( ShaderFile shader, List<ResidentAssignment> group, ReadOnlySpan<GpuDrivenCull> views, uint frame, bool defer = false )
+	void DispatchResident( ShaderFile shader, List<ResidentAssignment> group, ReadOnlySpan<GpuDrivenCull> views, uint frame )
 	{
 		var tables = device.GpuDrivenTables;
 
@@ -642,7 +548,7 @@ internal sealed partial class BackendContext
 			var hizHeadBytes = work.HiZ ? HiZTailBytes( plan.Runs.Length * MultiDraw.Size, 0 ) : 0;
 			var hizRuns = MemoryMarshal.Cast<uint, MultiDraw>( runWords.AsSpan() );
 			var hiz = !work.HiZ ? default : deviceRegion ? WriteHiZTail( data.Slice( stagedAt + inputBytes, hizHeadBytes ), 0, hizRuns, layout.HiZFirstSlot, layout.HiZ ) : WriteHiZTail( region, layout.HiZ, hizRuns, layout.HiZFirstSlot );
-			WriteCullView( views[work.ViewIndex], region, plan.Key.NoColor, work.HiZ ? HiZBitsSlot( work.Visibility ) : uint.MaxValue, work.HiZ ? (uint)(regionOffset + hiz.Candidates) : 0, receivers: defer );
+			WriteCullView( views[work.ViewIndex], region, plan.Key.NoColor, work.HiZ ? HiZBitsSlot( work.Visibility ) : uint.MaxValue, work.HiZ ? (uint)(regionOffset + hiz.Candidates) : 0 );
 			if ( !deviceRegion ) region.Slice( CullViewBytes, SeenBytes( plan ) ).Clear();
 
 			if ( listing )
@@ -720,28 +626,8 @@ internal sealed partial class BackendContext
 			list.CopyBuffer( upload.Buffer, upload.Offset, buffer, offset, headerBytes );
 			BarrierCullInputs( list );
 		}
-		device.CountResidentCull( residentItems.Count, group.Count, entries );
-		if ( defer )
-		{
-			// Its inputs are copied in now; the dispatch waits for the receiver masks
-			var later = residentDeferred.Add();
-			later.Shader = shader;
-			later.Buffer = buffer;
-			later.Entries = (int)entries;
-			later.LodFade = fades.States;
-			residentConstants.CopyTo( later.Constants, 0 );
-			later.SqueezeRuns = squeezeNow;
-			later.SqueezeAt = (uint)(offset + squeezeAt);
-			foreach ( var work in group )
-			{
-				var key = work.Plan.Key;
-				var regionBytes = ResidentRegion( work.Plan, key.Ids, work.Lists || key.Meshlets, work.HiZ ).Bytes;
-				later.Regions.Add( (work.Region.Buffer, work.Region.Offset, regionBytes) );
-			}
-			return;
-		}
-
 		DispatchResidentShader( shader, buffer, visibility?.Stamps ?? default, (int)entries, fades.States );
+		device.CountResidentCull( residentItems.Count, group.Count, entries );
 		if ( squeezeNow == 0 ) return;
 
 		// The empty commands the cull's instanced draws left, squeezed out of their multi-draws before anything draws them

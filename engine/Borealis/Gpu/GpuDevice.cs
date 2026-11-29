@@ -295,12 +295,6 @@ public abstract class GpuDevice
 	/// <summary>A slot for a render system to count what the GPU culls let through (<see cref="CullCounts"/>), 0 when the device counts none.</summary>
 	internal virtual int AcquireCullStats() => 0;
 
-	/// <summary>
-	/// The triangles the shadow views' receiver masks left out (<see cref="Shadows.ShadowReceiverMasks"/>) in a frame a few back,
-	/// from the culls' counters; -1 where the device doesn't count them.
-	/// </summary>
-	internal virtual long ReceiverMaskCulledTriangles => -1;
-
 	/// <summary>Give back a slot from <see cref="AcquireCullStats"/>.</summary>
 	internal virtual void ReleaseCullStats( int slot ) { }
 

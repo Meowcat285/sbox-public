@@ -577,8 +577,6 @@ internal sealed partial class AggregateRenderFeature : RenderFeature
 			SettledStamp = GpuContext.StampWord( view.SettledStamp ),
 			RestlessStamp = GpuContext.StampWord( view.RestlessStamp ),
 			StatsSlot = statsSlot,
-			ReceiverMasks = view.IsShadow && view.ReceiverMaskAt >= 0 ? view.ReceiverMasks : null,
-			ReceiverMaskAt = Math.Max( view.ReceiverMaskAt, 0 ),
 		};
 	}
 

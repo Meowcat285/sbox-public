@@ -64,11 +64,6 @@ internal sealed class CullStats : IDisposable
 		lock ( gate ) taken &= ~(1 << slot);
 	}
 
-	long maskCulled = -1;
-
-	/// <summary>The triangles the shadow views' receiver masks left out, in the frame whose copy came back last; -1 before one has.</summary>
-	public long MaskCulledTriangles => System.Threading.Volatile.Read( ref maskCulled );
-
 	/// <summary>The slot's counts for the frame whose copy came back last.</summary>
 	public CulledCounts Counts( int slot ) => counts[slot];
 
@@ -93,8 +88,6 @@ internal sealed class CullStats : IDisposable
 	{
 		if ( haveLast )
 		{
-			// Slot 0's first words: the triangles receiver masks left out
-			System.Threading.Volatile.Write( ref maskCulled, Math.Max( Triangles( now, last, -2 ), 0 ) );
 			for ( int slot = 1; slot < Slots; slot++ )
 			{
 				var at = slot * SlotBytes / 4;

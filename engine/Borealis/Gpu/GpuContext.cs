@@ -497,18 +497,6 @@ internal abstract class GpuContext : IDisposable
 	}
 
 	/// <summary>
-	/// After <see cref="CullResident"/>, on the setup's context: the culls it left for after the receiver masks (sun shadow
-	/// views', <see cref="GpuDrivenCull.ReceiverMasks"/>), or null. Hand them to <see cref="DispatchDeferredResidentCulls"/>
-	/// in the frame, after the masks are made and before the shadow views draw: their draws read what those culls write.
-	/// </summary>
-	internal virtual object TakeDeferredResidentCulls() => null;
-
-	/// <summary>Dispatch the culls <see cref="TakeDeferredResidentCulls"/> gave, in this context's list.</summary>
-	internal virtual void DispatchDeferredResidentCulls( object deferred )
-	{
-	}
-
-	/// <summary>
 	/// The view's culling for <see cref="DrawGpuDriven"/> to repeat on the GPU over every fragment of an aggregate (the
 	/// same frustum and size tests the CPU makes): the frustum's six planes, the camera and squared size threshold
 	/// (<see cref="Culling.SizeCull"/>), and whether it's a shadow view (fragments that cast no shadow drop out).
@@ -586,13 +574,6 @@ internal abstract class GpuContext : IDisposable
 		/// Such a call culls itself, never in the setup's resident cull.
 		/// </summary>
 		public bool KeepsOrder;
-
-		/// <summary>
-		/// A sun shadow view's receiver masks (<see cref="Shadows.ShadowReceiverMasks"/>) and its mask's byte offset in them: a cull
-		/// recorded after the masks are made keeps only casters whose box's footprint across the light meets a set cell. Null for none.
-		/// </summary>
-		public GpuBuffer ReceiverMasks;
-		public int ReceiverMaskAt;
 	}
 
 	/// <summary>

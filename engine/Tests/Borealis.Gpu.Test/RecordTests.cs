@@ -58,7 +58,7 @@ public class RecordTests
 
 		// The layout rule: fields in order, four-byte aligned, no padding, as ByteAddressBuffer.Load<T> reads
 		var view = definitions.Record( "CullViewRecord" );
-		Assert.AreEqual( 176, view.Size );
+		Assert.AreEqual( 160, view.Size );
 		Assert.AreEqual( 96, view.Field( "CameraAndThreshold" ).Offset );
 		Assert.AreEqual( 16, view.Field( "Planes" ).Stride );
 		var entry = definitions.Record( "ResidentCullEntryRecord" );

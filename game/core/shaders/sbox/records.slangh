@@ -109,31 +109,6 @@ struct CullViewRecord
 	uint LodMode;
 	/// The generated levels' error units: pixels per unit at distance 1, or texels per unit, over the limit.
 	float LodUnits;
-	/// A sun shadow view's receiver mask (ShadowReceiverMasks): the bindless slot of the buffer holding it, or 0xffffffff for none.
-	uint ReceiverMask;
-	/// The byte offset of its mask (a ReceiverMaskHeader, then its bits) in that buffer.
-	uint ReceiverMaskAt;
-	/// Unused: the record stays a multiple of 16 bytes.
-	uint Reserved0;
-	uint Reserved1;
-};
-
-/// Where a sun shadow view's shadows can be read (borealis_shadow_receivers_cs): a grid of ReceiverMaskCells by ReceiverMaskCells
-/// cells over its map, a bit each, after this header. A caster whose box misses every set cell shadows no pixel through the map.
-struct ReceiverMaskHeader
-{
-	/// World to the map's clip x and y (its projection's first two rows).
-	float4 RowX;
-	float4 RowY;
-	/// The cascade's selection sphere and the one before it (xyz, radius widened by the margin): only points within either
-	/// mark the mask. A negative radius: every point does.
-	float4 Sphere0;
-	float4 Sphere1;
-	/// The margin in clip units (filter and normal offset), and whether the mask culls (non-zero).
-	float Margin;
-	uint Culls;
-	uint Reserved0;
-	uint Reserved1;
 };
 
 /// A fragment in the fragment table: a piece of an aggregate the GPU culls on its own (BackendContext.WriteFragments).

@@ -63,10 +63,6 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 	// The view being prepared - the mapper calls back into RenderShadowView in the middle of Prepare
 	RenderWorld world;
 	ViewPass main;
-
-	/// <summary>The main view's sun shadow views' receiver masks this frame (<see cref="ShadowReceiverMasks"/>); null until a frame makes one.</summary>
-	internal ShadowReceiverMasks ReceiverMasks => receiverMasks;
-	ShadowReceiverMasks receiverMasks;
 	int featureCount;
 
 	public ShadowSystem( RenderSystem system )
@@ -169,8 +165,6 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 		this.featureCount = featureCount;
 		passes.Clear();
 		drawn.Clear();
-		receiverMasks ??= ShadowReceiverMasks.Enabled ? new ShadowReceiverMasks() : null;
-		receiverMasks?.Begin( system.Device );
 		keptCascades = 0;
 		PartialRestores = 0;
 		mapper.InFlight = true;
@@ -653,8 +647,6 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 		pass.ClearShadowRegion = desc.Region != 0;
 		pass.HasReceivers = desc.HasReceivers;
 		pass.Receivers = desc.Receivers;
-		pass.ReceiverMasks = null;
-		pass.ReceiverMaskAt = -1;
 
 		var view = pass.View;
 		view.Name = desc.Name;
@@ -669,21 +661,8 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 		view.Update();
 
 		// A sun's view culls only where its shadows can reach the receivers reading it, across the light
-		float x0 = -1, x1 = 1, y0 = -1, y1 = 1;
-		if ( desc.HasReceivers && desc.Orthographic && desc.Receivers.ClipRect( view.WorldToProjection, desc.Width, out x0, out x1, out y0, out y1 ) )
+		if ( desc.HasReceivers && desc.Orthographic && desc.Receivers.ClipRect( view.WorldToProjection, desc.Width, out var x0, out var x1, out var y0, out var y1 ) )
 			view.CullWithin( x0, x1, y0, y1 );
-
-		// And, on the GPU, only where the main view's depth and the receivers it doesn't hold read it (ShadowReceiverMasks)
-		if ( desc.HasReceivers && desc.Orthographic && ShadowReceiverMasks.Enabled && system.DepthPrepass && main?.View is { Reflection: false, Capture: false, Orthographic: false } )
-		{
-			receiverMasks ??= new ShadowReceiverMasks();
-			var at = receiverMasks.Add( view.WorldToProjection, desc.Receivers );
-			if ( at >= 0 )
-			{
-				pass.ReceiverMasks = receiverMasks.Buffer;
-				pass.ReceiverMaskAt = at;
-			}
-		}
 
 		// Local-light views share a sphere query during CullPasses.
 		pass.LightSphere = desc.Orthographic ? null : (desc.Position, desc.ZFar);
@@ -1487,8 +1466,6 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 
 	public void Dispose()
 	{
-		receiverMasks?.Dispose();
-		receiverMasks = null;
 		foreach ( var pass in passPool.Values ) system.Device.ReleaseView( pass );
 		passPool.Clear();
 		tilesRaw?.Dispose();

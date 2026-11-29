@@ -187,13 +187,6 @@ internal sealed class ViewPass
 	internal bool HasReceivers;
 
 	/// <summary>
-	/// A sun shadow view's receiver mask, made from the main view's depth after its prepass (<see cref="Shadows.ShadowReceiverMasks"/>):
-	/// the masks' buffer and this view's byte offset in it, or null and -1.
-	/// </summary>
-	internal GpuBuffer ReceiverMasks;
-	internal int ReceiverMaskAt = -1;
-
-	/// <summary>
 	/// The objects a feature drew in this view, by world index.
 	/// </summary>
 	public List<int> Visible( RenderFeature feature ) => visible[feature.Index];
@@ -250,7 +243,5 @@ internal sealed class ViewPass
 		SlopeScaledDepthBias = 0;
 		LightSphere = null;
 		HasReceivers = false;
-		ReceiverMasks = null;
-		ReceiverMaskAt = -1;
 	}
 }

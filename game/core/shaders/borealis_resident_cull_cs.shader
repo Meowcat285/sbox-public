@@ -19,7 +19,6 @@ Mode( Default );
 #include "sbox/view.slangh"
 #include "sbox/record_offsets.slangh"
 #include "sbox/lod_fade.slangh"
-#include "sbox/receiver_mask.slangh"
 
 // The raw buffer array in the bindless set (binding 63): the fragment and draw tables
 #ifndef BINDLESS_VERTEX_BUFFERS_DECLARED
@@ -71,15 +70,6 @@ static const uint None = 0xffffffffu;
 // slot a render system (view flags bits 8-15) and a kind of pass each (shadow; else depth, view flag 32; else forward): batches
 // with a survivor, survivors, then triangles' low and high words
 static const uint StatsSlotBytes = 64;
-
-// The triangles receiver masks leave out, in slot 0's first two words (low, high), which no view's counts use
-void CountMaskCulled( uint nTriangles )
-{
-	uint nOld;
-	g_Stats.InterlockedAdd( 0, nTriangles, nOld );
-	if ( nOld + nTriangles < nOld )
-		g_Stats.InterlockedAdd( 4, 1, nOld );
-}
 
 void CountSurvivors( uint nViewFlags, uint nBatches, uint nSurvivors, uint nTriangles )
 {
@@ -721,18 +711,6 @@ void Squeeze( uint nGroup, uint nThread )
 			bKept = false;
 		if ( bSize && vCamera.w < 0 && flRadiusSquared < -vCamera.w )
 			bKept = false;
-
-		// A sun shadow view's receiver mask (sbox/receiver_mask.slangh): a caster whose shadow reaches no receiver of its map
-		uint2 vReceivers = uint2( frame.Load( vView.x + CullViewRecord_ReceiverMask ), frame.Load( vView.x + CullViewRecord_ReceiverMaskAt ) );
-		bool bMaskCulled = false;
-		if ( bKept && vReceivers.x != None )
-		{
-			bKept = ReceiverMaskKeeps( g_bindless_VertexBuffers[ vReceivers.x ], vReceivers.y, vCenter, vExtents );
-			bMaskCulled = !bKept;
-		}
-		uint nMaskCulled = WaveActiveSum( bMaskCulled ? vDraw.y / 3 : 0u );
-		if ( nMaskCulled != 0 && ( vViewFlags.x & 16 ) != 0 && WaveIsFirstLane() )
-			CountMaskCulled( nMaskCulled );
 
 		// No lane in this wave can contribute a draw, an LOD update or a counter for this view.
 		if ( !WaveActiveAnyTrue( bKept ) )
