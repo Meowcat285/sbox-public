@@ -9,7 +9,7 @@ using System.IO;
 namespace BorealisGpuTests;
 
 /// <summary>
-/// A shader's own light loop (<c>Light::Count</c>, <c>Light::From</c>, as a <c>.shader</c> writes one) sees every light the
+/// A shader's own light loop (<c>Light::CountAll</c>, <c>Light::From</c>, as a <c>.shader</c> writes one) sees every light the
 /// stock shading lights the pixel with, as the stock loops see it: a baked local light through a lightmap (its index 128 and a
 /// fractional strength), a baked extra sun through it too (with its own shadow map), the sun with its cascades or only its
 /// contact shadows, an extra sun with its map, and a clustered light, near the origin and far from it. A package's source
@@ -101,6 +101,10 @@ public class LightParityTests : RenderGpuTest
 				s_vParityNormal = vNormalWs;
 
 				[branch]
+				// Mode 2: the extra suns' count as the view's constants give it, which shaders have always read whole
+				if ( g_flRoughnessScale > 1.5 )
+					return float4( g_DirectionalLightDirection.w, 0, 0, 1 );
+
 				if ( g_flRoughnessScale > 0.5 )
 				{
 					Material m = Material::Init( i );
@@ -113,7 +117,11 @@ public class LightParityTests : RenderGpuTest
 				}
 
 				float3 vSum = 0;
+			#ifdef LIGHT_PARITY_ADDS_SUN
 				const uint nLights = Light::Count( i.vPositionSs );
+			#else
+				const uint nLights = Light::CountAll( i.vPositionSs );
+			#endif
 				for ( uint k = 0; k < nLights; k++ )
 				{
 					Light light = Light::From( vPositionWs, i.vPositionSs, k, i.vLightmapUV, vNormalWs );
@@ -138,8 +146,9 @@ public class LightParityTests : RenderGpuTest
 	/// What a frame draws: the floor lightmapped or not, the sun on, its cascades and contact shadows, everything moved by an
 	/// offset, and whether the shader is a package's (an older engine's, from the source its .shader_c embeds) that adds the
 	/// sun itself.
+	/// SunSlot: the sun's bake index in every texel at that strength (it has a baked entry then), none without.
 	/// </summary>
-	record Scene( string Name, bool Baked, bool Sun = true, int Cascades = 1, bool ContactShadows = false, Vector3 Offset = default, bool Package = false );
+	record Scene( string Name, bool Baked, bool Sun = true, int Cascades = 1, bool ContactShadows = false, Vector3 Offset = default, bool Package = false, float? SunSlot = null, bool ExtraSuns = true );
 
 	/// <summary>A lightmapped floor: the baked light at index 128 at a quarter strength, the baked extra sun, the unbaked extra sun, and the sun, which has no bake index and so lights it directly.</summary>
 	[TestMethod]
@@ -149,13 +158,34 @@ public class LightParityTests : RenderGpuTest
 		var lit = Compare( new Scene( "baked", Baked: true ) );
 		var dark = Compare( new Scene( "baked-no-sun", Baked: true, Sun: false ) );
 
-		// The unbaked sun lights the baked floor in both, as an unbaked extra sun does
-		foreach ( var (mode, on, off) in new[] { ("custom", lit.Custom, dark.Custom), ("stock", lit.Stock, dark.Stock) } )
+		// The sun with a baked entry, at no strength in the floor's texels and at half (a quarter, squared): it lights the
+		// baked floor only through them, not directly as well
+		var none = Compare( new Scene( "baked-indexed-none", Baked: true, SunSlot: 0 ) );
+		var half = Compare( new Scene( "baked-indexed-half", Baked: true, SunSlot: 0.5f ) );
+
+		foreach ( var (mode, pick) in new (string, Func<(float[] Custom, float[] Stock, float Count), float[]>)[] { ("custom", r => r.Custom), ("stock", r => r.Stock) } )
 		{
-			var brighter = Patch( on ) - Patch( off );
-			TestContext.WriteLine( $"{mode}: the sun adds {brighter:F4} to the floor's patch" );
-			Assert.IsTrue( brighter > 0.1f, $"{mode}: the unbaked sun lights the baked floor (it adds {brighter:F4})" );
+			// The unbaked sun lights the baked floor in both, as an unbaked extra sun does
+			var full = Patch( pick( lit ) ) - Patch( pick( dark ) );
+			var fromNone = Patch( pick( none ) ) - Patch( pick( dark ) );
+			var fromHalf = Patch( pick( half ) ) - Patch( pick( dark ) );
+			TestContext.WriteLine( $"{mode}: the sun adds {full:F4} unbaked, {fromNone:F4} baked at strength 0, {fromHalf:F4} baked at 0.25" );
+			Assert.IsTrue( full > 0.1f, $"{mode}: the unbaked sun lights the baked floor (it adds {full:F4})" );
+			Assert.IsTrue( Math.Abs( fromNone ) < 0.02f * full, $"{mode}: a baked sun at no strength adds nothing ({fromNone:F4})" );
+			Assert.AreEqual( 0.25f * full, fromHalf, 0.03f * full, $"{mode}: a baked sun at 0.25 adds a quarter of its light ({fromHalf:F4} of {full:F4})" );
 		}
+	}
+
+	/// <summary>
+	/// The extra suns' count in the view's constants (<c>g_DirectionalLightDirection.w</c>) stays exact when the sun has a
+	/// baked entry: a shader compiled against it before, or a package reading it, walks no more suns than there are.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void ExtraSunCountStaysExactWithAnIndexedSun()
+	{
+		Assert.AreEqual( 0, Compare( new Scene( "indexed-no-extras", Baked: true, SunSlot: 0.5f, ExtraSuns: false ) ).Count );
+		Assert.AreEqual( 2, Compare( new Scene( "indexed-extras", Baked: true, SunSlot: 0.5f ) ).Count );
 	}
 
 	/// <summary>A floor without baked lighting: the sun and its cascades, the extra suns and a clustered point light.</summary>
@@ -198,7 +228,7 @@ public class LightParityTests : RenderGpuTest
 	[TestMethod]
 	public void PackageThatAddsTheSunItselfGetsItOnce() => Compare( new Scene( "package", Baked: false, Package: true ) );
 
-	(float[] Custom, float[] Stock) Compare( Scene scene )
+	(float[] Custom, float[] Stock, float Count) Compare( Scene scene )
 	{
 		var folder = Path.Combine( Path.GetTempPath(), $"borealis-light-parity-{Guid.NewGuid():N}" );
 		Directory.CreateDirectory( Path.Combine( folder, "shaders" ) );
@@ -236,6 +266,7 @@ public class LightParityTests : RenderGpuTest
 
 			var custom = Render( backend, shader, mode: 0, scene );
 			var stock = Render( backend, shader, mode: 1, scene );
+			var count = Render( backend, shader, mode: 2, scene );
 			Assert.AreEqual( 0, errors.Count, string.Join( "\n", errors ) );
 
 			Save( Rgba( custom ), Width, Height, $"light-parity-{scene.Name}-custom" );
@@ -258,7 +289,7 @@ public class LightParityTests : RenderGpuTest
 			Assert.IsTrue( sum / channels < 0.005, $"the shader's loop differs from stock's by {sum / channels:F5} on average" );
 			// Contact shadows' march differs by a few pixels from one frame drawn to the next on its own (ContactShadowTests)
 			Assert.IsTrue( far < channels / (scene.ContactShadows ? 100 : 500), $"{far} of {channels} channels differ from stock's" );
-			return (custom, stock);
+			return (custom, stock, count[(Height * 3 / 4 * Width + Width / 2) * 4]);
 		}
 		finally
 		{
@@ -302,24 +333,36 @@ public class LightParityTests : RenderGpuTest
 		world.Lighting.SunContactShadows = scene.ContactShadows;
 
 		// A package written before the suns were listed knows only the sun
-		if ( !scene.Package )
+		if ( !scene.Package && scene.ExtraSuns )
 			world.Lighting.ExtraSuns.Add( new ExtraSun { Direction = new Vector3( -0.6f, 0.4f, -1 ).Normal, Color = new Color( 0.5f, 0.7f, 1.0f ), Shadows = true } );
 
 		ShaderParameters lightmap = null;
 		if ( scene.Baked )
 		{
-			// Every texel: the light baked at index 128 at strength 0.5² and the baked extra sun (index 3) at 0.8²
-			var indices = backend.CreateTexture( Texture( TextureFormat.RGBA8888, [128, 3, 0, 0] ), "Light parity indices" );
-			var strengths = backend.CreateTexture( Texture( TextureFormat.RGBA16161616F, Halfs( 0.5f, 0.8f, 0, 0 ) ), "Light parity strengths" );
+			// Every texel: the light baked at index 128 at strength 0.5², the baked extra sun (index 3) at 0.8², and the sun
+			// (index 7) at its slot's strength squared when it has a baked entry
+			var indices = backend.CreateTexture( Texture( TextureFormat.RGBA8888, [128, 3, (byte)(scene.SunSlot is null ? 0 : 7), 0] ), "Light parity indices" );
+			var strengths = backend.CreateTexture( Texture( TextureFormat.RGBA16161616F, Halfs( 0.5f, 0.8f, scene.SunSlot ?? 0, 0 ) ), "Light parity strengths" );
+			if ( scene.SunSlot is not null )
+			{
+				var baked = LightBinnerFeature.PackExtraSun( new ExtraSun { Direction = world.Lighting.SunDirection, Color = world.Lighting.SunColor } );
+				baked.Flags &= ~LightBinnerFeature.ExtraSunFlag;
+				world.Lighting.SunBaked = baked;
+				world.Lighting.SunBakeIndex = 7;
+			}
+
 			var irradiance = backend.CreateTexture( Texture( TextureFormat.RGBA16161616F, Halfs( 0, 0, 0, 0 ) ), "Light parity irradiance" );
 			var direction = backend.CreateTexture( Texture( TextureFormat.RGBA16161616F, Halfs( 0.5f, 0.5f, 1, 1 ) ), "Light parity direction" );
 			lightmap = backend.BakedLightmapParameters( [indices, strengths, irradiance, direction], new System.Numerics.Vector2( 1, 1 ) );
 
 			world.Add( new LightObject( LightObject.LightKind.Point, new Transform( at + new Vector3( 60, -40, 150 ) ) ) { Radius = 2000, Color = new Color( 2, 1, 0.5f ), Baked = true, BakeIndex = 128 } );
 
-			var sun = new ExtraSun { Direction = new Vector3( 0.5f, -0.6f, -1 ).Normal, Color = new Color( 0.9f, 0.4f, 0.4f ), Shadows = true, BakeIndex = 3 };
-			sun.Baked = LightBinnerFeature.PackExtraSun( sun );
-			world.Lighting.ExtraSuns.Add( sun );
+			if ( scene.ExtraSuns )
+			{
+				var sun = new ExtraSun { Direction = new Vector3( 0.5f, -0.6f, -1 ).Normal, Color = new Color( 0.9f, 0.4f, 0.4f ), Shadows = true, BakeIndex = 3 };
+				sun.Baked = LightBinnerFeature.PackExtraSun( sun );
+				world.Lighting.ExtraSuns.Add( sun );
+			}
 		}
 		else
 		{

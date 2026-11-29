@@ -304,7 +304,8 @@ internal sealed partial class LightBinnerFeature : RenderFeature
 		context.SetConstants( ClusterConstantsName, new ClusterConstants
 		{
 			Counts = new( ClusterCountX, ClusterCountY, ClusterCountZ, ClusterCount ),
-			InvCounts = new( 1.0f / ClusterCountX, 1.0f / ClusterCountY, 1.0f / ClusterCountZ, 0 ),
+			// w: whether the sun has a baked entry (PrimarySunIndexed in sbox/light_binner.slangh), in a lane nothing else reads
+			InvCounts = new( 1.0f / ClusterCountX, 1.0f / ClusterCountY, 1.0f / ClusterCountZ, SunIndexed ? 1 : 0 ),
 			ZParams = new( logScale, -MathF.Log( near ) * logScale, near, far ),
 			ScreenParams = new( width, height, 1.0f / width, 1.0f / height ),
 

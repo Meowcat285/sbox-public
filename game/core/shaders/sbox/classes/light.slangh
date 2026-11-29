@@ -440,16 +440,18 @@ struct Light
         return From( vPositionWs, vPositionSs, nLightIndex, vLightMapUV, ComputeShadowReceiverNormal( vPositionWs ) );
     }
 
-    // Every light, suns included. A package's source (an older engine's, compiled from what its .shader_c embeds) was written
-    // when the list ended at the baked slots and may add the sun itself: it keeps that list (SBOX_EMBEDDED_LIGHTS_WITHOUT_SUNS,
-    // which PassConverter.FromEmbedded defines)
+    // The cluster's lights and the baked slots, as the list has always been: shaders written against it (packages, whichever
+    // way they compile) add the sun themselves, so it doesn't list the suns
     static uint Count( float4 vPositionSs )
     {
-        uint nCount = Cluster::Query( ClusterItemType_Light, vPositionSs ).Count + StaticLight::Count();
-    #ifndef SBOX_EMBEDDED_LIGHTS_WITHOUT_SUNS
-        nCount += SunLight::Count( StaticLight::Count() > 0 );
-    #endif
-        return nCount;
+        return Cluster::Query( ClusterItemType_Light, vPositionSs ).Count + StaticLight::Count();
+    }
+
+    // Every light the stock shading lights the pixel with: Count's, then the suns (SunLight::Count). From takes any index
+    // below it. For a loop that lights with everything, as stock does
+    static uint CountAll( float4 vPositionSs )
+    {
+        return Count( vPositionSs ) + SunLight::Count( StaticLight::Count() > 0 );
     }
 };
 

@@ -103,7 +103,7 @@ cbuffer ViewEnvironment EXTERNAL_DESC_SET( b, g_viewSet, 0 )
 	// ClusteredLightingConstants (common/classes/ClusterCulling.hlsl)
 	//
 	float4 ClusterCounts;        // xyz = tile counts, w = total
-	float4 ClusterInvCounts;     // xyz = 1/counts, w = unused
+	float4 ClusterInvCounts;     // xyz = 1/counts, w = 1 when the sun has a baked entry (PrimarySunIndexed)
 	float4 ClusterZParams;       // x = log scale, y = log bias, z = near, w = far
 	float4 ClusterScreenParams;  // xy = size, zw = 1/size
 	float4 ClusterCapacitiesVec; // xyz = capacity per type

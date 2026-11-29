@@ -181,9 +181,6 @@ public static partial class PassConverter
 	{
 		var text = new StringBuilder();
 		text.Append( "// " ).Append( name ).Append( " from the source embedded in its compiled file, as a pass module (docs/reference/borealis-pass-modules.md)\n" );
-		// Its Light::Count as it was when it was written: the cluster's lights and the baked slots, without the suns, which such
-		// a shader may add itself (sbox/classes/light.slangh)
-		text.Append( "#define SBOX_EMBEDDED_LIGHTS_WITHOUT_SUNS\n" );
 		text.Append( "#include \"sbox/pass.slangh\"\n" );
 		text.Append( "#include \"sbox/embedded.slangh\"\n" );
 		foreach ( var (feature, min, max) in features ?? [] ) text.Append( "Feature( " ).Append( feature ).Append( ", " ).Append( min ).Append( ".." ).Append( max ).Append( ", \"\" );\n" );

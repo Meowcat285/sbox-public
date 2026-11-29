@@ -1134,6 +1134,7 @@ struct Light{
   static Light From(float3 vPositionWs,float4 vPositionSs,uint nLightIndex,float2 vLightMapUV,float3 vReceiverNormalWs){...}
   static Light From(float3 vPositionWs,float4 vPositionSs,uint nLightIndex,float2 vLightMapUV=0.0f){...}
   static uint Count(float4 vPositionSs){...}
+  static uint CountAll(float4 vPositionSs){...}
 };
 #endif
 == sbox/classes/light_modulators.slangh
