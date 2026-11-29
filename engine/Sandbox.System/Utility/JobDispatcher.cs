@@ -689,7 +689,7 @@ internal static class JobDispatcher
 		// Ints between two workers' words: 64 bytes, so each word has its own cache line
 		const int Stride = 16;
 
-		readonly delegate* unmanaged<nint, nint, nint, nint, nint, nint, nint, nint> syscall;
+		readonly delegate* unmanaged< nint, nint, nint, nint, nint, nint, nint, nint > syscall;
 		readonly nint futexCall;
 		readonly int[] words;
 		readonly int[] idle;
@@ -703,7 +703,7 @@ internal static class JobDispatcher
 
 		FutexParking( nint syscall, nint futexCall, int capacity )
 		{
-			this.syscall = (delegate* unmanaged<nint, nint, nint, nint, nint, nint, nint, nint>)syscall;
+			this.syscall = (delegate* unmanaged< nint, nint, nint, nint, nint, nint, nint, nint >)syscall;
 			this.futexCall = futexCall;
 			words = GC.AllocateArray<int>( capacity * Stride, pinned: true );
 			idle = new int[capacity];
