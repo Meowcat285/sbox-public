@@ -430,6 +430,14 @@ internal sealed partial class BackendContext
 		/// <summary>The <c>UncompressedTangentFrame</c> the bound <c>$Globals</c> were written with.</summary>
 		public bool Tangent;
 
+		/// <summary>The stage's bindings, their kinds and binding numbers, read once rather than through the stage's list per bind.</summary>
+		public readonly ShaderBinding[] Bindings;
+		public readonly BindingKind[] Kinds;
+		public readonly int[] Numbers;
+
+		/// <summary>By set (0 to 3), the indices of the stage's bindings in it, in order.</summary>
+		public readonly int[][] InSet = new int[4][];
+
 		/// <summary>By binding, whether an object's attributes can set what it reads, as of the cache's layer names version.</summary>
 		bool[] objectNames;
 		int objectNamesVersion = -1;
@@ -450,6 +458,19 @@ internal sealed partial class BackendContext
 
 			Bound = new Binding[stage.Bindings.Count];
 			Resolved = new bool[stage.Bindings.Count];
+
+			Bindings = new ShaderBinding[stage.Bindings.Count];
+			Kinds = new BindingKind[Bindings.Length];
+			Numbers = new int[Bindings.Length];
+			var inSet = new List<int>[InSet.Length];
+			for ( int i = 0; i < Bindings.Length; i++ )
+			{
+				var b = Bindings[i] = stage.Bindings[i];
+				(Kinds[i], Numbers[i]) = (b.Kind, b.Binding);
+				if ( (uint)b.Set < (uint)InSet.Length ) (inSet[b.Set] ??= []).Add( i );
+			}
+
+			for ( int set = 0; set < InSet.Length; set++ ) InSet[set] = inSet[set]?.ToArray() ?? [];
 		}
 
 		/// <summary>By binding, whether an object's attributes (<see cref="MaterialObjectCache.IsLayerName"/>) can set what it reads.</summary>
@@ -518,34 +539,34 @@ internal sealed partial class BackendContext
 		}
 
 		var perObject = layerEpoch != 0 ? info.ObjectNames( stage, device.MaterialCache ) : null;
+		var inSet = info.InSet[set];
+		if ( inSet.Length > 64 ) throw new InvalidOperationException( $"{stage.Entry} binds more than 64 resources in set {set}" );
 		Span<Binding> bindings = stackalloc Binding[64];
 		var count = 0;
-		for ( int i = 0; i < stage.Bindings.Count; i++ )
+		foreach ( var i in inSet )
 		{
-			var b = stage.Bindings[i];
-			if ( b.Set != set ) continue;
-			if ( count == bindings.Length ) throw new InvalidOperationException( $"{stage.Entry} binds more than {bindings.Length} resources in set {set}" );
+			var kind = info.Kinds[i];
 
 			// The records buffer is bound as the draw's record was written in it, never as a pass state resolved it: if writing
 			// it grew the records into a new buffer, its offset is past the end of the one bound before, which the draw then read
 			// beyond (a GPU page fault where that buffer ended its memory block)
-			if ( b.Kind == BindingKind.MaterialRecords )
+			if ( kind == BindingKind.MaterialRecords )
 			{
 				boundRecords = drawRecords.IsValid ? drawRecords : device.Surfaces.Records.Buffer;
-				bindings[count++] = Binding.Storage( b.Binding, boundRecords );
+				bindings[count++] = Binding.Storage( info.Numbers[i], boundRecords );
 				continue;
 			}
 
 			if ( perObject is not null && perObject[i] )
 			{
-				bindings[count++] = SurfaceBinding( stage, b, info.Tokens[i], info.Samplers[i] );
+				bindings[count++] = SurfaceBinding( stage, info.Bindings[i], info.Tokens[i], info.Samplers[i] );
 				continue;
 			}
 
-			var globals = b.Kind == BindingKind.Globals;
+			var globals = kind == BindingKind.Globals;
 			if ( !info.Resolved[i] || (globals && info.Tangent != uncompressedTangentFrame) )
 			{
-				info.Bound[i] = SurfaceBinding( stage, b, info.Tokens[i], info.Samplers[i] );
+				info.Bound[i] = SurfaceBinding( stage, info.Bindings[i], info.Tokens[i], info.Samplers[i] );
 				info.Resolved[i] = true;
 				if ( globals ) info.Tangent = uncompressedTangentFrame;
 			}
