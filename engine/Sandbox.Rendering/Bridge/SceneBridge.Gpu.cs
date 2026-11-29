@@ -262,9 +262,11 @@ internal sealed partial class SceneBridge
 			frame.SetOutputConstants( viewport, targetSize );
 
 			// The first run after post processing joins the copy when it would read the frame's pixels where the copy puts
-			// them: unmirrored, the frame the output's size and filling it, with nothing drawn between them (early UI)
+			// them: unmirrored, the frame the output's size and filling it, with nothing drawn between them (early UI), and
+			// the frame all of the output: not a camera's blended over the cameras' before it (a view model's), whose run
+			// reads what they drew too
 			var color = frame.Color;
-			var withRun = !flipX && !flipY && !earlyUI && viewport.Left == 0 && viewport.Top == 0
+			var withRun = !flipX && !flipY && !earlyUI && (camera.ClearFlags & ClearFlags.Color) != 0 && viewport.Left == 0 && viewport.Top == 0
 				&& viewport.Width == targetSize.x && viewport.Height == targetSize.y
 				&& color.Width == (int)targetSize.x && color.Height == (int)targetSize.y;
 			CopyFrame( camera, frame, encode, flipX, flipY, withRun );
