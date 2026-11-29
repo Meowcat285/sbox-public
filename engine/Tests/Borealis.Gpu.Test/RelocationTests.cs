@@ -163,18 +163,82 @@ public class RelocationTests : GpuTest
 		Device.HangSeconds = 1;
 		var stall = DeviceLostTests.Stall( Device, kept );
 		if ( stall is null ) Assert.Inconclusive( "No separate compute queue" );
-		Device.Allocator.Drain( block );
-		Device.BeginFrame();
+		var finished = false;
+		try
+		{
+			Device.Allocator.Drain( block );
+			Device.BeginFrame();
 
-		Assert.IsTrue( Device.IsHung );
-		Assert.AreEqual( 0, Device.Relocations, "the wait didn't see the GPU finish" );
-		Assert.AreEqual( 0, Device.RelocatedBuffers );
-		Assert.AreEqual( 0, Device.RelocatedBindings );
-		Assert.AreEqual( memory, Device.Get( kept ).Buffer, "the buffer keeps its memory" );
-		Assert.AreSame( block, Device.Get( kept ).Memory.Block );
-		Assert.AreEqual( (ulong)Size, block.Used );
+			Assert.IsTrue( Device.IsHung );
+			Assert.AreEqual( 0, Device.Relocations, "the wait didn't see the GPU finish" );
+			Assert.AreEqual( 0, Device.RelocatedBuffers );
+			Assert.AreEqual( 0, Device.RelocatedBindings );
+			Assert.AreEqual( memory, Device.Get( kept ).Buffer, "the buffer keeps its memory" );
+			Assert.AreSame( block, Device.Get( kept ).Memory.Block );
+			Assert.AreEqual( (ulong)Size, block.Used );
+		}
+		finally
+		{
+			finished = DeviceLostTests.SignalStall( Device, stall.Value );
+		}
 
-		DeviceLostTests.SignalStall( Device, stall.Value );
+		Assert.IsTrue( finished, "the stalled list finished once signalled" );
+		for ( int i = 0; i <= Device.FramesInFlight; i++ ) Device.BeginFrame();
+		Assert.AreEqual( memory, Device.Get( kept ).Buffer, "nothing moves on a lost device" );
+
+		Device.Destroy( set );
+		Device.Destroy( kept );
+		foreach ( var buffer in rest ) Device.Destroy( buffer );
+		var errors = TakeValidationErrors();
+		CollectionAssert.AreEqual( new[] { "Borealis.Gpu.DeviceLost" }, errors, string.Join( ", ", errors ) );
+	}
+
+	/// <summary>
+	/// A move whose own copy runs into the host timeout: nothing is swapped, so the buffer, its bindless slot and the set that
+	/// binds it still name its own memory, which the copy may still be reading, and the copy it was writing is kept. Once
+	/// the copy finishes, nothing moves on the lost device.
+	/// </summary>
+	[TestMethod]
+	[Timeout( 60_000 )]
+	public void AHostTimeoutDuringTheCopyMovesNothing()
+	{
+		var (kept, block, rest) = SparseBlock();
+		var data = new byte[Size];
+		for ( int i = 0; i < data.Length; i++ ) data[i] = (byte)(i * 7 + 1);
+		Device.WriteBuffer( kept, data );
+		var slot = Device.BindlessIndex( kept );
+		var layout = Device.CreateBindingLayout( [new BindingSlot( 0, BindingType.StorageBuffer, ShaderStages.Compute )] );
+		var set = Device.CreateBindingSet( layout, [Binding.Storage( 0, kept )] );
+		var memory = Device.Get( kept ).Buffer;
+		var buffers = Device.ListResources().Buffers.Count;
+
+		Device.HangSeconds = 1;
+		if ( Device.QueueFor( QueueType.Compute ) == Device.QueueFor( QueueType.Graphics ) ) Assert.Inconclusive( "No separate compute queue" );
+		ulong? never = null;
+		var finished = false;
+		try
+		{
+			// The relocation's copy, once the GPU is idle, waits for what only the host signals: its wait times out
+			Device.RelocationWaitsForTests = () => new SyncPoint( QueueType.Compute, (never = DeviceLostTests.Never( Device )).Value );
+			Device.Allocator.Drain( block );
+			Device.BeginFrame();
+
+			Assert.IsTrue( Device.IsHung );
+			Assert.AreEqual( 0, Device.Relocations, "the copy wasn't seen to finish" );
+			Assert.AreEqual( 0, Device.RelocatedBuffers );
+			Assert.AreEqual( 0, Device.RelocatedBindings );
+			Assert.AreEqual( memory, Device.Get( kept ).Buffer, "the buffer and its bindless slot still name its own memory" );
+			Assert.AreSame( block, Device.Get( kept ).Memory.Block );
+			Assert.AreEqual( slot, Device.BindlessIndex( kept ) );
+			Assert.AreEqual( buffers + 1, Device.ListResources().Buffers.Count, "the copy is kept" );
+		}
+		finally
+		{
+			Device.RelocationWaitsForTests = null;
+			finished = never is { } value && DeviceLostTests.Signal( Device, value, Device.LastSubmitted( QueueType.Graphics ) );
+		}
+
+		Assert.IsTrue( finished, "the copy finished once signalled" );
 		for ( int i = 0; i <= Device.FramesInFlight; i++ ) Device.BeginFrame();
 		Assert.AreEqual( memory, Device.Get( kept ).Buffer, "nothing moves on a lost device" );
 
@@ -336,8 +400,8 @@ public class RelocationTests : GpuTest
 	}
 
 	/// <summary>
-	/// A move that fails part way, before its copy reaches the GPU, puts back what it had swapped: the buffer names its own
-	/// memory again, with its contents, the gate is open, and the next frame moves it.
+	/// A move that fails part way through swapping, after its copy ran, puts back what it had swapped: the buffer names its
+	/// own memory again, with its contents, the gate is open, and the next frame moves it.
 	/// </summary>
 	[TestMethod]
 	public void AMoveThatFailsPartWayPutsBackWhatItSwapped()

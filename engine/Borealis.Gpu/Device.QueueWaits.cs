@@ -74,6 +74,13 @@ public sealed partial class Device
 		var ticks = graphicsQueue.Wait( graphics );
 		if ( computeQueue != graphicsQueue ) ticks += computeQueue.Wait( compute );
 		Waited( reason, ticks );
-		return !IsLost && graphicsQueue.HasReached( graphics ) && computeQueue.HasReached( compute );
+		return SeenToFinish( new SyncPoint( QueueType.Graphics, graphics ) ) && SeenToFinish( new SyncPoint( QueueType.Compute, compute ) );
 	}
+
+	/// <summary>
+	/// Whether the GPU is seen to have reached <paramref name="point"/> on a device that's still there. Lost is asked after
+	/// the timeline is read, as reading it can find the device lost (the timeline past what was submitted) and give the
+	/// point as reached.
+	/// </summary>
+	internal bool SeenToFinish( SyncPoint point ) => IsComplete( point ) && !IsLost;
 }

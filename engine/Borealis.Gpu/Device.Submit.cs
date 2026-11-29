@@ -1687,7 +1687,7 @@ public sealed unsafe partial class Device
 	{
 		var point = Submit( list );
 		WaitFor( point, reason );
-		var done = !IsLost && IsComplete( point );
+		var done = SeenToFinish( point );
 		TryRecycle( list, point );
 		return done;
 	}

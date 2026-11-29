@@ -206,34 +206,50 @@ public sealed unsafe partial class Device
 				return;
 			}
 
-			Relocations++;
 			var waited = System.Diagnostics.Stopwatch.GetTimestamp();
 
-			// The copy runs and is waited for here, before the gate opens: nothing submitted after it, on either queue, can see
-			// the new memory before it holds the contents
+			// The copies run and are waited for here, before anything is swapped or the gate opens: nothing submitted after
+			// them, on either queue, can see the new memory before it holds the contents
 			var list = BeginCommandList( QueueType.Graphics, "Relocation" );
 			var copied = false;
 			try
 			{
 				list.Barrier( PipelineStage.AllCommands, MemoryAccess.MemoryWrite, PipelineStage.Transfer, MemoryAccess.TransferRead | MemoryAccess.TransferWrite );
-				foreach ( var (moving, copy) in bufferMoves ) MoveBuffer( moving, copy, list );
-				foreach ( var (moving, copy) in textureMoves ) MoveTexture( moving, copy, list );
+				foreach ( var (moving, copy) in bufferMoves ) CopyBufferFor( moving, copy, list );
+				foreach ( var (moving, copy) in textureMoves ) CopyTextureFor( moving, copy, list );
 				list.Barrier( PipelineStage.Transfer, MemoryAccess.TransferWrite, PipelineStage.AllCommands, MemoryAccess.MemoryRead | MemoryAccess.MemoryWrite );
-				copied = SubmitAndRecycle( list, QueueWaitReason.Relocation );
+				var held = RelocationWaitsForTests?.Invoke() ?? default;
+				var point = Submit( list, held.IsValid ? new ReadOnlySpan<SyncPoint>( in held ) : default );
+				WaitFor( point, QueueWaitReason.Relocation );
+				copied = SeenToFinish( point );
+				TryRecycle( list, point );
 			}
 			catch
 			{
-				// Sent: the copy runs, and what was swapped stands. Not sent: nothing was copied, so what was swapped already goes
-				// back to its own memory, and the copies are freed
+				// Sent: the copies run into memory nothing names yet, and they're kept. Not sent: nothing was copied, and the
+				// copies are freed
 				if ( list.Submitted.IsValid ) throw;
 				list.Discard();
-				UndoMoves();
+				ReleaseCopies( 0, 0 );
 				throw;
 			}
 
-			// The copy not seen to finish (the device was lost while waiting): it may still be running, reading the old memory
-			// the copies' handles hold now, so nothing more is written and the copies are kept
+			// The copy not seen to finish (the device was lost while waiting): it may still be running, reading the memory
+			// everything still names and writing the copies, so nothing is swapped or written and both are kept
 			if ( !copied ) return;
+
+			// Each handle takes its copy's memory, its bindless slots with it; a failure part way swaps back what it swapped
+			Relocations++;
+			try
+			{
+				foreach ( var (moving, copy) in bufferMoves ) MoveBuffer( moving, copy );
+				foreach ( var (moving, copy) in textureMoves ) MoveTexture( moving, copy );
+			}
+			catch
+			{
+				UndoMoves();
+				throw;
+			}
 
 			// Views made of moved textures are made again over their new images, in their slots
 			if ( movedTextures.Count > 0 ) RemakeViews();
@@ -403,16 +419,22 @@ public sealed unsafe partial class Device
 		textureMoves.RemoveRange( texturesFrom, textureMoves.Count - texturesFrom );
 	}
 
-	/// <summary>
-	/// Move a device buffer into its copy (<see cref="CopyFor(BufferHandle)"/>): copied on <paramref name="list"/>, then the
-	/// two swap their Vulkan buffers and memory, so the handle names the new one and the copy's handle the old, which goes
-	/// with it. Its bindless slot and the bindless buffers it's bound to point at the new one.
-	/// </summary>
-	void MoveBuffer( BufferHandle buffer, BufferHandle copy, CommandList list )
+	/// <summary>Copy a device buffer's contents into its copy (<see cref="CopyFor(BufferHandle)"/>) on <paramref name="list"/>.</summary>
+	void CopyBufferFor( BufferHandle buffer, BufferHandle copy, CommandList list )
 	{
 		// Destroyed meanwhile: its copy goes, and it goes with its frame
 		if ( !Buffers.IsAlive( buffer.Index, buffer.Generation ) ) return;
 		list.CopyBuffer( buffer, 0, copy, 0, Get( buffer ).Size );
+	}
+
+	/// <summary>
+	/// Move a device buffer into its copy once the copy has run (<see cref="CopyBufferFor"/>): the two swap their Vulkan
+	/// buffers and memory, so the handle names the new one and the copy's handle the old, which goes with it. Its bindless
+	/// slot and the bindless buffers it's bound to point at the new one.
+	/// </summary>
+	void MoveBuffer( BufferHandle buffer, BufferHandle copy )
+	{
+		if ( !Buffers.IsAlive( buffer.Index, buffer.Generation ) ) return;
 		SwapBuffers( buffer, copy );
 		movedBuffers.Add( buffer );
 		RelocatedBuffers++;
@@ -423,9 +445,12 @@ public sealed unsafe partial class Device
 	/// <summary>Called after each buffer or texture is swapped into its copy, for the tests to make a move fail part way.</summary>
 	internal Action MovedForTests { get; set; }
 
+	/// <summary>Asked as the relocation's copy is submitted: what it waits for, for the tests to hold it back.</summary>
+	internal Func<SyncPoint> RelocationWaitsForTests { get; set; }
+
 	/// <summary>
-	/// A move failed before its copy reached the GPU: every buffer and texture already swapped into its copy swaps back, so
-	/// its handle names its own memory, which still holds its contents, and the copies are freed.
+	/// A move failed part way through swapping, after its copy ran: every buffer and texture already swapped into its copy
+	/// swaps back, so its handle names its own memory, which still holds its contents, and the copies are freed.
 	/// </summary>
 	void UndoMoves()
 	{
@@ -458,14 +483,23 @@ public sealed unsafe partial class Device
 	}
 
 	/// <summary>
-	/// Move a texture into its copy (<see cref="CopyFor(TextureHandle)"/>), as <see cref="MoveBuffer"/>: every mip and layer
-	/// copied from and back to the layout it's in (<see cref="SubresourceLayouts"/>), then the two swap their images, memory
-	/// and views. Its bindless slots point at the new image; views made of it are made again after (<see cref="RemakeViews"/>).
+	/// Copy a texture into its copy (<see cref="CopyFor(TextureHandle)"/>) on <paramref name="list"/>: every mip and layer
+	/// copied from and back to the layout it's in (<see cref="SubresourceLayouts"/>), so both end in the same layouts.
 	/// </summary>
-	void MoveTexture( TextureHandle texture, TextureHandle copy, CommandList list )
+	void CopyTextureFor( TextureHandle texture, TextureHandle copy, CommandList list )
 	{
 		if ( !Textures.IsAlive( texture.Index, texture.Generation ) ) return;
 		CopyTextureInPlace( list, texture, copy );
+	}
+
+	/// <summary>
+	/// Move a texture into its copy once the copy has run (<see cref="CopyTextureFor"/>), as <see cref="MoveBuffer"/>: the
+	/// two swap their images, memory and views. Its bindless slots point at the new image; views made of it are made again
+	/// after (<see cref="RemakeViews"/>).
+	/// </summary>
+	void MoveTexture( TextureHandle texture, TextureHandle copy )
+	{
+		if ( !Textures.IsAlive( texture.Index, texture.Generation ) ) return;
 		SwapTextures( texture, copy );
 		movedTextures.Add( texture );
 		RelocatedTextures++;

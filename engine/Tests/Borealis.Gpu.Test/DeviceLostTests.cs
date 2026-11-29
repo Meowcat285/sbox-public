@@ -132,30 +132,42 @@ public class DeviceLostTests : GpuTest
 	/// </summary>
 	internal static (ulong Never, SyncPoint Stalled)? Stall( Device device, BufferHandle buffer )
 	{
-		var compute = device.QueueFor( QueueType.Compute );
-		if ( compute == device.QueueFor( QueueType.Graphics ) ) return null;
-
-		ulong never;
-		lock ( compute.SubmitLock )
-		{
-			never = compute.Next();
-			System.Threading.Volatile.Write( ref compute.Flushed, never );
-		}
-
+		if ( Never( device ) is not { } never ) return null;
 		var list = device.BeginCommandList( QueueType.Graphics, "Stalled" );
 		list.FillBuffer( buffer, 1 );
 		return (never, device.Submit( list, [new SyncPoint( QueueType.Compute, never )] ));
 	}
 
-	/// <summary>Signal what <see cref="Stall"/> took from the host, and wait for the stalled list to finish.</summary>
-	internal static unsafe void SignalStall( Device device, (ulong Never, SyncPoint Stalled) stall )
+	/// <summary>A compute value taken as sent, which only the host signals (<see cref="Signal"/>); null without a separate compute queue.</summary>
+	internal static ulong? Never( Device device )
 	{
-		var info = new Borealis.Gpu.Vulkan.VkSemaphoreSignalInfo { sType = Borealis.Gpu.Vulkan.VkStructureType.SemaphoreSignalInfo, semaphore = device.QueueFor( QueueType.Compute ).Timeline, value = stall.Never };
-		Assert.AreEqual( 0, (int)device.Vk.vkSignalSemaphore( device.Vk.Device, &info ) );
-		var start = System.Diagnostics.Stopwatch.GetTimestamp();
-		while ( !device.IsComplete( stall.Stalled ) && System.Diagnostics.Stopwatch.GetElapsedTime( start ).TotalSeconds < 10 ) System.Threading.Thread.Sleep( 10 );
-		Assert.IsTrue( device.IsComplete( stall.Stalled ) );
+		var compute = device.QueueFor( QueueType.Compute );
+		if ( compute == device.QueueFor( QueueType.Graphics ) ) return null;
+
+		lock ( compute.SubmitLock )
+		{
+			var never = compute.Next();
+			System.Threading.Volatile.Write( ref compute.Flushed, never );
+			return never;
+		}
 	}
+
+	/// <summary>
+	/// Signal from the host what <see cref="Never"/> took, and wait up to 10 s for <paramref name="waiting"/> (what was held
+	/// back by it) to finish: whether it did. Called in a finally, so a failed assertion doesn't leave the GPU stalled when
+	/// the device goes; it asserts nothing itself.
+	/// </summary>
+	internal static unsafe bool Signal( Device device, ulong never, SyncPoint waiting )
+	{
+		var info = new Borealis.Gpu.Vulkan.VkSemaphoreSignalInfo { sType = Borealis.Gpu.Vulkan.VkStructureType.SemaphoreSignalInfo, semaphore = device.QueueFor( QueueType.Compute ).Timeline, value = never };
+		if ( device.Vk.vkSignalSemaphore( device.Vk.Device, &info ) != 0 ) return false;
+		var start = System.Diagnostics.Stopwatch.GetTimestamp();
+		while ( !device.IsComplete( waiting ) && System.Diagnostics.Stopwatch.GetElapsedTime( start ).TotalSeconds < 10 ) System.Threading.Thread.Sleep( 10 );
+		return device.IsComplete( waiting );
+	}
+
+	/// <summary>Signal what <see cref="Stall"/> took (<see cref="Signal"/>): whether the stalled list finished.</summary>
+	internal static bool SignalStall( Device device, (ulong Never, SyncPoint Stalled) stall ) => Signal( device, stall.Never, stall.Stalled );
 
 	/// <summary>
 	/// A replacement (<see cref="Device.Replace"/>) due while the GPU stops getting anywhere: the wait before the swap runs
@@ -177,24 +189,56 @@ public class DeviceLostTests : GpuTest
 		Device.ReplaceAfterFrames = 0;
 		var stall = Stall( Device, buffer );
 		if ( stall is null ) Assert.Inconclusive( "No separate compute queue" );
-		Device.Replace( live, image );
+		var finished = false;
+		try
+		{
+			Device.Replace( live, image );
 
-		// The replacement is due: its wait for the GPU times out
-		Device.BeginFrame();
-		Assert.IsTrue( Device.IsHung );
-		Assert.AreEqual( 0, Device.ReplacementWaits, "the wait didn't see the GPU finish" );
-		Assert.AreEqual( 0, Device.TexturesReplaced );
-		Assert.IsTrue( Device.IsReplacing( live ), "the replacement is still waiting" );
-		Assert.AreEqual( oldImage, Device.Get( live ).Image, "the texture keeps its image" );
-		Assert.AreEqual( 1, Device.InfoOf( live ).Width );
-		Assert.IsTrue( Device.IsAlive( image ), "the new image is kept" );
+			// The replacement is due: its wait for the GPU times out
+			Device.BeginFrame();
+			Assert.IsTrue( Device.IsHung );
+			Assert.AreEqual( 0, Device.ReplacementWaits, "the wait didn't see the GPU finish" );
+			Assert.AreEqual( 0, Device.TexturesReplaced );
+			Assert.IsTrue( Device.IsReplacing( live ), "the replacement is still waiting" );
+			Assert.AreEqual( oldImage, Device.Get( live ).Image, "the texture keeps its image" );
+			Assert.AreEqual( 1, Device.InfoOf( live ).Width );
+			Assert.IsTrue( Device.IsAlive( image ), "the new image is kept" );
+		}
+		finally
+		{
+			finished = SignalStall( Device, stall.Value );
+		}
 
-		SignalStall( Device, stall.Value );
+		Assert.IsTrue( finished, "the stalled list finished once signalled" );
 		for ( int i = 0; i < Device.FramesInFlight; i++ ) Device.BeginFrame();
 		Assert.AreEqual( oldImage, Device.Get( live ).Image, "nothing is swapped on a lost device" );
 
 		var errors = TakeValidationErrors();
 		CollectionAssert.AreEqual( new[] { "Borealis.Gpu.DeviceLost" }, errors, string.Join( ", ", errors ) );
+	}
+
+	/// <summary>
+	/// A completion check (<see cref="Device.SeenToFinish"/>) whose read of the timeline finds it past what was submitted
+	/// takes the device as lost and says the work isn't seen to finish, though the queue now gives it as reached: what
+	/// changes live state on its word (a replacement, a move) mustn't go ahead on a device it just found lost.
+	/// </summary>
+	[TestMethod]
+	[Timeout( 30_000 )]
+	public unsafe void ACompletionCheckThatFindsTheDeviceLostSaysNotFinished()
+	{
+		Device.Wait( Device.Submit( Device.BeginCommandList( QueueType.Graphics, "First" ) ) );
+
+		// A held list takes the next value without reaching the GPU, so the check reads the timeline
+		var held = Device.SubmitLater( Device.BeginCommandList( QueueType.Graphics, "Held" ) );
+		var queue = Device.QueueFor( QueueType.Graphics );
+		var info = new Borealis.Gpu.Vulkan.VkSemaphoreSignalInfo { sType = Borealis.Gpu.Vulkan.VkStructureType.SemaphoreSignalInfo, semaphore = queue.Timeline, value = queue.Submitted + 1000 };
+		Assert.AreEqual( 0, (int)Device.Vk.vkSignalSemaphore( Device.Vk.Device, &info ) );
+
+		Assert.IsFalse( Device.IsLost );
+		Assert.IsFalse( Device.SeenToFinish( held ), "not seen to finish on a device the check found lost" );
+		Assert.IsTrue( Device.IsLost );
+		Assert.IsTrue( Device.IsComplete( held ), "though the queue gives it as reached" );
+		CollectionAssert.Contains( TakeValidationErrors(), "Borealis.Gpu.DeviceLost" );
 	}
 
 	/// <summary>
