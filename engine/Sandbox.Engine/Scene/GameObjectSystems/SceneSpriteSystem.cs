@@ -72,6 +72,9 @@ public sealed partial class SceneSpriteSystem : GameObjectSystem<SceneSpriteSyst
 	private readonly List<Guid> _keysToRemoveScratch = new();
 	private readonly HashSet<ulong> _isolatedRenderGroups = [];
 
+	/// <summary>The fewest particles in all worth writing on worker threads: a worker woken for fewer costs more than it saves.</summary>
+	private const int MinParallelParticles = 2048;
+
 	internal unsafe void UpdateParticleSprites()
 	{
 		var spriteRenderers = Scene.Query<IBatchedParticleSpriteRenderer>();
@@ -148,8 +151,10 @@ public sealed partial class SceneSpriteSystem : GameObjectSystem<SceneSpriteSyst
 
 		// Parallel processing to write simulated particles to the data block that will be copied to the GPU
 		// Process all batched particle renderers
-		// One system at a time: they differ a lot in size
-		JobDispatcher.For( _systemOffsets.Count, this, static ( system, i ) => system.ProcessSystem( i ), itemsPerBatch: 1 );
+		// One system at a time: they differ a lot in size. A few particles are written here: a worker woken for them would
+		// cost more than writing them
+		JobDispatcher.For( _systemOffsets.Count, this, static ( system, i ) => system.ProcessSystem( i ), itemsPerBatch: 1,
+			maxDegreeOfParallelism: totalParticles < MinParallelParticles ? 1 : 0 );
 
 		// Cleanup inactive particle emitters
 		_activeParticleIds.Clear();
