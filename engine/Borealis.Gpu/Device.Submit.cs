@@ -1713,6 +1713,9 @@ public sealed unsafe partial class Device
 		{
 			list.Barrier( PipelineStage.AllCommands, MemoryAccess.MemoryWrite, PipelineStage.Transfer, MemoryAccess.TransferWrite );
 			list.UpdateBuffer( buffer, data, offset );
+
+			// Waiting for the copy doesn't make it visible to the GPU's later reads: this does, as a deferred scope's end does
+			list.Barrier( PipelineStage.Transfer, MemoryAccess.TransferWrite, PipelineStage.AllCommands, MemoryAccess.MemoryRead );
 		}
 		catch
 		{
