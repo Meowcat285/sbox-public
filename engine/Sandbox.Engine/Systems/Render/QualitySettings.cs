@@ -31,4 +31,12 @@ internal static class QualitySettings
 	/// </summary>
 	[ConVar( "r.shadows.foliage", Help = "Swaying foliage (anything whose shader moves its vertices) casts shadows." )]
 	public static bool FoliageShadows { get; set; } = true;
+
+	/// <summary>
+	/// Whether the generated LODs of models and map geometry without LODs of their own may collapse across hard edges and
+	/// texture seams: far fewer triangles in the distance, small recessed detail going sooner. Read when the first map makes
+	/// its levels: a change applies after a restart.
+	/// </summary>
+	[ConVar( "r.lod.permissive", Help = "Generated LODs collapse across hard edges and texture seams: fewer triangles, less fine detail in the distance. Applies after a restart." )]
+	public static bool PermissiveLods { get; set; }
 }

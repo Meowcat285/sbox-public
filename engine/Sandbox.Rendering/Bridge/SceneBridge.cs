@@ -623,6 +623,9 @@ internal sealed partial class SceneBridge : ISceneRenderer
 		// The 3D skybox's depth prepass as the graphics settings leave it (r.skybox3d.depthprepass)
 		state.System.SkyboxDepthPrepass = Skybox3DSettings.DepthPrepass;
 
+		// How generated LODs are made (r.lod.permissive), which the device takes when the first map makes them
+		if ( Gpu?.Services is { } services ) services.PermissiveLods = QualitySettings.PermissiveLods;
+
 		var prepareStart = System.Diagnostics.Stopwatch.GetTimestamp();
 		var render = RenderFor( camera.World );
 		if ( parent is null || !render.HasPrepared ) render.Prepare();

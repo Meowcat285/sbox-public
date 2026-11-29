@@ -41,7 +41,7 @@ internal sealed class LodStore : IDisposable
 	/// <summary>Bytes of a view's levels: a byte per aggregate visibility fragment (level, last direction, changed before).</summary>
 	public const int StateSliceBytes = GpuDrivenTables.FrameVisibilityFragmentBase;
 
-	const uint CacheMagic = 0x53444F4C, CacheVersion = 6;
+	const uint CacheMagic = 0x53444F4C, CacheVersion = 7;
 	const int CounterRing = 4;
 
 	readonly Device gpu;
@@ -499,7 +499,8 @@ internal sealed class LodStore : IDisposable
 	/// <summary>A range's cooked levels (<see cref="CookedMeshlets.FindLevels"/>), when they were made with this store's config; null to make them.</summary>
 	CookedLevels Cooked( Source s, int count )
 	{
-		if ( !UseCooked || s.Indices.Meshlets is not { } cooked ) return null;
+		// Cooked levels are never permissive
+		if ( !UseCooked || Config.Permissive || s.Indices.Meshlets is not { } cooked ) return null;
 		var levels = cooked.Lods == Cooked( Config ) ? cooked.FindLevels( s.IndexBase, count, s.Vertices, s.VertexBase ) : null;
 		if ( levels is null ) Interlocked.Increment( ref CookedMisses );
 		return levels;
@@ -1014,7 +1015,7 @@ internal sealed class LodStore : IDisposable
 	string Key( ReadOnlySpan<uint> indices, ReadOnlySpan<V3> positions, List<System.Numerics.Vector2[]> sets, V3[] normals, List<System.Numerics.Vector4[]> colors, int vertexCount )
 	{
 		using var hash = System.Security.Cryptography.IncrementalHash.CreateHash( System.Security.Cryptography.HashAlgorithmName.SHA256 );
-		Span<int> head = [(int)CacheVersion, Config.MaxLevels, BitConverter.SingleToInt32Bits( Config.Ratio ), BitConverter.SingleToInt32Bits( Config.KeepRatio ), Config.MinTriangles, Config.MinRangeTriangles, BitConverter.SingleToInt32Bits( Config.NormalWeight ), BitConverter.SingleToInt32Bits( Config.ColorWeight ), indices.Length, positions.Length];
+		Span<int> head = [(int)CacheVersion, Config.MaxLevels, BitConverter.SingleToInt32Bits( Config.Ratio ), BitConverter.SingleToInt32Bits( Config.KeepRatio ), Config.MinTriangles, Config.MinRangeTriangles, BitConverter.SingleToInt32Bits( Config.NormalWeight ), BitConverter.SingleToInt32Bits( Config.ColorWeight ), Config.Permissive ? 1 : 0, indices.Length, positions.Length];
 		hash.AppendData( MemoryMarshal.AsBytes( head ) );
 		hash.AppendData( MemoryMarshal.AsBytes( indices ) );
 		hash.AppendData( MemoryMarshal.AsBytes( positions ) );

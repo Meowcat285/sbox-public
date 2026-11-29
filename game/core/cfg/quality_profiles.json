@@ -5,6 +5,7 @@
         {
             "r.skybox3d.depthprepass": "0",
             "r.lod.scale": "0.5",
+            "r.lod.permissive": "1",
             "r.sizecull": "0.5",
             "r.refraction.blur": "0",
             "r_texture_stream_max_resolution": "1024.0",
@@ -15,6 +16,7 @@
         {
             "r.skybox3d.depthprepass": "1",
             "r.lod.scale": "1",
+            "r.lod.permissive": "0",
             "r.sizecull": "0.25",
             "r.refraction.blur": "1",
             "r_texture_stream_max_resolution": "2048.0",
@@ -25,6 +27,7 @@
         {
             "r.skybox3d.depthprepass": "1",
             "r.lod.scale": "1",
+            "r.lod.permissive": "0",
             "r.sizecull": "0.25",
             "r.refraction.blur": "1",
             "r_texture_stream_max_resolution": "4096.0",
@@ -35,6 +38,7 @@
         {
             "r.skybox3d.depthprepass": "1",
             "r.lod.scale": "1",
+            "r.lod.permissive": "0",
             "r.sizecull": "0.25",
             "r.refraction.blur": "1",
             "r_texture_stream_max_resolution": "-1",
@@ -179,7 +183,7 @@
             "r.shadows.csm.maxresolution": "512",
             "r.shadows.csm.maxcascades": "1",
             "r.shadows.csm.distance": "4000",
-            "r.shadows.quality": "1",
+            "r.shadows.quality": "0",
             "r.shadows.contact.enabled": "0",
             "r.shadows.foliage": "0",
             "r.shadows.max": "16",

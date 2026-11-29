@@ -1047,6 +1047,29 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// </summary>
 	public static float LodLevelRoom { get; set; } = 0.75f;
 
+	/// <summary>
+	/// The room pages keep for generated levels while <see cref="PermissiveLods"/> is on: a permissive chain holds about as
+	/// many triangles as its range, and a level without room is left out with the coarser ones.
+	/// </summary>
+	public static float PermissiveLodLevelRoom { get; set; } = 1.0f;
+
+	/// <summary>
+	/// Whether generated levels collapse across attribute seams (<see cref="Borealis.Backend.Lods.LodConfig.Permissive"/>):
+	/// the low preset's (<c>r.lod.permissive</c>). Read when the first range asks for levels, so a change applies after a
+	/// restart; until then it sets the room pages keep for levels as they're made.
+	/// </summary>
+	public bool PermissiveLods
+	{
+		get => permissiveLods;
+		set
+		{
+			if ( value == permissiveLods || Volatile.Read( ref lodStoreTried ) ) return;
+			permissiveLods = value;
+			if ( gpuDrivenTables is { LevelRoom: > 0 } tables ) tables.LevelRoom = value ? PermissiveLodLevelRoom : LodLevelRoom;
+		}
+	}
+	bool permissiveLods;
+
 	/// <summary>The error a generated level may have, in pixels at the fragment's nearest point (texels in a texel-sized cascade); <c>-lodgen-pixels</c>.</summary>
 	public float LodPixels { get; set; } = float.TryParse( SwitchValue( "-lodgen-pixels" ), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var pixels ) && pixels > 0 ? pixels : 1.0f;
 
@@ -1067,7 +1090,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			{
 				if ( !lodStoreTried )
 				{
-					lodStore = new Borealis.Backend.Lods.LodStore( Gpu, gpuDrivenTables, Borealis.Backend.Lods.LodConfig.Default, LodThreads, CacheFolder( "-no-lod-cache", "borealislods" ) ) { UseCooked = CookedMeshlets, Scratch = Scratch };
+					lodStore = new Borealis.Backend.Lods.LodStore( Gpu, gpuDrivenTables, Borealis.Backend.Lods.LodConfig.Default with { Permissive = permissiveLods }, LodThreads, CacheFolder( "-no-lod-cache", "borealislods" ) ) { UseCooked = CookedMeshlets, Scratch = Scratch };
 					gpuDrivenTables.Lods = lodStore;
 					Volatile.Write( ref lodStoreTried, true );
 				}

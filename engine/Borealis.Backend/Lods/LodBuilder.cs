@@ -5,9 +5,12 @@ namespace Borealis.Backend.Lods;
 
 /// <summary>
 /// How an index range's coarser levels are made: each level about <see cref="Ratio"/> of the last's triangles, kept only
-/// when it has at most <see cref="KeepRatio"/> of them, until <see cref="MaxLevels"/> or <see cref="MinTriangles"/>.
+/// when it has at most <see cref="KeepRatio"/> of them, until <see cref="MaxLevels"/> or <see cref="MinTriangles"/>. With
+/// <see cref="Permissive"/>, edges collapse across attribute seams too (meshoptimizer's permissive mode): the attributes
+/// still weigh in the error, but a seam (a hard edge, a texture's border) no longer holds its vertices, so hard-edged map
+/// geometry simplifies much further and small recessed detail (a vent's slats) goes sooner.
 /// </summary>
-internal readonly record struct LodConfig( int MaxLevels = 6, float Ratio = 0.5f, float KeepRatio = 0.8f, int MinTriangles = 16, int MinRangeTriangles = 64, float NormalWeight = 0.02f, float ColorWeight = 0.05f )
+internal readonly record struct LodConfig( int MaxLevels = 6, float Ratio = 0.5f, float KeepRatio = 0.8f, int MinTriangles = 16, int MinRangeTriangles = 64, float NormalWeight = 0.02f, float ColorWeight = 0.05f, bool Permissive = false )
 {
 	/// <summary>
 	/// Up to 6 levels of half the last's triangles, from ranges of 64 or more; a normal turned all the way round counts as
@@ -16,7 +19,7 @@ internal readonly record struct LodConfig( int MaxLevels = 6, float Ratio = 0.5f
 	/// </summary>
 	public static LodConfig Default => new( 6, 0.5f, 0.8f, 16, 64, 0.02f, 0.05f );
 
-	public override string ToString() => FormattableString.Invariant( $"{MaxLevels} levels at {Ratio}, kept under {KeepRatio}, from {MinRangeTriangles} triangles" );
+	public override string ToString() => FormattableString.Invariant( $"{MaxLevels} levels at {Ratio}, kept under {KeepRatio}, from {MinRangeTriangles} triangles{(Permissive ? ", permissive" : "")}" );
 }
 
 /// <summary>
@@ -212,7 +215,7 @@ internal static unsafe class LodBuilder
 		var currentLength = count;
 		float total = 0;
 		// Borders aren't locked: a map's fragments are mostly open pieces, and locked they kept most ranges from simplifying at all
-		const MeshOptimizer.SimplifyOptions Options = MeshOptimizer.SimplifyOptions.ErrorAbsolute;
+		var options = MeshOptimizer.SimplifyOptions.ErrorAbsolute | (config.Permissive ? MeshOptimizer.SimplifyOptions.Permissive : 0);
 		while ( levels.Count < config.MaxLevels && currentLength / 3 > config.MinTriangles )
 		{
 			var target = (nuint)Math.Min( Math.Max( (int)(currentLength / 3 * config.Ratio), config.MinTriangles ) * 3, currentLength );
@@ -225,8 +228,8 @@ internal static unsafe class LodBuilder
 			fixed ( float* w = weights )
 			{
 				written = stride > 0
-					? MeshOptimizer.SimplifyWithAttributes( dst, src, (nuint)currentLength, (float*)p, (nuint)vertexCount, 12, a, (nuint)(stride * 4), w, (nuint)stride, null, target, float.MaxValue, Options, &error )
-					: MeshOptimizer.Simplify( dst, src, (nuint)currentLength, (float*)p, (nuint)vertexCount, 12, target, float.MaxValue, Options, &error );
+					? MeshOptimizer.SimplifyWithAttributes( dst, src, (nuint)currentLength, (float*)p, (nuint)vertexCount, 12, a, (nuint)(stride * 4), w, (nuint)stride, null, target, float.MaxValue, options, &error )
+					: MeshOptimizer.Simplify( dst, src, (nuint)currentLength, (float*)p, (nuint)vertexCount, 12, target, float.MaxValue, options, &error );
 			}
 
 			// Not worth a level, or nothing left to draw
