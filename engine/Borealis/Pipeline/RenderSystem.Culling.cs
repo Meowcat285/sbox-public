@@ -275,6 +275,7 @@ public sealed partial class RenderSystem
 		var members = pass.ResidentMembers;
 		var holds = pass.ResidentHolds;
 		var boxes = System.Runtime.InteropServices.CollectionsMarshal.AsSpan( world.CullingBoxes );
+		var receivers = shadow && pass.HasReceivers;
 
 		var types = world.ObjectTypeIndices;
 		var entries = System.Runtime.InteropServices.CollectionsMarshal.AsSpan( candidates );
@@ -294,6 +295,9 @@ public sealed partial class RenderSystem
 				if ( countStats && reasons is not null ) stats.ObjectsFrustumCulled++;
 				continue;
 			}
+
+			// A sun cascade's caster whose shadow reaches no pixel that reads the cascade
+			if ( receivers && !pass.Receivers.MayShadow( centers[i], extents[i] ) ) continue;
 
 			// Size-cull tree entries before accessing objects.
 			var reason = CullReason.None;

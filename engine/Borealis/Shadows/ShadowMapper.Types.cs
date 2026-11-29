@@ -264,6 +264,12 @@ internal struct ShadowViewDesc
 	/// <see cref="CachedStatic"/> is held wrapped around: the target's texel (x, y) is its texel ((x + offset.x) mod size, ...).
 	/// </summary>
 	public Vector2Int CacheOffset;
+
+	/// <summary>
+	/// A sun cascade's view that leaves out casters whose shadows can't reach the pixels reading it (<see cref="HasReceivers"/>).
+	/// </summary>
+	public ShadowReceivers Receivers;
+	public bool HasReceivers;
 }
 
 /// <summary>

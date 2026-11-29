@@ -53,6 +53,15 @@ internal partial class ShadowMapper
 			TexelLods = TexelSizedCascades,
 		};
 
+		// Drawn for this view's pixels alone, it leaves out casters whose shadows miss them. Pixels anywhere in its square
+		// read it, whatever their depth: the cylinder along the light around the square
+		if ( CullsByReceivers && !View.IsReflection )
+		{
+			var radius = cascade.Width * 0.5f * MathF.Sqrt( 2.0f );
+			shadowView.Receivers = ShadowReceivers.For( View, rotation.Forward, cascade.SphereCenter, radius, cascade.SphereCenter, radius, ReceiverMarginTexels * cascade.Width / size, cylinders: true );
+			shadowView.HasReceivers = true;
+		}
+
 		Matrix viewProjection = Renderer.RenderShadowView( shadowView );
 
 		Matrix scaleBias = Matrix.Identity;

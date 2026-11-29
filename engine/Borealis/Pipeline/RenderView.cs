@@ -348,6 +348,12 @@ public sealed class RenderView
 	internal ViewFrustum Frustum { get; private set; }
 
 	/// <summary>
+	/// Cull only within the clip-space rectangle [x0, x1] by [y0, y1] of the view, until it's next updated: an orthographic
+	/// shadow view whose shadows are read only by receivers over part of it (<see cref="Shadows.ShadowReceivers"/>).
+	/// </summary>
+	internal void CullWithin( float x0, float x1, float y0, float y1 ) => Frustum = ViewFrustum.FromReverseZ( WorldToProjection, x0, x1, y0, y1 );
+
+	/// <summary>
 	/// Previous projection for reprojection (<c>CSceneView::GetPreviousFrameFrustum</c>); current projection on first use.
 	/// </summary>
 	internal Matrix PreviousWorldToProjection { get; private set; }

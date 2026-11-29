@@ -636,6 +636,8 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 		pass.NewlySettled = desc.NewlySettled;
 		pass.CacheOffset = desc.CacheOffset;
 		pass.ClearShadowRegion = desc.Region != 0;
+		pass.HasReceivers = desc.HasReceivers;
+		pass.Receivers = desc.Receivers;
 
 		var view = pass.View;
 		view.Name = desc.Name;
@@ -648,6 +650,10 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 		view.ZFar = desc.ZFar;
 		view.Viewport = viewport;
 		view.Update();
+
+		// A sun's view culls only where its shadows can reach the receivers reading it, across the light
+		if ( desc.HasReceivers && desc.Orthographic && desc.Receivers.ClipRect( view.WorldToProjection, desc.Width, out var x0, out var x1, out var y0, out var y1 ) )
+			view.CullWithin( x0, x1, y0, y1 );
 
 		// Local-light views share a sphere query during CullPasses.
 		pass.LightSphere = desc.Orthographic ? null : (desc.Position, desc.ZFar);

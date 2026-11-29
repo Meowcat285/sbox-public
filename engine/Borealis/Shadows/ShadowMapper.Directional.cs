@@ -79,6 +79,12 @@ internal partial class ShadowMapper
 		/// </summary>
 		public bool ForLead;
 		public ShadowViewInfo Fit;
+
+		/// <summary>
+		/// Their views left out casters whose shadows miss <see cref="Fit"/>'s frustum (<see cref="ShadowReceivers"/>): only
+		/// that view exactly takes them.
+		/// </summary>
+		public bool Culled;
 	}
 
 	/// <summary>
@@ -102,6 +108,19 @@ internal partial class ShadowMapper
 	/// screen. Off: as native, by the main view.
 	/// </summary>
 	internal static bool TexelSizedCascades { get; set; } = true;
+
+	/// <summary>
+	/// Sun cascades leave out casters whose shadows, swept the way the light travels, miss the camera's frustum within the
+	/// cascade's sphere (<see cref="ShadowReceivers"/>). Off: they draw every caster in their box. Cascades drawn this way go
+	/// only to the view they were fit to (<c>-all-cascade-casters</c> turns it off).
+	/// </summary>
+	internal static bool CullsByReceivers { get; set; } = !Array.Exists( Environment.GetCommandLineArgs(), a => a.Equals( "-all-cascade-casters", StringComparison.OrdinalIgnoreCase ) );
+
+	/// <summary>
+	/// How far past the frustum and spheres, in the cascade's texels, a caster's shadow still counts: the filter's reach and
+	/// the receivers' normal offset, with room to spare.
+	/// </summary>
+	const float ReceiverMarginTexels = 12.0f;
 
 	/// <summary>
 	/// Lit shaders read each cascade's min/max depth tiles before the sun's shadow filter, and skip it where the receiver is
@@ -459,7 +478,7 @@ internal partial class ShadowMapper
 			&& SameTags( cache.LastCascades.RenderTags, fit.RenderTags ?? [] ) && (fit.SharesCascades || SameTags( cache.LastCascades.ExcludeTags, fit.ExcludeTags ?? [] ))
 			&& (cache.LastCascades.SubWorlds == fit.SubWorlds || fit.SharesCascades && (fit.SubWorlds & ~cache.LastCascades.SubWorlds) == 0)
 			&& cameraPosition.DistanceSquared( cache.LastCascades.CameraPosition ) <= cache.LastCascades.RadiusSquared
-			&& (!cache.LastCascades.ForLead || SameView( cache.LastCascades.Fit, fit )) )
+			&& (!(cache.LastCascades.ForLead || cache.LastCascades.Culled) || SameView( cache.LastCascades.Fit, fit )) )
 		{
 			// The lead took its own: they're its cascades now, for the views after it as any view's are
 			if ( !leading ) cache.LastCascades.ForLead = false;
@@ -487,6 +506,8 @@ internal partial class ShadowMapper
 			FarCacheMap = far.Cache;
 			cascades[^1] = FitFarCascade( far, fit, light, staticFilter, new RenderWorldChanges( light.StaticChanges, light.SettledChanges ), out farFit );
 		}
+
+		var culled = CullsByReceivers && !leading && !fit.IsReflection && !FreezeFarCascade;
 
 		for ( int i = 0; i < cascades.Length; i++ )
 		{
@@ -518,6 +539,16 @@ internal partial class ShadowMapper
 
 			if ( FreezeFarCascade && i > 0 && i == cascades.Length - 1 ) FreezeFar( ref shadowView );
 			if ( far is not null && i == cascades.Length - 1 ) RenderFarCascade( far, ref shadowView, farFit, light.Baked );
+
+			// Drawn for this view's pixels alone, a cascade leaves out casters whose shadows miss them. Not a lead's, which shade
+			// this view too, nor a frozen far cascade's cache. The far cascade's own cache, drawn above, keeps them all
+			if ( culled )
+			{
+				var before = i > 0 ? cascades[i - 1] : cascade;
+				shadowView.Receivers = ShadowReceivers.For( fit, rotation.Forward, cascade.SphereCenter, cascade.SphereRadius, before.SphereCenter, before.SphereRadius,
+					ReceiverMarginTexels * cascade.Width / shadowmapSize );
+				shadowView.HasReceivers = true;
+			}
 
 			Matrix viewProjection = Renderer.RenderShadowView( shadowView );
 
@@ -571,6 +602,7 @@ internal partial class ShadowMapper
 			Data = gpuShadowData,
 			ForLead = leading,
 			Fit = fit,
+			Culled = culled,
 		};
 
 		GPUDirectionalLightData = gpuShadowData;

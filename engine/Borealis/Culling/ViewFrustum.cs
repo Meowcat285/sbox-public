@@ -31,6 +31,19 @@ internal readonly struct ViewFrustum
 		return new( column4 + column1, column4 - column1, column4 + column2, column4 - column2, column4 - column3, column3 );
 	}
 
+	/// <summary>
+	/// <see cref="FromReverseZ(in Matrix)"/> with its sides moved in to the clip-space rectangle [x0, x1] by [y0, y1].
+	/// </summary>
+	public static ViewFrustum FromReverseZ( in Matrix matrix, float x0, float x1, float y0, float y1 )
+	{
+		var column1 = new Vector4( matrix.M11, matrix.M21, matrix.M31, matrix.M41 );
+		var column2 = new Vector4( matrix.M12, matrix.M22, matrix.M32, matrix.M42 );
+		var column3 = new Vector4( matrix.M13, matrix.M23, matrix.M33, matrix.M43 );
+		var column4 = new Vector4( matrix.M14, matrix.M24, matrix.M34, matrix.M44 );
+
+		return new( column1 - column4 * x0, column4 * x1 - column1, column2 - column4 * y0, column4 * y1 - column2, column4 - column3, column3 );
+	}
+
 	/// <summary>Left, right, bottom, top, near and far, for culling on the GPU with the same test.</summary>
 	public Vector4 Plane( int index ) => index switch { 0 => _left, 1 => _right, 2 => _bottom, 3 => _top, 4 => _near, _ => _far };
 

@@ -181,6 +181,12 @@ internal sealed class ViewPass
 	public (Vector3 Center, float Radius)? LightSphere { get; set; }
 
 	/// <summary>
+	/// A sun cascade's: where its shadows can be read, for culling casters whose shadows can't reach it (<see cref="HasReceivers"/>).
+	/// </summary>
+	internal Shadows.ShadowReceivers Receivers;
+	internal bool HasReceivers;
+
+	/// <summary>
 	/// The objects a feature drew in this view, by world index.
 	/// </summary>
 	public List<int> Visible( RenderFeature feature ) => visible[feature.Index];
@@ -236,5 +242,6 @@ internal sealed class ViewPass
 		DepthBias = 0;
 		SlopeScaledDepthBias = 0;
 		LightSphere = null;
+		HasReceivers = false;
 	}
 }
