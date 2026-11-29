@@ -83,9 +83,6 @@ internal static class ClosedGameMemory
 	/// <summary>
 	/// A scene has loaded: once the renderer has its models and textures, give back the free space the load left between
 	/// what stays live (2.4 GB after a big editor scene) with one aggressive collection, a pause right after the load.
-	/// When there's too little for that, collect the young generations instead, twice, so what the load's last moments made
-	/// is in the oldest by the time the screen goes: the first collections after it copied it (a 30-40 ms gen1 a second into
-	/// Construct, then a 16-23 ms one after a single collection here, which left it a generation short).
 	/// With <paramref name="contentLoaded"/> the caller has waited for the renderer's content already (a scene's load), so it
 	/// doesn't wait again: waited twice, the load's last frames took 4 more behind the loading screen (0.4-0.5 s on Construct).
 	/// </summary>
@@ -97,22 +94,8 @@ internal static class ClosedGameMemory
 		if ( !contentLoaded ) await BorealisGpuRenderBackend.WaitForContent( scene );
 		if ( load != loads || !scene.IsValid ) return;
 
-		var full = GC.CollectionCount( GC.MaxGeneration );
 		Return();
-		if ( GC.CollectionCount( GC.MaxGeneration ) == full ) CollectYoung();
 		_ = SettleAfterLoad( load, scene );
-	}
-
-	/// <summary>
-	/// The young generations collected twice, blocking, so what they hold is in the oldest: once collected, a load's last
-	/// moments would be copied again by the first collections in play, a gen1 of 30-40 ms. Not on a dedicated server, in a
-	/// terminal, a test or a benchmark.
-	/// </summary>
-	internal static void CollectYoung()
-	{
-		if ( Application.IsDedicatedServer || Application.IsHeadless || Application.IsUnitTest || Application.IsBenchmark ) return;
-		GC.Collect( 1, GCCollectionMode.Forced, blocking: true );
-		GC.Collect( 1, GCCollectionMode.Forced, blocking: true );
 	}
 
 	/// <summary>Seconds after a load's compaction before the second one: what the first frames and the editor's own work after the load leave.</summary>

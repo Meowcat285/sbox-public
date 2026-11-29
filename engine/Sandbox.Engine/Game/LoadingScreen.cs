@@ -42,8 +42,6 @@ public static class LoadingScreen
 				_hidden = 0;
 				Navigation.NavMesh.LoadEnded();
 			}
-			if ( !value && CollectsAfterLoad )
-				_ = CollectWhatTheLoadLeft( _changes );
 		}
 	}
 
@@ -59,34 +57,6 @@ public static class LoadingScreen
 	internal static float SinceHidden => _hidden;
 
 	static RealTimeSince _hidden = 1e6f;
-
-	/// <summary>
-	/// How long after the screen goes the heap is collected: after the menu's loading overlay has let go of the game's art (a
-	/// second after it's put away, once it has faded out), and after the first seconds of play. At 2 s its blocking part
-	/// (12-23 ms in Mow the Lawn) was the one collection in a map's first 5 s, and in 3 of 7 Mow runs a 29-31 ms gen1
-	/// followed it a second or two later; nothing needs the video memory it frees sooner.
-	/// </summary>
-	internal static float CollectSeconds { get; set; } = 10;
-
-	/// <summary>
-	/// Not on a dedicated server, in a terminal, a test or a benchmark (it settles the heap itself between runs).
-	/// </summary>
-	static bool CollectsAfterLoad => !Application.IsDedicatedServer && !Application.IsHeadless && !Application.IsUnitTest && !Application.IsBenchmark;
-
-	/// <summary>
-	/// Once a load's screen has gone, start collecting what the load left, in the background. A game that allocates
-	/// little can go its whole session without another full collection, and textures nothing holds any more (the loading
-	/// art, a 20 MB screenshot) keep their video memory until their engine objects are collected.
-	/// </summary>
-	static async Task CollectWhatTheLoadLeft( int change )
-	{
-		await Task.Delay( TimeSpan.FromSeconds( CollectSeconds ) );
-		if ( change != _changes || _loading ) return;
-
-		// It returns at once: the collection runs on the background GC thread, and the finalizers it queues free the
-		// textures' video memory between frames
-		GC.Collect( GC.MaxGeneration, GCCollectionMode.Forced, blocking: false );
-	}
 
 	/// <summary>
 	/// The game being loaded, once it's been looked up - so the loading screen can show its name, its
