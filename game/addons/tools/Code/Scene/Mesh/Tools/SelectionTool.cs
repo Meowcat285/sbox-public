@@ -868,13 +868,13 @@ public abstract class SelectionTool<T>( MeshTool tool ) : SelectionTool( tool ) 
 			element.IsValid() && element.Scene == Scene )
 		.Select( element => element.Component )
 		.Distinct()
-		.Where( component => component.Active && !component.GameObject.Tags.Has( "hidden" ) && !component.GameObject.Tags.Has( "locked" ) );
+		.Where( component => component.Active && !component.GameObject.Tags.Has( "hidden" ) );
 
 	protected bool IsSelectableElement( IMeshElement element )
 	{
 		if ( element is null || !element.Component.IsValid() || element.Component.Mesh is null ||
 			!element.IsValid() || element.Scene != Scene || !element.Component.Active ||
-			element.Component.GameObject.Tags.Has( "hidden" ) || element.Component.GameObject.Tags.Has( "locked" ) )
+			element.Component.GameObject.Tags.Has( "hidden" ) )
 			return false;
 
 		var mesh = element.Component.Mesh;
@@ -1506,7 +1506,7 @@ public abstract class SelectionTool<T>( MeshTool tool ) : SelectionTool( tool ) 
 			var mesh = component.Mesh;
 			if ( mesh == null ) continue;
 
-			if ( component.GameObject.Tags.Has( "hidden" ) || component.GameObject.Tags.Has( "locked" ) ) continue;
+			if ( component.GameObject.Tags.Has( "hidden" ) ) continue;
 
 			var transform = component.Transform.World;
 			var worldBounds = mesh.CalculateBounds( transform );

@@ -145,10 +145,7 @@ public class SceneMapLoader : MapLoader
 			}
 		}
 
-		/// <param name="kv">The light entity's key values.</param>
-		/// <param name="type">The kind of light the entity is.</param>
-		/// <param name="loadCookie">Whether to load the light cookie texture; a caller that loads it itself passes false.</param>
-		public static LightData Parse( ObjectEntry kv, LightType type, bool loadCookie = true ) => new()
+		public static LightData Parse( ObjectEntry kv, LightType type ) => new()
 		{
 			Type = type,
 			Enabled = kv.GetValue<bool>( "enabled" ),
@@ -163,7 +160,7 @@ public class SceneMapLoader : MapLoader
 			Attenuation2 = kv.GetValue( "attenuation2", 1.0f ),
 			// Hammer's ShadowType is No/Yes and defaults to Yes.
 			CastShadows = kv.GetValue( "castshadows", 1 ) == 1,
-			LightCookie = loadCookie ? kv.GetResource<Texture>( "lightcookie" ) : null,
+			LightCookie = kv.GetResource<Texture>( "lightcookie" ),
 			BakeLightIndex = kv.GetValue( "bakelightindex", -1 ),
 			BakeLightIndexScale = kv.GetValue( "bakelightindexscale", 1.0f ),
 			BakedLightIndexing = kv.GetValue( "baked_light_indexing", true ),

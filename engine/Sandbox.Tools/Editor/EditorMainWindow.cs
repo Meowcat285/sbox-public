@@ -447,7 +447,7 @@ public class EditorMainWindow : DockWindow, IUndoSystemProvider
 	{
 		AppsMenu?.Clear();
 
-		foreach ( var tool in EngineTools.Listed )
+		foreach ( var tool in EngineTools.All )
 		{
 			var option = AppsMenu.AddOption( tool.Name, tool.Icon, () => EngineTools.ShowTool( tool ) );
 			option.Enabled = EngineTools.IsAvailable( tool.Library );

@@ -39,11 +39,10 @@ public class SkyBox2D : Component, Component.ExecuteInEditor
 		}
 	} = true;
 
-	/// <summary>The sky's material. Until one is set, the default day sky, loaded when first needed.</summary>
 	[Property]
 	public Material SkyMaterial
 	{
-		get => field ??= Material.Load( "materials/skybox/skybox_day_01.vmat" );
+		get;
 		set
 		{
 			if ( field == value ) return;
@@ -57,7 +56,7 @@ public class SkyBox2D : Component, Component.ExecuteInEditor
 			_sceneObject?.SkyMaterial = value;
 			_envProbe?.Texture = SkyTexture;
 		}
-	}
+	} = Material.Load( "materials/skybox/skybox_day_01.vmat" );
 
 	public Texture SkyTexture => SkyMaterial.GetTexture( "g_tSkyTexture" );
 

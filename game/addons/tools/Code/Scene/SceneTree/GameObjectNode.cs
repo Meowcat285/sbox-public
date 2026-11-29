@@ -319,27 +319,14 @@ partial class GameObjectNode : TreeNode<GameObject>
 
 		}
 
-		var iconRight = item.Rect.Right - 4;
 		if ( Value.Tags.Has( "hidden" ) )
 		{
 			var eyeRect = item.Rect;
-			eyeRect.Right = iconRight;
+			eyeRect.Right -= 4;
 			eyeRect.Left = eyeRect.Right - 18;
-			iconRight = eyeRect.Left;
 
 			Paint.Pen = Theme.TextControl;
 			Paint.DrawIcon( eyeRect, "visibility_off", 14, TextFlag.Center );
-		}
-
-		// Locked: the scene view doesn't pick it (the auto groups and Ctrl+Shift+L lock objects)
-		if ( Value.Tags.Has( "locked", false ) )
-		{
-			var lockRect = item.Rect;
-			lockRect.Right = iconRight;
-			lockRect.Left = lockRect.Right - 18;
-
-			Paint.Pen = Theme.TextControl;
-			Paint.DrawIcon( lockRect, "lock", 14, TextFlag.Center );
 		}
 	}
 

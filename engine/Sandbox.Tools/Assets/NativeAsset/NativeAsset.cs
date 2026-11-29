@@ -124,12 +124,6 @@ internal class NativeAsset : Asset
 
 		if ( nativeEditor != null )
 		{
-			if ( !EngineTools.IsListed( nativeEditor ) )
-			{
-				EngineTools.ShowHammerHidden( AbsolutePath ?? Path );
-				return;
-			}
-
 			if ( !EngineTools.EnsureAvailable( nativeEditor ) )
 			{
 				return;
@@ -145,11 +139,6 @@ internal class NativeAsset : Asset
 		}
 		if ( AssetType == AssetType.Model && !EngineTools.EnsureAvailable( "modeldoc_editor" ) )
 		{
-			return;
-		}
-		if ( AssetType == AssetType.MapFile && !EngineTools.IsListed( EngineTools.HammerLibrary ) )
-		{
-			EngineTools.ShowHammerHidden( AbsolutePath ?? Path );
 			return;
 		}
 

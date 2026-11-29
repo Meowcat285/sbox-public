@@ -44,38 +44,12 @@ public sealed partial class FaceTool( MeshTool tool ) : SelectionTool<MeshFace>(
 		_showCuts = false;
 	}
 
-	int _subdivisionLevel = 1;
-	bool _showSubdivision;
-	readonly List<(Vector3 A, Vector3 B)> _subdivisionLines = new();
-
-	/// <summary>
-	/// The level Subdivide bakes into the selected faces: each face splits into one quad per corner at level 1, and
-	/// each level above halves those again.
-	/// </summary>
-	[Range( 1, SubdivisionEditing.MaxLevel, slider: false ), Step( 1 ), Title( "Level" )]
-	public int SubdivisionLevel
-	{
-		get => _subdivisionLevel;
-		set
-		{
-			value = value.Clamp( 1, SubdivisionEditing.MaxLevel );
-			if ( _subdivisionLevel == value )
-				return;
-
-			_subdivisionLevel = value;
-			_showSubdivision = true;
-		}
-	}
-
-	void HideSubdivisionPreview() => _showSubdivision = false;
-
 	public override void OnEnabled()
 	{
 		base.OnEnabled();
 
 		CreateFaceObject();
 		ResetNumCuts();
-		HideSubdivisionPreview();
 	}
 
 	private void CreateFaceObject()
@@ -97,7 +71,6 @@ public sealed partial class FaceTool( MeshTool tool ) : SelectionTool<MeshFace>(
 		_hoverFace = default;
 
 		ResetNumCuts();
-		HideSubdivisionPreview();
 	}
 
 	public override void OnUpdate()
@@ -159,7 +132,6 @@ public sealed partial class FaceTool( MeshTool tool ) : SelectionTool<MeshFace>(
 			DrawBounds();
 
 		RenderSubdivisionPreview();
-		RenderSubdivisionLevelPreview();
 	}
 
 	public override void BuildSceneContextMenu( Menu menu, Ray ray, SceneTraceResult? trace )
@@ -648,29 +620,6 @@ public sealed partial class FaceTool( MeshTool tool ) : SelectionTool<MeshFace>(
 
 			DrawCutsAlongEdge( positions[0], positions[1], positions[3], positions[2], NumCuts.x );
 			DrawCutsAlongEdge( positions[0], positions[3], positions[1], positions[2], NumCuts.y );
-		}
-	}
-
-	void RenderSubdivisionLevelPreview()
-	{
-		if ( !_showSubdivision )
-			return;
-
-		Gizmo.Draw.Color = Color.White;
-
-		foreach ( var face in Selection.OfType<MeshFace>() )
-		{
-			if ( !face.IsValid() )
-				continue;
-
-			var mesh = face.Component.Mesh;
-			_subdivisionLines.Clear();
-			SubdivisionEditing.PreviewLines( mesh, face.Handle, SubdivisionLevel, _subdivisionLines );
-
-			mesh.ComputeFaceNormal( face.Handle, out var localNormal );
-			var offset = face.Transform.NormalToWorld( localNormal ) * 0.5f;
-			foreach ( var (a, b) in _subdivisionLines )
-				Gizmo.Draw.Line( face.Transform.PointToWorld( a ) + offset, face.Transform.PointToWorld( b ) + offset );
 		}
 	}
 

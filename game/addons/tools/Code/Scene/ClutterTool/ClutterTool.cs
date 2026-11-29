@@ -4,22 +4,6 @@ using System;
 
 namespace Editor;
 
-/// <summary>
-/// How the Clutter brush spreads what it paints over its circle.
-/// </summary>
-public class ClutterSpraySettings
-{
-	/// <summary>
-	/// Share of the radius, from the edge in, over which the brush thins to nothing. 0 is a hard edge, 1 thins from the centre.
-	/// </summary>
-	[Property, Range( 0.0f, 1.0f ), Step( 0.01f ), WideMode] public float Falloff { get; set; } = 0f;
-
-	/// <summary>
-	/// Painting over clutter already there tops it up to the definition's density instead of adding more.
-	/// </summary>
-	[Property] public bool ConstantDensity { get; set; } = true;
-}
-
 [EditorTool( "clutter" )]
 [Title( "Clutter" )]
 [Icon( "forest" )]
@@ -28,7 +12,6 @@ public sealed class ClutterTool : EditorTool
 	private BrushPreviewSceneObject _brushPreview;
 	private ClutterList _clutterList;
 	public BrushSettings BrushSettings { get; private set; } = new();
-	public ClutterSpraySettings SpraySettings { get; private set; } = new();
 	[Property] public ClutterDefinition SelectedClutter { get; set; }
 
 	public ClutterTool()
@@ -54,9 +37,6 @@ public sealed class ClutterTool : EditorTool
 			var so = BrushSettings.GetSerialized();
 			group.Add( ControlSheet.CreateRow( so.GetProperty( nameof( BrushSettings.Size ) ) ) );
 			group.Add( ControlSheet.CreateRow( so.GetProperty( nameof( BrushSettings.Opacity ) ) ) );
-			var spray = SpraySettings.GetSerialized();
-			group.Add( ControlSheet.CreateRow( spray.GetProperty( nameof( ClutterSpraySettings.Falloff ) ) ) );
-			group.Add( ControlSheet.CreateRow( spray.GetProperty( nameof( ClutterSpraySettings.ConstantDensity ) ) ) );
 		}
 
 		// Clutter Selection
@@ -84,17 +64,6 @@ public sealed class ClutterTool : EditorTool
 			};
 			clearBtn.ToolTip = "Remove all painted clutter";
 			group.Add( clearBtn );
-
-			var reprojectBtn = new Button( "Reproject", "vertical_align_bottom" );
-			reprojectBtn.Clicked += () =>
-			{
-				var system = Scene.GetSystem<ClutterGridSystem>();
-				if ( system is null ) return;
-				var result = ClutterSpray.Reproject( system );
-				Log.Info( $"Clutter reprojected: {result.Moved} moved, {result.Removed} removed, {result.Kept} unchanged" );
-			};
-			reprojectBtn.ToolTip = "Put painted clutter back on the geometry under it, after that geometry moved or changed. Clutter with no surface within 1024 units is removed";
-			group.Add( reprojectBtn );
 		}
 
 		return sidebar;
@@ -163,6 +132,7 @@ public sealed class ClutterTool : EditorTool
 
 		var system = Scene.GetSystem<ClutterGridSystem>();
 		var brushRadius = (float)BrushSettings.Size;
+		var bounds = BBox.FromPositionAndSize( tr.HitPosition, brushRadius * 2f );
 
 		if ( _erasing )
 		{
@@ -170,8 +140,32 @@ public sealed class ClutterTool : EditorTool
 		}
 		else
 		{
-			var stamp = new ClutterStamp( tr.HitPosition, brushRadius, BrushSettings.Opacity, SpraySettings.Falloff, SpraySettings.ConstantDensity, tr.Normal );
-			ClutterSpray.Paint( system, SelectedClutter, stamp, Random.Shared.Next() );
+			var instances = SelectedClutter.Scatterer.Value.Scatter( bounds, SelectedClutter, Random.Shared.Next(), Scene );
+			var desired = instances.Count * BrushSettings.Opacity;
+			var count = (int)desired;
+			if ( Random.Shared.NextSingle() < (desired - count) )
+				count++;
+
+
+			var placed = 0;
+			var radiusSq = brushRadius * brushRadius;
+			var center = tr.HitPosition;
+			foreach ( var instance in instances )
+			{
+				if ( placed >= count ) break;
+
+				// Skip instances outside the circular brush
+				var pos = instance.Transform.Position;
+				var dx = pos.x - center.x;
+				var dy = pos.y - center.y;
+				if ( dx * dx + dy * dy > radiusSq ) continue;
+
+				if ( instance.Entry?.HasAsset is not true ) continue;
+
+				var t = instance.Transform;
+				system.Paint( instance.Entry, t.Position, t.Rotation, t.Scale.x );
+				placed++;
+			}
 		}
 
 		_painting = true;
@@ -217,16 +211,5 @@ public sealed class ClutterTool : EditorTool
 		_brushPreview.Radius = brushRadius;
 		_brushPreview.Texture = brush?.Texture;
 		_brushPreview.Color = color;
-
-		// Where the falloff starts
-		var falloff = SpraySettings.Falloff;
-		if ( !_erasing && falloff > 0f && falloff < 1f )
-		{
-			using ( Gizmo.Scope( "clutter_falloff", new Transform( previewPosition, surfaceRotation ) ) )
-			{
-				Gizmo.Draw.Color = Color.White.WithAlpha( 0.4f );
-				Gizmo.Draw.LineCircle( Vector3.Zero, Vector3.Forward, brushRadius * (1f - falloff), sections: 48 );
-			}
-		}
 	}
 }

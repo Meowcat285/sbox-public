@@ -56,7 +56,7 @@ public class EditorTool : IDisposable
 	/// </summary>
 	[JsonIgnore]
 	public SceneTrace MeshTrace => Scene.Trace.Ray( Gizmo.Hitbox.Ray, Gizmo.RayDepth ).UseRenderMeshes( true, EditorPreferences.BackfaceSelection )
-										.WithoutTags( "hidden", "locked" )
+										.WithoutTags( "hidden" )
 										.UsePhysicsWorld( false );
 
 

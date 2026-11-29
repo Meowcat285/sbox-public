@@ -83,14 +83,8 @@ public partial class Scene : GameObject
 	public void EditorDraw()
 	{
 		DebugDraw();
-		GizmoCordon = GetSystem<CordonSystem>() is { IsActive: true } cordon ? cordon : null;
 		DrawGizmos();
 	}
-
-	/// <summary>
-	/// The active cordon while gizmos draw (<see cref="EditorDraw"/>), or null.
-	/// </summary>
-	internal CordonSystem GizmoCordon { get; private set; }
 
 	/// <summary>
 	/// Run OnStart on all components that haven't had OnStart called yet

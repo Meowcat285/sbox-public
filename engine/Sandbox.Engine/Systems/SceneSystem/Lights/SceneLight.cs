@@ -81,19 +81,13 @@ public partial class SceneLight : SceneObject
 	/// Makes this a baked light addressed by probe/lightmap index textures (0-254).
 	/// Pass -1 to restore dynamic lighting. Index 255 is reserved for an empty texture channel.
 	/// </summary>
-	public void SetBakedLightIndex( int index, bool mixedShadows = false ) => SetBakedLightIndex( index, mixedShadows, 1.0f );
-
-	/// <summary>
-	/// As <see cref="SetBakedLightIndex(int, bool)"/>, with the scale the bake's strengths for it are a share of, which
-	/// multiplies its colour while it's baked.
-	/// </summary>
-	internal void SetBakedLightIndex( int index, bool mixedShadows, float scale )
+	public void SetBakedLightIndex( int index, bool mixedShadows = false )
 	{
 		if ( index is < -1 or > 254 )
 			throw new ArgumentOutOfRangeException( nameof( index ) );
 		ref var d = ref Change();
 		d.BakeLightIndex = index;
-		d.BakeLightIndexScale = index >= 0 && scale > 0 && float.IsFinite( scale ) ? scale : 1.0f;
+		d.BakeLightIndexScale = 1.0f;
 		d.UsesIndexedBakedLighting = index >= 0 ? 1 : 0;
 		d.Flags &= ~(FlagMixedShadows | FlagBaked);
 		if ( index >= 0 ) d.Flags |= FlagBaked | (mixedShadows ? FlagMixedShadows : 0u);

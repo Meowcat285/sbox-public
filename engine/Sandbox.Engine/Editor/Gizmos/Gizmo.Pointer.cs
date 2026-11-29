@@ -172,7 +172,7 @@ public static partial class Gizmo
 		{
 			if ( !shape.CanInteract ) return false;
 			if ( !shape.IsSceneGizmo ) return true;
-			return Settings.GizmosEnabled && (shape.Object is not GameObject go || go.IsGizmoVisible && !go.Tags.Has( "locked" ))
+			return Settings.GizmosEnabled && (shape.Object is not GameObject go || go.IsGizmoVisible)
 				&& (shape.Component is not { } c || c.IsValid() && c.Active && !c.Flags.Contains( ComponentFlags.Hidden ) && Settings.IsGizmoEnabled( c.GetType() ));
 		}
 

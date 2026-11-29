@@ -68,9 +68,7 @@ public sealed partial class PolygonMesh : IJsonConvert
 		public int MaterialId { get; set; }
 	}
 
-	// Loaded when a face without a material first needs it, not per mesh: readers build meshes without the resource system.
-	private Material _defaultMaterial;
-	private Material DefaultMaterial => _defaultMaterial ??= Material.Load( "materials/dev/reflectivity_30.vmat" );
+	private Material DefaultMaterial = Material.Load( "materials/dev/reflectivity_30.vmat" );
 	private Vector2 DefaultTextureSize => CalculateTextureSize( DefaultMaterial );
 
 	private VertexData<Vector3> Positions { get; init; }

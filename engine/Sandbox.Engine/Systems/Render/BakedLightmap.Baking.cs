@@ -51,8 +51,7 @@ public sealed partial class BakedLightmap : ISceneCompile
 
 	// What a bake lights and the textures it lights it from, which it writes into as it traces. A probe volume's are its
 	// ambient light, indices and strengths. With no volume they're the fog's: the light each probe scatters
-	// Each light's scale is what its strengths are a share of
-	sealed record Lightmap( LightmapTextures Textures, Light[] Lights, float[] Scales, (LightProbeVolume Volume, Texture[] Textures)[] Probes );
+	sealed record Lightmap( LightmapTextures Textures, Light[] Lights, (LightProbeVolume Volume, Texture[] Textures)[] Probes );
 
 	// The bake that's running
 	CancellationTokenSource running;
@@ -143,9 +142,7 @@ public sealed partial class BakedLightmap : ISceneCompile
 
 		foreach ( var light in Scene.GetAll<Light>() )
 		{
-			var index = Array.IndexOf( lightmap.Lights, light );
-			light.BakeLightScale = index >= 0 ? lightmap.Scales[index] : 1;
-			light.BakeLightIndex = index;
+			light.BakeLightIndex = Array.IndexOf( lightmap.Lights, light );
 			if ( light is not DirectionalLight sun ) continue;
 
 			sun.IncludeStaticShadowCasters = RealtimeSunShadows;
@@ -175,7 +172,7 @@ public sealed partial class BakedLightmap : ISceneCompile
 
 		// Disabled ones too, or they'd come back with their place in a bake that's gone
 		foreach ( var light in Scene.Components.GetAll<Light>( FindMode.EverythingInSelfAndDescendants ) )
-			(light.BakeLightIndex, light.BakeLightScale) = (-1, 1);
+			light.BakeLightIndex = -1;
 
 		(Textures, LuxelSize) = (null, 0);
 
@@ -452,8 +449,6 @@ public sealed partial class BakedLightmap : ISceneCompile
 		using var directionBuffer = new GpuBuffer<Vector4>( placed.Length );
 		using var indexBuffer = new GpuBuffer<uint>( placed.Length );
 		using var spreadBuffer = new GpuBuffer<Vector4>( placed.Length );
-		using var peakBuffer = new GpuBuffer<uint>( Math.Max( 1, lights.Length ) * 2 );
-		using var scaleBuffer = new GpuBuffer<float>( Math.Max( 1, lights.Length ) );
 
 		// A layer of every luxel for each bounce, 16 bytes a luxel. Halve them to 8 if big lightmaps run out of memory
 		using var bounceBuffer = new GpuBuffer<Vector4>( placed.Length * Math.Max( 1, Bounces ) );
@@ -473,7 +468,6 @@ public sealed partial class BakedLightmap : ISceneCompile
 		directionBuffer.Clear();
 		spreadBuffer.Clear();
 		bounceBuffer.Clear();
-		peakBuffer.Clear();
 
 		if ( bakeSurfaces.Count > 0 )
 			surfaceBuffer.SetData( CollectionsMarshal.AsSpan( bakeSurfaces ) );
@@ -494,8 +488,6 @@ public sealed partial class BakedLightmap : ISceneCompile
 		attributes.Set( "OcclusionDistance", AmbientOcclusion );
 		attributes.Set( "OutIndices", indexBuffer );
 		attributes.Set( "OutSpread", spreadBuffer );
-		attributes.Set( "OutPeaks", peakBuffer );
-		attributes.Set( "LightScales", scaleBuffer );
 		attributes.Set( "OutBounces", bounceBuffer );
 		attributes.Set( "Bounces", Bounces );
 		attributes.Set( "LuxelCount", placed.Length );
@@ -535,13 +527,6 @@ public sealed partial class BakedLightmap : ISceneCompile
 		// A luxel's lights never change from here, so their textures are made now, as the bytes they're saved as
 		var indices = new uint[placed.Length];
 		indexBuffer.GetData( indices.AsSpan() );
-
-		// Each light's strengths are traced as a share of its reach at its brightest on the surfaces it lights, so they
-		// fit the textures however its colour and falloff split its brightness, and its colour is scaled back up to match
-		var peaks = new uint[Math.Max( 1, lights.Length ) * 2];
-		peakBuffer.GetData( peaks.AsSpan() );
-		var scales = LightScales( peaks, lights.Length );
-		scaleBuffer.SetData( scales.Length > 0 ? scales.AsSpan() : [1f] );
 		var texels = new uint[size.x * size.y];
 		Array.Fill( texels, uint.MaxValue );
 		for ( int i = 0; i < surfaces; i++ ) texels[(placed[i].Pixel >> 16) * size.x + (placed[i].Pixel & 0xFFFF)] = indices[froms[i]];
@@ -561,7 +546,7 @@ public sealed partial class BakedLightmap : ISceneCompile
 
 		// No direction, all of it ambient and open
 		lightmap = new Lightmap( new LightmapTextures( Texture.Create( size.x, size.y, ImageFormat.RGBA8888 ).WithData<uint>( texels ).Finish(), Live( 0, 0, 0, 0 ), Live( 0, 0, 0, 0 ), Live( 128 / 255f, 128 / 255f, 1, 1 ) ),
-			lights, scales, probeSets.Select( x => (x.Volume, x.Volume is null ? [LiveVolume( x.Size, x.Size.z )] : ProbeTextures( x.Size, x.First )) ).ToArray() );
+			lights, probeSets.Select( x => (x.Volume, x.Volume is null ? [LiveVolume( x.Size, x.Size.z )] : ProbeTextures( x.Size, x.First )) ).ToArray() );
 
 		attributes.Set( "LiveStrengths", lightmap.Textures.Strengths );
 		attributes.Set( "LiveIrradiance", lightmap.Textures.Irradiance );
@@ -672,23 +657,6 @@ public sealed partial class BakedLightmap : ISceneCompile
 		if ( crowded > 0 )
 			Log.Warning( $"Lightmap: more than four baked lights reach the same place, the sun counted. Make some of them dynamic, shrink their radius or move them apart." );
 		Log.Info( $"Traced a {size.x}x{size.y} lightmap: {surfaces:n0} luxels of {luxelSize:0.##} units, {probeSets.Sum( x => x.Size.x * x.Size.y * x.Size.z ):n0} probes, {meshes.Length} meshes, {lightmapped.Length} of {models.Length} models, {lights.Length} lights, {vertices.Count / 3:n0} triangles, {timer.Elapsed.TotalSeconds:0.0}s" );
-	}
-
-	/// <summary>
-	/// Each light's scale from its peaks (float bits): its brightest reach on a lightmapped surface, or anywhere it lights
-	/// when it reaches none, or 1 when it reaches nothing.
-	/// </summary>
-	internal static float[] LightScales( ReadOnlySpan<uint> peaks, int lightCount )
-	{
-		var scales = new float[lightCount];
-		for ( int i = 0; i < lightCount; i++ )
-		{
-			var peak = BitConverter.UInt32BitsToSingle( peaks[i] );
-			if ( !(peak > 0) || !float.IsFinite( peak ) ) peak = BitConverter.UInt32BitsToSingle( peaks[lightCount + i] );
-			scales[i] = peak > 0 && float.IsFinite( peak ) ? peak : 1;
-		}
-
-		return scales;
 	}
 
 	static readonly Vector3[] ProbeAxes = [Vector3.Forward, Vector3.Left, Vector3.Up, Vector3.Backward, Vector3.Right, Vector3.Down];

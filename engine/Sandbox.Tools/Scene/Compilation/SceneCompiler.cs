@@ -38,9 +38,7 @@ internal static partial class SceneCompiler
 			return null;
 		}
 
-		// A compile cordon leaves out what's outside it, so it isn't counted either
-		var cordon = Cordons.CompilesCordoned( scene ) ? Cordons.Get( scene ) : null;
-		var sources = DiscoverSources( scene ).Where( x => !Cordons.LeavesOut( cordon, x.Component.GameObject ) ).ToArray();
+		var sources = DiscoverSources( scene ).ToArray();
 		var hasCompileGeometry = sources.Any( x => x.NeedsCompilation );
 		var asset = scene.Source is null ? null : AssetSystem.FindByPath( scene.Source.ResourcePath );
 
@@ -136,11 +134,6 @@ internal static partial class SceneCompiler
 				sourceFile.ActionGraphCache.Clear();
 				if ( !compiled.Load( sourceFile ) )
 					throw new InvalidOperationException( "Could not load the editable scene for compilation." );
-
-				var cordoned = Cordons.CompilesCordoned( compiled );
-				var leftOut = Cordons.ApplyToCompile( compiled );
-				if ( cordoned )
-					session.Warn( $"Compile cordon: {leftOut:n0} {(leftOut == 1 ? "object" : "objects")} outside it left out. The runtime scene holds only what's inside." );
 			}
 
 			var output = new GeometryOutputFolder( sceneFolder, sourcePath );
@@ -150,33 +143,6 @@ internal static partial class SceneCompiler
 		{
 			compiled?.Destroy();
 		}
-	}
-
-	/// <summary>
-	/// The compile's geometry steps on <paramref name="scene"/> with no scene asset: plans its meshes and static props
-	/// into aggregates (inside the compile cordon, if it has one), builds each aggregate's model in memory, and writes the
-	/// collision into <paramref name="folder"/>. The scene isn't changed. For checks from code, which have no saved scene.
-	/// </summary>
-	internal static async Task<(int Aggregates, SceneCompileStatistics Statistics, int CollisionGroups)> CompileGeometry( Scene scene, SceneCompilerSettings settings, SceneFolder folder )
-	{
-		settings.Validate();
-		var cordon = Cordons.CompilesCordoned( scene ) ? Cordons.Get( scene ) : null;
-		var discovered = DiscoverSources( scene ).Where( x => !Cordons.LeavesOut( cordon, x.Component.GameObject ) ).ToArray();
-		var meshes = Gather<MeshComponent>( discovered ).ToArray();
-		var props = Gather<ModelRenderer>( discovered ).ToArray();
-		static Task Step( int current, int total ) => Task.CompletedTask;
-
-		var plan = await Plan( meshes, props, new HashSet<Guid>(), settings, Step, default );
-		var statistics = new SceneCompileStatistics();
-		for ( int i = 0; i < plan.Aggregates.Length; i++ )
-		{
-			var (model, _) = Build( plan.Aggregates[i], $"compiled/aggregate_{i}.vmdl", statistics );
-			if ( !model.IsValid() || model.IsError )
-				throw new InvalidOperationException( $"Could not build aggregate model {i}." );
-		}
-
-		var collision = await BuildCollision( plan.Collision, plan.Shapes, folder, "/compiled", Step );
-		return (plan.Aggregates.Length, statistics, collision.Count);
 	}
 
 	static async Task<string[]> Run( Asset sourceAsset, SceneFolder sceneFolder, Scene compiled, Guid sceneId, string sourcePath,

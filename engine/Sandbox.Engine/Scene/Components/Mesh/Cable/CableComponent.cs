@@ -41,47 +41,6 @@ public sealed class CableComponent : Component, Component.ExecuteInEditor
 	RealTimeSince _timeSinceNodeChange;
 	RealTimeSince _timeSincePreviewRebuild;
 	readonly List<CablePathSample> _nodeData = new();
-	SplineComponent _spline;
-	float _splineSpacing = 16f;
-	int _splineVersion = -1;
-	Transform _splineRelative;
-
-	/// <summary>
-	/// When set, the cable runs along this spline instead of through its <see cref="CableNodeComponent"/> children:
-	/// a ring every <see cref="SplineSpacing"/> units (at least three steps per segment), each point's scale
-	/// widening it and its roll turning it. A closed spline makes a closed cable.
-	/// </summary>
-	[Property, Title( "Spline" )]
-	public SplineComponent Spline
-	{
-		get => _spline;
-		set
-		{
-			if ( _spline == value ) return;
-			_spline = value;
-			_splineVersion = -1;
-			MarkDirty();
-		}
-	}
-
-	/// <summary>
-	/// Distance between rings along a <see cref="Spline"/>.
-	/// </summary>
-	[Property, Range( 1f, 256f, slider: false ), Step( 1f ), Title( "Spline Spacing" ), ShowIf( nameof( FollowsSpline ), true )]
-	public float SplineSpacing
-	{
-		get => _splineSpacing;
-		set
-		{
-			_splineSpacing = Math.Max( 1f, value );
-			MarkDirty();
-		}
-	}
-
-	/// <summary>
-	/// Whether the cable runs along a <see cref="Spline"/> rather than its node children.
-	/// </summary>
-	[Hide] public bool FollowsSpline => _spline.IsValid();
 
 	[Property, Hide]
 	public Vector3[] ControlPoints
@@ -234,12 +193,8 @@ public sealed class CableComponent : Component, Component.ExecuteInEditor
 
 	protected override void OnUpdate()
 	{
-		if ( FollowsSpline ) DetectSplineChanges();
-		else
-		{
-			EnsureNodesFromLegacyPoints();
-			DetectNodeChanges();
-		}
+		EnsureNodesFromLegacyPoints();
+		DetectNodeChanges();
 
 		if ( _isEditingNodes && _timeSinceNodeChange > 0.08f )
 		{
@@ -259,73 +214,11 @@ public sealed class CableComponent : Component, Component.ExecuteInEditor
 	void MarkDirty() => _needsRebuild = true;
 	internal void NotifyNodeChanged() => MarkDirty();
 
-	/// <summary>
-	/// Build the mesh now rather than on the next update, so a cable made outside a running scene (an import) has it.
-	/// </summary>
-	internal void Rebuild()
-	{
-		if ( FollowsSpline ) CacheSplineState();
-		RebuildMesh();
-	}
-
-	Transform SplineToCable() => _spline.GameObject == GameObject ? new Transform( 0 ) : WorldTransform.ToLocal( _spline.WorldTransform );
-
-	void CacheSplineState()
-	{
-		_splineVersion = _spline.Version;
-		_splineRelative = SplineToCable();
-	}
-
-	void DetectSplineChanges()
-	{
-		var relative = SplineToCable();
-		if ( _splineVersion == _spline.Version && relative.Position.AlmostEqual( _splineRelative.Position ) &&
-			relative.Rotation.Distance( _splineRelative.Rotation ) < 0.001f && relative.Scale.AlmostEqual( _splineRelative.Scale ) )
-			return;
-
-		// The first sight of a spline builds at once; later changes are edits, previewed until they settle.
-		bool first = _splineVersion < 0;
-		CacheSplineState();
-		if ( first ) MarkDirty();
-		else OnNodeDataChanged();
-	}
-
-	/// <summary>
-	/// Rings along the spline, in this GameObject's space: per segment, at least four evenly spaced by distance and
-	/// one per <see cref="SplineSpacing"/>, both ends included.
-	/// </summary>
-	List<CablePathSample> BuildSplinePathPoints( float spacing )
-	{
-		var spline = _spline.Spline;
-		var points = new List<CablePathSample>();
-		if ( spline.PointCount < 2 ) return points;
-
-		var toCable = SplineToCable();
-		for ( int segment = 0; segment < spline.SegmentCount; segment++ )
-		{
-			float start = spline.GetDistanceAtPoint( segment ), length = spline.GetSegmentLength( segment );
-			int count = Math.Max( 4, (int)MathF.Ceiling( length / spacing ) );
-			bool last = segment == spline.SegmentCount - 1;
-			for ( int j = 0; j < (last ? count : count - 1); j++ )
-			{
-				var sample = spline.SampleAtDistance( start + length * j / (count - 1) );
-				points.Add( new CablePathSample
-				{
-					Position = toCable.PointToWorld( sample.Position ),
-					RadiusScale = (sample.Scale.y + sample.Scale.z) * 0.5f,
-					Roll = sample.Roll
-				} );
-			}
-		}
-
-		return points;
-	}
-
 	Vector3 LocalToWorld( Vector3 point ) => GameObject.WorldTransform.PointToWorld( point );
 
 	protected override void DrawGizmos()
 	{
-		if ( !Scene.IsEditor || FollowsSpline )
+		if ( !Scene.IsEditor )
 			return;
 
 		var nodeData = GetNodeData();
@@ -453,22 +346,12 @@ public sealed class CableComponent : Component, Component.ExecuteInEditor
 
 	PolygonMesh BuildMesh( bool fastPreview = false )
 	{
-		List<CablePathSample> path;
-		bool closed = false;
-		if ( FollowsSpline )
-		{
-			path = BuildSplinePathPoints( fastPreview ? _splineSpacing * 4 : _splineSpacing );
-			closed = _spline.IsLoop;
-		}
-		else
-		{
-			var nodes = GetNodeData();
-			if ( nodes.Count < 2 )
-				return null;
+		var nodes = GetNodeData();
+		if ( nodes.Count < 2 )
+			return null;
 
-			var effectivePathDetail = fastPreview ? Math.Min( _pathDetail, 1 ) : _pathDetail;
-			path = BuildPathPoints( nodes, effectivePathDetail, _slack );
-		}
+		var effectivePathDetail = fastPreview ? Math.Min( _pathDetail, 1 ) : _pathDetail;
+		var path = BuildPathPoints( nodes, effectivePathDetail, _slack );
 		if ( path.Count < 2 ) return null;
 
 		var sides = Math.Max( 3, _subdivisions );
@@ -523,7 +406,7 @@ public sealed class CableComponent : Component, Component.ExecuteInEditor
 			}
 		}
 
-		if ( _capEnds && !fastPreview && !closed )
+		if ( _capEnds && !fastPreview )
 		{
 			var startCapPositions = new Vector3[sides];
 			var endCapPositions = new Vector3[sides];
