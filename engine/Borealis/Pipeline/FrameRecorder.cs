@@ -53,6 +53,14 @@ internal sealed partial class FrameRecorder : IDisposable
 	/// </summary>
 	const int MinDrawsPerSegment = 32;
 
+	/// <summary>
+	/// The fewest draws a layer is split into segments of (<see cref="AddDrawSegments"/>). Each segment is a list of its own,
+	/// begun, bound from nothing and ended, often by a worker whose caches are cold: on Construct, splitting translucent and
+	/// shadow layers by 64 draws rather than 32 records the same frame in five fewer segments for 0.3 ms less CPU time,
+	/// ending no later; by 128, the fewer, longer segments end the recording later.
+	/// </summary>
+	const int MinDrawsPerSplit = 64;
+
 	enum SegmentKind : byte
 	{
 		/// <summary>Drawing: <see cref="Segment.Count"/> of the <see cref="work"/> from <see cref="Segment.Index"/>.</summary>
@@ -741,7 +749,7 @@ internal sealed partial class FrameRecorder : IDisposable
 		for ( int w = from; w < to; w++ )
 			total += DrawsIn( w, 0, work[w].Runs );
 
-		var share = maxSegments <= 1 ? int.MaxValue : Math.Max( MinDrawsPerSegment, (total + maxSegments - 1) / maxSegments );
+		var share = maxSegments <= 1 ? int.MaxValue : Math.Max( MinDrawsPerSplit, (total + maxSegments - 1) / maxSegments );
 		var firstSegment = segmentCount;
 		int segWork = from, segFirst = 0, taken = 0;
 		var onMain = false;
