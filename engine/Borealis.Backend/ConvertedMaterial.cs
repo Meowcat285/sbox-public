@@ -52,7 +52,7 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 			for ( int i = 0; i < field.Components && i < value.Length; i++ )
 			{
 				if ( field.Kind == MaterialFieldKind.Float ) SetFloat( field.Offset + i * 4, value[i] );
-				else SetInt( field.Offset + i * 4, field.Kind == MaterialFieldKind.Bool ? (value[i] != 0 ? 1 : 0) : (int)MathF.Round( value[i] ) );
+				else SetInt( field.Offset + i * 4, IntOf( field, value, i ) );
 			}
 		}
 
@@ -337,7 +337,7 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 			for ( int i = 0; i < field.Components && i < value.Length; i++ )
 			{
 				if ( field.Kind == MaterialFieldKind.Float ) SetFloat( field.Offset + i * 4, value[i] );
-				else SetInt( field.Offset + i * 4, field.Kind == MaterialFieldKind.Bool ? (value[i] != 0 ? 1 : 0) : (int)MathF.Round( value[i] ) );
+				else SetInt( field.Offset + i * 4, IntOf( field, value, i ) );
 			}
 		}
 
@@ -414,6 +414,17 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 			// No content folder to keep them beside
 			return null;
 		}
+	}
+
+	/// <summary>
+	/// Component <paramref name="i"/> of an int, uint or bool field from the floats a value is given as. A single int is x + y,
+	/// as <c>Material.Set</c> sets one (the float nearest it, then the rest), so one past 2^24 is exact; y is 0 below that.
+	/// </summary>
+	internal static int IntOf( MaterialField field, ReadOnlySpan<float> value, int i )
+	{
+		if ( field.Kind == MaterialFieldKind.Bool ) return value[i] != 0 ? 1 : 0;
+		if ( field.Components == 1 && value.Length > 1 ) return unchecked((int)((long)MathF.Round( value[0] ) + (long)MathF.Round( value[1] )));
+		return unchecked((int)(long)MathF.Round( value[i] ));
 	}
 
 	static float[] Value( MaterialField field, MaterialFile file )

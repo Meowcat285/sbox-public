@@ -34,13 +34,13 @@ public class SurfaceClassTest
 		StringAssert.Contains( code, "public float RoughnessScale" );
 		StringAssert.Contains( code, "public bool UseMask" );
 		StringAssert.Contains( code, "public global::Sandbox.Texture Color" );
-		StringAssert.Contains( code, "Material?.Set( \"F_BLEND_MODE\", value );" );
+		StringAssert.Contains( code, "set => Material?.Set( \"F_BLEND_MODE\", value );" );
 		StringAssert.Contains( code, "public int BlendMode" );
 
 		// A uint is a uint, as in the engine's classes (one mapping, SurfaceFieldTypes), set as the int with its bits
 		StringAssert.Contains( code, "public uint Layers" );
-		StringAssert.Contains( code, "_layers_ = 3u;" );
-		StringAssert.Contains( code, "Material?.Set( \"Layers\", (int)value );" );
+		StringAssert.Contains( code, "Layers = 3u;" );
+		StringAssert.Contains( code, "Material?.Set( \"Layers\", unchecked( (int)value ) );" );
 	}
 
 	[TestMethod]

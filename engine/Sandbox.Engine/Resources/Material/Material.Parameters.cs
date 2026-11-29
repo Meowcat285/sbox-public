@@ -248,7 +248,13 @@ public partial class Material
 	/// <summary>
 	/// Overrides/Sets an int within the material
 	/// </summary>
-	public bool Set( string param, int value ) => Set( param, new Vector4( value, 0.0f, 0.0f, 0.0f ) );
+	// As the float nearest it, what shaders read, and the rest in y (0 up to 2^24, where every int is a float), so whatever
+	// reads an int field (Borealis, a surface's generated class) has it exactly from the x + y it's given
+	public bool Set( string param, int value )
+	{
+		var nearest = (float)value;
+		return Set( param, new Vector4( nearest, value - (long)nearest, 0.0f, 0.0f ) );
+	}
 
 	/// <summary>
 	/// Overrides/Sets an bool within the material
