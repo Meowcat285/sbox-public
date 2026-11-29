@@ -174,7 +174,8 @@ public partial class GpuBuffer : IValid, IDisposable
 	/// Retrieves the GPU buffer and copies them into a provided Span.
 	/// </summary>
 	/// <remarks>
-	/// This operation is synchronous and will block until the data has been fully downloaded from the GPU.
+	/// This operation is synchronous and will block until the data has been fully downloaded from the GPU. It throws inside a
+	/// render block or a custom object's drawing, where what was written hasn't run yet: use <see cref="GetDataAsync{T}(Action{ReadOnlySpan{T}})"/> there.
 	/// </remarks>
 	/// <param name="data">A Span of type T which the GPU buffer's contents will be copied into.</param>
 	public void GetData<T>( Span<T> data ) where T : unmanaged
@@ -188,7 +189,8 @@ public partial class GpuBuffer : IValid, IDisposable
 	/// Retrieves a number of elements from the GPU buffer and copies them into a provided Span.
 	/// </summary>
 	/// <remarks>
-	/// This operation is synchronous and will block until the specified range of data has been fully downloaded from the GPU.
+	/// This operation is synchronous and will block until the specified range of data has been fully downloaded from the GPU. It throws inside a
+	/// render block or a custom object's drawing, where what was written hasn't run yet: use <see cref="GetDataAsync{T}(Action{ReadOnlySpan{T}})"/> there.
 	/// </remarks>
 	/// <param name="data">A Span of type T which the GPU buffer's contents will be copied into.</param>
 	/// <param name="start">The starting index from which to begin retrieving data. This index is in terms of elements, not bytes.</param>
@@ -212,6 +214,11 @@ public partial class GpuBuffer : IValid, IDisposable
 
 	private unsafe void GetDataInternal( Span<byte> data, uint startInBytes, uint countInBytes )
 	{
+		// The same rule whether the drawing runs in a block or is recorded for the render thread to replay (a custom object's
+		// drawing in the extract): what it wrote and dispatched hasn't run yet, so a synchronous read can't see it
+		if ( Graphics.IsActive )
+			throw new NotSupportedException( "GpuBuffer.GetData can't read back inside a render block or a custom object's drawing: what was written there hasn't run yet. Use GetDataAsync, whose callback sees it." );
+
 		RenderBackend.Default.ReadBuffer( this, data[..(int)countInBytes], (int)startInBytes );
 	}
 
@@ -270,7 +277,8 @@ public partial class GpuBuffer : IValid, IDisposable
 	/// Synchronously uploads data from a Span to the GPU, replacing the existing data in this GpuBuffer.
 	/// </summary>
 	/// <remarks>
-	/// This operation is synchronous; it will block until the data has been fully uploaded to the GPU.
+	/// The data is copied before this returns, and everything recorded after it (draws, dispatches, <see cref="GetDataAsync{T}(Action{ReadOnlySpan{T}})"/>)
+	/// sees it, in a render block or a custom object's drawing too. It doesn't wait for the GPU.
 	/// </remarks>
 	/// <param name="data">The Span of data to upload. It should contain items of type T, which is a struct.</param>
 	/// <param name="elementOffset">The offset in terms of elements (not bytes) at which to start uploading data (default is 0).</param>
@@ -291,7 +299,8 @@ public partial class GpuBuffer : IValid, IDisposable
 	/// Synchronously uploads data from a List to the GPU, replacing the existing data in this GpuBuffer.
 	/// </summary>
 	/// <remarks>
-	/// This operation is synchronous; it will block until the data has been fully uploaded to the GPU.
+	/// The data is copied before this returns, and everything recorded after it (draws, dispatches, <see cref="GetDataAsync{T}(Action{ReadOnlySpan{T}})"/>)
+	/// sees it, in a render block or a custom object's drawing too. It doesn't wait for the GPU.
 	/// </remarks>
 	/// <param name="data">The List of data to upload. It should contain items of type T, which is a struct.</param>
 	/// <param name="elementOffset">The offset in terms of elements (not bytes) at which to start uploading data (default is 0).</param>
