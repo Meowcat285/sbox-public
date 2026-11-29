@@ -724,6 +724,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	public BackendDevice( Device gpu, ContentFiles content = null )
 	{
 		Gpu = gpu;
+		Uploads = new UploadBudget( gpu );
 		MeshletCopyWidth = meshletCopyWidth;
 		ListedFragmentLimit = (int)Math.Min( int.MaxValue, gpu.Capabilities.MaxComputeGroups.X );
 		workItems = new WorkerLifetime( gpu, "backend work item" );
@@ -4968,6 +4969,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			using var noContext = NoSyncContext.Enter();
 			// The writes go with the frame's next submission (the render thread's), ahead of anything that samples them: a submission
 			// here took the main thread milliseconds in the driver
+			Uploads.SetShare( UploadUse.Textures, textures.UploadBytes );
 			using ( Gpu.DeferUploads() )
 				textures.Update();
 		}
@@ -4992,8 +4994,14 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			GrowVisibilityMasks();
 			if ( meshletStore is { } meshlets ) meshlets.Loading = Loading;
 			if ( lodStore is { } lods ) lods.Loading = Loading;
-			meshletStore?.BeginFrame();
-			lodStore?.BeginFrame();
+
+			// The frame's uploads start, each kind with its share: meshlets and LODs now, textures as the frame services stream
+			// them, models through the frame (their share set as the first is made)
+			Uploads.BeginFrame();
+			Uploads.SetShare( UploadUse.Meshlets, meshletStore?.UploadBudget ?? 0 );
+			Uploads.SetShare( UploadUse.Lods, lodStore?.UploadBudget ?? 0 );
+			meshletStore?.BeginFrame( Uploads );
+			lodStore?.BeginFrame( Uploads );
 			GpuDrivenFrame++;
 			TakeHiZCounts();
 			GrowByDemand();

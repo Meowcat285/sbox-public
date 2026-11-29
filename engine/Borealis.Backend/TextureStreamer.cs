@@ -216,9 +216,6 @@ internal sealed class TextureStreamer
 	readonly List<StreamedTexture> touched = new();
 	readonly ConcurrentQueue<StreamedTexture> rechecks = new();
 	uint frame = 1;
-	long room;
-	uint memoryFrame;
-	long residentAtMeasure, growMargin;
 
 	public TextureStreamer( BackendDevice device )
 	{
@@ -276,7 +273,8 @@ internal sealed class TextureStreamer
 
 	int BuildsAtOnce => Loading ? Math.Max( LoadingMaxBuilds, MaxBuilds ) : MaxBuilds;
 
-	long UploadBytes => Loading ? Math.Max( LoadingUploadBytesPerFrame, UploadBytesPerFrame ) : UploadBytesPerFrame;
+	/// <summary>Bytes a frame uploads at most, by itself: its share of its device's <see cref="UploadBudget"/>.</summary>
+	internal long UploadBytes => Loading ? Math.Max( LoadingUploadBytesPerFrame, UploadBytesPerFrame ) : UploadBytesPerFrame;
 
 	/// <summary>
 	/// Frames of uploads that builds read and decode ahead of, at most: their mips wait in pooled arrays
@@ -456,7 +454,7 @@ internal sealed class TextureStreamer
 
 		Forget();
 		Upload();
-		Measure( now );
+		Measure();
 		GiveBack();
 		GiveBackIdle( now, updateTime );
 		GiveBackCapped();
@@ -749,7 +747,8 @@ internal sealed class TextureStreamer
 		var gpu = device.Gpu;
 		long uploaded = 0;
 		Uploaded = 0;
-		var most = UploadBytes;
+		var uploads = device.Uploads;
+		var most = uploads.Share( UploadUse.Textures ) > 0 ? uploads.Room( UploadUse.Textures ) : UploadBytes;
 		for ( int i = 0; i < builds.Count && uploaded < most; i++ )
 		{
 			var build = builds[i];
@@ -808,6 +807,8 @@ internal sealed class TextureStreamer
 			touched.Add( texture );
 			builds.RemoveAt( i-- );
 		}
+
+		uploads.Charge( UploadUse.Textures, uploaded );
 	}
 
 	const int OutOfDeviceMemory = -2;
@@ -823,7 +824,6 @@ internal sealed class TextureStreamer
 	{
 		OutOfMemoryBuilds++;
 		device.Gpu.ReplaceSoon();
-		memoryFrame = 0;
 		growAfter = Frame + (uint)Math.Max( WindowFrames, 1 );
 		if ( OutOfMemoryBuilds == 1 ) Console.Error.WriteLine( $"Borealis.Gpu: streaming: video memory is full, so textures keep fewer mips (a build from mip {top} was dropped)" );
 	}
@@ -876,36 +876,53 @@ internal sealed class TextureStreamer
 		builds.RemoveAt( index );
 	}
 
-	// Keep projecting against the last sample until there's a new one, including builds that straddle it.
-	void Measure( uint now )
+	// What there's room for: video memory's room now (under UploadBudget.HeadroomBytes), less what builds have still to
+	// allocate, and the texture budget's, by resident bytes. A build's image is memory beside the image
+	// it replaces until the swap and the GPU is done with the old one, so growth is charged its whole image, not the
+	// difference (charged so, builds started together overran the room by the images they replace); what's on its way back
+	// (the images builds and replacements replace, and what's retiring) counts only against giving more back.
+	void Measure()
 	{
-		if ( memoryFrame == 0 || now - memoryFrame >= 15 )
-		{
-			memoryFrame = now;
-			residentAtMeasure = ResidentBytes;
-			var (used, budget) = device.Gpu.DeviceLocalMemory();
-			var headroom = Math.Max( 256L << 20, budget / 10 );
-			room = budget - used - headroom;
-			growMargin = budget / 10;
-		}
+		// Taken now rather than as the frame began: images this frame's uploads made on this thread are in it
+		var uploads = device.Uploads;
+		var (used, budget) = device.Gpu.DeviceLocalMemory();
+		var videoRoom = budget - used - Math.Max( uploads.HeadroomBytes, budget / 10 );
 
-		var left = room + residentAtMeasure - ResidentBytes;
-		var textureBudget = BudgetBytes;
-		var budgetLeft = textureBudget > 0 ? textureBudget - ResidentBytes : long.MaxValue;
-		var budgetMargin = textureBudget > 0 ? textureBudget / 10 : 0;
-		long growing = 0, shrinking = 0;
+		long unmade = 0, replaced = 0, growing = 0, shrinking = 0;
 		foreach ( var build in builds )
 		{
+			if ( !build.Image.IsValid ) unmade += build.Bytes;
+			replaced += build.Texture.ResidentBytes;
 			var change = build.Bytes - build.Texture.ResidentBytes;
 			if ( change > 0 ) growing += change;
 			else shrinking -= change;
 		}
 
-		available = Math.Min( left, budgetLeft ) - growing + shrinking;
-		growAvailable = Math.Min( left - growMargin, budgetLeft - budgetMargin ) - growing;
+		var textureBudget = BudgetBytes;
+		var budgetLeft = textureBudget > 0 ? textureBudget - ResidentBytes : long.MaxValue / 4;
+		var budgetMargin = textureBudget > 0 ? textureBudget / 10 : 0;
+		(available, videoGrow, budgetGrow) = Admit( videoRoom, budget / 10, unmade, replaced + uploads.RetiringBytes, budgetLeft, budgetMargin, growing, shrinking );
 	}
 
-	long available, growAvailable;
+	/// <summary>
+	/// What streaming has room for: <c>Available</c> below 0 gives mips back; a build grows a texture while its whole new image
+	/// fits <c>VideoGrow</c> and what it adds to the resident bytes fits <c>BudgetGrow</c>. <paramref name="videoRoom"/> is
+	/// video memory's room now (what's allocated is in it), <paramref name="unmade"/> the bytes of builds' images not made yet,
+	/// <paramref name="returning"/> memory that comes back once swaps are done and the GPU has finished with it;
+	/// <paramref name="budgetLeft"/> is the texture budget's room by resident bytes, and <paramref name="growing"/> and
+	/// <paramref name="shrinking"/> what builds change those by.
+	/// </summary>
+	internal static (long Available, long VideoGrow, long BudgetGrow) Admit( long videoRoom, long growMargin, long unmade, long returning, long budgetLeft, long budgetMargin, long growing, long shrinking )
+	{
+		var left = videoRoom - unmade;
+		var available = Math.Min( left + returning, budgetLeft - growing + shrinking );
+		return (available, left - growMargin, budgetLeft - budgetMargin - growing);
+	}
+
+	long available, videoGrow, budgetGrow;
+
+	/// <summary>Room for growth this frame: the less of video memory's and the texture budget's (<see cref="Admit"/>).</summary>
+	long GrowAvailable => Math.Min( videoGrow, budgetGrow );
 
 	// Give back mips from textures this window hasn't asked for first, then from those with spare mips.
 	void GiveBack()
@@ -953,7 +970,7 @@ internal sealed class TextureStreamer
 		}
 
 		touched.Clear();
-		if ( Frame < growAfter || growAvailable <= 0 )
+		if ( Frame < growAfter || GrowAvailable <= 0 )
 		{
 			Waiting = builds.Count;
 			return;
@@ -995,11 +1012,13 @@ internal sealed class TextureStreamer
 			{
 				var top = texture.Reachable;
 				var bytes = texture.BytesFrom( top );
+				// Its whole image is new memory until the swap; the budget is charged what it adds to the resident bytes
 				var grow = bytes - texture.ResidentBytes;
-				if ( grow > growAvailable ) continue;
+				if ( bytes > videoGrow || grow > budgetGrow ) continue;
 				waiting++;
 				if ( builds.Count >= BuildsAtOnce || (builds.Count > 0 && ahead >= UploadBytes * FramesAhead) ) continue;
-				growAvailable -= grow;
+				videoGrow -= bytes;
+				budgetGrow -= grow;
 				ahead += bytes;
 				StartBuild( texture, top, bytes );
 			}

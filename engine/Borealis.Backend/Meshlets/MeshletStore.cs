@@ -101,7 +101,8 @@ internal sealed class MeshletStore : IDisposable
 	/// <summary>Bytes a frame behind a loading screen uploads at most.</summary>
 	public long LoadingUploadBytes { get; set; } = 128 << 20;
 
-	long UploadBudget => Loading ? Math.Max( LoadingUploadBytes, FrameUploadBytes ) : FrameUploadBytes;
+	/// <summary>Bytes this frame may upload, by itself: its share of a device's <see cref="Backend.UploadBudget"/>.</summary>
+	internal long UploadBudget => Loading ? Math.Max( LoadingUploadBytes, FrameUploadBytes ) : FrameUploadBytes;
 
 	enum State { Building, Built, Uploaded, Published, None }
 
@@ -748,9 +749,10 @@ internal sealed class MeshletStore : IDisposable
 
 	/// <summary>
 	/// At a frame's start, on the thread that records it: publish rewrites old enough to be safe, then upload built ranges
-	/// within the frame's budget, in a list of its own submitted ahead of the frame's.
+	/// within the frame's budget (what <paramref name="uploads"/> leaves the meshlets, if given), in a list of its own
+	/// submitted ahead of the frame's.
 	/// </summary>
-	public void BeginFrame()
+	public void BeginFrame( UploadBudget uploads = null )
 	{
 		frame++;
 		lock ( gate )
@@ -792,7 +794,7 @@ internal sealed class MeshletStore : IDisposable
 		using var zone = Zones.MeshletUpload.Start();
 		CommandList list = null;
 		long bytes = 0;
-		var most = UploadBudget;
+		var most = uploads?.Room( UploadUse.Meshlets ) ?? UploadBudget;
 		while ( bytes < most && built.TryDequeue( out var entry ) )
 		{
 			lock ( gate ) Built++;
@@ -891,6 +893,7 @@ internal sealed class MeshletStore : IDisposable
 			if ( appended ) pageUsed += set.Meshlets.Length;
 		}
 
+		uploads?.Charge( UploadUse.Meshlets, bytes );
 		if ( list is null ) return;
 		list.Barrier( PipelineStage.Transfer, MemoryAccess.TransferWrite, PipelineStage.AllCommands, MemoryAccess.IndexRead | MemoryAccess.ShaderRead );
 		gpu.Submit( list );

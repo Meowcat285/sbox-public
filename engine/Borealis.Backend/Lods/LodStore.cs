@@ -61,7 +61,8 @@ internal sealed class LodStore : IDisposable
 	/// <summary>Bytes a frame behind a loading screen uploads at most.</summary>
 	public long LoadingUploadBytes { get; set; } = 128 << 20;
 
-	long UploadBudget => Loading ? Math.Max( LoadingUploadBytes, FrameUploadBytes ) : FrameUploadBytes;
+	/// <summary>Bytes this frame may upload, by itself: its share of a device's <see cref="Backend.UploadBudget"/>.</summary>
+	internal long UploadBudget => Loading ? Math.Max( LoadingUploadBytes, FrameUploadBytes ) : FrameUploadBytes;
 
 	enum Phase { Building, Built, Published, None }
 
@@ -676,9 +677,9 @@ internal sealed class LodStore : IDisposable
 	/// <summary>
 	/// At a frame's start, on the thread that records it: place and upload built chains whose ranges a colour pass draws,
 	/// within the frame's budget, and write the LOD records of their draws and of draws made since, in a list of its own
-	/// submitted ahead of the frame's.
+	/// submitted ahead of the frame's. Within what <paramref name="uploads"/> leaves the LODs, if given.
 	/// </summary>
-	public void BeginFrame()
+	public void BeginFrame( UploadBudget uploads = null )
 	{
 		frame++;
 		ReadCounters();
@@ -691,6 +692,7 @@ internal sealed class LodStore : IDisposable
 
 		List<Entry> publish = null;
 		long budget = 0;
+		var most = uploads?.Room( UploadUse.Lods ) ?? UploadBudget;
 		lock ( gate )
 		{
 			while ( built.TryDequeue( out var entry ) )
@@ -709,7 +711,7 @@ internal sealed class LodStore : IDisposable
 				ready.Add( entry );
 			}
 
-			for ( int i = 0; i < ready.Count && budget < UploadBudget; i++ )
+			for ( int i = 0; i < ready.Count && budget < most; i++ )
 			{
 				var entry = ready[i];
 				if ( !entry.Color ) continue;
@@ -719,6 +721,7 @@ internal sealed class LodStore : IDisposable
 			}
 		}
 
+		uploads?.Charge( UploadUse.Lods, budget );
 		int[] clears;
 		lock ( sliceOwners )
 		{

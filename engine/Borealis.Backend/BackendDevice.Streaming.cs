@@ -265,8 +265,6 @@ public sealed partial class BackendDevice
 	/// </summary>
 	public long LoadUploadBytes { get; set; } = 32 << 20;
 
-	long budgetBytes;
-
 	/// <summary>
 	/// Whether a loading screen hides the frames (the host says so each frame): nobody watches them, so what's read is made
 	/// within <see cref="LoadingBudgetMs"/> and <see cref="LoadingUploadBytes"/> a frame instead, and textures stream faster
@@ -384,10 +382,13 @@ public sealed partial class BackendDevice
 		}
 
 		// Its buffers and textures written with the frame's next submission, not each waited for
+		// What it uploads is the models' share's (every write here is deferred, so counted as they are)
 		var started = Stopwatch.GetTimestamp();
+		var deferred = Gpu.DeferredUploadBytes;
 		using ( Zones.ModelMake.Start() )
 		using ( Gpu.DeferUploads() )
 			made = read.IsCompletedSuccessfully && read.Result is { } file ? BackendModel.Create( this, file, meshGroups ) : null;
+		Uploads.Charge( UploadUse.Models, Gpu.DeferredUploadBytes - deferred );
 		SlowModelMake( path, started );
 		streamedModels[(path, meshGroups)] = made;
 
@@ -638,6 +639,7 @@ public sealed partial class BackendDevice
 
 		if ( !read.IsCompletedSuccessfully || read.Result is not { } file ) return null;
 		var started = Stopwatch.GetTimestamp();
+		var deferred = Gpu.DeferredUploadBytes;
 		try
 		{
 			using ( Zones.ModelMake.Start() )
@@ -646,6 +648,7 @@ public sealed partial class BackendDevice
 		}
 		finally
 		{
+			Uploads.Charge( UploadUse.Models, Gpu.DeferredUploadBytes - deferred );
 			SlowModelMake( file.Name, started );
 		}
 	}
@@ -671,22 +674,28 @@ public sealed partial class BackendDevice
 	bool WithinBudget()
 	{
 		var now = Stopwatch.GetTimestamp();
-		if ( budgetFrame != loadFrame && loading )
+		if ( budgetFrame != loadFrame )
 		{
 			budgetFrame = loadFrame;
-			budgetEnd = now + (long)(LoadingBudgetMs * Stopwatch.Frequency / 1000);
-			budgetBytes = Gpu.DeferredUploadBytes + LoadingUploadBytes;
-		}
-		else if ( budgetFrame != loadFrame )
-		{
-			budgetFrame = loadFrame;
-			var scale = Math.Clamp( LoadBudgetShare * lastFrameTicks * 1000.0 / Stopwatch.Frequency / LoadBudgetMs, 1.0, Math.Max( LoadBudgetMaxMs / LoadBudgetMs, 1.0 ) );
-			budgetEnd = now + (long)(LoadBudgetMs * scale * Stopwatch.Frequency / 1000);
-			budgetBytes = Gpu.DeferredUploadBytes + (long)(LoadUploadBytes * scale);
+			var scale = LoadScale();
+			budgetEnd = now + (long)((loading ? LoadingBudgetMs : LoadBudgetMs * scale) * Stopwatch.Frequency / 1000);
+			Uploads.SetShare( UploadUse.Models, loading ? LoadingUploadBytes : (long)(LoadUploadBytes * scale) );
 		}
 
-		return now <= budgetEnd && Gpu.DeferredUploadBytes < budgetBytes;
+		return now <= budgetEnd && Uploads.HasRoom( UploadUse.Models );
 	}
+
+	// How much more than LoadBudgetMs (and LoadUploadBytes) the next frame may spend making models: the share of the last
+	// frame's time, up to LoadBudgetMaxMs
+	double LoadScale() => Math.Clamp( LoadBudgetShare * lastFrameTicks * 1000.0 / Stopwatch.Frequency / LoadBudgetMs, 1.0, Math.Max( LoadBudgetMaxMs / LoadBudgetMs, 1.0 ) );
+
+	/// <summary>
+	/// The upload budget every kind of content this device makes as it arrives shares (<see cref="UploadBudget"/>): models
+	/// (within <see cref="LoadUploadBytes"/> a frame, <see cref="LoadingUploadBytes"/> behind a loading screen), meshlets, LODs
+	/// and streamed textures.
+	/// </summary>
+	public UploadBudget Uploads { get; }
+
 
 	readonly ConcurrentDictionary<string, Task> textureReads = new( StringComparer.OrdinalIgnoreCase );
 
@@ -714,8 +723,16 @@ public sealed partial class BackendDevice
 		}
 
 		textureReads.TryRemove( path, out _ );
-		using ( Gpu.DeferUploads() )
-			return LoadOnce( path, streamed: false, hold );
+		var deferred = Gpu.DeferredUploadBytes;
+		try
+		{
+			using ( Gpu.DeferUploads() )
+				return LoadOnce( path, streamed: false, hold );
+		}
+		finally
+		{
+			Uploads.Charge( UploadUse.Models, Gpu.DeferredUploadBytes - deferred );
+		}
 	}
 
 	Task StartTextureRead( string path )
