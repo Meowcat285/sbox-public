@@ -3367,11 +3367,33 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		/// <summary>The last frame its frame read object motion (<see cref="WantObjectMotion"/>), or 0.</summary>
 		public uint MotionFrame;
 
+		/// <summary>
+		/// While the view resolves object motion (<see cref="WantsObjectMotion"/>): each pixel's sample 0 depth as the ids call
+		/// that wrote its id left it, written right after each call's ids (<c>BackendContext.RecordOwnerDepth</c>), R32_SFLOAT
+		/// at <see cref="Width"/> by <see cref="Height"/>, one sample. A later depth draw without ids (a custom object, a depth
+		/// bucket that writes none) that wins the pixel changes its depth, so the resolve gives no object motion of the id's
+		/// object there. Made and freed before the view's frame (<see cref="PrepareOwnerDepth"/>).
+		/// </summary>
+		public TextureHandle OwnerDepth;
+		public int OwnerWidth, OwnerHeight;
+
+		/// <summary>Whether <see cref="OwnerDepth"/> is in the general layout, where its writes and reads leave it.</summary>
+		public bool OwnerInGeneral;
+
+		/// <summary>
+		/// The frame (<see cref="GpuDrivenFrame"/>) whose every ids call wrote <see cref="OwnerDepth"/>, or 0: set as the
+		/// view's frame begins, cleared by a call that couldn't. The resolve gives object motion only for this frame's.
+		/// </summary>
+		public uint OwnerFrame;
+
+		/// <summary>How many textures <see cref="Textures"/> gives at most.</summary>
+		public const int TextureCount = 5;
+
 		/// <summary>Every texture it made.</summary>
 		public int Textures( Span<TextureHandle> into )
 		{
-			(into[0], into[1], into[2], into[3]) = (Ids, Scratch, PendingIds, PendingScratch);
-			return 4;
+			(into[0], into[1], into[2], into[3], into[4]) = (Ids, Scratch, PendingIds, PendingScratch, OwnerDepth);
+			return TextureCount;
 		}
 
 		/// <summary>
@@ -3781,7 +3803,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			if ( buffer.IsValid && visibilityBuffers.Remove( buffer ) ) Gpu.Destroy( buffer );
 		}
 
-		Span<TextureHandle> textures = stackalloc TextureHandle[4];
+		Span<TextureHandle> textures = stackalloc TextureHandle[VisibilityView.TextureCount];
 		foreach ( var texture in textures[..state.Textures( textures )] )
 		{
 			if ( texture.IsValid && visibilityTextures.Remove( texture ) ) Gpu.Destroy( texture );
@@ -3799,7 +3821,8 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		(state.HiZBuiltFrame, state.HiZBuiltBy) = (0, null);
 		state.Compacted = state.CompactLarge = default;
 		(state.CompactParts, state.CompactLargeFragments) = (0, 0);
-		state.Ids = state.Scratch = state.PendingIds = state.PendingScratch = default;
+		state.Ids = state.Scratch = state.PendingIds = state.PendingScratch = state.OwnerDepth = default;
+		(state.OwnerWidth, state.OwnerHeight, state.OwnerInGeneral, state.OwnerFrame) = (0, 0, false, 0);
 		state.IdsWanted = false;
 		state.IdsCalls = default;
 		state.IdsCallCount = 0;
@@ -4418,13 +4441,40 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	void FreeIdsTargets( VisibilityView state )
 	{
 		state.IdsReady = false;
-		Span<TextureHandle> textures = stackalloc TextureHandle[4];
+		Span<TextureHandle> textures = stackalloc TextureHandle[VisibilityView.TextureCount];
 		foreach ( var texture in textures[..state.Textures( textures )] )
 		{
 			if ( texture.IsValid && visibilityTextures.Remove( texture ) ) Gpu.Destroy( texture );
 		}
 
-		state.Ids = state.Scratch = state.PendingIds = state.PendingScratch = default;
+		state.Ids = state.Scratch = state.PendingIds = state.PendingScratch = state.OwnerDepth = default;
+		(state.OwnerWidth, state.OwnerHeight, state.OwnerInGeneral, state.OwnerFrame) = (0, 0, false, 0);
+	}
+
+	/// <summary>
+	/// Before a frame's calls of the view, with its ids targets (<see cref="PrepareIdsTargets"/>): its
+	/// <see cref="VisibilityView.OwnerDepth"/> made at the view's size while it resolves object motion, and freed once it
+	/// doesn't. Whether this frame's calls write it (<see cref="VisibilityView.OwnerFrame"/>).
+	/// </summary>
+	internal void PrepareOwnerDepth( VisibilityView state )
+	{
+		var wanted = IdsWhole && WantsObjectMotion( state ) && state.Ready && state.IdsReady && state.Width > 0 && state.Height > 0;
+		if ( wanted != state.OwnerDepth.IsValid || wanted && (state.OwnerWidth, state.OwnerHeight) != (state.Width, state.Height) )
+		{
+			lock ( visibilityViews )
+			{
+				if ( state.OwnerDepth.IsValid && visibilityTextures.Remove( state.OwnerDepth ) ) Gpu.Destroy( state.OwnerDepth );
+				(state.OwnerDepth, state.OwnerWidth, state.OwnerHeight, state.OwnerInGeneral) = (default, 0, 0, false);
+				if ( wanted )
+				{
+					state.OwnerDepth = Gpu.CreateTexture( new TextureInfo { Width = state.Width, Height = state.Height, Depth = 1, Layers = 1, Mips = 1, Samples = 1, Dimension = TextureDimension.Texture2D, Format = Format.R32Float, Usage = TextureUsage.Storage, Name = "Borealis visibility owner depth" } );
+					visibilityTextures.Add( state.OwnerDepth );
+					(state.OwnerWidth, state.OwnerHeight) = (state.Width, state.Height);
+				}
+			}
+		}
+
+		state.OwnerFrame = state.OwnerDepth.IsValid ? GpuDrivenFrame : 0;
 	}
 
 	/// <summary>

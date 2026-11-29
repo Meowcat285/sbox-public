@@ -1,4 +1,4 @@
-using Borealis;
+﻿using Borealis;
 using Borealis.Backend;
 using Borealis.Gpu;
 using Borealis.Source2;
@@ -232,6 +232,58 @@ public class IdsNormalsTests : RenderGpuTest
 	}
 
 	/// <summary>
+	/// Object motion is the motion of the surface that won depth: a box slid since last frame behind a still box that draws its
+	/// depth without ids (an opaque custom object, drawn after the GPU-driven call's ids, as terrain is, wins depth without
+	/// writing one) has the slide only where it shows. The still box's pixels have none, inside and, multisampled, at
+	/// its silhouette, where a pixel's motion is its first sample's surface's: the slide or nothing, never another.
+	/// </summary>
+	[TestMethod]
+	[DataRow( 1 )]
+	[DataRow( 4 )]
+	public void MotionIsTheSurfaceThatWonDepth( int samples )
+	{
+		MeshObject slider = null;
+		WithMotion( backend =>
+		{
+			var model = backend.LoadModel( "models/dev/box.vmdl" );
+			if ( model is null ) Missing.Content( "models/dev/box.vmdl isn't built" );
+			var draw = model.DrawsForLod( 0 ).ToArray().MaxBy( d => d.IndexCount );
+			var grey = new RenderMesh( model.Geometry, model.Bounds, [[draw with { Material = backend.CreateMaterial( "Moving background", new Color( 0.5f, 0.5f, 0.5f ) ) }]] );
+			var red = new RenderMesh( model.Geometry, model.Bounds, [[draw with { Material = backend.CreateMaterial( "Depth-only foreground", new Color( 1, 0, 0 ) ) }]] );
+			var scale = 90 / MathF.Max( MathF.Max( model.Bounds.Size.x, model.Bounds.Size.y ), model.Bounds.Size.z );
+
+			var world = new RenderWorld();
+			world.Lighting.SunShadowCascades = 0;
+			world.Lighting.AmbientColor = new Color( 1, 1, 1, 1 );
+			// A wide box far back, and a still one in front of its middle
+			world.Add( slider = new MeshObject( grey, new Transform( new Vector3( 300, 0, 0 ), Rotation.Identity, new Vector3( scale, scale * 4, scale * 2 ) ) ) );
+			world.Add( new DepthBox( red ) { Transform = new Transform( new Vector3( 0, 0, 0 ), Rotation.From( 10, 25, 0 ), scale ), LocalBounds = model.Bounds, IsOpaque = true } );
+			var view = new RenderView { Name = "Object motion ownership test", FieldOfView = 70, ZNear = 4, ZFar = 4000, ClearColor = Color.Black, Viewport = new Rect( 0, 0, Width, Height ) };
+			view.Position = new Vector3( -400, 0, 0 );
+			view.Rotation = Rotation.LookAt( Vector3.Forward );
+			return (world, view);
+		}, frame =>
+		{
+			var slide = new Vector3( 0, 2, 0 );
+			slider.Transform = slider.Transform.WithPosition( slider.Transform.Position + slide );
+			var (motion, colour) = frame();
+			var texels = Texels( motion );
+			// RGBA16F colour: the still box is red, the background grey; a silhouette pixel is between
+			(float R, float G) Colour( int i ) => ((float)BitConverter.ToHalf( colour, i * 8 ), (float)BitConverter.ToHalf( colour, i * 8 + 2 ));
+			bool Slid( Vector3 m ) => (m + slide).Length < 0.05f;
+			var red = texels.Where( ( t, i ) => Colour( i ) is { R: > 0.05f } c && c.G < c.R * 0.02f ).ToArray();
+			var grey = texels.Where( ( t, i ) => Colour( i ) is { G: > 0.05f } c && MathF.Abs( c.R - c.G ) < c.G * 0.02f ).ToArray();
+			var edge = texels.Where( ( t, i ) => Colour( i ) is { R: > 0.05f } c && c.G >= c.R * 0.02f && MathF.Abs( c.R - c.G ) >= c.G * 0.02f ).ToArray();
+
+			Assert.IsTrue( red.Length > 1000 && grey.Length > 1000, $"both boxes show ({red.Length} red, {grey.Length} grey)" );
+			Assert.IsTrue( grey.Count( t => Slid( t.Motion ) ) > grey.Length * 9 / 10, $"the background moves by the slide back where it shows ({grey.Count( t => Slid( t.Motion ) )} of {grey.Length})" );
+			Assert.AreEqual( 0, red.Count( t => t.Motion != Vector3.Zero ), "the still box in front has no motion of the background's" );
+			Assert.IsTrue( samples == 1 || edge.Length > 20, $"multisampled, the still box has a silhouette between the two ({edge.Length} pixels)" );
+			Assert.IsTrue( edge.All( t => t.Motion == Vector3.Zero || Slid( t.Motion ) ), "a silhouette pixel has its first sample's surface's motion" );
+		}, samples );
+	}
+
+	/// <summary>
 	/// A frame nothing reads motion in (<see cref="RenderView.ObjectMotion"/> off) records no object motion work: no resolve,
 	/// no target, ids as they are without it (one word, each call's own). Once the view reads motion its object motion is
 	/// resolved within a couple of frames, and a couple of frames after it stops the frame is as it was. With
@@ -325,6 +377,12 @@ public class IdsNormalsTests : RenderGpuTest
 	/// that draws a frame and returns its object motion (RGBA16F texels), once the meshlets are published.
 	/// </summary>
 	void WithMotion( Func<BackendDevice, (RenderWorld World, RenderView View)> scene, Action<Func<byte[]>> test )
+		=> WithMotion( scene, frame => test( () => frame().Motion ), 1 );
+
+	/// <summary>
+	/// The same at <paramref name="samples"/> samples, each frame's colour (resolved, RGBA16F texels) with its object motion.
+	/// </summary>
+	void WithMotion( Func<BackendDevice, (RenderWorld World, RenderView View)> scene, Action<Func<(byte[] Motion, byte[] Colour)>> test, int samples )
 	{
 		var core = ContentFiles.FindGame().Roots.FirstOrDefault();
 		if ( core is not null ) Borealis.Backend.Meshlets.MeshOptimizer.Directory = EngineFolders.NativeIn( Path.GetDirectoryName( core ) );
@@ -341,18 +399,22 @@ public class IdsNormalsTests : RenderGpuTest
 			var (world, view) = scene( backend );
 			view.ObjectMotion = true;
 			using var system = new RenderSystem { ParallelRecording = false };
-			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Object motion test" );
-			byte[] Frame()
+			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), samples, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Object motion test" );
+			(byte[] Motion, byte[] Colour) Frame()
 			{
 				backend.BeginFrame();
 				RenderHost.Current.NextFrame();
 				system.Render( world, view, target );
 				Device.WaitIdle();
-				if ( system.Layers.OfType<IdsNormalsLayer>().First().LastMotion is not { } motion ) return null;
+				if ( system.Layers.OfType<IdsNormalsLayer>().First().LastMotion is not { } motion ) return default;
 				var (texture, layout) = BackendDevice.Unwrap( motion );
 				var pixels = ReadBack( texture, layout );
 				BackendDevice.SetLayout( motion, ImageLayout.CopySource );
-				return pixels;
+				var resolved = samples > 1 ? target.Resolved : target.Color;
+				(texture, layout) = BackendDevice.Unwrap( resolved );
+				var colour = ReadBack( texture, layout );
+				BackendDevice.SetLayout( resolved, ImageLayout.CopySource );
+				return (pixels, colour);
 			}
 
 			for ( int i = 0; i < 300 && (i < 4 || backend.MeshletStore is { Pending: > 0 }); i++ )
@@ -361,12 +423,24 @@ public class IdsNormalsTests : RenderGpuTest
 				if ( backend.MeshletStore is { Pending: > 0 } ) Thread.Sleep( 10 );
 			}
 
-			test( () => Frame() ?? throw new AssertFailedException( "the layer resolved the ids" ) );
+			test( () => Frame() is { Motion: not null } frame ? frame : throw new AssertFailedException( "the layer resolved the ids" ) );
 		}
 		finally
 		{
 			Device.WaitIdle();
 			RenderHost.Current = previousHost;
+		}
+	}
+
+	/// <summary>An opaque custom object drawing a mesh at its transform, in the prepass and forward, the classic way: no ids.</summary>
+	sealed class DepthBox( RenderMesh mesh ) : CustomObject
+	{
+		internal override void Render( GpuContext context, ViewPass view, MeshLayer layer ) { }
+
+		internal override void RenderRun( GpuContext context, ViewPass view, MeshLayer layer, ReadOnlySpan<CustomDraw> run )
+		{
+			var draw = mesh.Draws[0];
+			foreach ( var each in run ) context.DrawModel( draw.Material, layer.ShaderMode, mesh, draw, each.FirstInstance, 1, stripPixelShader: layer.Depth );
 		}
 	}
 

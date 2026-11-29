@@ -26,6 +26,10 @@ DynamicCombo( D_MSAA, 0..1, Sys( ALL ) );
 DynamicCombo( D_IDS_NORMALS, 0..1, Sys( ALL ) );
 DynamicCombo( D_OBJECT_MOTION, 0..1, Sys( ALL ) );
 
+// Right after a prepass call's ids, in a view that resolves object motion: each pixel whose sample 0 id is the call's gets
+// its sample 0 depth as the call left it, in the owner depth (BackendContext.RecordOwnerDepth)
+DynamicCombo( D_IDS_OWNER, 0..1, Sys( ALL ) );
+
 // The view's ids (vertex bit + 1, instance record: BorealisGpuDrivenIds) and depth, read at sample 0, which the depth
 // chain's first mip holds. The ids' format is unknown, as the mark's, so either ids target's view matches
 #if D_MSAA
@@ -53,6 +57,13 @@ ByteAddressBuffer g_Calls < Attribute( "BorealisIdsCalls" ); >;
 	StructuredBuffer< TransformBufferData_t > g_PrevTransformData < Attribute( "BorealisPrevTransformBuffer" ); >;
 #endif
 
+// Sample 0's depth as the ids call that wrote each pixel's id left it, at the ids target's size (VisibilityView.OwnerDepth):
+// written with D_IDS_OWNER, read by the object motion. Where the final depth isn't it, a later depth draw without ids
+// won the pixel, and the id's object isn't what shows there
+#if D_IDS_OWNER || D_OBJECT_MOTION
+	RWTexture2D<float> g_OwnerDepth < Attribute( "BorealisIdsOwner" ); >;
+#endif
+
 // Constants: the float members are g_n-named too, as the backend's checker reads one prefix
 cbuffer BorealisIdsNormals_t
 {
@@ -62,13 +73,17 @@ cbuffer BorealisIdsNormals_t
 	uint g_nIdsOffsetY;
 	uint g_nIdsCorners;			// bindless slot of the corner runs (Meshlets.MeshletStore.CornerSlotCovering), a run per draw record; None for none
 	uint g_nIdsCalls;			// calls in g_Calls at most
-	uint g_nIdsPad0;
+	uint g_nIdsOwner;			// 1: g_OwnerDepth holds this frame's owners, object motion only where the depth is still theirs; 0: no object motion
 	uint g_nIdsPad1;
 	float4 g_nIdsSample;		// the depth range the view draws into (its minimum and maximum), and sample 0's place in its pixel
 	float4 g_nIdsWorldX;		// clip to world: x, y, z, w = dot( row, clip ), clip y up (before the vertex shaders negate it)
 	float4 g_nIdsWorldY;
 	float4 g_nIdsWorldZ;
 	float4 g_nIdsWorldW;
+	uint g_nIdsCallSlot;		// D_IDS_OWNER: the call's frame chunk (bindless slot), first instance record and how many
+	uint g_nIdsCallFirst;
+	uint g_nIdsCallInstances;
+	uint g_nIdsPad2;
 };
 
 static const uint None = 0xffffffffu;
@@ -149,8 +164,10 @@ float4 ObjectMotion( TransformBufferData_t current, uint2 vInstance, uint nVerte
 }
 #endif
 
-// The pixel's object motion, which Resolve finds once it knows the pixel's object
+// The pixel's object motion, which Resolve finds once it knows the pixel's object, and whether the id's object is the one
+// at the pixel's depth (g_OwnerDepth)
 static float4 s_vMotion;
+static bool s_bOwner;
 
 // The normal of the pixel's triangle and 1, or zeros. The id names its instance record (in a call's region of a frame chunk)
 // and its triangle's first corner: the call's fragment words give the vertex, the draw record its range, the range's
@@ -193,7 +210,8 @@ float4 Resolve( uint2 vPixel, uint2 vId, float flDepth )
 	float2 vNdc = float2( vSample.x * 2.0 - 1.0, 1.0 - vSample.y * 2.0 );
 	float flZ = ( flDepth - g_nIdsSample.x ) / max( g_nIdsSample.y - g_nIdsSample.x, 1e-6 );
 	#if D_OBJECT_MOTION
-		s_vMotion = ObjectMotion( g_TransformData[ vInstance.x ], vInstance, nVertex, ClipToWorld( vNdc, flZ ) );
+		if ( s_bOwner )
+			s_vMotion = ObjectMotion( g_TransformData[ vInstance.x ], vInstance, nVertex, ClipToWorld( vNdc, flZ ) );
 	#endif
 	if ( !D_IDS_NORMALS || nVertex == None || g_nIdsCorners == None || g_TransformData[ vInstance.x ].m_nBlendWeightCount > 0 )
 		return 0;
@@ -278,7 +296,18 @@ float4 Resolve( uint2 vPixel, uint2 vId, float flDepth )
 		float flDepth = g_tDepth.Load( int3( vAt, 0 ) );
 	#endif
 
+	#if D_IDS_OWNER
+		// The call's ids: an id with no record, or another call's, was written by its own call
+		bool bMine = vId.y != 0 && vId.y != None && ( vId.y >> 22 ) == g_nIdsCallSlot && ( vId.y & 0x3fffff ) - g_nIdsCallFirst < g_nIdsCallInstances;
+		if ( bMine )
+			g_OwnerDepth[vAt] = flDepth;
+		return;
+	#endif
+
 	s_vMotion = 0;
+	#if D_OBJECT_MOTION
+		s_bOwner = g_nIdsOwner != 0 && g_OwnerDepth[vAt] == flDepth;
+	#endif
 	float4 vNormal = Resolve( vThreadId.xy, vId, flDepth );
 	#if D_IDS_NORMALS
 		g_Out[vThreadId.xy] = vNormal;

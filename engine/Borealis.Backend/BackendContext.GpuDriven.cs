@@ -2324,11 +2324,19 @@ internal sealed partial class BackendContext
 
 		// Ids targets a prepass asked for, in place before this frame's calls and cleared below with the rest
 		device.PrepareIdsTargets( visibility );
+		device.PrepareOwnerDepth( visibility );
 		visibility.ClearedFrame = frame;
 
 		var tables = device.GpuDrivenTables;
 		var r = recording;
 		CloseScope( flushClears: false );
+
+		// A new owner depth into the general layout its writes and reads keep it in, before any call writes it
+		if ( visibility.OwnerDepth.IsValid && !visibility.OwnerInGeneral )
+		{
+			r.List.Barrier( Borealis.Gpu.TextureBarrier.Transition( visibility.OwnerDepth, ImageLayout.Undefined, ImageLayout.General, PipelineStage.ComputeShader, MemoryAccess.None, PipelineStage.ComputeShader, MemoryAccess.ShaderWrite | MemoryAccess.ShaderRead ) );
+			visibility.OwnerInGeneral = true;
+		}
 		// Only the view's compute, index and mesh-shader accesses can overlap reuse of its buffers.
 		var meshStages = device.Gpu.Capabilities.MeshShaders ? PipelineStage.TaskShader | PipelineStage.MeshShader : 0;
 		r.List.Barrier( PipelineStage.ComputeShader | PipelineStage.VertexInput | PipelineStage.Transfer | meshStages,
@@ -2809,6 +2817,9 @@ internal sealed partial class BackendContext
 		r.Pipeline = default;
 		r.Binder = null;
 		SetObjectAttributes( null );
+
+		// Before any later draw can win depth over these ids: the depth each pixel's id was drawn at, for object motion
+		RecordOwnerDepth( visibility, depthTexture );
 		if ( !mark ) return;
 
 		// Left for the view's next call to mark with its own, or marked here: every id when it marks an earlier call's too

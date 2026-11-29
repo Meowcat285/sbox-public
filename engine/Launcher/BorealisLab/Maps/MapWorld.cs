@@ -556,7 +556,8 @@ internal sealed partial class MapWorld : IDisposable
 		foreach ( var a in aggregateObjects ) a.CastShadows = cast;
 	}
 
-	readonly RenderView view = new() { Name = "Map", FieldOfView = 80, ZNear = 5, ZFar = 30000, ClearColor = new Color( 0.45f, 0.55f, 0.7f ) };
+	// -object-motion: the view reads object motion, as a frame with a temporal upscaler or motion blur does
+	readonly RenderView view = new() { Name = "Map", FieldOfView = 80, ZNear = 5, ZFar = 30000, ClearColor = new Color( 0.45f, 0.55f, 0.7f ), ObjectMotion = Args.Has( "-object-motion" ) };
 
 	/// <summary>The shaders' debug view (<c>ToolsVis.hlsl</c>'s modes: 10 albedo, 2 diffuse lighting...); 0 for none.</summary>
 	public int ToolsVisMode { get; set; }
