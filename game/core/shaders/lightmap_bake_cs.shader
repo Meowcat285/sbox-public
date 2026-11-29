@@ -72,6 +72,14 @@ int g_nBounces < Attribute( "Bounces" ); >;
 
 RWStructuredBuffer<float4> OutSpread < Attribute( "OutSpread" ); >;		// Each sample's strengths squared, for how noisy its shadows are
 
+// Each light's reach at its brightest, as float bits: on the surfaces it lights first, then anywhere it lights. Found
+// while preparing, and the baker makes them each light's scale
+RWStructuredBuffer<uint> OutPeaks < Attribute( "OutPeaks" ); >;
+
+// What a light's strengths are traced as a share of, so they fit the textures they're saved in. A light whose colour is
+// huge and falloff tiny (an imported one's) would otherwise round to none. The renderer multiplies its colour by it
+StructuredBuffer<float> LightScales < Attribute( "LightScales" ); >;
+
 // Surfaces nearer than this occlude a luxel, 0 for none
 float g_flOcclusionDistance < Attribute( "OcclusionDistance" ); >;
 
@@ -234,7 +242,7 @@ float3 HitLight( BakeTriangle tri, float2 vBarycentrics, float3 vPosition, float
 
 		const BinnedLight light = Lights[nLight];
 		const float3 vToLight = light.Type == LightType::LightTypeDirectional ? BakeLights[nLight].ToSun : normalize( light.GetPosition() - vPosition );
-		vLight += light.Color * ( vStrengths[c] * max( 0.0, dot( vNormal, vToLight ) ) );
+		vLight += light.Color * ( vStrengths[c] * LightScales[nLight] * max( 0.0, dot( vNormal, vToLight ) ) );
 	}
 
 	return vLight;
@@ -348,6 +356,9 @@ void Prepare( uint nLuxel, bool bSurface )
 		float flDistance;
 		const float flStrength = Attenuation( l, luxel.Position, vToLight, flDistance, length( luxel.Du ) * 2.0 );
 		const uint nChannel = BakeLights[l].Channel;
+		if ( flStrength > 0.0 )
+			InterlockedMax( OutPeaks[bSurface ? l : g_nLightCount + l], asuint( flStrength ) );
+
 		if ( flStrength <= vReach[nChannel] )
 			continue;
 
@@ -437,7 +448,7 @@ void ResolveProbe( uint nProbe )
 		{
 			const uint nLight = ( nIndices >> ( c * 8 ) ) & 0xFFu;
 			if ( nLight < (uint)g_nLightCount )
-				vAround += BakeLights[nLight].Fog * vStrengths[c];
+				vAround += BakeLights[nLight].Fog * ( vStrengths[c] * LightScales[nLight] );
 		}
 
 		LiveFog[vCell] = float4( vAround, 1.0 );
@@ -530,7 +541,7 @@ void TakeFromBeside( uint nThread, bool bInside, inout float3 vGlow, inout float
 			continue;
 
 		// Across the light opposite to where in the luxel it's lit from, so the two spread out together over passes
-		vStrengths[c] = flStrength * Visibility( nLight, vOrigin, vToLight, flDistance, -vJitter );
+		vStrengths[c] = flStrength * Visibility( nLight, vOrigin, vToLight, flDistance, -vJitter ) / LightScales[nLight];
 	}
 
 	// Indirect light: one ray, the sky where it escapes and what the surface it hits gives off

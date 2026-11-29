@@ -41,10 +41,11 @@ public class VmapLightingBakeTests
 
 	/// <summary>
 	/// The interior Hammer bakes (three Baked spot lights) chooses the lightmap and bakes from code. Each spot's mean
-	/// brightness, auto exposed, lands within a factor of two of the compiled map's.
+	/// brightness, auto exposed, lands within a factor of 1.5 of the compiled map's: lit by the spot lights' direct light
+	/// as vrad3's is, not by their bounce alone.
 	/// </summary>
 	[TestMethod, TestCategory( "Slow" )]
-	public void InteriorBakesNearItsCompile() => Compare( "core/maps/editor/toolscene_lighting_interior_dark.vmap", "maps/editor/toolscene_lighting_interior_dark", SceneLightingMode.Lightmap, InteriorDark );
+	public void InteriorBakesNearItsCompile() => Compare( "core/maps/editor/toolscene_lighting_interior_dark.vmap", "maps/editor/toolscene_lighting_interior_dark", SceneLightingMode.Lightmap, InteriorDark, 1.5f );
 
 	/// <summary>
 	/// The dev map whose sun and lights are all Dynamic stays IBL. The DDGI volume the importer made from its probe volume
@@ -53,7 +54,7 @@ public class VmapLightingBakeTests
 	[TestMethod, TestCategory( "Slow" )]
 	public void DynamicMapBakesDdgiNearItsCompile() => Compare( "core/maps/dev/preview_flat.vmap", "maps/dev/preview_flat", SceneLightingMode.IBL, PreviewFlat );
 
-	static void Compare( string vmap, string compiled, SceneLightingMode mode, Spot[] spots )
+	static void Compare( string vmap, string compiled, SceneLightingMode mode, Spot[] spots, float within = 2 )
 	{
 		TestGraphics.Require();
 		ThreadSafe.MarkMainThread();
@@ -85,7 +86,7 @@ public class VmapLightingBakeTests
 						// Kept in memory: the scene isn't saved
 						Run( lightmap.Bake( (Func<string, byte[], string>)null, default ) );
 						Assert.IsTrue( lightmap.LuxelSize > 0 && lightmap.Textures is not null, "it baked" );
-						Console.WriteLine( $"{name}: {lightmap.LuxelSize:0.##} unit luxels, direct light strength up to {MaxOf( lightmap.Textures.Strengths ):0.####}" );
+						Console.WriteLine( $"{name}: {lightmap.LuxelSize:0.##} unit luxels, direct light strength up to {BakedSpotLightTests.MaxStrength( lightmap.Textures.Strengths ):0.####}" );
 					}
 					Console.WriteLine( $"{name}: {route} baked in {timer.Elapsed.TotalSeconds:0.0} s. {import.Lighting.Reason}" );
 
@@ -125,22 +126,15 @@ public class VmapLightingBakeTests
 		{
 			Console.WriteLine( $"{name} {spots[i].Name}: {route} {imported[i]:0.000}, vrad3 {vrad[i]:0.000}" );
 			Assert.IsTrue( vrad[i] > 0.02f, $"{spots[i].Name}: the compiled map draws lit ({vrad[i]:0.000})" );
-			Assert.IsTrue( imported[i] > vrad[i] * 0.5f && imported[i] < vrad[i] * 2, $"{spots[i].Name}: {route} {imported[i]:0.000} against vrad3 {vrad[i]:0.000}" );
+			Assert.IsTrue( imported[i] > vrad[i] / within && imported[i] < vrad[i] * within, $"{spots[i].Name}: {route} {imported[i]:0.000} against vrad3 {vrad[i]:0.000}" );
 		}
-	}
-
-	static float MaxOf( Texture texture )
-	{
-		var data = new float[texture.Width * texture.Height * 4];
-		texture.GetPixels( (0, 0, texture.Width, texture.Height), 0, 0, data.AsSpan(), ImageFormat.RGBA32323232F );
-		return data.Max();
 	}
 
 	/// <summary>
 	/// Wait for a bake as the game's frames would: the device moves on a frame every 16 ms, so its per-frame memory
 	/// comes back while the bake draws, and not before the GPU is done with it.
 	/// </summary>
-	static void Run( Task task )
+	internal static void Run( Task task )
 	{
 		var backend = RenderBackend.Default as BorealisGpuRenderBackend;
 		var frame = System.Diagnostics.Stopwatch.StartNew();
