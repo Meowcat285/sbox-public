@@ -150,13 +150,12 @@ public sealed partial class PassModule
 			{
 				var last = ProgramValues( stage );
 				foreach ( var combo in found ) last[combo.Name] = combo.Max;
-				foreach ( var line in PassPreprocessor.ActiveLines( path, text, last, include ) )
-				{
-					var comment = line.IndexOf( "//", StringComparison.Ordinal );
-					var code = comment >= 0 ? line[..comment] : line;
-					if ( EntryLine( stage ).IsMatch( code ) || EntryDefinition( stage ).IsMatch( code ) ) stages.Add( stage );
-				}
+				if ( HasEntry( stage, PassPreprocessor.ActiveLines( path, text, last, include ) ) ) stages.Add( stage );
 			}
+
+			// One some combos have and others take away (#if A && !B): absent at both extremes, so each combination is looked
+			// at, when the module's own text has the entry at all (a compute module has no MainPs to look for)
+			if ( !stages.Contains( stage ) && found.Count > 0 && HasEntry( stage, text.Split( '\n' ) ) && FindEntry( stage, found, path, text, include ) ) stages.Add( stage );
 
 			combos[stage] = found;
 			rules[stage] = stageRules;
@@ -678,6 +677,54 @@ public sealed partial class PassModule
 		all["VFX_PROGRAM_TS"] = 9;
 		all["VFX_PROGRAM_MS"] = 10;
 		return all;
+	}
+
+	/// <summary>Whether any of the lines, comments left out, has the stage's entry point.</summary>
+	static bool HasEntry( StageKind stage, IEnumerable<string> lines )
+	{
+		foreach ( var line in lines )
+		{
+			var comment = line.IndexOf( "//", StringComparison.Ordinal );
+			var code = (comment >= 0 ? line[..comment] : line).TrimEnd( '\r' );
+			if ( EntryLine( stage ).IsMatch( code ) || EntryDefinition( stage ).IsMatch( code ) ) return true;
+		}
+
+		return false;
+	}
+
+	/// <summary>The most combinations <see cref="FindEntry"/> preprocesses before it takes the stage as there.</summary>
+	internal const int EntrySearchLimit = 4096;
+
+	/// <summary>
+	/// Whether some combination of the stage's combos has its entry point, each preprocessed in turn (the first combo changing
+	/// fastest) until one has. Past <see cref="EntrySearchLimit"/> combinations the stage is taken as there: each combination's
+	/// compile still asks <see cref="Has(StageKind, IReadOnlyDictionary{string, int})"/>.
+	/// </summary>
+	static bool FindEntry( StageKind stage, List<PassCombo> combos, string path, string text, PassPreprocessor.Includer include )
+	{
+		var values = ProgramValues( stage );
+		foreach ( var combo in combos ) values[combo.Name] = combo.Min;
+		for ( var tried = 0; tried < EntrySearchLimit; tried++ )
+		{
+			if ( HasEntry( stage, PassPreprocessor.ActiveLines( path, text, values, include ) ) ) return true;
+
+			var i = 0;
+			for ( ; i < combos.Count; i++ )
+			{
+				var combo = combos[i];
+				if ( values[combo.Name] < combo.Max )
+				{
+					values[combo.Name]++;
+					break;
+				}
+
+				values[combo.Name] = combo.Min;
+			}
+
+			if ( i == combos.Count ) return false;
+		}
+
+		return true;
 	}
 
 	static (int, int) Range( string text )

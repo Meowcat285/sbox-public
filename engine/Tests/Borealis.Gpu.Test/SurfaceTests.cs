@@ -1598,6 +1598,63 @@ public class SurfaceTests : GpuTest
 	}
 
 	/// <summary>
+	/// A pass module's stage that only a combination between the extremes has (its <c>MainPs</c> under <c>#if ( D_A &amp;&amp; !D_B )</c>):
+	/// absent with every combo at its first value and with every one at its last, so discovery missed the stage and the
+	/// offline compile skipped it before it reached <c>D_A=1 D_B=0</c>. Now the stage is found, that one combination
+	/// compiles offline, and a game compiler reads it from the compiled file without compiling.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void OfflineCompileFindsAStageBetweenTheComboExtremes()
+	{
+		Compiler();
+		var folder = Path.Combine( Path.GetTempPath(), "borealis-offline-between-test-" + Guid.NewGuid().ToString( "N" ) );
+		Directory.CreateDirectory( folder );
+		try
+		{
+			var bin = EngineFolders.NativeIn( Path.GetDirectoryName( Core ) );
+			var shaders = Path.Combine( Core, "shaders" );
+			var path = Path.Combine( folder, "between.shader" );
+			File.WriteAllText( path, """
+				#include "sbox/pass.slangh"
+				Mode( Default );
+				struct VS_INPUT { float3 vPositionSs : POSITION < Semantic( PosXyz ); >; };
+				struct PS_INPUT { float4 vPositionPs : SV_Position; };
+				#if ( PROGRAM == VFX_PROGRAM_VS )
+				[shader( "vertex" )] PS_INPUT MainVs( const VS_INPUT i ) { PS_INPUT o; o.vPositionPs = float4( i.vPositionSs, 1 ); return o; }
+				#endif
+				#if ( PROGRAM == VFX_PROGRAM_PS )
+				DynamicCombo( D_A, 0..1, Sys( ALL ) );
+				DynamicCombo( D_B, 0..1, Sys( ALL ) );
+				#if ( D_A && !D_B )
+				[shader( "pixel" )] float4 MainPs( PS_INPUT i ) : SV_Target0 { return 1; }
+				#endif
+				#endif
+				""" );
+
+			var module = PassModule.Read( path, [folder, shaders] );
+			Assert.IsTrue( module.Has( StageKind.Pixel ), "the pixel stage is found" );
+			var combinations = SlangCompiler.OfflineCombinations( module, StageKind.Pixel ).ToList();
+			Assert.AreEqual( 1, combinations.Count, string.Join( "; ", combinations.Select( c => string.Join( ' ', c ) ) ) );
+			Assert.AreEqual( 1, combinations[0]["D_A"] );
+			Assert.AreEqual( 0, combinations[0]["D_B"] );
+
+			var log = new List<string>();
+			var offline = new SlangCompiler( bin, [folder, shaders] ) { CacheFolder = Path.Combine( folder, "cache1" ), UseOffline = false };
+			Assert.AreEqual( OfflineResult.Compiled, offline.CompileOfflineAsync( path, log: log.Add ).GetAwaiter().GetResult(), string.Join( "\n", log ) );
+
+			var compiling = new List<string>();
+			var game = new SlangCompiler( bin, [folder, shaders] ) { CacheFolder = Path.Combine( folder, "cache2" ), Compiling = compiling.Add };
+			Assert.IsTrue( game.CompilePass( module, StageKind.Pixel, combinations[0] ).Offline, "the pixel stage came from its offline compile" );
+			Assert.AreEqual( 0, compiling.Count, string.Join( "; ", compiling ) );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
 	/// A package's shader shipped compiled alone compiles again from what it embeds after an engine update: compiled as the
 	/// editor compiles a project's shaders (its assets folder a content root, so the module's own folder is a search folder),
 	/// it embeds the header beside it, one in a folder below it and one elsewhere in the project, which the editor found
