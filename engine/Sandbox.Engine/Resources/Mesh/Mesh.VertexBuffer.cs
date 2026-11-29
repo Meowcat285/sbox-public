@@ -1,21 +1,7 @@
 using NativeEngine;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Text;
 using MeshField = Borealis.Source2.Models.VertexField;
-
-namespace NativeEngine
-{
-	[StructLayout( LayoutKind.Sequential )]
-	internal unsafe struct VertexField
-	{
-		public ColorFormat Format;
-		public int Offset;
-		public int NameSize;
-		public int NameOffset;
-		public int SemanticIndex;
-	}
-}
 
 namespace Sandbox
 {
@@ -144,8 +130,8 @@ namespace Sandbox
 	}
 
 	/// <summary>
-	/// A mesh's vertex buffer. Its bytes and the fields each vertex carries live here, so the mesh reads back and saves
-	/// without a render device.
+	/// A mesh's vertex buffer. Its bytes and the fields each vertex carries live here, and only here: the mesh reads back,
+	/// saves and draws from them, and no render device holds a copy.
 	/// </summary>
 	internal struct VertexBufferHandle
 	{
@@ -159,7 +145,6 @@ namespace Sandbox
 		/// <summary>The fields each vertex carries, as its layout names them.</summary>
 		internal readonly MeshField[] Fields => _fields;
 
-		private VertexBufferHandle_t _native;
 		private byte[] _data;
 		private MeshField[] _fields;
 		private int _elementCount;
@@ -168,11 +153,6 @@ namespace Sandbox
 		private int _lockDataSize;
 		private int _lockDataOffset;
 		private bool _locked;
-
-		public static implicit operator VertexBufferHandle_t( VertexBufferHandle handle ) => handle._native;
-
-		/// <summary>Whether Source 2's device holds a copy (only with its device).</summary>
-		internal readonly bool HasNative => _native != IntPtr.Zero;
 
 		private static readonly int[] vertexAttributeFormatSizes = { 4, 2, 4, 4, 2, 2, 1, 1 };
 		private static readonly string[] vertexAttributeTypeNames = { "position", "normal", "tangent", "texcoord", "color", "blendindices", "blendweight" };
@@ -204,7 +184,7 @@ namespace Sandbox
 			if ( !SandboxedUnsafe.IsAcceptablePod( type ) )
 				throw new ArgumentException( $"{type} must be a POD type" );
 
-			// The layout's fields, as VertexLayout builds Source 2's from them
+			// The layout's fields, as VertexLayout reads them from the type
 			var fields = VertexLayout.FieldsOf( type );
 			var vertexSize = Marshal.SizeOf( type );
 
@@ -222,11 +202,8 @@ namespace Sandbox
 			if ( data != IntPtr.Zero )
 				new ReadOnlySpan<byte>( (void*)data, bytes.Length ).CopyTo( bytes );
 
-			var handle = default( VertexBufferHandle_t );
-
 			return new VertexBufferHandle()
 			{
-				_native = handle,
 				_data = bytes,
 				_fields = fields,
 				_elementCount = vertexCount,
@@ -262,8 +239,6 @@ namespace Sandbox
 
 			int layoutSize = 0;
 			int fieldCount = 0;
-			var sb = new StringBuilder();
-			VertexField* vertexFields = stackalloc VertexField[16];
 			var fields = new MeshField[layout.Length];
 
 			foreach ( var attribute in layout )
@@ -281,18 +256,7 @@ namespace Sandbox
 				if ( format == ColorFormat.COLOR_FORMAT_UNKNOWN )
 					throw new ArgumentException( $"Unknown/Unsupported vertex attribute color format ({attribute.Type} {attribute.Components} {attribute.Format}'s)" );
 
-				vertexFields[fieldCount] = new()
-				{
-					Format = format,
-					Offset = layoutSize,
-					NameSize = fieldName.Length,
-					NameOffset = sb.Length,
-					SemanticIndex = attribute.SemanticIndex
-				};
-
 				fields[fieldCount] = new MeshField( fieldName, attribute.SemanticIndex, (Borealis.Source2.Models.ColorFormat)format, layoutSize, 0, false, 0 );
-
-				sb.Append( fieldName );
 
 				layoutSize += fieldSize;
 				fieldCount++;
@@ -308,11 +272,8 @@ namespace Sandbox
 			if ( data != IntPtr.Zero && dataLength > 0 )
 				new ReadOnlySpan<byte>( (void*)data, dataLength * vertexSize ).CopyTo( bytes );
 
-			var handle = default( VertexBufferHandle_t );
-
 			return new VertexBufferHandle()
 			{
-				_native = handle,
 				_data = bytes,
 				_fields = fields,
 				_elementCount = vertexCount,
@@ -343,7 +304,6 @@ namespace Sandbox
 				return;
 
 			_data = new byte[elementCount * _elementSize];
-			if ( HasNative ) _native = MeshGlue.SetVertexBufferSize( _native, elementCount );
 			_elementCount = elementCount;
 		}
 
@@ -398,31 +358,15 @@ namespace Sandbox
 			var bytes = MemoryMarshal.AsBytes( data );
 			if ( bytes.Length > dataSize ) bytes = bytes[..(int)dataSize];
 			bytes.CopyTo( _data.AsSpan( (int)dataOffset ) );
-
-			if ( !HasNative ) return;
-
-			fixed ( T* data_ptr = data )
-			{
-				MeshGlue.SetVertexBufferData( _native, (IntPtr)data_ptr, (int)dataSize, (int)dataOffset );
-			}
 		}
 
-		private unsafe void Unlock()
+		private void Unlock()
 		{
 			if ( !IsValid )
 				return;
 
 			if ( !_locked )
 				return;
-
-			// Source 2's copy gets what was written
-			if ( HasNative )
-			{
-				fixed ( byte* pData = &_data[_lockDataOffset] )
-				{
-					MeshGlue.SetVertexBufferData( _native, (IntPtr)pData, _lockDataSize, _lockDataOffset );
-				}
-			}
 
 			_lockDataSize = 0;
 			_lockDataOffset = 0;
@@ -464,7 +408,7 @@ namespace Sandbox
 			_lockDataOffset = (int)dataOffset;
 			_locked = true;
 
-			// A locked region starts from zero, as Source 2's did
+			// A locked region starts from zero
 			var region = _data.AsSpan( _lockDataOffset, _lockDataSize );
 			region.Clear();
 
@@ -529,8 +473,6 @@ namespace Sandbox
 		public readonly int ElementSize => handle.ElementSize;
 
 		private VertexBufferHandle handle;
-
-		public static implicit operator VertexBufferHandle_t( VertexBufferHandle<T> handle ) => handle.handle;
 
 		/// <summary>
 		/// Create an empty vertex buffer, it can be resized later
@@ -642,11 +584,8 @@ namespace Sandbox
 			if ( !vb.IsValid )
 				return;
 
-			// Without Source 2's device the handle is null: the mesh's draws still bind it, the bytes are ours
-			fixed ( T* data_ptr = data )
-			{
-				MeshGlue.SetMeshVertexBuffer( native, vb, (IntPtr)data_ptr, data.Length );
-			}
+			// The bytes are ours: the render mesh only learns its draws read buffer 0
+			MeshGlue.SetMeshVertexBuffer( native );
 
 			SetVertexRange( 0, vb.ElementCount );
 		}
@@ -699,11 +638,8 @@ namespace Sandbox
 			if ( !vb.IsValid )
 				return;
 
-			// Without Source 2's device the handle is null: the mesh's draws still bind it, the bytes are ours
-			fixed ( T* data_ptr = data )
-			{
-				MeshGlue.SetMeshVertexBuffer( native, vb, (IntPtr)data_ptr, data.Length );
-			}
+			// The bytes are ours: the render mesh only learns its draws read buffer 0
+			MeshGlue.SetMeshVertexBuffer( native );
 
 			SetVertexRange( 0, vb.ElementCount );
 		}
@@ -750,7 +686,7 @@ namespace Sandbox
 			if ( !vb.IsValid )
 				return;
 
-			MeshGlue.SetMeshVertexBuffer( native, vb, IntPtr.Zero, 0 );
+			MeshGlue.SetMeshVertexBuffer( native );
 			SetVertexRange( 0, elementCount );
 		}
 

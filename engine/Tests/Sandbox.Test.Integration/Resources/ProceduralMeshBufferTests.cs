@@ -26,6 +26,24 @@ public class ProceduralMeshBufferTests
 		return mesh;
 	}
 
+	/// <summary>
+	/// Source 2's model holds no buffer of a mesh made in code: its draws name buffer 0 with no device buffer behind it,
+	/// so native's readers find nothing, and the model's geometry comes from the mesh.
+	/// </summary>
+	[TestMethod]
+	public void SourceTwoHoldsNoBuffersOfTheMesh()
+	{
+		var mesh = MeshOf( Strip( 4 ), [0, 1, 2, 2, 1, 3] );
+		mesh.SetVertexBufferSize( 6 );
+		mesh.SetIndexBufferSize( 9 );
+		var model = Model.Builder.AddMesh( mesh ).Create();
+
+		Assert.AreEqual( 0, NativeEngine.MeshGlue.GetModelNumVertices( model.native ) );
+		Assert.AreEqual( 0, NativeEngine.MeshGlue.GetModelNumIndices( model.native ) );
+		Assert.AreEqual( 6, model.GetVertices().Length );
+		Assert.AreEqual( 9, model.GetIndices().Length );
+	}
+
 	[TestMethod]
 	public void DrawCallReadsBackItsUsedVerticesCompacted()
 	{

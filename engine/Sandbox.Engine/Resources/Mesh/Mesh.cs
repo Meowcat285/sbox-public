@@ -101,7 +101,7 @@ namespace Sandbox
 		/// <param name="vertexCount">Number of vertices referenced. Defaults to the whole vertex buffer when zero.</param>
 		public Mesh AddSubMesh( Material material, int startIndex, int indexCount, int startVertex = 0, int vertexCount = 0 )
 		{
-			// The range kept inside the buffers, as Source 2 keeps it: its own buffers are only there with its device
+			// The range kept inside the buffers, which only the managed mesh has
 			var vertices = VertexCount;
 			var indices = IndexCount;
 			if ( vertexCount <= 0 )

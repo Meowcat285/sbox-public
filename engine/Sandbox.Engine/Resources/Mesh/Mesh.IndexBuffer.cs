@@ -4,7 +4,8 @@ using System.Runtime.InteropServices;
 namespace Sandbox
 {
 	/// <summary>
-	/// A mesh's index buffer, 32-bit indices. They live here, so the mesh reads back and saves without a render device.
+	/// A mesh's index buffer, 32-bit indices. They live here, and only here: the mesh reads back, saves and draws from them,
+	/// and no render device holds a copy.
 	/// </summary>
 	internal struct IndexBufferHandle : IValid
 	{
@@ -15,10 +16,6 @@ namespace Sandbox
 		/// <summary>The buffer's indices.</summary>
 		internal readonly int[] Data => _data;
 
-		/// <summary>Whether Source 2's device holds a copy (only with its device).</summary>
-		internal readonly bool HasNative => _native != IntPtr.Zero;
-
-		private IndexBufferHandle_t _native;
 		private int[] _data;
 		private int _elementCount;
 		private int _lockDataSize;
@@ -26,8 +23,6 @@ namespace Sandbox
 		private bool _locked;
 
 		private static readonly int ElementMax = int.MaxValue / 4;
-
-		public static implicit operator IndexBufferHandle_t( IndexBufferHandle handle ) => handle._native;
 
 		/// <summary>
 		/// Create a index buffer with a number of indices
@@ -39,7 +34,7 @@ namespace Sandbox
 		/// <summary>
 		/// Create a index buffer with a number of indices
 		/// </summary>
-		public unsafe IndexBufferHandle( int indexCount, Span<int> data = default )
+		public IndexBufferHandle( int indexCount, Span<int> data = default )
 		{
 			if ( indexCount <= 0 )
 				throw new ArgumentException( "Index buffer size can't be zero" );
@@ -58,7 +53,6 @@ namespace Sandbox
 			_data = new int[indexCount];
 			data[..dataCount].CopyTo( _data );
 
-
 			_elementCount = indexCount;
 			_lockDataSize = 0;
 			_lockDataOffset = 0;
@@ -76,7 +70,7 @@ namespace Sandbox
 		/// <summary>
 		/// Set data of this buffer
 		/// </summary>
-		public readonly unsafe void SetData( Span<int> data, int elementOffset = 0 )
+		public readonly void SetData( Span<int> data, int elementOffset = 0 )
 		{
 			if ( !IsValid )
 				throw new InvalidOperationException( "Index buffer has not been created" );
@@ -106,13 +100,6 @@ namespace Sandbox
 				throw new OverflowException( "Calculated values exceed the range of int." );
 
 			data.CopyTo( _data.AsSpan( elementOffset ) );
-
-			if ( !HasNative ) return;
-
-			fixed ( int* data_ptr = data )
-			{
-				MeshGlue.SetIndexBufferData( _native, (IntPtr)data_ptr, (int)dataSize, (int)dataOffset );
-			}
 		}
 
 		/// <summary>
@@ -136,7 +123,6 @@ namespace Sandbox
 				return;
 
 			_data = new int[elementCount];
-			if ( HasNative ) _native = MeshGlue.SetIndexBufferSize( _native, elementCount );
 			_elementCount = elementCount;
 		}
 
@@ -169,28 +155,19 @@ namespace Sandbox
 			_lockDataOffset = (int)dataOffset;
 			_locked = true;
 
-			// A locked region starts from zero, as Source 2's did
+			// A locked region starts from zero
 			var region = _data.AsSpan( elementOffset, elementCount );
 			region.Clear();
 			return region;
 		}
 
-		public unsafe void Unlock()
+		public void Unlock()
 		{
 			if ( !IsValid )
 				return;
 
 			if ( !_locked )
 				return;
-
-			// Source 2's copy gets what was written
-			if ( HasNative )
-			{
-				fixed ( int* pData = &_data[_lockDataOffset / sizeof( int )] )
-				{
-					MeshGlue.SetIndexBufferData( _native, (IntPtr)pData, _lockDataSize, _lockDataOffset );
-				}
-			}
 
 			_lockDataSize = 0;
 			_lockDataOffset = 0;
@@ -284,18 +261,15 @@ namespace Sandbox
 		/// <summary>
 		/// Create a index buffer with a number of indices
 		/// </summary>
-		public unsafe void CreateIndexBuffer( int indexCount, Span<int> data = default )
+		public void CreateIndexBuffer( int indexCount, Span<int> data = default )
 		{
 			if ( ib.IsValid )
 				throw new InvalidOperationException( "Index buffer has already been created" );
 
 			ib = new( indexCount, data );
 
-			// Without Source 2's device the handle is null: the mesh's draws still bind it, the bytes are ours
-			fixed ( int* data_ptr = data )
-			{
-				MeshGlue.SetMeshIndexBuffer( native, ib, (IntPtr)data_ptr, data.Length );
-			}
+			// The indices are ours: the render mesh only learns its draws read buffer 0
+			MeshGlue.SetMeshIndexBuffer( native );
 
 			SetIndexRange( 0, ib.ElementCount );
 		}
@@ -311,7 +285,7 @@ namespace Sandbox
 		/// <summary>
 		/// Set data of this buffer
 		/// </summary>
-		public unsafe void SetIndexBufferData( Span<int> data, int elementOffset = 0 )
+		public void SetIndexBufferData( Span<int> data, int elementOffset = 0 )
 		{
 			ib.SetData( data, elementOffset );
 		}
@@ -324,13 +298,13 @@ namespace Sandbox
 			if ( !ib.IsValid )
 			{
 				ib = new( elementCount );
-				MeshGlue.SetMeshIndexBuffer( native, ib, IntPtr.Zero, 0 );
+				MeshGlue.SetMeshIndexBuffer( native );
 				SetIndexRange( 0, elementCount );
 				return;
 			}
 
 			ib.SetSize( elementCount );
-			MeshGlue.SetMeshIndexBuffer( native, ib, IntPtr.Zero, 0 );
+			MeshGlue.SetMeshIndexBuffer( native );
 		}
 
 		private unsafe Span<int> LockIndexBuffer( int elementCount, int elementOffset )
