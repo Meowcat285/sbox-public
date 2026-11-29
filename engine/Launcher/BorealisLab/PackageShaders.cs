@@ -30,7 +30,7 @@ internal static class PackageShaders
 	sealed record Row( string Path, string Root, string Name )
 	{
 		public string Abi = "", Programs = "", Kind = "", Today = "", Seconds = "", Convert = "", Surface = "", Picture = "", Drawn = "", Notes = "";
-		public string SurfacePath;
+		public string SurfacePath, ModulePath;
 	}
 
 	public static int Run()
@@ -129,6 +129,7 @@ internal static class PackageShaders
 			var path = Path.Combine( modules, $"{stem}_{Hash( row.Path )}.shader" );
 			var text = PassConverter.FromEmbedded( source, features, stem );
 			File.WriteAllText( path, text );
+			row.ModulePath = path;
 			var timer = System.Diagnostics.Stopwatch.StartNew();
 			var errors = PassConversion.Compile( compiler, PassModule.FromText( path, text, [shaders, row.Root] ), out var stages );
 			row.Seconds = timer.Elapsed.TotalSeconds.ToString( "F1", System.Globalization.CultureInfo.InvariantCulture );
@@ -275,6 +276,12 @@ internal static class PackageShaders
 		{
 			foreach ( var row in rows.Where( r => r.Today.StartsWith( "compiles", StringComparison.Ordinal ) || r.Today.StartsWith( "stand-in compiles", StringComparison.Ordinal ) ) )
 			{
+				if ( row.Kind == "compute" )
+				{
+					row.Drawn = "compute: nothing to draw";
+					continue;
+				}
+
 				try
 				{
 					var name = $"{Regex.Replace( row.Name, "[^a-zA-Z0-9_]", "_" )}_{Hash( row.Path )}";
@@ -311,13 +318,19 @@ internal static class PackageShaders
 					foreach ( var variable in material.Shader.Programs.Where( p => p is not null ).SelectMany( p => p.Variables ).Where( v => v.Name.StartsWith( "g_t", StringComparison.Ordinal ) ).Select( v => v.Name ).Distinct() )
 						material.SetTexture( variable, (BackendTexture)device.LoadTexture( color ) );
 
-					var drawn = SurfaceParity.Render( device, material );
 					var errorShader = (BackendMaterial)((Borealis.GpuDevice)device).CreateMaterial( "error", ShaderLibrary.ErrorShader );
 					var reference = SurfaceParity.Render( device, errorShader );
+
+					// A UI shader draws as a panel's quad (Graphics.DrawQuad) and a post-processing one over the frame
+					// (Graphics.Blit, the frame grabbed into its colour buffer), as the game draws them; anything else on meshes
+					var module = row.ModulePath is { } modulePath && File.Exists( modulePath ) ? File.ReadAllText( modulePath ) : "";
+					var how = UiShader( module ) ? "ui" : PostShader( module ) ? "post" : null;
+					var drawn = how is null ? SurfaceParity.Render( device, material ) : DrawScreen( device, material, reference, how == "post", color );
 					SurfaceParity.Save( drawn, Path.Combine( pictures, name + ".png" ) );
-					var (mean, _, _, _) = SurfaceParity.Compare( drawn, reference );
+					var (mean, _, _, _) = SurfaceParity.Compare( drawn, how == "ui" ? Background( drawn.Length ) : reference );
 					var flat = drawn.All( p => p.r == drawn[0].r && p.g == drawn[0].g && p.b == drawn[0].b );
-					row.Drawn = error is not null ? "error: " + Flat( error ) : flat ? "blank" : mean < 0.5 ? "as the error shader" : "draws";
+					var result = flat ? "blank" : mean < 0.5 ? (how == "post" ? "leaves the frame as it was" : how == "ui" ? "blank" : "as the error shader") : "draws";
+					row.Drawn = error is not null ? "error: " + Flat( error ) : how is null ? result : $"{result} ({how})";
 				}
 				catch ( Exception e )
 				{
@@ -332,6 +345,123 @@ internal static class PackageShaders
 			gpu.WaitIdle();
 			RenderHost.Current = previous;
 		}
+	}
+
+	/// <summary>A shader of the UI's: its vertex stage is the panels'.</summary>
+	static bool UiShader( string module ) => module.Contains( "#include \"ui/", StringComparison.Ordinal );
+
+	/// <summary>
+	/// A post-processing shader, drawn over the frame: its stages place no mesh in the world and it reads the frame's colour
+	/// (or includes the post-processing headers).
+	/// </summary>
+	static bool PostShader( string module ) => module.Contains( "#include \"postprocess/", StringComparison.OrdinalIgnoreCase )
+		|| Regex.IsMatch( module, @"Attribute\(\s*""ColorBuffer""|g_tColorBuffer" ) && !Regex.IsMatch( module, @"ProcessVertex|Position3WsToPs|Position3OsToPs" );
+
+	const int ScreenWidth = 640, ScreenHeight = 400;
+	static readonly Color32 ScreenBackground = new( 26, 31, 41, 255 );
+
+	static Color32[] Background( int length ) => Enumerable.Repeat( ScreenBackground, length ).ToArray();
+
+	/// <summary>A vertex as the engine's draws pass them (VertexStreamLayout.EngineVertex).</summary>
+	[System.Runtime.InteropServices.StructLayout( System.Runtime.InteropServices.LayoutKind.Sequential )]
+	readonly struct ScreenVertex( System.Numerics.Vector3 position, System.Numerics.Vector4 uv )
+	{
+		readonly System.Numerics.Vector3 position = position;
+		readonly uint color = 0xFFFFFFFF;
+		readonly System.Numerics.Vector3 normal = new( 0, 0, -1 );
+		readonly System.Numerics.Vector4 uv0 = uv;
+		readonly System.Numerics.Vector4 uv1;
+		readonly System.Numerics.Vector4 tangent;
+	}
+
+	/// <summary>
+	/// <paramref name="material"/> drawn as the game draws a screen shader: over <paramref name="frame"/> as
+	/// <c>Graphics.Blit</c> does (<paramref name="post"/>, the frame in every texture the shader names by attribute, the
+	/// material's own textures <paramref name="texture"/>), or as a panel's quad with <c>Graphics.DrawQuad</c> over a plain
+	/// background, <paramref name="texture"/> its <c>Texture</c>.
+	/// </summary>
+	static Color32[] DrawScreen( BackendDevice device, BackendMaterial material, Color32[] frame, bool post, string texture )
+	{
+		// A draw whose pipeline is still being made is skipped: wait for it and draw again
+		for ( int attempt = 0; ; attempt++ )
+		{
+			if ( DrawScreenOnce( device, material, frame, post, texture ) is { } drawn ) return drawn;
+			if ( attempt >= 4 ) throw new InvalidOperationException( "the screen draw didn't draw (no mode or target for it, or its pipeline never came)" );
+			SurfaceParity.WaitForPipelines( device );
+		}
+	}
+
+	static Color32[] DrawScreenOnce( BackendDevice device, BackendMaterial material, Color32[] frame, bool post, string texture )
+	{
+		var gpu = device.Gpu;
+		var rope = ((BackendTexture)device.LoadTexture( texture )).Handle;
+		var pixels = new byte[frame.Length * 4];
+		for ( int i = 0; i < frame.Length; i++ ) (pixels[i * 4], pixels[i * 4 + 1], pixels[i * 4 + 2], pixels[i * 4 + 3]) = (frame[i].r, frame[i].g, frame[i].b, 255);
+		var frameTexture = gpu.CreateTexture( new TextureInfo { Width = ScreenWidth, Height = ScreenHeight, Depth = 1, Layers = 1, Mips = 1, Samples = 1, Dimension = TextureDimension.Texture2D, Format = Format.RGBA8Unorm, Usage = TextureUsage.Sampled | TextureUsage.CopyDestination, Name = "Package shader frame" } );
+		gpu.WriteTexture( frameTexture, pixels );
+		var readback = gpu.CreateBuffer( new BufferInfo { Size = ScreenWidth * ScreenHeight * 4, Memory = MemoryLocation.Readback, Name = "Package shader readback" } );
+
+		using var drawer = new ShaderDrawer( device );
+		var list = gpu.BeginCommandList( QueueType.Graphics, "Package shader screen draw" );
+		var context = new GraphicsContext( gpu, drawer, list );
+		var target = context.CreateTarget( ScreenWidth, ScreenHeight, Format.RGBA8Unorm, name: "Package shader screen" );
+		context.SetTarget( target );
+		context.Viewport = new System.Numerics.Vector4( 0, 0, ScreenWidth, ScreenHeight );
+		context.Clear( new System.Numerics.Vector4( ScreenBackground.r / 255f, ScreenBackground.g / 255f, ScreenBackground.b / 255f, 1 ) );
+
+		var attributes = new ShaderAttributes();
+		foreach ( var variable in material.Shader.Programs.Where( p => p is not null ).SelectMany( p => p.Variables ).Where( v => v.Type is VariableType.Texture2D ) )
+		{
+			var attributed = !string.IsNullOrEmpty( variable.Attribute );
+			var bound = post && (attributed || variable.Name.Contains( "Color", StringComparison.OrdinalIgnoreCase ) && !variable.Name.StartsWith( "g_tColor", StringComparison.Ordinal )) ? frameTexture : rope;
+			attributes.Set( variable.Name, bound );
+			if ( attributed ) attributes.Set( variable.Attribute, bound );
+		}
+
+		attributes.Set( "Texture", post ? frameTexture : rope );
+
+		// The view's constants, as a camera's frame binds them for the draws it runs (viewport size, time)
+		var view = new RenderView { Time = 12.5f, FieldOfView = 60, ZNear = 4, ZFar = 3000, Viewport = new Rect( 0, 0, ScreenWidth, ScreenHeight ), Position = new Vector3( -330, 80, 200 ) };
+		view.Rotation = Rotation.LookAt( new Vector3( 0, 0, 30 ) - view.Position );
+		var constants = new ViewConstants();
+		view.FillConstants( ref constants, new Vector2( ScreenWidth, ScreenHeight ), 12.5f );
+		attributes.SetData( "PerViewConstantBuffer_t", System.Runtime.InteropServices.MemoryMarshal.AsBytes( new ReadOnlySpan<ViewConstants>( ref constants ) ).ToArray() );
+		attributes.Set( "LayerMat", ShaderDefaults.Floats( System.Numerics.Matrix4x4.Identity ) );
+		attributes.Set( "TransformMat", ShaderDefaults.Floats( System.Numerics.Matrix4x4.Identity ) );
+		attributes.Set( "PainterScissorIndex", -1 );
+
+		bool drew;
+		if ( post )
+		{
+			// Graphics.Blit's quad: clip space, uvs from the top left
+			ReadOnlySpan<ScreenVertex> quad =
+			[
+				new( new( -1, -1, 0.5f ), new( 0, 1, 0, 0 ) ),
+				new( new( 1, -1, 0.5f ), new( 1, 1, 1, 0 ) ),
+				new( new( -1, 1, 0.5f ), new( 0, 0, 0, 1 ) ),
+				new( new( 1, 1, 0.5f ), new( 1, 0, 1, 1 ) ),
+			];
+			drew = context.DrawVertices( material.Shader, attributes, System.Runtime.InteropServices.MemoryMarshal.AsBytes( quad ), VertexStreamLayout.EngineVertex, 4, PrimitiveTopology.TriangleStrip );
+		}
+		else
+		{
+			var rect = new System.Numerics.Vector4( 120, 60, 400, 280 );
+			attributes.Set( "BoxPosition", rect.X, rect.Y );
+			attributes.Set( "BoxSize", rect.Z, rect.W );
+			drew = context.DrawQuad( material.Shader, attributes, rect, 0xFFFFFFFF );
+		}
+
+		context.CopyToBuffer( target, readback );
+		gpu.Wait( gpu.Submit( context.List ) );
+		var read = gpu.Map( readback ).ToArray();
+		context.Release();
+		gpu.Destroy( readback );
+		gpu.Destroy( frameTexture );
+		if ( !drew ) return null;
+
+		var result = new Color32[frame.Length];
+		for ( int i = 0; i < result.Length; i++ ) result[i] = new Color32( read[i * 4], read[i * 4 + 1], read[i * 4 + 2], 255 );
+		return result;
 	}
 
 	static string Hash( string text ) => System.Convert.ToHexString( System.Security.Cryptography.SHA256.HashData( System.Text.Encoding.UTF8.GetBytes( text ) ), 0, 3 ).ToLowerInvariant();
