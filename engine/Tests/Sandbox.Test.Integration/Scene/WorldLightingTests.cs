@@ -130,6 +130,77 @@ public class WorldLightingTests
 	}
 
 	/// <summary>
+	/// A sun's shadow report belongs to the light whose role it was: a black directional light added after a shadowed sun
+	/// takes the primary role without the old sun's cascades in its status, and an extra sun moving into another's place
+	/// doesn't show that one's map.
+	/// </summary>
+	[TestMethod]
+	public void ASunsReportDoesntPassToTheLightTakingItsRole()
+	{
+		var world = new SceneWorld();
+		try
+		{
+			var a = new SceneDirectionalLight( world, Rotation.From( 45, 0, 0 ), Color.Red );
+			var b = new SceneDirectionalLight( world, Rotation.From( 30, 45, 0 ), Color.Green );
+			var (render, renderWorld) = Render( world );
+			using var disposeRender = render;
+			var lighting = renderWorld.Lighting;
+			static void Drew( Borealis.Shadows.ShadowReportSlot slot, int resolution, int maps )
+				=> Borealis.Shadows.ShadowReportSlot.Publish( [(slot, new Borealis.Shadows.ShadowReport { Frame = 1, Resolution = resolution, Maps = maps })] );
+
+			// b is the sun, a the extra sun; a frame drew both
+			Prepare( render );
+			Drew( lighting.SunShadowReport, 2048, 3 );
+			Drew( lighting.ExtraSunShadowReports[0], 2048, 1 );
+			StringAssert.Contains( b.ShadowStatus, "3 cascades of 2048" );
+
+			// A black one added last is the sun now: none of b's cascades, and it says it lights nothing once drawn
+			var dark = new SceneDirectionalLight( world, Rotation.From( 60, 90, 0 ), Color.Black );
+			Prepare( render );
+			StringAssert.StartsWith( dark.ShadowStatus, "Primary sun" );
+			Assert.IsFalse( dark.ShadowStatus.Contains( "cascades of" ), dark.ShadowStatus );
+			Drew( lighting.SunShadowReport, 0, 0 );
+
+			// a turned off: b takes extra sun slot 0, without a's map
+			Drew( lighting.ExtraSunShadowReports[1], 1024, 1 );
+			a.RenderingEnabled = false;
+			Prepare( render );
+			StringAssert.StartsWith( b.ShadowStatus, "Extra sun" );
+			Assert.IsFalse( b.ShadowStatus.Contains( "2048" ), b.ShadowStatus );
+		}
+		finally
+		{
+			world.Delete();
+		}
+	}
+
+	/// <summary>
+	/// A point light's shadow bias reaches the renderer's light through the scene light bridge.
+	/// </summary>
+	[TestMethod]
+	public void LocalShadowBiasReachesTheRenderer()
+	{
+		var world = new SceneWorld();
+		try
+		{
+			var light = new ScenePointLight( world, new Vector3( 10, 0, 0 ), 100, Color.White ) { ShadowBias = 0.02f };
+			var (render, renderWorld) = Render( world );
+			using var disposeRender = render;
+			Prepare( render );
+			Assert.IsNotNull( light.RenderLight, "drawn by the renderer" );
+			Assert.AreEqual( 0.02f, light.RenderLight.ShadowBias );
+
+			light.ShadowBias = 0.05f;
+			Prepare( render );
+			Assert.AreEqual( 0.05f, light.RenderLight.ShadowBias, "and a change to it" );
+		}
+		finally
+		{
+			world.Delete();
+		}
+	}
+
+	/// <summary>
 	/// An extra world's light probe volume is drawn in the main world that includes it, with the extra world's number, so it
 	/// lights the views that draw that world (a native tool's preview map lights the model it shows).
 	/// </summary>

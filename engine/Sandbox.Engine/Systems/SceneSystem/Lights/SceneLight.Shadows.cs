@@ -13,7 +13,7 @@ public partial class SceneLight
 	/// <summary>
 	/// What this light's shadow came to, in words: its map's size, or why it has none (<c>Light.ShadowStatus</c>).
 	/// </summary>
-	internal virtual string ShadowStatus => RenderLight is { } light ? Describe( light.ShadowReport ) : "Not drawn yet";
+	internal virtual string ShadowStatus => RenderLight is { } light ? Describe( light.ShadowReport.Read() ) : "Not drawn yet";
 
 	/// <summary>
 	/// A shadow report in words, with how long ago a view lit with it.
@@ -47,6 +47,8 @@ public partial class SceneLight
 			ShadowDenial.TooSmall => "No shadow map: too small on screen (r.shadows.size_cull_threshold)",
 			ShadowDenial.Budget => "No shadow map: lights bigger on screen took the budget (r.shadows.max)",
 			ShadowDenial.Full => "No shadow map: the view holds no more of this kind",
+			ShadowDenial.NoLight => "No shadow: its color is black, so it lights nothing",
+			ShadowDenial.TooManyLights => "Not lit: past the most lights a view packs",
 			ShadowDenial.Waiting => "No shadow map yet: new, waiting for room in the frame's update budget (r.shadows.updates)",
 			_ => "No shadow map",
 		};

@@ -35,9 +35,9 @@ public sealed class SceneDirectionalLight : SceneLight
 			return SunSlot switch
 			{
 				< 0 => "Not lighting: turned off",
-				0 => $"Primary sun, as the last enabled directional light added: cascades and contact shadows. {Describe( lighting.SunShadowReport )}",
+				0 => $"Primary sun, as the last enabled directional light added: cascades and contact shadows. {Describe( lighting.SunShadowReport.Read() )}",
 				int.MaxValue => $"Not lighting: a world lights with one primary sun and {Borealis.SceneLighting.MaxExtraSuns} extra suns, all taken",
-				_ => $"Extra sun: a directional light added after it is the primary sun. One map out to {Borealis.Shadows.ShadowMapper.ExtraSunShadowDistance:0} units; cascade and contact shadow settings don't apply. {Describe( lighting.ExtraSunShadowReports[SunSlot - 1] )}",
+				_ => $"Extra sun: a directional light added after it is the primary sun. One map out to {Borealis.Shadows.ShadowMapper.ExtraSunShadowDistance:0} units; cascade and contact shadow settings don't apply. {Describe( lighting.ExtraSunShadowReports[SunSlot - 1].Read() )}",
 			};
 		}
 	}

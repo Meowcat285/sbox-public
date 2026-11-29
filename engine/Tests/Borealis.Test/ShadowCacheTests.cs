@@ -481,16 +481,17 @@ public class ShadowCacheTests
 
 	/// <summary>
 	/// <c>Light.ShadowBias</c> reaches a spot light's, a point light's and an extra sun's lookups as it reaches the sun's: the depth
-	/// they compare is z/w plus the bias, through the matrices the shaders read, whose records stay as they are. A bias changed
-	/// on a light whose map is kept applies at once.
+	/// they compare is z/w plus the bias, through the matrices the shaders read, whose records stay as they are. Every face a
+	/// point light's lookup picks (by the way from the receiver to the light) has it. A bias changed on lights whose maps are
+	/// kept, none drawn again, applies at once.
 	/// </summary>
 	[TestMethod]
-	public void ShadowBiasReachesEveryLightType()
+	public unsafe void ShadowBiasReachesEveryLightType()
 	{
 		var world = new RenderWorld();
 		world.Lighting.SunColor = Color.Black;
-		var spot = new LightObject( LightObject.LightKind.Spot, new Transform( new Vector3( 20, 0, 0 ) ) ) { Radius = 80, ConeOuter = 45 };
-		var point = new LightObject( LightObject.LightKind.Point, new Transform( new Vector3( 100, 0, 0 ) ) ) { Radius = 50 };
+		var spot = new LightObject( LightObject.LightKind.Spot, new Transform( new Vector3( 150, 0, 0 ) ) ) { Radius = 80, ConeOuter = 30 };
+		var point = new LightObject( LightObject.LightKind.Point, new Transform( new Vector3( 300, 0, 0 ) ) ) { Radius = 50 };
 		world.Add( spot );
 		world.Add( point );
 		world.Lighting.ExtraSuns.Add( new ExtraSun { Direction = new Vector3( 0, 0, -1 ), Color = Color.White, Shadows = true } );
@@ -498,22 +499,34 @@ public class ShadowCacheTests
 		var view = LookingDownX();
 		using var system = new RenderSystem();
 
-		// A point each map sees: ahead of the spot, beside the point light along +x (its first face), under the sun
-		var inSpot = new Vector3( 60, 0, 0 );
-		var inCube = new Vector3( 130, 2, 1 );
+		// A receiver ahead of the spot, and one on each face of the cube as the lookup picks it: face f is the one whose axis
+		// the way to the light runs along (+x, -x, +y, -y, +z, -z)
+		var inSpot = new Vector3( 200, 1, 0 );
+		Vector3[] axes = [new Vector3( 1, 0, 0 ), new Vector3( -1, 0, 0 ), new Vector3( 0, 1, 0 ), new Vector3( 0, -1, 0 ), new Vector3( 0, 0, 1 ), new Vector3( 0, 0, -1 )];
 		static float Depth( Matrix matrix, Vector3 p )
 		{
 			System.Numerics.Matrix4x4 m = matrix;
 			return (m.M31 * p.x + m.M32 * p.y + m.M33 * p.z + m.M34) / (m.M41 * p.x + m.M42 * p.y + m.M43 * p.z + m.M44);
 		}
 
-		(float Spot, float Sun, float Cube) Depths()
+		float[] Depths()
 		{
 			var projected = system.ShadowMaps.ProjectedShadows;
 			var cubes = system.ShadowMaps.CubeShadows;
 			Assert.AreEqual( 2, projected.Length, "the spot's map, then the extra sun's" );
 			Assert.AreEqual( 1, cubes.Length );
-			return (Depth( projected[0].WorldToShadowMatrix, inSpot ), Depth( projected[1].WorldToShadowMatrix, inSpot ), Depth( cubes[0].ShadowViewProjectionMatrix0, inCube ));
+			var depths = new float[8];
+			depths[0] = Depth( projected[0].WorldToShadowMatrix, inSpot );
+			depths[1] = Depth( projected[1].WorldToShadowMatrix, inSpot );
+			var cube = cubes[0];
+			for ( int f = 0; f < 6; f++ )
+			{
+				// Off the axis a little, so the face is the one the lookup picks
+				var receiver = point.Transform.Position - axes[f] * 20 + new Vector3( 1, 2, 3 ) * 0.1f;
+				depths[2 + f] = Depth( ((Matrix*)&cube)[f], receiver );
+			}
+
+			return depths;
 		}
 
 		CollectAndPrepare( system, world, view );
@@ -524,11 +537,11 @@ public class ShadowCacheTests
 		point.ShadowBias = Bias;
 		world.Lighting.ExtraSuns[0] = world.Lighting.ExtraSuns[0] with { ShadowBias = Bias };
 		WithoutUpdates( () => CollectAndPrepare( system, world, view ) );
+		Assert.AreEqual( 1, system.ShadowMaps.Passes.Length, "no local map drawn again: only the extra sun's, drawn every frame" );
 		var biased = Depths();
 
-		Assert.AreEqual( unbiased.Spot + Bias, biased.Spot, 1e-4f, "spot" );
-		Assert.AreEqual( unbiased.Cube + Bias, biased.Cube, 1e-4f, "point" );
-		Assert.AreEqual( unbiased.Sun + Bias, biased.Sun, 1e-4f, "extra sun" );
+		string[] names = ["spot", "extra sun", "face 0", "face 1", "face 2", "face 3", "face 4", "face 5"];
+		for ( int i = 0; i < names.Length; i++ ) Assert.AreEqual( unbiased[i] + Bias, biased[i], 1e-4f, names[i] );
 	}
 
 	/// <summary>
@@ -558,17 +571,17 @@ public class ShadowCacheTests
 		try
 		{
 			using var system = new RenderSystem();
-			int Mapped() => lights.Count( l => l.ShadowReport.Resolution > 0 );
+			int Mapped() => lights.Count( l => l.ShadowReport.Read().Resolution > 0 );
 
-			CollectAndPrepare( system, world, view );
-			Assert.IsTrue( filling.ShadowReport.Resolution > 0, "the light filling the screen draws at once" );
+			CollectPrepareSubmit( system, world, view );
+			Assert.IsTrue( filling.ShadowReport.Read().Resolution > 0, "the light filling the screen draws at once" );
 			Assert.IsTrue( Mapped() < 3, $"{Mapped()} new lights drew in the first frame" );
-			Assert.IsTrue( lights.Any( l => l.ShadowReport.Denied == Borealis.Shadows.ShadowDenial.Waiting ), "the rest wait" );
+			Assert.IsTrue( lights.Any( l => l.ShadowReport.Read().Denied == Borealis.Shadows.ShadowDenial.Waiting ), "the rest wait" );
 
 			var frames = 1;
 			while ( Mapped() < lights.Count && frames < 30 )
 			{
-				CollectAndPrepare( system, world, view );
+				CollectPrepareSubmit( system, world, view );
 				frames++;
 				Assert.IsTrue( system.ShadowMaps.Passes.Length <= 3 * 6, $"frame {frames}: {system.ShadowMaps.Passes.Length} faces" );
 			}
@@ -581,8 +594,8 @@ public class ShadowCacheTests
 			Borealis.Shadows.ShadowCache.CountsLights = true;
 			try
 			{
-				foreach ( var light in lights ) light.ShadowReport = default;
-				CollectAndPrepare( system, world, view );
+				foreach ( var light in lights ) light.ShadowReport.Reset();
+				CollectPrepareSubmit( system, world, view );
 				Assert.AreEqual( lights.Count, Mapped() );
 			}
 			finally
@@ -620,12 +633,12 @@ public class ShadowCacheTests
 			using var system = new RenderSystem();
 			var cache = Borealis.Shadows.ShadowCache.OfCurrent;
 			Borealis.Shadows.SettledCasters.Reset();
-			for ( int i = 0; i < 4; i++ ) CollectAndPrepare( system, world, view );
-			Assert.IsTrue( lights.All( l => l.ShadowReport.Resolution > 0 ), "all four have maps" );
+			for ( int i = 0; i < 4; i++ ) CollectPrepareSubmit( system, world, view );
+			Assert.IsTrue( lights.All( l => l.ShadowReport.Read().Resolution > 0 ), "all four have maps" );
 
 			// They've kept still long enough to cache: each update now draws its cache too, 12 faces, one light a frame
 			Borealis.Shadows.SettledCasters.Reset( settled: true );
-			CollectAndPrepare( system, world, view );
+			CollectPrepareSubmit( system, world, view );
 			Assert.AreEqual( 12, system.ShadowMaps.Passes.Length, "one light's cache and map" );
 			Assert.AreEqual( 1, StaticCacheViews( system ) / 6 );
 
@@ -664,17 +677,17 @@ public class ShadowCacheTests
 		try
 		{
 			using var system = new RenderSystem();
-			for ( int i = 0; i < 20; i++ ) CollectAndPrepare( system, world, far );
-			var small = lights.Select( l => l.ShadowReport.Resolution ).ToArray();
+			for ( int i = 0; i < 20; i++ ) CollectPrepareSubmit( system, world, far );
+			var small = lights.Select( l => l.ShadowReport.Read().Resolution ).ToArray();
 			Assert.IsTrue( small.All( r => r > 0 ), "all have maps" );
 
-			CollectAndPrepare( system, world, near );
-			Assert.IsTrue( lights.All( l => l.ShadowReport.Resolution > 0 ), "every light keeps a map through the cut" );
-			var grown = lights.Where( ( l, i ) => l.ShadowReport.Resolution > small[i] ).Count();
+			CollectPrepareSubmit( system, world, near );
+			Assert.IsTrue( lights.All( l => l.ShadowReport.Read().Resolution > 0 ), "every light keeps a map through the cut" );
+			var grown = lights.Where( ( l, i ) => l.ShadowReport.Read().Resolution > small[i] ).Count();
 			Assert.IsTrue( grown is > 0 and <= 2, $"{grown} grew in the cut's frame" );
 
-			for ( int i = 0; i < 20; i++ ) CollectAndPrepare( system, world, near );
-			Assert.IsTrue( lights.Select( ( l, i ) => l.ShadowReport.Resolution > small[i] ).All( x => x ), "all grew in the end" );
+			for ( int i = 0; i < 20; i++ ) CollectPrepareSubmit( system, world, near );
+			Assert.IsTrue( lights.Select( ( l, i ) => l.ShadowReport.Read().Resolution > small[i] ).All( x => x ), "all grew in the end" );
 		}
 		finally
 		{

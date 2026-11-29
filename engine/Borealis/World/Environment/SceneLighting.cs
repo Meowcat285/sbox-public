@@ -134,10 +134,10 @@ public sealed class SceneLighting
 	public List<ExtraSun> ExtraSuns { get; } = new();
 
 	/// <summary>What the sun's shadow came to in the last frame a view lit with it: its cascades, or why it has none.</summary>
-	internal Shadows.ShadowReport SunShadowReport;
+	internal Shadows.ShadowReportSlot SunShadowReport { get; } = new();
 
 	/// <summary>What each of <see cref="ExtraSuns"/>' shadows came to, by its place there, likewise.</summary>
-	internal Shadows.ShadowReport[] ExtraSunShadowReports { get; } = new Shadows.ShadowReport[MaxExtraSuns];
+	internal Shadows.ShadowReportSlot[] ExtraSunShadowReports { get; } = [new(), new(), new(), new(), new(), new(), new(), new()];
 }
 
 /// <summary>

@@ -84,4 +84,11 @@ internal static class TestScenes
 		system.Collect( world, view, ref stats );
 		system.Prepare( world, view );
 	}
+
+	/// <summary><see cref="CollectAndPrepare"/>, then the frame's shadows submitted: what they gave each light is published (<see cref="Borealis.Shadows.ShadowReportSlot"/>).</summary>
+	internal static void CollectPrepareSubmit( RenderSystem system, RenderWorld world, RenderView view )
+	{
+		CollectAndPrepare( system, world, view );
+		system.ShadowMaps.Submitted();
+	}
 }

@@ -139,6 +139,7 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 		receiverMasks?.Begin( system.Device );
 		keptCascades = 0;
 		mapper.InFlight = true;
+		reportNotes.Clear();
 
 		var view = main.View;
 		mapper.View = InfoOf( view, skybox );
@@ -201,6 +202,9 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 	{
 		mapper.Abandon();
 
+		// What it gave the lights was never drawn: the inspector keeps the last submitted reports
+		reportNotes.Clear();
+
 		// Nor were the cache's tiles made
 		cacheTilesOf = null;
 
@@ -212,7 +216,11 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 	/// <summary>
 	/// The frame was submitted: its shadow maps are drawn, for the views after it.
 	/// </summary>
-	public void Submitted() => mapper.InFlight = false;
+	public void Submitted()
+	{
+		mapper.InFlight = false;
+		ShadowReportSlot.Publish( reportNotes );
+	}
 
 	/// <summary>
 	/// Start culling the selected views on the job dispatcher's workers, so the caller can prepare the main view
@@ -351,7 +359,11 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 	/// </summary>
 	void PrepareSun( SceneLighting lighting, bool enabled )
 	{
-		if ( !lighting.SunEnabled ) return;
+		if ( !lighting.SunEnabled )
+		{
+			if ( enabled && Reports ) Note( lighting.SunShadowReport, 0, 0, ShadowDenial.NoLight );
+			return;
+		}
 
 		var color = lighting.SunColor;
 		var sun = new ShadowLight
@@ -380,7 +392,7 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 		if ( !enabled || !Reports ) return;
 		var cascades = mapper.Cascades;
 		var denied = !lighting.SunShadows ? ShadowDenial.Off : !mapper.Limits.CascadesEnabled ? ShadowDenial.QualityOff : ShadowDenial.None;
-		lighting.SunShadowReport.Note( mapper.Host.FrameCount, cascades.Length > 0 ? cascades[0].Resolution : 0, cascades.Length, denied );
+		Note( lighting.SunShadowReport, cascades.Length > 0 ? cascades[0].Resolution : 0, cascades.Length, denied );
 	}
 
 	/// <summary>
@@ -389,12 +401,28 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 	/// </summary>
 	bool Reports => !mapper.View.NoShadows && !mapper.View.IsReflection && !mapper.View.IsSkybox;
 
+	// What this view gave each light, published once its frame is submitted (ShadowReportSlot)
+	readonly List<(ShadowReportSlot Slot, ShadowReport Report)> reportNotes = new();
+
+	void Note( ShadowReportSlot slot, int resolution, int maps, ShadowDenial denied )
+	{
+		var report = new ShadowReport();
+		report.Note( mapper.Host.FrameCount, resolution, maps, denied );
+		reportNotes.Add( (slot, report) );
+	}
+
 	/// <summary>
 	/// Give the extra suns that cast shadows their maps, after the local lights' (<see cref="LightBinnerFeature.ExtraSunCount"/>).
 	/// </summary>
 	void PrepareExtraSuns( SceneLighting lighting, LightBinnerFeature lightBinner )
 	{
 		var suns = CollectionsMarshal.AsSpan( lighting.ExtraSuns );
+
+		// Black ones light nothing, so the binner leaves them out: say so
+		for ( int i = 0; i < suns.Length && i < SceneLighting.MaxExtraSuns && Reports; i++ )
+		{
+			if ( suns[i].Color is { r: <= 0, g: <= 0, b: <= 0 } ) Note( lighting.ExtraSunShadowReports[i], 0, 0, ShadowDenial.NoLight );
+		}
 		for ( int i = 0; i < lightBinner.ExtraSunCount; i++ )
 		{
 			var source = lightBinner.ExtraSunSource( i );
@@ -402,7 +430,7 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 			var reported = Reports && source < SceneLighting.MaxExtraSuns;
 			if ( !sun.Shadows )
 			{
-				if ( reported ) lighting.ExtraSunShadowReports[source].Note( mapper.Host.FrameCount, 0, 0, ShadowDenial.Off );
+				if ( reported ) Note( lighting.ExtraSunShadowReports[source], 0, 0, ShadowDenial.Off );
 				continue;
 			}
 
@@ -418,7 +446,7 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 			};
 
 			lightBinner.SetExtraSunShadow( i, mapper.FindOrCreateExtraSunShadow( i, light ) );
-			if ( reported ) lighting.ExtraSunShadowReports[source].Note( mapper.Host.FrameCount, mapper.Granted, 1, mapper.Denied );
+			if ( reported ) Note( lighting.ExtraSunShadowReports[source], mapper.Granted, 1, mapper.Denied );
 		}
 	}
 
@@ -436,7 +464,7 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 			var light = lights[i];
 			if ( !light.RendersShadowMap )
 			{
-				if ( Reports ) light.ShadowReport.Note( mapper.Host.FrameCount, 0, 0, light.CastShadows ? ShadowDenial.Baked : ShadowDenial.Off );
+				if ( Reports ) Note( light.ShadowReport, 0, 0, light.CastShadows ? ShadowDenial.Baked : ShadowDenial.Off );
 				continue;
 			}
 
@@ -467,7 +495,13 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 			};
 
 			lightBinner.SetShadowMapIndex( i, mapper.FindOrCreateShadowMaps( shadowLight, lightBinner.ScreenSize( i ) ) );
-			if ( Reports ) light.ShadowReport.Note( mapper.Host.FrameCount, mapper.Granted, shadowLight.Type == ShadowLightType.Point ? 6 : 1, mapper.Denied );
+			if ( Reports ) Note( light.ShadowReport, mapper.Granted, shadowLight.Type == ShadowLightType.Point ? 6 : 1, mapper.Denied );
+		}
+
+		// Lights past what the view packs aren't lit, so cast nothing either
+		if ( Reports )
+		{
+			foreach ( var light in lightBinner.Unpacked ) Note( light.ShadowReport, 0, 0, light.CastShadows ? ShadowDenial.TooManyLights : ShadowDenial.Off );
 		}
 	}
 

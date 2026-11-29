@@ -28,6 +28,48 @@ internal enum ShadowDenial : byte
 
 	/// <summary>New, and this frame's update budget is spent: drawn in a frame or two (<see cref="ShadowCache.HasRoomFor"/>).</summary>
 	Waiting,
+
+	/// <summary>Its color is black: it lights nothing, so it casts nothing.</summary>
+	NoLight,
+
+	/// <summary>Past the most lights a view packs (<see cref="Features.LightBinnerFeature.MaxLights"/>): not lit at all.</summary>
+	TooManyLights,
+}
+
+/// <summary>
+/// Where a light's <see cref="ShadowReport"/> is published, for the editor's inspector to read from another thread: a view notes
+/// what it gave each light as it chooses its shadows, and publishes the lot only once its frame is submitted
+/// (<see cref="ShadowSystem.Submitted"/>), so an abandoned frame leaves the last submitted report. Reads and publishes take
+/// one lock, so a read never sees half of one.
+/// </summary>
+internal sealed class ShadowReportSlot
+{
+	static readonly object gate = new();
+	ShadowReport published;
+
+	/// <summary>The report as the last submitted frames left it.</summary>
+	public ShadowReport Read()
+	{
+		lock ( gate ) return published;
+	}
+
+	/// <summary>Forget it: the slot has a new light (a sun's role went to another).</summary>
+	public void Reset()
+	{
+		lock ( gate ) published = default;
+	}
+
+	/// <summary>Publish what a submitted view noted, each into its slot (<see cref="ShadowReport.Note"/>).</summary>
+	internal static void Publish( List<(ShadowReportSlot Slot, ShadowReport Report)> notes )
+	{
+		if ( notes.Count == 0 ) return;
+		lock ( gate )
+		{
+			foreach ( var (slot, report) in notes ) slot.published.Note( report.Frame, report.Resolution, report.Maps, report.Denied );
+		}
+
+		notes.Clear();
+	}
 }
 
 /// <summary>

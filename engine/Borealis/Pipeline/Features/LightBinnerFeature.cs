@@ -78,6 +78,9 @@ internal sealed partial class LightBinnerFeature : RenderFeature
 	/// </summary>
 	internal ReadOnlySpan<LightObject> PackedLights => packedObjects.AsSpan( 0, Count );
 
+	/// <summary>The visible lights past the most a view packs (<see cref="MaxLights"/>), which light nothing this frame.</summary>
+	internal List<LightObject> Unpacked { get; } = new();
+
 	/// <summary>
 	/// The binned probes, in the order they blend.
 	/// </summary>
@@ -118,6 +121,7 @@ internal sealed partial class LightBinnerFeature : RenderFeature
 		SortByImportance( objects, extents, span, pass.View );
 
 		// Priority-sorted dynamic lights precede indexed baked lights (CLightBinnerStandard::CullAndSortLights).
+		Unpacked.Clear();
 		PackLights( objects, extents, span, pass.View, baked: false );
 		DynamicCount = Count;
 		PackLights( objects, extents, span, pass.View, baked: true );
@@ -132,11 +136,16 @@ internal sealed partial class LightBinnerFeature : RenderFeature
 	{
 		for ( int i = 0; i < span.Length; i++ )
 		{
-			// Two slots kept back for the sun's baked entry and the dummy light, as native keeps them
-			if ( Count == MaxLights - 2 ) break;
-
 			var light = (LightObject)objects[span[i]];
 			if ( light.Baked != baked || light.Radius <= 0 || !light.Visible ) continue;
+
+			// Two slots kept back for the sun's baked entry and the dummy light, as native keeps them. The rest light nothing
+			// (Unpacked, for the inspector's shadow reports)
+			if ( Count == MaxLights - 2 )
+			{
+				Unpacked.Add( light );
+				continue;
+			}
 
 			EnsureLightCapacity( Count + 1 );
 			packedObjects[Count] = light;

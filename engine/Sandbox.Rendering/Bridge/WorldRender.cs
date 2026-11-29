@@ -1008,6 +1008,10 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 	/// <summary>
 	/// Every other enabled directional light, in the order they were added: each lights the world as an extra sun.
 	/// </summary>
+	// The lights whose shadow reports the sun's and each extra sun's slots hold (SceneDirectionalLight.ShadowStatus)
+	SceneDirectionalLight reportedSun;
+	readonly SceneDirectionalLight[] reportedExtras = new SceneDirectionalLight[SceneLighting.MaxExtraSuns];
+
 	void UpdateExtraSuns( SceneLighting lighting, SceneDirectionalLight sun )
 	{
 		var extras = lighting.ExtraSuns;
@@ -1021,10 +1025,16 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 			light.SunSlot = light == sun ? 0 : light.RenderingEnabled ? int.MaxValue : -1;
 		}
 
+		// A report belongs to the light whose role it was: a role taken by another light starts its report over
+		if ( reportedSun != sun ) lighting.SunShadowReport.Reset();
+		reportedSun = sun;
+
 		foreach ( var light in suns )
 		{
 			if ( light == sun || !light.IsValid() || !light.RenderingEnabled ) continue;
 			if ( extras.Count == SceneLighting.MaxExtraSuns ) break;
+			if ( reportedExtras[extras.Count] != light ) lighting.ExtraSunShadowReports[extras.Count].Reset();
+			reportedExtras[extras.Count] = light;
 			light.SunSlot = extras.Count + 1;
 
 			LightPacking.Pack( light, out var packed, out var flags, out var bakeIndex );

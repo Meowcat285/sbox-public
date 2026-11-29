@@ -95,7 +95,7 @@ public sealed class LightObject : RenderObject
 	internal float ShadowBias { get; set; }
 
 	/// <summary>What its shadow came to in the last frame a view lit with it, for the editor's inspector.</summary>
-	internal Shadows.ShadowReport ShadowReport;
+	internal Shadows.ShadowReportSlot ShadowReport { get; } = new();
 
 	/// <summary>
 	/// Baked light, indexed after dynamic lights instead of clustered (<c>LIGHTTYPE_FLAGS_BAKED</c>).
