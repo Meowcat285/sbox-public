@@ -36,6 +36,13 @@ internal sealed class ParticleLightingSystem : GameObjectSystem<ParticleLighting
 	/// </summary>
 	internal static Texture Unlit { get; private set; } = Texture.CreateVolume( 1, 1, 1 ).WithData( [255, 255, 255, 255] ).WithName( "particle lighting unlit" ).Finish();
 
+	/// <summary>At the engine's shutdown, before its leak check: <see cref="Unlit"/> lives as long as the process.</summary>
+	internal static void Shutdown()
+	{
+		Unlit?.Dispose();
+		Unlit = null;
+	}
+
 	readonly Dictionary<CameraComponent, Froxels> froxels = [];
 	readonly List<CameraComponent> removed = [];
 	ComputeShader shader;

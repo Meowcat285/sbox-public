@@ -257,6 +257,9 @@ public class AppSystem
 		// Release all cached stylesheets — their Styles hold Lazy<Texture> refs
 		UI.StyleSheet.ReleaseAll();
 
+		// The particle lighting's unlit texture lives as long as the process; the sweep below would only drop its reference
+		ParticleLightingSystem.Shutdown();
+
 		// Prevent static constructors triggered during the teardown sweep below from loading new resources
 		Application.IsShuttingDown = true;
 
