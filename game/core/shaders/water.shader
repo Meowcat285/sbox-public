@@ -117,9 +117,11 @@ struct PixelInput
 
 [shader( "vertex" )] PixelInput MainVs( VertexInput i )
 {
-	PixelInput o = ProcessVertex( i );
-	o.waterUnderside = i.vTexCoord2.y;
-
+	// The clipmap's waves first: they read only the vertex's grid place, so the rest of the vertex isn't held across them
+	float3 vWaterWs = 0;
+	float3 vWaterNormalWs = 0;
+	float2 vWaterPoint = 0;
+	float2 vWaterRest = 0;
 	if ( ClipmapLevels > 0 )
 	{
 		int level = (int)i.vTexCoord2.x;
@@ -174,11 +176,21 @@ struct PixelInput
 			}
 		}
 
-		o.vPositionWs = WaterWorld( float3( p + offset.xy, offset.z ) );
+		vWaterWs = WaterWorld( float3( p + offset.xy, offset.z ) );
+		vWaterNormalWs = normalize( SurfaceNormal - AxisX * slope.x - AxisY * slope.y );
+		vWaterPoint = p + offset.xy;
+		vWaterRest = p;
+	}
+
+	PixelInput o = ProcessVertex( i );
+	o.waterUnderside = i.vTexCoord2.y;
+	if ( ClipmapLevels > 0 )
+	{
+		o.vPositionWs = vWaterWs;
 		o.vPositionPs = Position3WsToPs( o.vPositionWs );
-		o.vNormalWs = normalize( SurfaceNormal - AxisX * slope.x - AxisY * slope.y );
-		o.waterPoint = p + offset.xy;
-		o.waterRest = p;
+		o.vNormalWs = vWaterNormalWs;
+		o.waterPoint = vWaterPoint;
+		o.waterRest = vWaterRest;
 	}
 	else
 	{
