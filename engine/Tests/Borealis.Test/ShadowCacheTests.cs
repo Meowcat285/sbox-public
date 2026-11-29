@@ -531,6 +531,157 @@ public class ShadowCacheTests
 		Assert.AreEqual( unbiased.Sun + Bias, biased.Sun, 1e-4f, "extra sun" );
 	}
 
+	/// <summary>
+	/// Twenty new point lights at once, as after a load or a camera cut, don't all draw in one frame: they come in as the
+	/// budget has room (<see cref="Borealis.Shadows.ShadowCache.Budget"/>, two cubes' worth of faces here), a light filling
+	/// the screen at once whatever is spent, until all have maps. Counting lights, as before, draws them all at once.
+	/// </summary>
+	[TestMethod]
+	public void NewLightsComeInAsTheBudgetHasRoom()
+	{
+		var world = new RenderWorld();
+		world.Lighting.SunColor = Color.Black;
+		var lights = new List<LightObject>();
+		for ( int i = 0; i < 20; i++ )
+		{
+			var light = new LightObject( LightObject.LightKind.Point, new Transform( new Vector3( 300 + i * 20, (i % 5 - 2) * 40, 0 ) ) ) { Radius = 15 };
+			lights.Add( light );
+			world.Add( light );
+		}
+
+		var filling = new LightObject( LightObject.LightKind.Point, new Transform( new Vector3( 10, 0, 0 ) ) ) { Radius = 50 };
+		world.Add( filling );
+
+		var view = LookingDownX();
+		var updates = RenderHost.Current.Shadows.MaxUpdatesPerFrame;
+		RenderHost.Current.Shadows.MaxUpdatesPerFrame = 2;
+		try
+		{
+			using var system = new RenderSystem();
+			int Mapped() => lights.Count( l => l.ShadowReport.Resolution > 0 );
+
+			CollectAndPrepare( system, world, view );
+			Assert.IsTrue( filling.ShadowReport.Resolution > 0, "the light filling the screen draws at once" );
+			Assert.IsTrue( Mapped() < 3, $"{Mapped()} new lights drew in the first frame" );
+			Assert.IsTrue( lights.Any( l => l.ShadowReport.Denied == Borealis.Shadows.ShadowDenial.Waiting ), "the rest wait" );
+
+			var frames = 1;
+			while ( Mapped() < lights.Count && frames < 30 )
+			{
+				CollectAndPrepare( system, world, view );
+				frames++;
+				Assert.IsTrue( system.ShadowMaps.Passes.Length <= 3 * 6, $"frame {frames}: {system.ShadowMaps.Passes.Length} faces" );
+			}
+
+			Assert.AreEqual( lights.Count, Mapped(), "all have maps in the end" );
+			Assert.IsTrue( frames is >= 8 and < 30, $"{frames} frames" );
+
+			// Counting lights: every new light drew in its first frame
+			Borealis.Shadows.ShadowMapper.ResetCache();
+			Borealis.Shadows.ShadowCache.CountsLights = true;
+			try
+			{
+				foreach ( var light in lights ) light.ShadowReport = default;
+				CollectAndPrepare( system, world, view );
+				Assert.AreEqual( lights.Count, Mapped() );
+			}
+			finally
+			{
+				Borealis.Shadows.ShadowCache.CountsLights = false;
+			}
+		}
+		finally
+		{
+			RenderHost.Current.Shadows.MaxUpdatesPerFrame = updates;
+		}
+	}
+
+	/// <summary>
+	/// Updates that wait their turn are counted in faces and texels, a cache fill too, not in lights: with two cubes' worth a
+	/// frame, settled point lights' first updates, each drawing its cache as well, take a frame each.
+	/// </summary>
+	[TestMethod]
+	public void CacheFillsCountAgainstTheBudget()
+	{
+		var world = new RenderWorld();
+		world.Lighting.SunColor = Color.Black;
+		var lights = new List<LightObject>();
+		for ( int i = 0; i < 4; i++ )
+		{
+			lights.Add( new LightObject( LightObject.LightKind.Point, new Transform( new Vector3( 300 + i * 40, 0, 0 ) ) ) { Radius = 15 } );
+			world.Add( lights[^1] );
+		}
+
+		var view = LookingDownX();
+		var updates = RenderHost.Current.Shadows.MaxUpdatesPerFrame;
+		RenderHost.Current.Shadows.MaxUpdatesPerFrame = 2;
+		try
+		{
+			using var system = new RenderSystem();
+			var cache = Borealis.Shadows.ShadowCache.OfCurrent;
+			Borealis.Shadows.SettledCasters.Reset();
+			for ( int i = 0; i < 4; i++ ) CollectAndPrepare( system, world, view );
+			Assert.IsTrue( lights.All( l => l.ShadowReport.Resolution > 0 ), "all four have maps" );
+
+			// They've kept still long enough to cache: each update now draws its cache too, 12 faces, one light a frame
+			Borealis.Shadows.SettledCasters.Reset( settled: true );
+			CollectAndPrepare( system, world, view );
+			Assert.AreEqual( 12, system.ShadowMaps.Passes.Length, "one light's cache and map" );
+			Assert.AreEqual( 1, StaticCacheViews( system ) / 6 );
+
+			var texels = system.ShadowMaps.Passes.ToArray().Sum( p => (long)p.View.Viewport.Width * (long)p.View.Viewport.Height );
+			Assert.AreEqual( (12, texels), (cache.Spent.Faces, cache.Spent.Texels), "counted as the faces and texels drawn" );
+		}
+		finally
+		{
+			RenderHost.Current.Shadows.MaxUpdatesPerFrame = updates;
+		}
+	}
+
+	/// <summary>
+	/// A camera cut that changes many lights' sizes on screen at once doesn't redraw them all in one frame: each keeps its map
+	/// at its old size, and lit with it, until the budget has room to draw the new size.
+	/// </summary>
+	[TestMethod]
+	public void ResizedLightsKeepTheirMapsUntilTheBudgetHasRoom()
+	{
+		var world = new RenderWorld();
+		world.Lighting.SunColor = Color.Black;
+		var lights = new List<LightObject>();
+		for ( int i = 0; i < 10; i++ )
+		{
+			lights.Add( new LightObject( LightObject.LightKind.Point, new Transform( new Vector3( 600, (i - 5) * 60, 0 ) ) ) { Radius = 25 } );
+			world.Add( lights[^1] );
+		}
+
+		var far = LookingDownX();
+		far.Position = new Vector3( -2000, 0, 0 );
+		far.ZFar = 5000;
+		var near = LookingDownX();
+		near.Position = new Vector3( 350, 0, 0 );
+		var updates = RenderHost.Current.Shadows.MaxUpdatesPerFrame;
+		RenderHost.Current.Shadows.MaxUpdatesPerFrame = 2;
+		try
+		{
+			using var system = new RenderSystem();
+			for ( int i = 0; i < 20; i++ ) CollectAndPrepare( system, world, far );
+			var small = lights.Select( l => l.ShadowReport.Resolution ).ToArray();
+			Assert.IsTrue( small.All( r => r > 0 ), "all have maps" );
+
+			CollectAndPrepare( system, world, near );
+			Assert.IsTrue( lights.All( l => l.ShadowReport.Resolution > 0 ), "every light keeps a map through the cut" );
+			var grown = lights.Where( ( l, i ) => l.ShadowReport.Resolution > small[i] ).Count();
+			Assert.IsTrue( grown is > 0 and <= 2, $"{grown} grew in the cut's frame" );
+
+			for ( int i = 0; i < 20; i++ ) CollectAndPrepare( system, world, near );
+			Assert.IsTrue( lights.Select( ( l, i ) => l.ShadowReport.Resolution > small[i] ).All( x => x ), "all grew in the end" );
+		}
+		finally
+		{
+			RenderHost.Current.Shadows.MaxUpdatesPerFrame = updates;
+		}
+	}
+
 	internal sealed class AnimatingMaterial : GpuMaterial
 	{
 		public bool? Animates { get; set; }

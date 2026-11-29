@@ -28,6 +28,7 @@ public static class Launcher
 
 		// Sun cascades, for A/B runs in any mode: -far-cache, -no-far-cache, -cascade-tiles, -no-cascade-tiles, -no-texel-cascades
 		if ( Lab.Args.Has( "-far-cache" ) ) Borealis.Shadows.ShadowMapper.FarCascadeCache = true;
+		if ( Lab.Args.Has( "-shadow-light-budget" ) ) Borealis.Shadows.ShadowCache.CountsLights = true;
 		if ( Lab.Args.Has( "-no-far-cache" ) ) Borealis.Shadows.ShadowMapper.FarCascadeCache = false;
 		if ( Lab.Args.Has( "-cascade-tiles" ) ) Borealis.Shadows.ShadowMapper.CascadeTiles = true;
 		if ( Lab.Args.Has( "-no-cascade-tiles" ) ) Borealis.Shadows.ShadowMapper.CascadeTiles = false;

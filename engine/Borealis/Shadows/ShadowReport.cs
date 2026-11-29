@@ -25,6 +25,9 @@ internal enum ShadowDenial : byte
 
 	/// <summary>The view's shadow records are full: 512 spot lights and extra suns, 256 point lights, 8 extra suns.</summary>
 	Full,
+
+	/// <summary>New, and this frame's update budget is spent: drawn in a frame or two (<see cref="ShadowCache.HasRoomFor"/>).</summary>
+	Waiting,
 }
 
 /// <summary>

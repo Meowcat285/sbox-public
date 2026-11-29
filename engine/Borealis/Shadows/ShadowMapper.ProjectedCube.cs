@@ -50,6 +50,8 @@ internal partial class ShadowMapper
 		}
 
 		var cacheEntry = GetOrCreateCacheEntry( light, isCube: true, flScreenSize );
+		if ( Waits( light, cacheEntry ) )
+			return InvalidShadowIndex;
 
 		if ( ReusesLocalMap( cacheEntry, out var inFlight ) )
 			return AddProjectedCubeShadow( cacheEntry );
@@ -63,8 +65,10 @@ internal partial class ShadowMapper
 
 		// Static lights, and ones that have kept still, draw their static and settled casters once into a cache that's copied in
 		// each update, and only the casters that move are drawn on top
+		var faces = 6;
 		if ( DrawsCache( light, cacheEntry, inFlight ) )
 		{
+			faces = 12;
 			var staticView = shadowView;
 			ToCache( light, cacheEntry, ref staticView );
 			for ( int i = 0; i < 6; i++ )
@@ -94,7 +98,7 @@ internal partial class ShadowMapper
 		shadow.ShadowHardness = 1.0f + light.Hardness * 4.0f;
 
 		cacheEntry.Cube = shadow;
-		MarkLocalMapDrawn( cacheEntry );
+		MarkLocalMapDrawn( cacheEntry, faces );
 
 		return AddProjectedCubeShadow( cacheEntry );
 	}

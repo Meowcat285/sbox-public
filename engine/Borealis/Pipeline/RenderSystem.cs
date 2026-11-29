@@ -416,6 +416,7 @@ public sealed partial class RenderSystem : IDisposable
 		using ( Zones.Prepare.Start() ) Prepare( world, view );
 
 		stats.Lights = lightBinner.Count;
+		stats.ShadowResidentBytes = shadows.ResidentBytes;
 		if ( frame.DebugViews != DebugViews.None ) DescribeCulling( world, view, stats );
 
 		var prepared = Stopwatch.GetTimestamp();

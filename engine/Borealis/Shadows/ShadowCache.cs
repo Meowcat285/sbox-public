@@ -33,7 +33,47 @@ internal sealed class ShadowCache
 
 	readonly Dictionary<PoolKey, Queue<PooledTexture>> texturePool = new();
 	readonly List<object> users = new();
-	readonly Comparison<ShadowMapper.LightEntry> byPriority;
+	static readonly Comparison<ShadowMapper.LightEntry> byPriority = ( a, b ) => b.Priority.CompareTo( a.Priority );
+
+	/// <summary>
+	/// Count the update budget in lights, as it was, rather than faces and texels, and draw new lights' maps at once: for
+	/// comparisons (borealislab <c>-shadow-light-budget</c>).
+	/// </summary>
+	internal static bool CountsLights { get; set; }
+
+	/// <summary>
+	/// Each frame's local shadow budget: <see cref="ShadowSettings.MaxUpdatesPerFrame"/> point lights' worth of faces, 6 each,
+	/// and of texels at <see cref="ShadowSettings.MaxResolution"/>. Every local face drawn counts against it - updates that wait
+	/// their turn, ones that can't (moved and resized lights, and lights filling the screen) and cache fills - and what a
+	/// frame draws past it is taken from the frames after (<see cref="Debt"/>).
+	/// </summary>
+	internal (int Faces, long Texels) Budget { get; private set; }
+
+	/// <summary>The local faces and texels drawn so far this frame (<see cref="Spend"/>).</summary>
+	internal (int Faces, long Texels) Spent { get; private set; }
+
+	/// <summary>What frames before this drew past the budget, which this one's updates that can wait leave room for.</summary>
+	internal (int Faces, long Texels) Debt { get; private set; }
+
+	/// <summary>
+	/// The bytes of the shadow maps it holds, as of this frame's <see cref="Update"/>: each light's map and cache, the pool
+	/// and the far cascade caches, those whose textures exist.
+	/// </summary>
+	internal long ResidentBytes { get; private set; }
+
+	/// <summary>Count local faces drawn this frame against the budget.</summary>
+	internal void Spend( int faces, long texels ) => Spent = (Spent.Faces + faces, Spent.Texels + texels);
+
+	/// <summary>
+	/// Whether a new light's first map fits in what's left of this frame's budget. The first of a frame always does, so after
+	/// a camera cut or a load new lights come in a few a frame, in the order views ask for them (biggest on screen first).
+	/// </summary>
+	internal bool HasRoomFor( int faces, long texels )
+	{
+		// No budget (none waits its turn for an update) holds back no new light either
+		if ( CountsLights || Spent.Faces == 0 || Budget.Faces == 0 ) return true;
+		return Spent.Faces + faces <= Budget.Faces - Debt.Faces && Spent.Texels + texels <= Budget.Texels - Debt.Texels;
+	}
 
 	/// <summary>
 	/// A cache whose maps are <paramref name="device"/>'s.
@@ -41,7 +81,6 @@ internal sealed class ShadowCache
 	internal ShadowCache( GpuDevice device )
 	{
 		Device = device;
-		byPriority = ( a, b ) => Priority( b ).CompareTo( Priority( a ) );
 	}
 
 	/// <summary>
@@ -210,11 +249,17 @@ internal sealed class ShadowCache
 	/// dispose pooled textures that have sat idle for too long, and pick the <paramref name="maxUpdates"/> lights that
 	/// update this frame.
 	/// </summary>
-	internal void Update( ulong frame, int maxUpdates )
+	internal void Update( ulong frame, int maxUpdates, int maxResolution = 1024 )
 	{
 		// Once per engine frame, not per view
 		if ( FrameStamp == frame )
 			return;
+
+		// What the last frame drew past its budget is paid back from this one's, a few frames' worth at most
+		var budget = (Faces: maxUpdates * 6, Texels: maxUpdates * 6L * maxResolution * maxResolution);
+		Debt = (Math.Clamp( Debt.Faces + Spent.Faces - Budget.Faces, 0, 3 * budget.Faces ), Math.Clamp( Debt.Texels + Spent.Texels - Budget.Texels, 0, 3 * budget.Texels ));
+		Budget = budget;
+		Spent = default;
 
 		FrameStamp = frame;
 		float now = RealTime.Now;
@@ -250,24 +295,51 @@ internal sealed class ShadowCache
 		}
 
 		// Time slicing: the update budget goes to the lights that have waited longest, weighted by screen size,
-		// so big lights refresh often and small ones still get a turn. New and moved lights bypass the budget.
+		// so big lights refresh often and small ones still get a turn. What's left of it after the debt goes to updates in
+		// that order while they fit, each counted as the faces and texels it draws, its cache's too when that's due
 		schedule.Clear();
+		long resident = 0;
 		foreach ( var entry in Entries )
 		{
 			entry.Scheduled = false;
-			if ( entry.UsedFrame == FrameStamp - 1 )
-				schedule.Add( entry );
+			resident += (entry.ShadowMap?.Bytes ?? 0) + (entry.StaticCache?.Bytes ?? 0);
+			if ( entry.UsedFrame != FrameStamp - 1 ) continue;
+			entry.Priority = Priority( entry );
+			schedule.Add( entry );
 		}
 
 		schedule.Sort( byPriority );
-		for ( int i = 0; i < schedule.Count && i < maxUpdates; i++ )
-			schedule[i].Scheduled = true;
+		var (faces, texels) = (Budget.Faces - Debt.Faces, Budget.Texels - Debt.Texels);
+		for ( int i = 0, taken = 0; i < schedule.Count; i++ )
+		{
+			var entry = schedule[i];
+			if ( CountsLights )
+			{
+				entry.Scheduled = i < maxUpdates;
+				continue;
+			}
+
+			// The first always fits a budget with room left, so a map bigger than the budget still gets its turn
+			var (costFaces, costTexels) = (entry.UpdateFaces, entry.UpdateTexels);
+			if ( faces <= 0 || (taken > 0 && (costFaces > faces || costTexels > texels)) ) continue;
+			entry.Scheduled = true;
+			taken++;
+			(faces, texels) = (faces - costFaces, texels - costTexels);
+		}
+
+		foreach ( var queue in texturePool.Values )
+		{
+			foreach ( var pooled in queue ) resident += pooled.Texture?.Bytes ?? 0;
+		}
+
+		foreach ( var far in FarCascades ) resident += far.Cache?.Bytes ?? 0;
+		ResidentBytes = resident + (FrozenFarMap?.Bytes ?? 0);
 	}
 
 	/// <summary>
 	/// <see cref="Update"/> with <paramref name="host"/>'s frame and settings.
 	/// </summary>
-	internal void UpdateFor( RenderHost host ) => Update( host.FrameCount, host.Shadows.MaxUpdatesPerFrame );
+	internal void UpdateFor( RenderHost host ) => Update( host.FrameCount, host.Shadows.MaxUpdatesPerFrame, host.Shadows.MaxResolution );
 
 	/// <summary>
 	/// <see cref="Clear"/>, and start the settled casters' clock again: when the renderer shuts down, and for tests, so one
@@ -300,6 +372,7 @@ internal sealed class ShadowCache
 		Entries.Clear();
 		schedule.Clear();
 		FrameStamp = 0;
+		(Spent, Debt, ResidentBytes) = (default, default, 0);
 		ForgetCascades();
 		FrozenFarMap?.Dispose();
 		FrozenFarMap = null;

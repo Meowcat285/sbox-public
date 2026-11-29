@@ -47,6 +47,7 @@ public partial class SceneLight
 			ShadowDenial.TooSmall => "No shadow map: too small on screen (r.shadows.size_cull_threshold)",
 			ShadowDenial.Budget => "No shadow map: lights bigger on screen took the budget (r.shadows.max)",
 			ShadowDenial.Full => "No shadow map: the view holds no more of this kind",
+			ShadowDenial.Waiting => "No shadow map yet: new, waiting for room in the frame's update budget (r.shadows.updates)",
 			_ => "No shadow map",
 		};
 	}

@@ -134,7 +134,7 @@ internal partial class ShadowMapper
 	{
 		// The settings this view goes by; evict stale shadow maps and clean the texture pool
 		Limits = ShadowLimits.Of( Host.Shadows );
-		cache.Update( FrameCount, Limits.MaxUpdatesPerFrame );
+		cache.Update( FrameCount, Limits.MaxUpdatesPerFrame, Limits.MaxResolution );
 
 		// Reset all our lists
 		GPUProjectedShadows.Clear();
@@ -299,6 +299,24 @@ internal partial class ShadowMapper
 		internal ShadowMapper DrawnBy;
 
 		/// <summary>
+		/// Whether the light keeps a cache, as of the last frame that asked for it (<see cref="CachesStatic"/>): an update
+		/// without one draws it too, which the update budget counts (<see cref="ShadowCache.Update"/>).
+		/// </summary>
+		internal bool WantsCache;
+
+		/// <summary>Whether its map was ever drawn: a new light's first draw waits for room in the budget, unless it fills the screen.</summary>
+		internal bool EverDrawn;
+
+		/// <summary>Its rank for an update this frame (<see cref="ShadowCache.Update"/>): higher goes first.</summary>
+		internal float Priority;
+
+		/// <summary>The faces an update draws: 6 for a point light's cube, else 1, twice over while its cache is due.</summary>
+		internal int UpdateFaces => (IsCube ? 6 : 1) * (WantsCache && StaticCache is null ? 2 : 1);
+
+		/// <summary>The texels <see cref="UpdateFaces"/> cover.</summary>
+		internal long UpdateTexels => (long)UpdateFaces * CurrentResolution * CurrentResolution;
+
+		/// <summary>
 		/// The world's <see cref="StaticCasterChanges.Revision"/> <see cref="StaticCache"/> is up to date with.
 		/// </summary>
 		public long StaticRevision;
@@ -431,6 +449,12 @@ internal partial class ShadowMapper
 				&& (entry.UndersizedFrames < ResolutionShrinkFrames || requestedSize >= entry.CurrentResolution * ResolutionShrinkFraction);
 			if ( hold || entry.RenderedFrame == frame ) desiredResolution = entry.CurrentResolution;
 		}
+
+		// A map it has keeps serving at its size until this frame's budget has room to draw the new one (a camera cut changes
+		// many lights' sizes at once), unless it's over the largest allowed now
+		if ( entry.CurrentResolution != desiredResolution && entry.EverDrawn && entry.RenderedFrame != 0 && entry.CurrentResolution <= MaxResolution
+			&& !cache.HasRoomFor( entry.UpdateFaces, (long)entry.UpdateFaces * desiredResolution * desiredResolution ) )
+			desiredResolution = entry.CurrentResolution;
 
 		if ( entry.CurrentResolution != desiredResolution && !DrawnInFlight( entry ) )
 		{
@@ -605,10 +629,14 @@ internal partial class ShadowMapper
 	}
 
 	// A light filling the screen never waits its turn. A map still in flight must be drawn again for the view submitting first.
+	// One whose turn it is waits for the next frame when this one's budget has no room left for it (new lights asked for first)
 	bool ReusesLocalMap( LightEntry entry, out bool inFlight )
 	{
 		inFlight = DrawnInFlight( entry );
-		return !inFlight && (entry.RenderedFrame == FrameCount || (entry.RenderedFrame != 0 && !entry.Scheduled && entry.ScreenSize < 1f));
+		if ( inFlight ) return false;
+		if ( entry.RenderedFrame == FrameCount ) return true;
+		if ( entry.RenderedFrame == 0 || entry.ScreenSize >= 1f ) return false;
+		return !entry.Scheduled || !cache.HasRoomFor( entry.UpdateFaces, entry.UpdateTexels );
 	}
 
 	ShadowViewDesc LocalView( in ShadowLight light, LightEntry entry, float halfAngle )
@@ -628,8 +656,31 @@ internal partial class ShadowMapper
 		};
 	}
 
-	void MarkLocalMapDrawn( LightEntry entry )
+	/// <summary>
+	/// Whether a light's map waits for a later frame: a new one that doesn't fill the screen, when this frame's budget has no
+	/// room left for it (<see cref="ShadowCache.HasRoomFor"/>). It's lit unshadowed meanwhile, and the next frame's schedule
+	/// takes it first (<see cref="ShadowCache.Update"/>). One the light had before, moved or resized, is drawn now, so no light
+	/// that had a shadow loses it.
+	/// </summary>
+	bool Waits( in ShadowLight light, LightEntry entry )
 	{
+		entry.WantsCache = CachesStatic( light, entry );
+		if ( entry.EverDrawn || entry.Scheduled || entry.ScreenSize >= 1f || cache.HasRoomFor( entry.UpdateFaces, entry.UpdateTexels ) ) return false;
+
+		// Kept while it waits, as a light that's used is, and next frame's schedule takes it: never drawn, it goes first
+		entry.LastFrame = RealTime.Now;
+		entry.UsedFrame = FrameCount;
+		Denied = ShadowDenial.Waiting;
+		return true;
+	}
+
+	/// <summary>
+	/// The light's map was drawn this frame, <paramref name="faces"/> faces of it with its cache's: counted against the budget.
+	/// </summary>
+	void MarkLocalMapDrawn( LightEntry entry, int faces )
+	{
+		cache.Spend( faces, (long)faces * entry.CurrentResolution * entry.CurrentResolution );
+		entry.EverDrawn = true;
 		entry.RenderedFrame = FrameCount;
 		entry.DrawnBy = this;
 		Drawn.Add( entry );

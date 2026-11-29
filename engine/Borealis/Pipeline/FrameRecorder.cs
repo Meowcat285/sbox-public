@@ -1239,7 +1239,12 @@ internal sealed partial class FrameRecorder : IDisposable
 						rc.EndPass();
 						rc.EndGpuScope( scope );
 						if ( started != 0 ) stats.PrepassRecordMs += Stopwatch.GetElapsedTime( started ).TotalMilliseconds;
-						if ( from == 0 && item.View.IsShadow ) stats.ShadowViews++;
+						if ( from == 0 && item.View.IsShadow )
+						{
+							stats.ShadowViews++;
+							var viewport = item.View.View.Viewport;
+							stats.ShadowTexels += (long)viewport.Width * (long)viewport.Height;
+						}
 						layerCosts?.Add( mark.Since( item.Owner, rc, stats ) );
 					}
 					break;

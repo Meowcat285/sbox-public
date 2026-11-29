@@ -729,6 +729,27 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 	internal SharedShadowTargets Shared { get; set; }
 
 	/// <summary>
+	/// The bytes of the shadow maps its shadows hold (<see cref="RenderStats.ShadowResidentBytes"/>): its device's cache's, as of
+	/// this frame (<see cref="ShadowCache.ResidentBytes"/>), and the cascade and extra sun targets it draws into.
+	/// </summary>
+	internal long ResidentBytes
+	{
+		get
+		{
+			var bytes = mapper.Cache.ResidentBytes;
+			foreach ( var target in cascadeTargets ) bytes += target?.Bytes ?? 0;
+			foreach ( var target in extraSunTargets ) bytes += target?.Bytes ?? 0;
+			if ( Shared is { } shared )
+			{
+				foreach ( var target in shared.Cascades ) bytes += target?.Bytes ?? 0;
+				foreach ( var target in shared.ExtraSuns ) bytes += target?.Bytes ?? 0;
+			}
+
+			return bytes;
+		}
+	}
+
+	/// <summary>
 	/// The shared targets, unless another system's shadows drawn into them aren't submitted yet: then this frame draws into its own.
 	/// </summary>
 	SharedShadowTargets SharedNow()

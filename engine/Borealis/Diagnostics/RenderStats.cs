@@ -86,6 +86,12 @@ public struct RenderStats
 	public int ShadowViews, ShadowDraws;
 
 	/// <summary>
+	/// The texels the rendered shadow views cover, and the bytes of the shadow maps the renderer's shadows hold: local maps,
+	/// their caches and pool, far cascade caches, and its cascade and extra sun targets.
+	/// </summary>
+	public long ShadowTexels, ShadowResidentBytes;
+
+	/// <summary>
 	/// Managed memory each phase allocated on the render thread. Steady state should be zero.
 	/// </summary>
 	public long CollectAllocBytes, PrepareAllocBytes, DrawAllocBytes;
@@ -130,6 +136,7 @@ public struct RenderStats
 		into.DrawnTriangles += from.DrawnTriangles;
 		into.ShadowViews += from.ShadowViews;
 		into.ShadowDraws += from.ShadowDraws;
+		into.ShadowTexels += from.ShadowTexels;
 		into.Lights = Math.Max( into.Lights, from.Lights );
 	}
 

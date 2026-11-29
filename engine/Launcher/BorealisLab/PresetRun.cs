@@ -221,6 +221,15 @@ internal static class PresetRun
 
 		var frames = Args.Int( "-frames", 0 );
 		var frameTimes = new List<double>();
+
+		// -cut-seconds S: a camera cut every S seconds, between the preset's view and one looking away from it, so shadows
+		// leave the view and come back new once they're evicted (2 s). -frame-log path: each frame's time and shadow work
+		var cutSeconds = Args.Float( "-cut-seconds", 0 );
+		var nextCut = cutSeconds > 0 ? RealTime.Now + cutSeconds : double.MaxValue;
+		var lookingAway = false;
+		var cuts = 0;
+		var frameLog = Args.String( "-frame-log" ) is { } logPath ? new System.IO.StreamWriter( logPath ) : null;
+		frameLog?.WriteLine( "frame,ms,cut,away,shadow_views,shadow_draws,shadow_texels,shadow_resident_mb" );
 		var title = new BorealisGpuTitle();
 		var titleName = $"Borealis Lab: {preset.Name}";
 		Action<string> setTitle = text => window.Title = text;
@@ -236,6 +245,19 @@ internal static class PresetRun
 				if ( !swapChain.Acquire( out var image ) ) image = default;
 
 				if ( preset.Orbit ) lab.MoveLights( RealTime.Now );
+				var cut = RealTime.Now >= nextCut;
+				if ( cut )
+				{
+					lookingAway = !lookingAway;
+					cuts++;
+					nextCut = RealTime.Now + cutSeconds;
+					// -cut-mode orbit: to the far side of the scene and back, every light's size on screen changing; else away from
+					// it, its lights out of view long enough to be evicted, and back
+					var orbit = Args.String( "-cut-mode" ) == "orbit";
+					lab.Aim( view, LabWorld.DefaultPitch, LabWorld.DefaultYaw + (lookingAway && orbit ? 180 : 0), lab.DefaultDistance * Args.Float( "-zoom", 1 ) );
+					if ( lookingAway && !orbit ) view.Rotation = Rotation.From( -LabWorld.DefaultPitch, LabWorld.DefaultYaw + 180, 0 );
+				}
+
 				RenderHost.Current.NextFrame();
 				renderer.Render( lab.World, view, target );
 
@@ -246,14 +268,21 @@ internal static class PresetRun
 				title.Frame( titleName, Sandbox.Rendering.ManagedFrameCounters.From( renderer.Stats ), null, device, view.Position, setTitle );
 				backend.EndFrame();
 
+				var ms = System.Diagnostics.Stopwatch.GetElapsedTime( start ).TotalMilliseconds;
 				if ( frame == 1 ) backend.Phase( "First frame" );
-				else frameTimes.Add( System.Diagnostics.Stopwatch.GetElapsedTime( start ).TotalMilliseconds );
+				else frameTimes.Add( ms );
+
+				var stats = renderer.Stats;
+				frameLog?.WriteLine( $"{frame},{ms:F3},{(cut ? 1 : 0)},{(lookingAway ? 1 : 0)},{stats.ShadowViews},{stats.ShadowDraws},{stats.ShadowTexels},{stats.ShadowResidentBytes / (1024.0 * 1024.0):F1}" );
 
 				if ( frames > 0 && frame >= frames ) break;
 			}
 
+			frameLog?.Dispose();
+			frameLog = null;
 			var summary = $"Borealis Lab: {string.Join( ", ", backend.Phases.Select( x => $"{x.Name} {x.Ms}ms" ) )}";
 			if ( frameTimes.Count > 0 ) summary += $"; {frameTimes.Count} more frames, median {frameTimes.Order().ElementAt( frameTimes.Count / 2 ):F2}ms";
+			if ( cuts > 0 ) summary += $"; {cuts} camera cuts";
 			Log.Info( summary );
 			Console.WriteLine( summary );
 			Log.Info( $"Borealis Lab: {renderer.Stats}" );
@@ -261,6 +290,7 @@ internal static class PresetRun
 		}
 		finally
 		{
+			frameLog?.Dispose();
 			gpu.WaitIdle();
 			target.Dispose();
 			renderer.Dispose();

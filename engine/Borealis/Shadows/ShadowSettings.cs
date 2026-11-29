@@ -29,7 +29,10 @@ public class ShadowSettings
 	/// <summary>Whether spot and point lights cast shadows.</summary>
 	public virtual bool LocalEnabled { get; set; } = true;
 
-	/// <summary>Most local light shadow maps re-rendered a frame. New, moved and resized lights always are.</summary>
+	/// <summary>
+	/// Local light shadow work a frame, in point lights' worth of faces (6 each) at <see cref="MaxResolution"/> (<see cref="ShadowCache.Budget"/>).
+	/// Moved and resized lights and lights filling the screen always update, and new lights come in as there's room.
+	/// </summary>
 	public virtual int MaxUpdatesPerFrame { get; set; } = 8;
 
 	/// <summary>Rasterizer depth bias for shadow views; more negative is stronger.</summary>

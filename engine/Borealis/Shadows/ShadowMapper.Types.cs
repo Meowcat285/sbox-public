@@ -325,6 +325,9 @@ internal sealed class ShadowMap : IDisposable
 	}
 
 	public bool HasTexture => texture is not null;
+
+	/// <summary>Its texture's bytes once it exists, before the driver's own overhead; 0 before.</summary>
+	public long Bytes => texture is null ? 0 : (long)Resolution * Resolution * (IsCube ? 6 : 1) * (Format == TextureFormat.D16 ? 2 : 4);
 	public bool IsDisposed { get; private set; }
 
 	/// <summary>

@@ -40,7 +40,7 @@ internal static class ShadowMapper
 	[ConVar( "r.shadows.local.enabled", Help = "Enable local light (spot/point) shadows." )]
 	public static bool LocalShadowsEnabled { get; set; } = true;
 
-	[ConVar( "r.shadows.updates", Min = 1, Max = 256, Help = "How many local light shadow maps may be re-rendered per frame. The most stale lights (weighted by screen size) go first; new, moved and resized lights always update." )]
+	[ConVar( "r.shadows.updates", Min = 1, Max = 256, Help = "Local light shadow work per frame, in point lights' worth of faces at full resolution (6 each). Every face drawn counts, cache fills too; the most stale lights (weighted by screen size) update first, moved and resized ones always do, and new ones come in as there's room." )]
 	public static int MaxUpdatesPerFrame { get; set; } = 8;
 
 	[ConVar( "r.shadows.depthbias", Min = -256, Max = 0, Help = "Rasterizer constant depth bias applied during shadow map rendering. More negative = stronger bias." )]
