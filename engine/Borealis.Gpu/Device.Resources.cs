@@ -1062,6 +1062,16 @@ public sealed unsafe partial class Device
 			// it clears this cache, so a set still alive here has its layouts cleared after they're added
 			var hash = SetsHash( sets );
 
+			// Its own sets' storage buffers beside the fixed sets', within the device's limit: past it the layout is invalid
+			var own = 0;
+			for ( int set = 0; sets is not null && set < sets.Length; set++ )
+			{
+				if ( !sets[set].IsValid ) continue;
+				foreach ( var slot in LiveLayout( sets[set] ).Slots ) if ( slot.Type == BindingType.StorageBuffer ) own += Math.Max( slot.Count, 1 );
+			}
+
+			if ( PipelineStorageBufferProblem( own, StorageBuffersPerLayout ) is { } problem ) throw new GpuException( $"A pipeline layout can't be made: {problem}" );
+
 			var setLayouts = stackalloc ulong[ShaderAbi.SetCount] { key.Sets.Item1, key.Sets.Item2, key.Sets.Item3, key.Sets.Item4, Bindless.SetLayout, Get( ViewSetLayout ).SetLayout };
 			var push = new VkPushConstantRange { stageFlags = key.PushStages, size = ShaderAbi.PushConstantSize };
 			var info = new VkPipelineLayoutCreateInfo

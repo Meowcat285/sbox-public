@@ -1822,7 +1822,9 @@ public sealed unsafe partial class Device
 	public bool TryBindlessIndex( BufferHandle buffer, out int slot, int reserve = 0 )
 	{
 		ref var record = ref Get( buffer );
-		slot = record.BindlessSlot - 1;
+
+		// Acquire: a slot seen here was published after its descriptor was written and the epoch moved (below)
+		slot = Volatile.Read( ref record.BindlessSlot ) - 1;
 		if ( slot >= 0 ) return true;
 		if ( (record.Usage & BufferUsage.Storage) == 0 ) throw new ArgumentException( $"{record.Name} isn't a storage buffer" );
 
@@ -1834,11 +1836,13 @@ public sealed unsafe partial class Device
 				slot = record.BindlessSlot - 1;
 				if ( slot >= 0 ) return true;
 				if ( !Bindless.TryAddBuffer( record.Buffer, 0, (ulong)record.Size, out slot, reserve ) ) return false;
-				record.BindlessSlot = slot + 1;
 
 				// Without update-after-bind a bound table's descriptors may be read as it's bound: lists bind it again
-				// before their next draw or dispatch, so what they record next sees the new slot
+				// before their next draw or dispatch, so what they record next sees the new slot. The epoch moves after the
+				// descriptor's written and before the slot's published (a release write), so no thread can hold the slot
+				// while its list's binding still predates it
 				if ( !Bindless.BuffersUpdateAfterBind ) Interlocked.Increment( ref BindlessEpoch );
+				Volatile.Write( ref record.BindlessSlot, slot + 1 );
 				return true;
 			}
 		}

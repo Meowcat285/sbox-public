@@ -133,6 +133,9 @@ public sealed unsafe class CommandList
 
 	// The device's bindless epoch each bind point last bound the bindless set at (Device.BindlessEpoch)
 	readonly int[] bindlessEpochs = new int[2];
+
+	/// <summary>Times this list bound the bindless set, for tests.</summary>
+	internal int BindlessBinds { get; private set; }
 	// Last pipeline bound: draws in a row often share one
 	readonly ulong[] boundPipelines = new ulong[2];
 
@@ -1570,7 +1573,11 @@ public sealed unsafe class CommandList
 
 		var mask = dirty[bindPoint];
 		if ( mask == 0 ) return;
-		if ( (mask & (1 << ShaderAbi.BindlessSet)) != 0 ) bindlessEpochs[bindPoint] = epoch;
+		if ( (mask & (1 << ShaderAbi.BindlessSet)) != 0 )
+		{
+			bindlessEpochs[bindPoint] = epoch;
+			BindlessBinds++;
+		}
 
 		// Each stretch of consecutive sets to bind goes in one call, their dynamic offsets in set order: a pipeline change
 		// dirties sets 0 to 5 together, and every call costs the driver as much as a set more in it

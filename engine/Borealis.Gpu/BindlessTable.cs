@@ -283,6 +283,10 @@ internal sealed unsafe class BindlessTable : IDisposable
 		{
 			var info = new VkDescriptorBufferInfo { buffer = defaultBuffer, range = defaultBufferSize };
 			Write( ShaderAbi.BindlessBuffers, (uint)slot, VkDescriptorType.StorageBuffer, null, &info );
+
+			// A list that bound the table before this (recording across the frame that retired the buffer) binds it again
+			// before it next draws or dispatches, so a stale index reads the default, not a descriptor captured at its bind
+			if ( !buffersUpdateAfterBind ) System.Threading.Interlocked.Increment( ref device.BindlessEpoch );
 		}
 
 		buffers.Release( slot );

@@ -267,6 +267,7 @@ public sealed unsafe partial class Device : IDisposable
 			RefreshMemoryBudget();
 			if ( options.MemoryBudgetBytes > 0 ) message?.Invoke( new DeviceMessage( MessageSeverity.Warning, "Borealis.Gpu.MemoryBudget", $"video memory budget capped at {options.MemoryBudgetBytes >> 20} MiB" ) );
 
+			StorageBuffersPerLayout = StorageBufferLimit( indexing );
 			var bindlessTextures = (int)Math.Min( 65536u, Math.Min( indexing.maxDescriptorSetUpdateAfterBindSampledImages, indexing.maxPerStageDescriptorUpdateAfterBindSampledImages ) / 2 * 2 );
 			var bindlessSamplers = (int)Math.Min( 2048u, Math.Min( indexing.maxDescriptorSetUpdateAfterBindSamplers, indexing.maxPerStageDescriptorUpdateAfterBindSamplers ) );
 			var bindlessStorage = (int)Math.Min( 4096u, Math.Min( indexing.maxDescriptorSetUpdateAfterBindStorageImages, indexing.maxPerStageDescriptorUpdateAfterBindStorageImages ) );
@@ -453,20 +454,38 @@ public sealed unsafe partial class Device : IDisposable
 	}
 
 	/// <summary>
-	/// What the bindless set's fixed layout needs that a device's update-after-bind limits don't allow, or null: its raw
-	/// buffer array (<see cref="BindlessTable.BufferCount"/>) and its two single buffers in every stage, and the samplers
-	/// s&amp;box's shaders declare (<c>g_bindless_Sampler[2048]</c>). The set's layout is an update-after-bind pool's, so these
-	/// limits apply whether or not its buffer bindings update after bind.
+	/// Storage buffers every pipeline layout holds before its own: the bindless set's raw buffer array
+	/// (<see cref="BindlessTable.BufferCount"/>) and its two single buffers, and the view set's (<see cref="ShaderAbi.ViewSetBindings"/>).
+	/// </summary>
+	internal static readonly int FixedStorageBuffers = BindlessTable.BufferCount + 2 + System.Linq.Enumerable.Count( ShaderAbi.ViewSetBindings, b => b.Type == BindingType.StorageBuffer );
+
+	/// <summary>
+	/// What every pipeline layout's fixed sets need that a device's limits don't allow, or null: the storage buffers of the
+	/// bindless and view sets (<see cref="FixedStorageBuffers"/>) in every stage, and the samplers s&amp;box's shaders declare
+	/// (<c>g_bindless_Sampler[2048]</c>). Layouts with the bindless set are update-after-bind pools' layouts, so its
+	/// update-after-bind limits apply whether or not the buffer bindings update after bind.
 	/// </summary>
 	internal static string BindlessLimitProblem( in VkPhysicalDeviceDescriptorIndexingProperties indexing )
 	{
-		const uint StorageBuffers = BindlessTable.BufferCount + 2, Samplers = 2048;
-		var buffers = Math.Min( indexing.maxPerStageDescriptorUpdateAfterBindStorageBuffers, indexing.maxDescriptorSetUpdateAfterBindStorageBuffers );
-		if ( buffers < StorageBuffers ) return $"binds {buffers} storage buffers in its bindless set, which needs {StorageBuffers}";
+		const uint Samplers = 2048;
+		var buffers = StorageBufferLimit( indexing );
+		if ( buffers < FixedStorageBuffers ) return $"binds {buffers} storage buffers in a pipeline layout, and its bindless and view sets hold {FixedStorageBuffers}";
 		var samplers = Math.Min( indexing.maxPerStageDescriptorUpdateAfterBindSamplers, indexing.maxDescriptorSetUpdateAfterBindSamplers );
 		if ( samplers < Samplers ) return $"binds {samplers} samplers in its bindless set, which s&box's shaders declare {Samplers} of";
 		return null;
 	}
+
+	static uint StorageBufferLimit( in VkPhysicalDeviceDescriptorIndexingProperties indexing ) => Math.Min( indexing.maxPerStageDescriptorUpdateAfterBindStorageBuffers, indexing.maxDescriptorSetUpdateAfterBindStorageBuffers );
+
+	/// <summary>
+	/// Why a pipeline layout whose own sets hold <paramref name="own"/> storage buffers can't be made on a device that binds
+	/// <paramref name="limit"/> in a layout, or null: the room left beside the fixed sets (<see cref="FixedStorageBuffers"/>).
+	/// </summary>
+	internal static string PipelineStorageBufferProblem( int own, uint limit ) =>
+		FixedStorageBuffers + own > limit ? $"its sets bind {own} storage buffers, and the device has room for {Math.Max( (long)limit - FixedStorageBuffers, 0 )} beside the bindless and view sets' {FixedStorageBuffers}" : null;
+
+	/// <summary>Storage buffers a pipeline layout may hold on this device, the fixed sets' included.</summary>
+	internal uint StorageBuffersPerLayout { get; private set; } = uint.MaxValue;
 
 	bool HasRequiredFeatures( nint device )
 	{
