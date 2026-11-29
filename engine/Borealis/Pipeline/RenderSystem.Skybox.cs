@@ -198,6 +198,9 @@ public sealed partial class RenderSystem
 	/// Copy the main view at origin + position / scale (<c>CCameraRenderer::CreateView</c>, <c>UpdateFrustumFromViewSetup</c>).
 	/// Disable size culling and leave tags unset, matching native's template.
 	/// </summary>
+	/// <summary>Mixed into the main view's host hash for its 3D skybox view (<see cref="RenderView.HostViewHash"/>).</summary>
+	internal const int SkyboxViewHash = 0x5b3d;
+
 	internal static void FillSkyboxView( RenderView into, RenderView main, Skybox3D sky )
 	{
 		var turn = sky.Rotation.Inverse;
@@ -222,6 +225,13 @@ public sealed partial class RenderSystem
 		into.RefractionBlur = main.RefractionBlur;
 		into.SimpleEnvMaps = main.SimpleEnvMaps;
 		into.BloomObjects = main.BloomObjects;
+
+		// The host's camera, and a view of it of its own: what the host draws in the skybox is the main view's camera's, but
+		// isn't drawn from the main view's position
+		into.HostView = main.HostView;
+		into.HostViewHash = HashCode.Combine( main.HostViewHash, SkyboxViewHash );
+		into.HostViewInstance = main.HostViewInstance;
+		into.HostCubeFace = main.HostCubeFace;
 
 		// Native's template frustum takes the main view's clip-space bounds but not its projection override
 		// (UpdateFrustumFromViewSetup), and the skybox view the main view's ambient light, fog and render time

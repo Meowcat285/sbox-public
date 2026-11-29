@@ -56,6 +56,16 @@ internal static class GameDrawExtract
 		public MultisampleAmount Msaa;
 		public Borealis.RenderWorld LightingWorld;
 		public ulong LightingSubWorlds;
+
+		/// <summary>
+		/// The view's camera (its frustum's origin, angles and projection), which the recording's view is set up from: a
+		/// reflection's is mirrored, a cube face's turned to it. Not for shadows, recorded from the camera.
+		/// </summary>
+		public bool HasCamera;
+		public Vector3 CameraPosition;
+		public Angles CameraAngles;
+		public float ZNear, ZFar, FieldOfView, Aspect;
+		public bool Orthographic;
 	}
 
 	/// <summary>A custom object's drawing for one camera (its attributes, the root view's host) and one layer kind.</summary>
@@ -74,13 +84,14 @@ internal static class GameDrawExtract
 		/// </summary>
 		public bool ViewKnown;
 		public int ViewHash;
+		public int Instance;
 		public int CubeFace = -1;
 
 		/// <summary>The camera's own view's hash (<c>SceneCamera.MainView</c>), set as the extract records for it.</summary>
 		public int MainHash;
 
 		/// <summary>Whether it's for the camera's own view (or not yet for any): a view drawn with the camera's own projection.</summary>
-		public bool IsMainView => !ViewKnown || (CubeFace < 0 && (ViewHash == 0 || ViewHash == MainHash));
+		public bool IsMainView => !ViewKnown || (CubeFace < 0 && Instance == 0 && (ViewHash == 0 || ViewHash == MainHash));
 
 		/// <summary>Whether a frame asked for it (not only predicted from the flags): recorded even when its world isn't the camera's.</summary>
 		public bool Asked;
@@ -127,6 +138,8 @@ internal static class GameDrawExtract
 	// What the frame being drawn is drawing a custom object for: the camera's key, and whether it's the overlay
 	[ThreadStatic] static RenderAttributes drawingFor;
 	[ThreadStatic] static int drawingView;
+	[ThreadStatic] static int drawingInstance;
+	[ThreadStatic] static int drawingFace;
 	[ThreadStatic] static bool drawingOverlay;
 
 	// Whether the frame drawn on the main thread now teaches slots (the window's inline frames)
@@ -403,6 +416,14 @@ internal static class GameDrawExtract
 		if ( (flags & ObjectFlags.CastShadows) == ObjectFlags.CastShadows ) slots.List.Add( new Slot { Camera = key, Layer = SceneLayerType.Shadow, MainHash = mainHash } );
 	}
 
+	// An orthographic view's camera at its own position and angles, the camera's projection (a frustum has no getter for its size)
+	static void SetCamera( CFrustum frustum, SceneCamera camera, Vector3 position, Angles angles )
+	{
+		var size = camera.Size;
+		var aspect = size.y > 0 ? size.x / size.y : 1;
+		frustum.InitOrthoCamera( position, angles, camera.ZNear, camera.ZFar, camera.OrthoHeight * aspect, camera.OrthoHeight );
+	}
+
 	static void SetCamera( CFrustum frustum, SceneCamera camera )
 	{
 		var size = camera.Size;
@@ -424,6 +445,11 @@ internal static class GameDrawExtract
 	{
 		var recording = slot.Recording;
 		var facts = slot.Facts.Known ? slot.Facts : Defaults( camera );
+
+		// Drawn from the view it's for: what the drawing reads of the camera (Graphics.CameraPosition, the frustum) is that view's
+		if ( facts.HasCamera && !facts.Orthographic ) view.Frustum.InitCamera( facts.CameraPosition, facts.CameraAngles, facts.ZNear, facts.ZFar, facts.FieldOfView, facts.Aspect );
+		else if ( facts.HasCamera ) SetCamera( view.Frustum, camera, facts.CameraPosition, facts.CameraAngles );
+		else SetCamera( view.Frustum, camera );
 		view.Into = recording;
 		view.Facts = facts;
 		backend.Begin( recording, facts.Viewport );
@@ -450,21 +476,27 @@ internal static class GameDrawExtract
 	/// views (its view hash; 0 for shadows, which are the camera's whichever view drew them) and whether it's the camera's
 	/// overlay, which pick the recording a game custom object replays (<see cref="Draws"/>).
 	/// </summary>
-	internal static DrawingScope DrawingFor( RenderAttributes camera, int viewHash, bool overlay )
+	/// <paramref name="instance"/> tells captures with one hash apart (their destinations), <paramref name="cubeFace"/> a cube
+	/// capture's faces (<c>RenderView.HostViewInstance</c>, <c>HostCubeFace</c>).
+	internal static DrawingScope DrawingFor( RenderAttributes camera, int viewHash, bool overlay, int instance = 0, int cubeFace = -1 )
 	{
-		var scope = new DrawingScope( drawingFor, drawingView, drawingOverlay );
+		var scope = new DrawingScope( drawingFor, drawingView, drawingInstance, drawingFace, drawingOverlay );
 		drawingFor = camera;
 		drawingView = viewHash;
+		drawingInstance = instance;
+		drawingFace = cubeFace;
 		drawingOverlay = overlay;
 		return scope;
 	}
 
-	internal readonly ref struct DrawingScope( RenderAttributes camera, int viewHash, bool overlay )
+	internal readonly ref struct DrawingScope( RenderAttributes camera, int viewHash, int instance, int cubeFace, bool overlay )
 	{
 		public void Dispose()
 		{
 			drawingFor = camera;
 			drawingView = viewHash;
+			drawingInstance = instance;
+			drawingFace = cubeFace;
 			drawingOverlay = overlay;
 		}
 	}
@@ -509,7 +541,8 @@ internal static class GameDrawExtract
 		var overlay = drawingOverlay;
 		var shadow = layer == SceneLayerType.Shadow;
 		var hash = shadow ? 0 : drawingView;
-		var face = !shadow && Graphics.CurrentView is BorealisGpuView gpu ? gpu.CubeFace : -1;
+		var instance = shadow ? 0 : drawingInstance;
+		var face = shadow ? -1 : drawingFace >= 0 ? drawingFace : Graphics.CurrentView is BorealisGpuView gpu ? gpu.CubeFace : -1;
 		Slot exact = null, unclaimed = null;
 		foreach ( var slot in slots.List )
 		{
@@ -517,7 +550,7 @@ internal static class GameDrawExtract
 			if ( slot.Camera == key )
 			{
 				// Shadows are recorded once for the camera, without a frustum: one slot whichever view drew them
-				if ( shadow || slot.ViewKnown && slot.ViewHash == hash && slot.CubeFace == face )
+				if ( shadow || slot.ViewKnown && slot.ViewHash == hash && slot.Instance == instance && slot.CubeFace == face )
 				{
 					exact = slot;
 					continue;
@@ -539,12 +572,13 @@ internal static class GameDrawExtract
 			exact = unclaimed;
 			exact.ViewKnown = true;
 			exact.ViewHash = hash;
+			exact.Instance = instance;
 			exact.CubeFace = face;
 		}
 
 		if ( exact is null && key is not null )
 		{
-			exact = new Slot { Camera = key, Layer = layer, Overlay = overlay, ViewKnown = true, ViewHash = hash, CubeFace = face };
+			exact = new Slot { Camera = key, Layer = layer, Overlay = overlay, ViewKnown = true, ViewHash = hash, Instance = instance, CubeFace = face };
 			slots.List.Add( exact );
 		}
 
@@ -552,35 +586,52 @@ internal static class GameDrawExtract
 		{
 			exact.Asked = true;
 			exact.LastAsked = frame;
-			Learn( ref exact.Facts );
+			Learn( ref exact.Facts, shadow, face );
 		}
 
 		return exact;
 	}
 
-	static readonly HashSet<Type> warnedMisses = new();
+	// Object types said, by name: a Type would keep an unloaded game's assembly alive
+	static readonly HashSet<string> warnedMisses = new();
 
 	// A draw with no recording for its view: nothing drawn this frame, recorded from the next. Said once per object type, with
 	// the view, so a missing effect on the render thread can be traced (r_custom_extract counts them)
-	static void Missed( SceneCustomObject custom )
+	internal static void Missed( SceneCustomObject custom )
 	{
 		Interlocked.Increment( ref misses );
 		var type = custom.GetType();
+		var name = type.FullName ?? type.Name;
 		lock ( warnedMisses )
 		{
-			if ( !warnedMisses.Add( type ) ) return;
+			if ( !warnedMisses.Add( name ) ) return;
 		}
 
-		Log.Warning( $"A {type.Name} drew nothing in a view its drawing wasn't recorded for ({Graphics.LayerType}{(drawingOverlay ? " overlay" : "")}, view {drawingView:x8}): its drawing runs on the main thread for the views the frame draws, and this one is recorded from the next frame. r_custom_extract counts these." );
+		Log.Warning( $"A {type.Name} drew nothing in a view its drawing wasn't recorded for ({Graphics.LayerType}{(drawingOverlay ? " overlay" : "")}, view {drawingView:x8}{(drawingInstance != 0 ? $" capture {drawingInstance:x8}" : "")}{(drawingFace >= 0 ? $" face {drawingFace}" : "")}): its drawing runs on the main thread for the views the frame draws, and this one is recorded from the next frame. r_custom_extract counts these." );
 	}
 
 	// What the block the object is drawn in says, for its next recording's view
-	static void Learn( ref ViewFacts facts )
+	static void Learn( ref ViewFacts facts, bool shadow, int face )
 	{
 		facts.Known = true;
 		facts.Viewport = Graphics.Backend.GetViewport();
 		facts.ColorFormat = Graphics.IdealColorFormat;
 		facts.Msaa = Graphics.IdealMsaaLevel;
+
+		// The view's own camera, which its recording is drawn from (a reflection's mirrored position, a cube face's turn)
+		facts.HasCamera = !shadow && Graphics.CurrentView is not null;
+		if ( facts.HasCamera )
+		{
+			var frustum = Graphics.ViewFrustum;
+			facts.CameraPosition = frustum.GetCameraPosition();
+			facts.CameraAngles = frustum.GetCameraAngles();
+			facts.ZNear = frustum.GetCameraNearPlane();
+			facts.ZFar = frustum.GetCameraFarPlane();
+			facts.FieldOfView = frustum.GetCameraFOV();
+			facts.Aspect = frustum.GetCameraAspect();
+			facts.Orthographic = frustum.IsOrthographic();
+		}
+
 		if ( Graphics.CurrentView is not BorealisGpuView gpu ) return;
 
 		Graphics.IFrameView frameView = gpu;
@@ -592,6 +643,13 @@ internal static class GameDrawExtract
 		facts.ColorTexture = frameView.ColorTexture;
 		facts.LightingWorld = gpu.LightingWorld;
 		facts.LightingSubWorlds = gpu.LightingSubWorlds;
+
+		// A cube face's custom draws run in a view of their own that doesn't know the face; the drawing does
+		if ( face >= 0 )
+		{
+			facts.CubeFace = face;
+			facts.IsCapture = true;
+		}
 	}
 
 	/// <summary>Let go of every recording and slot, at shutdown or when the game goes.</summary>
@@ -600,6 +658,7 @@ internal static class GameDrawExtract
 		Retire();
 		foreach ( var custom in tracked ) custom.DrawSlots = null;
 		tracked.Clear();
+		lock ( warnedMisses ) warnedMisses.Clear();
 		backend = null;
 		view?.Dispose();
 		view = null;

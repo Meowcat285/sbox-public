@@ -645,6 +645,10 @@ internal sealed partial class SceneBridge : ISceneRenderer
 		// The same attributes as the engine holds them, which custom objects drawn in the view read (BorealisGpuCustomDraw)
 		state.View.HostView = camera.Attributes;
 		state.View.HostViewHash = setup.ViewHash;
+		// A capture is its destination's (two captures with one hash into different targets are different views); a cube
+		// face sets its face after
+		state.View.HostViewInstance = state.Destination is { } destination ? System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode( destination ) : 0;
+		state.View.HostCubeFace = -1;
 
 		// A child view takes its parent's render time unless it has its own, as native's child views do
 		// (CSceneSystem::AddDynamicView)

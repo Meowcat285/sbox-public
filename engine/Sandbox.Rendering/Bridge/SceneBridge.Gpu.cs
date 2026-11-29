@@ -479,6 +479,8 @@ internal sealed partial class SceneBridge
 		leadView.SubWorlds = view.SubWorlds;
 		leadView.HostView = lead.Attributes;
 		leadView.HostViewHash = setup.ViewHash;
+		leadView.HostViewInstance = 0;
+		leadView.HostCubeFace = -1;
 		leadView.Update();
 		return leadView;
 	}

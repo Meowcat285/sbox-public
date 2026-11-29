@@ -357,6 +357,7 @@ internal sealed partial class SceneBridge
 		using ( device.Gpu.DeferUploads() )
 			(render, prepared) = Prepare( camera, face, new Vector2( size, size ), state );
 		prepared.View.Capture = true;
+		prepared.View.HostCubeFace = i;
 		prepared.View.ToneMapScalar = 1;
 		if ( quick ) prepared.View.SizeCullThreshold = QuickSizeCull;
 		prepared.System.Shadows = !quick;

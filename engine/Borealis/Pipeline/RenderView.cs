@@ -256,6 +256,12 @@ public sealed class RenderView
 	/// </summary>
 	internal int HostViewHash { get; set; }
 
+	/// <summary>Which of the host's captures with that hash this is (its destination's identity), or 0. Borealis never reads it.</summary>
+	internal int HostViewInstance { get; set; }
+
+	/// <summary>The cube face the host draws this view as, or -1. Borealis never reads it.</summary>
+	internal int HostCubeFace { get; set; } = -1;
+
 	/// <summary>
 	/// Minimum screen size (<c>CFrustum::ComputeScreenSize</c>). Defaults to 0.25%; zero disables size culling.
 	/// </summary>
