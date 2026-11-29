@@ -4044,6 +4044,31 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	public int VisibilityMasksGrown { get; private set; }
 
 	/// <summary>
+	/// Diagnostics: the views with visibility buffers, the bytes each holds (the first <paramref name="into"/>'s length of them,
+	/// largest first) and of those, its meshlet stamps' and copy jobs'.
+	/// </summary>
+	internal int VisibilityMemory( Span<(long Bytes, long Meshlets)> into )
+	{
+		Span<BufferHandle> buffers = stackalloc BufferHandle[VisibilityView.BufferCount];
+		var views = 0;
+		lock ( visibilityViews )
+		{
+			foreach ( var (_, state) in visibilityViews )
+			{
+				var count = state.Buffers( buffers );
+				var bytes = 0L;
+				foreach ( var buffer in buffers[..count] ) bytes += buffer.IsValid ? Gpu.SizeOf( buffer ) : 0;
+				var meshlets = (state.MeshletStamps.IsValid ? Gpu.SizeOf( state.MeshletStamps ) : 0) + (state.MeshletJobs.IsValid ? Gpu.SizeOf( state.MeshletJobs ) : 0);
+				if ( views < into.Length ) into[views] = (bytes, meshlets);
+				views++;
+			}
+		}
+
+		into[..Math.Min( views, into.Length )].Sort( static ( a, b ) => b.Bytes.CompareTo( a.Bytes ) );
+		return views;
+	}
+
+	/// <summary>
 	/// At a frame's start, before it records: when the tables' owners' room grew (<see cref="GpuDrivenTables.MaskBits"/>), every
 	/// view's mask smaller than it is made again at its size; the old one goes once the GPU is done with it. The next clear is
 	/// whole (the dirty list names the old mask's words). Views whose growth failed are tried again next frame; nothing to do
