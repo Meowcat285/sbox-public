@@ -55,7 +55,7 @@ public class Brush
 		for ( int i = 0; i < weights.Length; i++ )
 			colors[i] = new Color( weights[i], weights[i], weights[i], 1f );
 
-		var bitmap = new Bitmap( size, size );
+		using var bitmap = new Bitmap( size, size );
 		bitmap.SetPixels( colors );
 
 		var brush = new Brush();
