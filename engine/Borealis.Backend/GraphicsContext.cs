@@ -617,7 +617,9 @@ public sealed class GraphicsContext
 	{
 		var variant = drawer.Variant( shader, attributes );
 		if ( !PrepareDispatch( variant, attributes ) ) return false;
+		drawer.BindlessSlots = bindlessSlots ??= SlotOf;
 		var done = drawer.Dispatch( List, variant, attributes, x, y, z );
+		drawer.BindlessSlots = null;
 		EndDispatch();
 		return done;
 	}
@@ -636,7 +638,9 @@ public sealed class GraphicsContext
 	{
 		var variant = drawer.Variant( shader, attributes );
 		if ( !PrepareDispatch( variant, attributes ) ) return false;
+		drawer.BindlessSlots = bindlessSlots ??= SlotOf;
 		var done = drawer.DispatchIndirect( List, variant, attributes, arguments, offset );
+		drawer.BindlessSlots = null;
 		EndDispatch();
 		return done;
 	}
@@ -676,20 +680,30 @@ public sealed class GraphicsContext
 				dispatchLayouts[texture] = ImageLayout.General;
 				Plan( texture, 0, 1 );
 			}
-			else if ( dispatchLayouts.GetValueOrDefault( texture ) != ImageLayout.General ) dispatchLayouts[texture] = ImageLayout.ShaderRead;
+			else
+			{
+				// Bound for sampling: its default view, every mip
+				if ( dispatchLayouts.GetValueOrDefault( texture ) != ImageLayout.General ) dispatchLayouts[texture] = ImageLayout.ShaderRead;
+				Plan( texture, AllMips( gpu.InfoOf( texture ).Mips ), 0 );
+			}
 		}
 
 		// Textures it's told it reaches by bindless index, and how (ShaderAttributes.SetBindless): written mips in General,
 		// sampled ones in ShaderRead, as their bindless descriptors name it, through a view of exactly those mips
+		var declared = false;
 		foreach ( var (name, value) in attributes.Values )
 		{
 			if ( value is not BindlessTexture bindless ) continue;
-			if ( !Declared( name, bindless, attributes ) )
+			declared = true;
+			if ( !Declared( name, bindless ) )
 			{
 				dispatchLayouts.Clear();
 				dispatchPlan.Clear();
+				declaredTextures.Clear();
 				return false;
 			}
+
+			declaredTextures.Add( bindless.Texture );
 
 			var mips = gpu.InfoOf( bindless.Texture ).Mips;
 			if ( bindless.Access == BindlessAccess.Storage )
@@ -704,18 +718,20 @@ public sealed class GraphicsContext
 			}
 		}
 
-		// A texture read and written in the same mips can't be in both layouts: the dispatch is refused before anything's
-		// recorded. Reads of the rest of a written texture are in ShaderRead for the dispatch, each mip once however many
-		// names read it
+		// A texture read and written in the same mips can't be in both layouts: a dispatch that declares one of them by index is
+		// refused before anything's recorded (one binding a texture by name both ways stays in General, as it always has).
+		// Reads of the rest of a written texture are in ShaderRead for the dispatch, each mip once however many names read it
 		foreach ( var (texture, (read, written)) in dispatchPlan )
 		{
 			if ( dispatchLayouts.GetValueOrDefault( texture ) != ImageLayout.General || read == 0 ) continue;
+			if ( (read & written) != 0 && !declaredTextures.Contains( texture ) ) continue;
 			if ( (read & written) != 0 )
 			{
 				Warn?.Invoke( $"Borealis.Gpu: a dispatch of {variant.Shader?.Name} reads and writes the same mips of '{gpu.InfoOf( texture ).Name}' (mips 0x{read & written:X}); it was skipped" );
 				dispatchLayouts.Clear();
 				dispatchPlan.Clear();
 				sampledMasks.Clear();
+				declaredTextures.Clear();
 				return false;
 			}
 
@@ -723,11 +739,13 @@ public sealed class GraphicsContext
 		}
 
 		dispatchPlan.Clear();
+		declaredTextures.Clear();
 
 		// The rest of its textures it can only reach through the bindless set, by an index it's given, with no word of how:
 		// guessed from the arrays its shader uses. Sampled ones want ShaderRead and storage ones General; a shader that uses
-		// both arrays puts them all in General. One that uses neither reaches none. Those it was told of keep their access
-		if ( variant.UsesBindlessStorageTextures || variant.ReadsBindlessTextures )
+		// both arrays puts them all in General. One that uses neither reaches none, and one told what it reaches (any
+		// declaration) reaches no more: what it reaches by index is what it declared
+		if ( !declared && (variant.UsesBindlessStorageTextures || variant.ReadsBindlessTextures) )
 		{
 			var reached = variant.UsesBindlessStorageTextures ? ImageLayout.General : ImageLayout.ShaderRead;
 			foreach ( var (_, value) in attributes.Values )
@@ -753,37 +771,53 @@ public sealed class GraphicsContext
 		dispatchPlan[texture] = (r | read, w | written);
 	}
 
+	static ulong AllMips( int mips ) => mips >= 64 ? ulong.MaxValue : (1UL << mips) - 1;
+
 	/// <summary>
-	/// Whether a bindless declaration can be dispatched: its mips are the texture's, it has the slot its access reads, and
-	/// a range other than the texture's own slot covers has a view of its own (made here, kept until the texture's
-	/// forgotten), put on the attributes for the shader's constant to read. Says why not, once a name.
+	/// Whether a bindless declaration can be dispatched: its mips are the texture's, and it has the slot its access reads,
+	/// its own or a view's of exactly its mips (made here, kept until the texture's forgotten or the context released). Says
+	/// why not, once a name.
 	/// </summary>
-	bool Declared( string name, BindlessTexture bindless, ShaderAttributes attributes )
+	bool Declared( string name, BindlessTexture bindless )
 	{
 		var info = gpu.InfoOf( bindless.Texture );
 		var storage = bindless.Access == BindlessAccess.Storage;
 		string problem = null;
-		if ( bindless.FirstMip >= info.Mips || bindless.MipCount > 0 && bindless.FirstMip + bindless.MipCount > info.Mips ) problem = $"names mips {bindless.FirstMip} to {bindless.FirstMip + Math.Max( bindless.MipCount, 1 ) - 1} of a texture of {info.Mips}";
+		if ( bindless.FirstMip >= info.Mips ) problem = $"starts at mip {bindless.FirstMip} of a texture of {info.Mips}";
+		else if ( bindless.MipCount > info.Mips - bindless.FirstMip ) problem = $"names {bindless.MipCount} mips from mip {bindless.FirstMip} of a texture of {info.Mips}";
 		else if ( storage && bindless.MipCount > 1 ) problem = "is written in more than one mip; a storage slot holds one";
 		else if ( (info.Usage & (storage ? TextureUsage.Storage : TextureUsage.Sampled)) == 0 ) problem = $"isn't a {(storage ? "storage" : "sampled")} texture, so it has no slot to read";
-		if ( problem is not null )
-		{
-			if ( warnedDeclarations.Add( name ) ) Warn?.Invoke( $"Borealis.Gpu: bindless texture '{name}' ({info.Name}) {problem}; the dispatch was skipped" );
-			return false;
-		}
+		else if ( SlotOf( bindless ) < 0 ) problem = $"has no {(storage ? "storage" : "sampled")} slot for mips {bindless.FirstMip}{(bindless.MipCount > 1 ? $" to {bindless.FirstMip + bindless.MipCount - 1}" : bindless.MipCount == 0 && !storage ? " on" : "")}";
+		if ( problem is null ) return true;
+		if ( warnedDeclarations.Add( name ) ) Warn?.Invoke( $"Borealis.Gpu: bindless texture '{name}' ({info.Name}) {problem}; the dispatch was skipped" );
+		return false;
+	}
 
-		if ( bindless.OwnSlot || bindless.View.IsValid ) return true;
+	/// <summary>
+	/// The slot a declaration's shader constant reads (<see cref="ShaderDrawer.BindlessSlots"/>): the texture's own for the
+	/// whole texture sampled or mip 0 written, else a view's of exactly the declared mips, resolved in this context each
+	/// dispatch. An open range (mip count 0) stays open, so a streamed texture's view grows with it. -1 where there's none.
+	/// </summary>
+	int SlotOf( BindlessTexture bindless )
+	{
+		var storage = bindless.Access == BindlessAccess.Storage;
+		if ( bindless.OwnSlot ) return storage ? gpu.StorageIndex( bindless.Texture ) : gpu.BindlessIndex( bindless.Texture );
+
 		var key = (bindless.Texture, bindless.FirstMip, storage ? 1 : bindless.MipCount, storage);
 		if ( !bindlessViews.TryGetValue( key, out var view ) )
 		{
-			var count = storage ? 1 : bindless.MipCount == 0 ? info.Mips - bindless.FirstMip : bindless.MipCount;
-			view = gpu.CreateView( bindless.Texture, new TextureViewInfo { Dimension = info.Dimension, BaseMip = bindless.FirstMip, MipCount = count }, bindless: true );
+			// A storage view of a cube's mip is its faces as a 2D array, as the texture's own storage view is
+			var dimension = gpu.InfoOf( bindless.Texture ).Dimension;
+			if ( storage ) dimension = dimension switch { TextureDimension.TextureCube or TextureDimension.TextureCubeArray => TextureDimension.Texture2DArray, _ => dimension };
+			view = gpu.CreateView( bindless.Texture, new TextureViewInfo { Dimension = dimension, BaseMip = bindless.FirstMip, MipCount = storage ? 1 : bindless.MipCount }, bindless: true );
 			bindlessViews[key] = view;
 		}
 
-		attributes.SetBindlessView( name, view );
-		return true;
+		return storage ? gpu.StorageIndex( view ) : gpu.BindlessIndex( view );
 	}
+
+	// Textures a dispatch declares by index (bindless), whose read-and-written mips refuse it
+	readonly HashSet<TextureHandle> declaredTextures = new();
 
 	/// <summary>The mips a dispatch sampled back in General with the rest of their textures.</summary>
 	void EndDispatch()
@@ -802,6 +836,9 @@ public sealed class GraphicsContext
 
 	// Names warned of once: a declaration that can't be dispatched
 	readonly HashSet<string> warnedDeclarations = new();
+
+	// SlotOf, made once
+	Func<BindlessTexture, int> bindlessSlots;
 
 	/// <summary>One barrier per run of consecutive mips in <paramref name="mask"/>.</summary>
 	void MaskBarriers( TextureHandle texture, ulong mask, ImageLayout from, ImageLayout to )

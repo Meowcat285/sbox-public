@@ -1476,20 +1476,8 @@ internal sealed partial class BackendContext : GpuContext
 		if ( resource.Variable.Source == VariableSource.Material ) material.Textures.TryGetValue( resource.Variable.Name, out texture );
 		else texture = Lookup( Token( resource.Name ) ) as BackendTexture;
 
-		var expected = resource.Dimension switch
-		{
-			SpirvImageDimension.Cube => TextureDimension.TextureCube,
-			SpirvImageDimension.CubeArray => TextureDimension.TextureCubeArray,
-			SpirvImageDimension.Texture3D => TextureDimension.Texture3D,
-			SpirvImageDimension.Texture2DArray => TextureDimension.Texture2DArray,
-			_ => TextureDimension.Texture2D,
-		};
-
-		if ( texture is not { IsValid: true } || texture.Dimension != expected || (texture.Samples > 1) != (resource.Dimension == SpirvImageDimension.Texture2DMS) || SampledLayoutOf( texture ) != ImageLayout.ShaderRead ) return device.Defaults.For( resource );
-
-		// SrgbRead( true ) textures are compiled with render state id 1
-		var srgb = resource.Variable.RenderStateId == 1 && Gpu.InfoOf( texture.Handle ).Format.HasSrgb();
-		return Binding.Sampled( resource.Binding, texture.Handle, srgb );
+		// The same checks as material objects' bindings, a texture of the wrong shape said in development builds
+		return TextureBinding( Gpu, device.Defaults, texture, texture is { IsValid: true } ? SampledLayoutOf( texture ) : ImageLayout.Undefined, resource );
 	}
 
 	//

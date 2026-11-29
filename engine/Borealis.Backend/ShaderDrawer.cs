@@ -133,14 +133,6 @@ public sealed class ShaderAttributes
 		Put( AttributeIds.Of( name ), Box( bindlessBoxes, new BindlessTexture( texture, access, firstMip, mipCount ) ) );
 	}
 
-	/// <summary>Give a bindless declaration set under <paramref name="name"/> the view whose slot its shader reads (the dispatch's).</summary>
-	internal void SetBindlessView( string name, TextureViewHandle view )
-	{
-		var id = AttributeIds.Of( name );
-		if ( Get( id ) is not BindlessTexture bindless || bindless.View == view ) return;
-		Put( id, Box( bindlessBoxes, bindless with { View = view } ) );
-	}
-
 	/// <summary>A constant buffer's bytes.</summary>
 	public void SetData( string name, byte[] data ) => SetDataById( AttributeIds.Of( name ), data );
 
@@ -1916,10 +1908,17 @@ public sealed partial class ShaderDrawer : IDisposable
 	float[] SlotOf( BindlessTexture bindless )
 	{
 		var storage = bindless.Access == BindlessAccess.Storage;
-		scratch1[0] = bindless.View.IsValid ? (storage ? gpu.StorageIndex( bindless.View ) : gpu.BindlessIndex( bindless.View ))
+		scratch1[0] = BindlessSlots is { } slots ? slots( bindless )
+			: !bindless.OwnSlot ? -1
 			: storage ? gpu.StorageIndex( bindless.Texture ) : gpu.BindlessIndex( bindless.Texture );
 		return scratch1;
 	}
+
+	/// <summary>
+	/// Resolves a bindless declaration's slot while a context dispatches (<see cref="GraphicsContext"/>, which owns the
+	/// views of declared mip ranges); without one only a declaration of the texture's own slot reads a slot.
+	/// </summary>
+	internal Func<BindlessTexture, int> BindlessSlots { get; set; }
 
 	/// <summary>
 	/// A stage's material constants with a material, apart from the draw's own variables (<see cref="PerDraw"/>, left at their
@@ -2065,9 +2064,11 @@ public sealed partial class ShaderDrawer : IDisposable
 		return reflectedSizes.GetValue( stage, static _ => new() ).GetOrAdd( (binding, name), static ( key, stage ) =>
 		{
 			var (binding, name) = key;
+
+			// A compiled size of 0 is the compiler's "not known": the SPIR-V block's members say it then
 			foreach ( var layout in stage.Program?.ConstantBuffers ?? [] )
 			{
-				if ( string.Equals( layout.Name, name, StringComparison.OrdinalIgnoreCase ) ) return (layout.Size + 15) & ~15;
+				if ( layout.Size > 0 && string.Equals( layout.Name, name, StringComparison.OrdinalIgnoreCase ) ) return (layout.Size + 15) & ~15;
 			}
 
 			foreach ( var block in stage.Reflection?.Blocks ?? [] )
@@ -2080,16 +2081,24 @@ public sealed partial class ShaderDrawer : IDisposable
 		}, stage );
 	}
 
+	/// <summary>
+	/// Bytes bound for a constant buffer given <paramref name="given"/> bytes: the size the shader compiled it as, the rest
+	/// zeros and any more not read (so what a bind takes is what was reserved for it), or where that isn't known the bytes
+	/// given, rounded to 16.
+	/// </summary>
+	internal static int ConstantBufferSize( ShaderStage stage, int binding, string name, int given ) =>
+		ReflectedSize( stage, binding, name ) is > 0 and var reflected ? reflected : (given + 15) & ~15;
+
 	// By stage, forgotten with it
 	static readonly ConditionalWeakTable<ShaderStage, System.Collections.Concurrent.ConcurrentDictionary<(int, string), int>> reflectedSizes = new();
 
 	Binding ConstantBuffer( CommandList list, int binding, byte[] data, ShaderStage stage, string name )
 	{
 		HandFilledConstants.CheckSize( stage, name, data.Length );
-		var size = Math.Max( (data.Length + 15) & ~15, ReflectedSize( stage, binding, name ) );
+		var size = ConstantBufferSize( stage, binding, name, data.Length );
 		var allocation = list.AllocateUpload( size, gpu.Capabilities.UniformAlignment );
 		allocation.Data.Clear();
-		data.CopyTo( allocation.Data );
+		data.AsSpan( 0, Math.Min( data.Length, size ) ).CopyTo( allocation.Data );
 		return Binding.Uniform( binding, allocation.Buffer, allocation.Offset, size );
 	}
 
@@ -2127,10 +2136,10 @@ public sealed partial class ShaderDrawer : IDisposable
 				case ShaderResourceKind.ConstantBuffer when value is byte[] data:
 					{
 						HandFilledConstants.CheckSize( stage, resource.Name, data.Length );
-						var size = Math.Max( (data.Length + 15) & ~15, ReflectedSize( stage, resource.Binding, resource.Name ) );
+						var size = ConstantBufferSize( stage, resource.Binding, resource.Name, data.Length );
 						Span<byte> target = dynamic ? Space( size, out dynamicOffset ) : new byte[size];
 						target.Clear();
-						data.CopyTo( target );
+						data.AsSpan( 0, Math.Min( data.Length, size ) ).CopyTo( target );
 						return Constants( resource, target, size, dynamic );
 					}
 

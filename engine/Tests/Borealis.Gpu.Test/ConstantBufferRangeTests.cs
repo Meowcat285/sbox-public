@@ -58,6 +58,14 @@ public class ConstantBufferRangeTests : GpuTest
 				var stage = drawer.Variant( shader, new ShaderAttributes() ).Compute;
 				var settings = drawer.Variant( shader, new ShaderAttributes() ).ResourceSpan.ToArray().Single( r => r.Kind == Borealis.Source2.Shaders.ShaderResourceKind.ConstantBuffer );
 				Assert.AreEqual( 48, ShaderDrawer.ReflectedSize( stage, settings.Binding, settings.Name ) );
+				Assert.AreEqual( 48, ShaderDrawer.ConstantBufferSize( stage, settings.Binding, settings.Name, 16 ), "16 given: the compiled 48 bound" );
+				Assert.AreEqual( 48, ShaderDrawer.ConstantBufferSize( stage, settings.Binding, settings.Name, 4096 ), "4 KiB given: the 48 the shader reads bound, the rest not" );
+
+				// What an immediate material object reserves in the frame's pass constants covers the cbuffer at that size, so a
+				// bind that pads a short one never finds the region full (it reserved only the material constants)
+				var variant = drawer.Variant( shader, new ShaderAttributes() );
+				var layout = new MaterialLayout( backend.MaterialCache, variant, immediate: true );
+				Assert.IsTrue( layout.ImmediateBytes >= stage.MaterialBuffer.Size + 256 + 48, $"reserves {layout.ImmediateBytes}: the material constants and their alignment, and the cbuffer" );
 
 				var output = Device.CreateBuffer( new BufferInfo { Size = 32, Usage = BufferUsage.Storage | BufferUsage.CopySource | BufferUsage.CopyDestination, Name = "Output" } );
 				Device.WriteBuffer<float>( output, [9, 9, 9, 9, 9, 9, 9, 9] );

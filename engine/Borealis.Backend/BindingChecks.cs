@@ -83,10 +83,15 @@ public sealed class BindingChecks
 			if ( !lastValues.TryGetValue( (variant, attributes), out last ) )
 			{
 				if ( lastValues.Count >= CheckedKept ) lastValues.Clear();
-				lastValues[(variant, attributes)] = last = new (object, Type)[resources.Length + 1];
+				lastValues[(variant, attributes)] = last = new (object, Type)[resources.Length + 2];
 				Array.Fill( last, (Unchecked, null) );
 			}
 		}
+
+		// A name added or taken away (here or in the set under) may be what a missing binding's misspelling is
+		var revision = attributes.Revision;
+		var namesChanged = last[^2].Value is not int seenRevision || seenRevision != revision;
+		if ( namesChanged ) last[^2] = (revision, null);
 
 		var shader = variant.Shader?.Name ?? "a shader";
 		for ( int i = 0; i < resources.Length; i++ )
@@ -100,7 +105,7 @@ public sealed class BindingChecks
 			if ( resource.Kind is ShaderResourceKind.MaterialConstants or ShaderResourceKind.Counter ) continue;
 			var value = attributes.Get( variable.BindingId );
 			var type = value is byte[] bytes ? DescriptionOf( bytes ) : null;
-			if ( ReferenceEquals( last[i].Value, value ) && last[i].Type == type ) continue;
+			if ( ReferenceEquals( last[i].Value, value ) && last[i].Type == type && !(value is null && namesChanged) ) continue;
 			last[i] = (value, type);
 
 			var where = $"{shader}: binding {resource.Set}.{resource.Binding} '{resource.Name}'";
@@ -140,9 +145,13 @@ public sealed class BindingChecks
 		{
 			foreach ( var binding in stage.Reflection.Bindings )
 			{
-				// 4 bytes: a byte-address buffer reads words of whatever it's given (it reflects as a uint array), so only
-				// a structured buffer of larger elements says what it was made with
-				if ( binding.Set != resource.Set || binding.Binding != resource.Binding || binding.ElementStride <= 4 ) continue;
+				// A byte-address buffer reads words of whatever it's given. In SPIR-V it's a uint array, as a
+				// StructuredBuffer<uint> is (Slang names both StructuredBuffer): a VFX shader's variable says which, a module's
+				// doesn't, so a module's 4-byte elements aren't checked
+				if ( binding.Set != resource.Set || binding.Binding != resource.Binding || binding.ElementStride == 0 ) continue;
+				var type = resource.Variable?.Type ?? VariableType.Undefined;
+				if ( type is VariableType.ByteAddressBuffer or VariableType.RWByteAddressBuffer ) return;
+				if ( binding.ElementStride <= 4 && (variant.FromModule || type is not (VariableType.StructuredBuffer or VariableType.RWStructuredBuffer or VariableType.AppendStructuredBuffer or VariableType.ConsumeStructuredBuffer or VariableType.RWStructuredBufferWithCounter)) ) return;
 				if ( binding.ElementStride != given ) Say( $"{where} reads {binding.ElementStride}-byte elements, and was given '{gpu.NameOf( buffer )}' of {given}-byte elements: its struct doesn't match the shader's" );
 				return;
 			}

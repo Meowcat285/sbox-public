@@ -18,13 +18,10 @@ public enum BindlessAccess
 /// <paramref name="MipCount"/> mips from <paramref name="FirstMip"/> (0 for the rest); written, it's the one mip
 /// <paramref name="FirstMip"/> (a storage view holds one). The dispatch puts those mips in the layout the access wants, and
 /// an integer constant of the same name reads the slot of a view of exactly those mips: the texture's own slot for the
-/// whole texture (sampled) or mip 0 (written), else a view's the dispatch makes (<see cref="View"/>).
+/// whole texture (sampled) or mip 0 (written), else a view's the dispatching context makes and keeps.
 /// </summary>
 public readonly record struct BindlessTexture( TextureHandle Texture, BindlessAccess Access, int FirstMip = 0, int MipCount = 0 )
 {
-	/// <summary>The view of the declared mips whose slot the shader reads, where the texture's own slot doesn't cover them; set by the dispatch.</summary>
-	public TextureViewHandle View { get; init; }
-
 	/// <summary>Whether the texture's own slot is the one: the whole texture sampled, or mip 0 written.</summary>
 	public bool OwnSlot => Access == BindlessAccess.Storage ? FirstMip == 0 : FirstMip == 0 && MipCount == 0;
 

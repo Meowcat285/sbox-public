@@ -303,8 +303,9 @@ public class GraphicsContextTests : GpuTest
 	/// Each texture a dispatch reaches by bindless index carries its own access (<see cref="ShaderAttributes.SetBindless"/>):
 	/// one that samples A and writes B puts A in <see cref="ImageLayout.ShaderRead"/>, as its sampled descriptor names, and B
 	/// in <see cref="ImageLayout.General"/>, though the shader uses both bindless arrays, and B is A texel for texel. A
-	/// texture among its attributes with no access told (C) is still guessed at as before: the shader writes by index, so
-	/// General. It used to put every texture among its attributes in General.
+	/// texture among its attributes with no access told (C) is left alone: a dispatch that declares what it reaches by index
+	/// reaches no more (one that declares nothing is guessed at as before). It used to put every texture among its
+	/// attributes in General.
 	/// </summary>
 	[TestMethod]
 	[TestCategory( "Slow" )]
@@ -343,7 +344,7 @@ public class GraphicsContextTests : GpuTest
 			Assert.IsTrue( context.Dispatch( shader, attributes, 16, 16, 1 ) );
 			Assert.AreEqual( ImageLayout.ShaderRead, context.LayoutOf( a ), "sampled by index: as its descriptor names" );
 			Assert.AreEqual( ImageLayout.General, context.LayoutOf( b ), "written by index" );
-			Assert.AreEqual( ImageLayout.General, context.LayoutOf( c ), "no access told: guessed from the arrays the shader uses, as before" );
+			Assert.AreEqual( ImageLayout.CopyDestination, context.LayoutOf( c ), "no access told, in a dispatch that declares what it reaches: left alone" );
 
 			var readback = Device.CreateBuffer( new BufferInfo { Size = 16 * 16 * 16, Memory = MemoryLocation.Readback, Name = "B" } );
 			list.Barrier( TextureBarrier.Transition( b, ImageLayout.General, ImageLayout.CopySource, PipelineStage.AllCommands, MemoryAccess.MemoryWrite, PipelineStage.Transfer, MemoryAccess.TransferRead ) );
@@ -464,6 +465,275 @@ public class GraphicsContextTests : GpuTest
 		}
 	}
 
+	// Copies a texture bound by name into a bindless storage slot
+	const string NamedIntoBindless = """
+		#include "sbox/pass.slangh"
+		Mode( Default );
+		#include "sbox/system.slangh"
+		#if ( PROGRAM == VFX_PROGRAM_CS )
+		#include "sbox/view.slangh"
+		#include "sbox/classes/bindless.slangh"
+		Texture2D Named < Attribute( "Named" ); >;
+		int TargetIndex < Attribute( "TargetIndex" ); >;
+		[numthreads( 8, 8, 1 )]
+		[shader( "compute" )] void MainCs( uint3 id : SV_DispatchThreadID )
+		{
+			Bindless::GetRWTexture2D( TargetIndex )[id.xy] = Named.Load( int3( id.xy, 0 ) );
+		}
+		#endif
+		""";
+
+	// Writes 0.25 into one face of a cube's mip through a 2D-array storage slot
+	const string CubeFace = """
+		#include "sbox/pass.slangh"
+		Mode( Default );
+		#include "sbox/system.slangh"
+		#if ( PROGRAM == VFX_PROGRAM_CS )
+		#include "sbox/view.slangh"
+		#include "sbox/classes/bindless.slangh"
+		int TargetIndex < Attribute( "TargetIndex" ); >;
+		int Face < Attribute( "Face" ); >;
+		[numthreads( 8, 8, 1 )]
+		[shader( "compute" )] void MainCs( uint3 id : SV_DispatchThreadID )
+		{
+			Bindless::GetRWTexture2DArray( TargetIndex )[uint3( id.xy, Face )] = 0.25;
+		}
+		#endif
+		""";
+
+	// Samples view-local mip 1 of a declared range at (0, 0) into a buffer
+	const string SamplesRangeMip = """
+		#include "sbox/pass.slangh"
+		Mode( Default );
+		#include "sbox/system.slangh"
+		#if ( PROGRAM == VFX_PROGRAM_CS )
+		#include "sbox/view.slangh"
+		#include "sbox/classes/bindless.slangh"
+		int SourceIndex < Attribute( "SourceIndex" ); >;
+		RWByteAddressBuffer Output < Attribute( "Output" ); >;
+		[numthreads( 1, 1, 1 )]
+		[shader( "compute" )] void MainCs( uint3 id : SV_DispatchThreadID )
+		{
+			Output.Store4( 0, asuint( Bindless::GetTexture2D( SourceIndex ).Load( int3( 0, 0, 1 ) ) ) );
+		}
+		#endif
+		""";
+
+	TextureHandle Filled( CommandList list, GraphicsContext context, int size, int mips, float value, string name, TextureUsage usage )
+	{
+		var texture = Device.CreateTexture( TextureInfo.Texture2D( size, size, Format.RGBA32Float, name: name ) with { Usage = usage, Mips = mips } );
+		list.Barrier( TextureBarrier.Transition( texture, ImageLayout.Undefined, ImageLayout.CopyDestination, PipelineStage.None, MemoryAccess.None, PipelineStage.Transfer, MemoryAccess.TransferWrite ) );
+		for ( int mip = 0; mip < mips; mip++ )
+		{
+			var side = Math.Max( size >> mip, 1 );
+			var texels = Enumerable.Repeat( value + mip, side * side * 4 ).ToArray();
+			list.UpdateTexture( texture, System.Runtime.InteropServices.MemoryMarshal.AsBytes( texels.AsSpan() ).ToArray(), mip, 0, side, side );
+		}
+
+		context.Track( texture, ImageLayout.CopyDestination );
+		return texture;
+	}
+
+	float[] ReadMip( TextureHandle texture, ImageLayout from, int mip, int layer, int side )
+	{
+		var readback = Device.CreateBuffer( new BufferInfo { Size = side * side * 16, Memory = MemoryLocation.Readback, Name = "Mip readback" } );
+		var list = Device.BeginCommandList( QueueType.Graphics, "Read a mip" );
+		list.Barrier( new TextureBarrier { Texture = texture, OldLayout = from, NewLayout = ImageLayout.CopySource, SourceStage = PipelineStage.AllCommands, SourceAccess = MemoryAccess.MemoryWrite, DestinationStage = PipelineStage.Transfer, DestinationAccess = MemoryAccess.TransferRead, MipCount = 0, LayerCount = 0 } );
+		list.CopyTextureToBuffer( texture, mip, layer, readback );
+		list.Barrier( new TextureBarrier { Texture = texture, OldLayout = ImageLayout.CopySource, NewLayout = from, SourceStage = PipelineStage.Transfer, SourceAccess = MemoryAccess.TransferRead, DestinationStage = PipelineStage.AllCommands, DestinationAccess = MemoryAccess.MemoryRead, MipCount = 0, LayerCount = 0 } );
+		list.Barrier( new BufferBarrier { Buffer = readback, SourceStage = PipelineStage.Transfer, SourceAccess = MemoryAccess.TransferWrite, DestinationStage = PipelineStage.Host, DestinationAccess = MemoryAccess.HostRead } );
+		Device.Wait( Device.Submit( list ) );
+		var floats = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>( Device.Map( readback ).ToArray() ).ToArray();
+		Device.Destroy( readback );
+		return floats;
+	}
+
+	/// <summary>
+	/// Declarations that can't be dispatched are refused before anything's recorded: a texture bound by name for sampling
+	/// (every mip, in ReadOnlyOptimal by its descriptor) and declared for writing one of its mips by index (which needs
+	/// General); a mip count past the texture's end, however large (it used to wrap and reach view creation). Both used to be
+	/// accepted.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void ConflictingBindlessDeclarationsAreRefused()
+	{
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-bindless-conflicts-{Guid.NewGuid():N}" );
+		try
+		{
+			var (backend, compute, shader) = Module( folder, "named_into_bindless_test", NamedIntoBindless );
+			using var _ = backend;
+			using var __ = compute;
+			var warnings = new List<string>();
+			var list = Device.BeginCommandList( QueueType.Graphics, "Bindless conflicts" );
+			var context = new GraphicsContext( Device, compute, list ) { Warn = warnings.Add };
+			var usage = TextureUsage.Sampled | TextureUsage.Storage | TextureUsage.CopyDestination | TextureUsage.CopySource;
+			var texture = Filled( list, context, 16, 2, 1, "Both ways", usage );
+
+			var both = new ShaderAttributes();
+			both.Set( "Named", texture );
+			both.SetBindless( "TargetIndex", texture, BindlessAccess.Storage, 1 );
+			Assert.IsFalse( context.Dispatch( shader, both, 8, 8, 1 ), "sampled whole by name, mip 1 written by index" );
+			Assert.AreEqual( ImageLayout.CopyDestination, context.LayoutOf( texture ), "nothing recorded" );
+
+			var huge = new ShaderAttributes();
+			huge.Set( "Named", Filled( list, context, 16, 1, 2, "Other", usage ) );
+			huge.SetBindless( "TargetIndex", texture, BindlessAccess.Sampled, 1, int.MaxValue );
+			Assert.IsFalse( context.Dispatch( shader, huge, 8, 8, 1 ), "int.MaxValue mips from mip 1 of a two-mip texture" );
+			Assert.AreEqual( 2, warnings.Count, string.Join( "\n", warnings ) );
+			StringAssert.Contains( warnings[1], "2147483647 mips from mip 1" );
+
+			Device.Wait( Device.Submit( list ) );
+			context.Release();
+			Device.Destroy( texture );
+		}
+		finally
+		{
+			System.IO.Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// A declaration's slot is resolved by the context recording each dispatch, never kept on the attributes: a second
+	/// context dispatching the same attributes after the first released its views (the texture still alive) writes through a
+	/// view of its own. The first context's view used to be written back into the attributes, and the second read a
+	/// destroyed view's slot.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void BindlessViewsAreResolvedByEachContext()
+	{
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-bindless-contexts-{Guid.NewGuid():N}" );
+		try
+		{
+			var (backend, compute, shader) = Module( folder, "named_into_bindless_test", NamedIntoBindless );
+			using var _ = backend;
+			using var __ = compute;
+			var usage = TextureUsage.Sampled | TextureUsage.Storage | TextureUsage.CopyDestination | TextureUsage.CopySource;
+			var attributes = new ShaderAttributes();
+			TextureHandle target = default, source = default;
+
+			foreach ( var value in new[] { 3f, 5f } )
+			{
+				var list = Device.BeginCommandList( QueueType.Graphics, "Bindless context" );
+				var context = new GraphicsContext( Device, compute, list );
+				if ( !target.IsValid ) target = Filled( list, context, 16, 2, 0, "Target", usage );
+				else context.Track( target, ImageLayout.General );
+				if ( source.IsValid ) Device.Destroy( source );
+				source = Filled( list, context, 8, 1, value, "Source", usage );
+				attributes.Set( "Named", source );
+				attributes.SetBindless( "TargetIndex", target, BindlessAccess.Storage, 1 );
+				Assert.IsTrue( context.Dispatch( shader, attributes, 8, 8, 1 ) );
+				Device.Wait( Device.Submit( list ) );
+				context.Release();
+				Assert.IsTrue( ReadMip( target, ImageLayout.General, 1, 0, 8 ).All( f => f == value ), $"mip 1 holds {value}, written through this context's view" );
+			}
+
+			Device.Destroy( source );
+			Device.Destroy( target );
+		}
+		finally
+		{
+			System.IO.Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// A cube's mip declared for writing is written through a 2D-array storage view of its faces, as the cube's own storage
+	/// view is: face 2 of mip 1 holds what was written, face 1 doesn't. A cube view of one mip has no storage slot (index
+	/// -1 reached the shader).
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void ACubesMipIsWrittenThroughItsFaces()
+	{
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-bindless-cube-{Guid.NewGuid():N}" );
+		try
+		{
+			var (backend, compute, shader) = Module( folder, "cube_face_test", CubeFace );
+			using var _ = backend;
+			using var __ = compute;
+			var list = Device.BeginCommandList( QueueType.Graphics, "Cube face" );
+			var context = new GraphicsContext( Device, compute, list );
+			var info = TextureInfo.Texture2D( 16, 16, Format.RGBA32Float, name: "Cube" ) with { Usage = TextureUsage.Sampled | TextureUsage.Storage | TextureUsage.CopySource, Mips = 2, Dimension = TextureDimension.TextureCube, Layers = 1 };
+			var cube = Device.CreateTexture( info );
+			context.Track( cube, ImageLayout.Undefined );
+
+			var attributes = new ShaderAttributes();
+			attributes.SetBindless( "TargetIndex", cube, BindlessAccess.Storage, 1 );
+			attributes.Set( "Face", 2 );
+			Assert.IsTrue( context.Dispatch( shader, attributes, 8, 8, 1 ) );
+			Device.Wait( Device.Submit( list ) );
+
+			Assert.IsTrue( ReadMip( cube, ImageLayout.General, 1, 2, 8 ).All( f => f == 0.25f ), "face 2 of mip 1 written" );
+			Assert.IsFalse( ReadMip( cube, ImageLayout.General, 1, 1, 8 ).All( f => f == 0.25f ), "face 1 not" );
+			context.Release();
+			Device.Destroy( cube );
+		}
+		finally
+		{
+			System.IO.Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// An open sampled range (from mip 1 on) keeps covering a streamed texture's tail as it grows: after the texture takes a
+	/// three-mip image under its handle (<see cref="Device.Replace"/>), the range's view-local mip 1 is the new mip 2. The
+	/// view was made with the old mip count, so the new mip was outside it.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void AnOpenBindlessRangeGrowsWithItsTexture()
+	{
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-bindless-grow-{Guid.NewGuid():N}" );
+		try
+		{
+			var (backend, compute, shader) = Module( folder, "samples_range_mip_test", SamplesRangeMip );
+			using var _ = backend;
+			using var __ = compute;
+			var usage = TextureUsage.Sampled | TextureUsage.CopyDestination | TextureUsage.CopySource;
+			var output = Device.CreateBuffer( new BufferInfo { Size = 16, Usage = BufferUsage.Storage | BufferUsage.CopySource, Name = "Output" } );
+			var readback = Device.CreateBuffer( new BufferInfo { Size = 16, Memory = MemoryLocation.Readback, Name = "Output readback" } );
+
+			var list = Device.BeginCommandList( QueueType.Graphics, "Before growing" );
+			var context = new GraphicsContext( Device, compute, list );
+			var texture = Filled( list, context, 16, 2, 10, "Streamed", usage );
+			var attributes = new ShaderAttributes();
+			attributes.Set( "Output", output );
+			attributes.SetBindless( "SourceIndex", texture, BindlessAccess.Sampled, 1 );
+			Assert.IsTrue( context.Dispatch( shader, attributes, 1, 1, 1 ), "two mips: view-local mip 1 is past the range, but it dispatches" );
+
+			// The texture's next image: three mips, mip 2 holding 12
+			var image = Filled( list, context, 16, 3, 10, "Streamed, grown", usage );
+			list.Barrier( TextureBarrier.Transition( image, ImageLayout.CopyDestination, ImageLayout.ShaderRead, PipelineStage.Transfer, MemoryAccess.TransferWrite, PipelineStage.AllCommands, MemoryAccess.MemoryRead ) );
+			Device.Wait( Device.Submit( list ) );
+			Device.Replace( texture, image );
+			Device.ReplaceSoon();
+			Device.WaitIdle();
+			Device.BeginFrame();
+			Assert.IsFalse( Device.IsReplacing( texture ), "swapped" );
+
+			// The same context, whose view of the range was remade over the new image as the texture swapped
+			list = Device.BeginCommandList( QueueType.Graphics, "After growing" );
+			context.Begin( list );
+			context.Track( texture, ImageLayout.ShaderRead );
+			Assert.IsTrue( context.Dispatch( shader, attributes, 1, 1, 1 ) );
+			context.CopyToReadback( output, 0, readback, 16 );
+			Device.Wait( Device.Submit( list ) );
+			var texel = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>( Device.Map( readback ).ToArray() ).ToArray();
+			CollectionAssert.AreEqual( new[] { 12f, 12f, 12f, 12f }, texel, "the range's mip 1 is the grown texture's mip 2" );
+
+			context.Release();
+			Device.Destroy( texture );
+			Device.Destroy( output );
+			Device.Destroy( readback );
+		}
+		finally
+		{
+			System.IO.Directory.Delete( folder, true );
+		}
+	}
+
 	// A compute module with each kind of binding the checks look at: a structured buffer, a constant buffer, a storage
 	// texture, and the view set
 	const string CheckedBindings = """
@@ -529,12 +799,15 @@ public class GraphicsContextTests : GpuTest
 			view.SetData( "FogConstants", new byte[304] );
 
 			var attributes = new ShaderAttributes { Under = view };
-			attributes.Set( "Itemz", items );
 			attributes.Set( "Output", items );
 			var settings = new byte[System.Runtime.CompilerServices.Unsafe.SizeOf<SettingsSwapped>()];
 			BindingChecks.Describe( settings, typeof( SettingsSwapped ) );
 			attributes.SetData( "Settings", settings );
 			attributes.SetData( "DirectionalLightCB", new byte[416] );
+			context.Dispatch( shader, attributes, 8, 8, 1 );
+
+			// The misspelling added after the set's first bind: its missing binding is checked again as names change
+			attributes.Set( "Itemz", items );
 			context.Dispatch( shader, attributes, 8, 8, 1 );
 
 			string Said( string what ) => said.FirstOrDefault( s => s.Contains( what, StringComparison.Ordinal ) );

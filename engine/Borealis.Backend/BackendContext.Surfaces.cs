@@ -621,7 +621,7 @@ internal sealed partial class BackendContext
 
 					if ( Lookup( token ) is not BackendTexture { IsValid: true } texture || texture.Dimension != expected || texture.Samples > 1 || SampledLayoutOf( texture ) != ImageLayout.ShaderRead )
 					{
-						if ( Lookup( token ) is BackendTexture { IsValid: true } wrong && (wrong.Dimension != expected || wrong.Samples > 1) ) BindingChecks.WrongShape( b.Variable, expected, false, wrong );
+						if ( Lookup( token ) is BackendTexture { IsValid: true } wrong && (wrong.Dimension != expected || wrong.Samples > 1) ) BindingChecks.WrongShape( b.Name, expected, false, wrong );
 						return Binding.Sampled( b.Binding, defaults.Texture( Dimension( b.Shape ) ) );
 					}
 
