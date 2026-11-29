@@ -232,8 +232,10 @@ public sealed unsafe class CommandList
 		gated = gate && device.EnterGate();
 		LayoutChangeCount = 0;
 		ClearPendingBarriers();
-		var info = new VkCommandBufferBeginInfo { sType = VkStructureType.CommandBufferBeginInfo, flags = Vulkan.Vk.CommandBufferOneTimeSubmit };
-		vk.vkBeginCommandBuffer( Handle, &info ).Check( "vkBeginCommandBuffer" );
+
+		// Begun already where it was reset ahead (ResetAhead): only what this recording records is left
+		if ( Volatile.Read( ref resetState ) == BegunAhead ) Volatile.Write( ref resetState, ResetDone );
+		else BeginBuffer();
 
 		recording = true;
 		rendering = false;
@@ -360,8 +362,8 @@ public sealed unsafe class CommandList
 	/// <summary>
 	/// Its frame has finished: reset it for reuse. Its upload pages and any descriptor pools past its first go back to the
 	/// device now; with <paramref name="resetOnBegin"/> the driver's resets of its own command pool and first descriptor pool
-	/// wait for its next <see cref="Begin"/>, on whichever thread takes it (the frame switch recycles every list of the frame,
-	/// and the parallel recorders take most of them again).
+	/// wait: for <see cref="ResetAhead"/> on a worker (the frame switch hands it every list it recycles), else for its next
+	/// <see cref="Begin"/>, on whichever thread takes it.
 	/// </summary>
 	internal void Recycle( bool resetOnBegin = false )
 	{
@@ -376,7 +378,7 @@ public sealed unsafe class CommandList
 			descriptorPools.RemoveAt( i );
 		}
 
-		poolsToReset = true;
+		Volatile.Write( ref resetState, ResetPending );
 		if ( !resetOnBegin ) ResetPools();
 
 		descriptorPool = 0;
@@ -403,20 +405,76 @@ public sealed unsafe class CommandList
 		page = null;
 	}
 
-	// Whether its command pool and kept descriptor pool still hold the last recording's (Recycle)
-	bool poolsToReset;
+	// Whether its command pool and kept descriptor pool still hold the last recording's (Recycle): none, pending, being reset
+	// by the thread that claimed it, or reset and its command buffer begun there (Interlocked)
+	const int ResetDone = 0, ResetPending = 1, ResetRunning = 2, BegunAhead = 3;
+	int resetState;
 
-	void ResetPools()
+	/// <summary>Whether its pools still wait for their reset (<see cref="ResetAhead"/>), for the tests.</summary>
+	internal bool ResetPendingForTests => Volatile.Read( ref resetState ) is ResetPending or ResetRunning;
+
+	/// <summary>Whether its command buffer was begun where it was reset ahead, for the tests.</summary>
+	internal bool BegunAheadForTests => Volatile.Read( ref resetState ) == BegunAhead;
+
+	/// <summary>
+	/// The driver's resets of its pools and the begin of its command buffer, if the resets are pending and no other thread has
+	/// claimed them: what the frame switch's worker does for the lists it recycled, before a recorder takes them. On AMD's
+	/// driver a reset cost 18-20 us and a begin 6-10 us in <see cref="Begin"/>, on the recorders and the frame thread; Vulkan
+	/// asks only that a command buffer's pool isn't used by two threads at once, not that one thread records it all.
+	/// </summary>
+	internal void ResetAhead()
 	{
-		if ( !poolsToReset ) return;
-		poolsToReset = false;
-		vk.vkResetCommandPool( vk.Device, pool, 0 ).Check( "vkResetCommandPool" );
-		if ( descriptorPools.Count > 0 ) vk.vkResetDescriptorPool( vk.Device, descriptorPools[0], 0 );
+		if ( Interlocked.CompareExchange( ref resetState, ResetRunning, ResetPending ) != ResetPending ) return;
+		ResetNow( begin: true );
+	}
+
+	/// <summary>Its pools reset, here unless another thread is resetting them (then waited for), or skipped with <paramref name="reset"/> false.</summary>
+	void ResetPools( bool reset = true )
+	{
+		var spin = new SpinWait();
+		while ( true )
+		{
+			var state = Volatile.Read( ref resetState );
+			if ( state is ResetDone or BegunAhead ) return;
+			if ( state == ResetPending && Interlocked.CompareExchange( ref resetState, ResetRunning, ResetPending ) == ResetPending )
+			{
+				if ( reset ) ResetNow( begin: false );
+				else Volatile.Write( ref resetState, ResetDone );
+				return;
+			}
+
+			// Another thread's reset: one list's, well under a millisecond
+			spin.SpinOnce( sleep1Threshold: -1 );
+		}
+	}
+
+	void ResetNow( bool begin )
+	{
+		var begun = false;
+		try
+		{
+			using var _ = device.Enter( "reset command list" );
+			vk.vkResetCommandPool( vk.Device, pool, 0 ).Check( "vkResetCommandPool" );
+			if ( descriptorPools.Count > 0 ) vk.vkResetDescriptorPool( vk.Device, descriptorPools[0], 0 );
+			if ( begin ) BeginBuffer();
+			begun = begin;
+		}
+		finally
+		{
+			Volatile.Write( ref resetState, begun ? BegunAhead : ResetDone );
+		}
+	}
+
+	void BeginBuffer()
+	{
+		var info = new VkCommandBufferBeginInfo { sType = VkStructureType.CommandBufferBeginInfo, flags = Vulkan.Vk.CommandBufferOneTimeSubmit };
+		vk.vkBeginCommandBuffer( Handle, &info ).Check( "vkBeginCommandBuffer" );
 	}
 
 	internal void Destroy()
 	{
 		using var _ = device.Enter( "destroy command list" );
+		ResetPools( reset: false );
 		LeaveGate();
 		foreach ( var p in descriptorPools ) vk.vkDestroyDescriptorPool( vk.Device, p, null );
 		descriptorPools.Clear();
@@ -431,8 +489,12 @@ public sealed unsafe class CommandList
 	/// </summary>
 	internal void ReleaseCommandMemory()
 	{
+		ResetPools();
 		using ( device.Enter( "release command memory" ) )
 			vk.vkResetCommandPool( vk.Device, pool, Vulkan.Vk.CommandPoolResetReleaseResources ).Check( "vkResetCommandPool" );
+
+		// Its command buffer isn't begun any more, if it was ahead
+		Volatile.Write( ref resetState, ResetDone );
 	}
 
 	void Recording()

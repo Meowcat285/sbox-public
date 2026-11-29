@@ -247,6 +247,36 @@ public class UploadPageTests : GpuTest
 	}
 
 	/// <summary>
+	/// The frame switch has a worker reset the lists it recycles and begin their command buffers, so the recorders that take
+	/// them next don't pay the driver's reset and begin in <see cref="CommandList"/>'s begin; a list begun that way records
+	/// and submits again.
+	/// </summary>
+	[TestMethod]
+	public void RecycledListsAreResetAhead()
+	{
+		var lists = new CommandList[16];
+		for ( int i = 0; i < lists.Length; i++ )
+		{
+			lists[i] = Device.BeginCommandList( QueueType.Graphics, "Recycled" );
+			lists[i].AllocateUpload( 4096 );
+		}
+
+		SyncPoint done = default;
+		foreach ( var list in lists ) done = Device.Submit( list );
+		Device.Wait( done );
+		for ( int i = 0; i <= Device.FramesInFlight; i++ ) Device.BeginFrame();
+
+		var clock = System.Diagnostics.Stopwatch.StartNew();
+		while ( Device.ResettingLists && clock.Elapsed.TotalSeconds < 10 ) System.Threading.Thread.Sleep( 1 );
+		foreach ( var list in lists ) Assert.IsFalse( list.ResetPendingForTests, "reset before a recorder took it" );
+		foreach ( var list in lists ) Assert.IsTrue( list.BegunAheadForTests, "begun before a recorder took it" );
+
+		var again = Device.BeginCommandList( QueueType.Graphics, "Again" );
+		again.AllocateUpload( 4096 );
+		Device.Wait( Device.Submit( again ) );
+	}
+
+	/// <summary>
 	/// Spare lists a window frees are destroyed a few a frame, not all in the frame the window ends: a load's sixty-odd took
 	/// 33 ms of one frame.
 	/// </summary>

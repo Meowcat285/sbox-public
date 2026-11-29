@@ -503,10 +503,54 @@ public sealed unsafe partial class Device
 		{
 			list.Recycle( resetOnBegin: true );
 			freeLists[(int)list.Queue].Add( list );
+			resetting.Enqueue( list );
 		}
 
+		if ( recycle.Count > 0 && Interlocked.Exchange( ref resetterQueued, 1 ) == 0 ) ThreadPool.UnsafeQueueUserWorkItem( resetter ??= new Resetter( this ), preferLocal: false );
 		recycle.Clear();
 		doing.Dispose();
+	}
+
+	// Lists the frame switch recycled, for a worker to reset before recorders take them (CommandList.ResetAhead); whether the
+	// worker is queued, and how many run
+	readonly ConcurrentQueue<CommandList> resetting = new();
+	int resetterQueued, resettersRunning;
+	Resetter resetter;
+
+	sealed class Resetter( Device device ) : IThreadPoolWorkItem
+	{
+		public void Execute() => device.ResetQueued();
+	}
+
+	void ResetQueued()
+	{
+		Interlocked.Increment( ref resettersRunning );
+		try
+		{
+			while ( true )
+			{
+				while ( resetting.TryDequeue( out var list ) ) list.ResetAhead();
+				Volatile.Write( ref resetterQueued, 0 );
+
+				// One queued after the last dequeue and before the flag cleared found it set: take it here
+				if ( resetting.IsEmpty || Interlocked.Exchange( ref resetterQueued, 1 ) != 0 ) return;
+			}
+		}
+		finally
+		{
+			Interlocked.Decrement( ref resettersRunning );
+		}
+	}
+
+	/// <summary>Whether lists recycled are still waiting for their reset ahead or being reset, for the tests.</summary>
+	internal bool ResettingLists => !resetting.IsEmpty || Volatile.Read( ref resettersRunning ) > 0;
+
+	/// <summary>Let the worker resetting recycled lists finish (the lists themselves wait for it too). For disposing and the tests.</summary>
+	internal void FinishResets()
+	{
+		resetting.Clear();
+		var spin = new SpinWait();
+		while ( Volatile.Read( ref resettersRunning ) > 0 ) spin.SpinOnce();
 	}
 
 	long frameSlotWaitTicks;
@@ -1744,6 +1788,7 @@ public sealed unsafe partial class Device
 	void DestroyFrames()
 	{
 		if ( frames is null ) return;
+		FinishResets();
 
 		foreach ( var f in frames )
 		{

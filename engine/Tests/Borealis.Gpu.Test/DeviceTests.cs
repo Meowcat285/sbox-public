@@ -1094,7 +1094,8 @@ public class DeviceTests : GpuTest
 		SyncPoint Clears()
 		{
 			var list = Device.BeginCommandList();
-			list.Barrier( TextureBarrier.Transition( target, ImageLayout.Undefined, ImageLayout.ColorTarget, PipelineStage.TopOfPipe, MemoryAccess.None, PipelineStage.ColorTargetOutput, MemoryAccess.ColorTargetWrite ) );
+			// After the other list's clears of the same target: its writes come first
+			list.Barrier( TextureBarrier.Transition( target, ImageLayout.Undefined, ImageLayout.ColorTarget, PipelineStage.ColorTargetOutput, MemoryAccess.ColorTargetWrite, PipelineStage.ColorTargetOutput, MemoryAccess.ColorTargetWrite ) );
 			for ( int i = 0; i < 64; i++ )
 			{
 				list.BeginRendering( [ColorTarget.Of( target, new Vector4( i / 64f, 0, 0, 1 ) )] );
