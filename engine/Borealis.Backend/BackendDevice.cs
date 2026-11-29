@@ -3522,6 +3522,9 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		return (int)Math.Clamp( System.Numerics.BitOperations.RoundUpToPowerOf2( (ulong)Math.Max( quarter, 1 ) ), 1 << 12, MeshletJobCapacity );
 	}
 
+	/// <summary>A view's meshlet copy jobs: a 16-byte header (requested count, dispatch arguments), then 16 bytes a job.</summary>
+	BufferHandle MeshletJobsBuffer( int capacity ) => Gpu.CreateBuffer( new BufferInfo { Size = 16 + capacity * 16L, Usage = BufferUsage.Storage | BufferUsage.Indirect | BufferUsage.CopyDestination, Name = "Borealis meshlet copy jobs" } );
+
 	/// <summary>
 	/// Kept meshlets a call's copy jobs may take, at most <see cref="MeshletJobCapacity"/>; tests lower it to overflow it.
 	/// The test pass counts every job asked for in the jobs buffer's first word and only the jobs that fit in the copy
@@ -3767,7 +3770,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		var stampBytes = meshletKept ? MeshletKeptAt + 4 + keptCapacity * 4L : MeshletKeptAt;
 		var stamps = Gpu.CreateBuffer( new BufferInfo { Size = stampBytes, Usage = BufferUsage.Storage | BufferUsage.CopyDestination, Name = "Borealis meshlet stamps" } );
 		var jobCapacity = MeshletJobsFor( state.Width, state.Height, state.Samples );
-		var jobs = Gpu.CreateBuffer( new BufferInfo { Size = 16 + jobCapacity * 16L, Usage = BufferUsage.Storage | BufferUsage.Indirect | BufferUsage.CopyDestination, Name = "Borealis meshlet copy jobs" } );
+		var jobs = MeshletJobsBuffer( jobCapacity );
 		var compacted16 = Gpu.CreateBuffer( new BufferInfo { Size = prepassCapacity * 2L, Usage = BufferUsage.Index | BufferUsage.Storage | BufferUsage.CopyDestination, Name = "Borealis prepass meshlet triangles 16" } );
 		var buffer = Gpu.CreateBuffer( new BufferInfo { Size = prepassCapacity * 4L, Usage = BufferUsage.Index | BufferUsage.Storage | BufferUsage.CopyDestination, Name = "Borealis prepass meshlet triangles" } );
 
@@ -4065,10 +4068,20 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 				(state.DirtyFrame, state.DirtyKept, state.DirtyHeaderSet) = (0, false, false);
 			}
 
-			// Its ids targets are made at its new size when a prepass next draws ids (IdsTargetsFor)
+			// Its ids targets are made at its new size when a prepass next draws ids (IdsTargetsFor), and its meshlet copy jobs
+			// made again for its new samples (each meshlet dispatch resets their header)
 			if ( depth.Width != 0 && (state.Width != depth.Width || state.Height != depth.Height || state.Samples != depth.Samples) )
 			{
 				FreeIdsTargets( state );
+				var jobCapacity = MeshletJobsFor( depth.Width, depth.Height, depth.Samples );
+				if ( state.MeshletJobs.IsValid && jobCapacity != state.JobCapacity )
+				{
+					if ( visibilityBuffers.Remove( state.MeshletJobs ) ) Gpu.Destroy( state.MeshletJobs );
+					state.MeshletJobs = MeshletJobsBuffer( jobCapacity );
+					visibilityBuffers.Add( state.MeshletJobs );
+					state.JobCapacity = jobCapacity;
+				}
+
 				(state.Width, state.Height, state.Samples) = (depth.Width, depth.Height, depth.Samples);
 			}
 
@@ -4163,31 +4176,55 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	public int VisibilityMasksGrown { get; private set; }
 
 	/// <summary>
-	/// Diagnostics: a view's visibility buffers (<see cref="VisibilityMemory"/>): which view (the order its state was made in,
-	/// and its target's size), all its buffers' bytes, and of those its meshlet stamps', copy jobs' and compacted indices'
+	/// Diagnostics: a view's visibility buffers (<see cref="VisibilityMemory"/>): which view (its camera's name where it has
+	/// one, the order its state was made in, and its target's size), all its buffers' bytes, and of those its meshlet stamps', copy jobs' and compacted indices'
 	/// (forward's and the prepass's).
 	/// </summary>
-	internal readonly record struct VisibilityMemoryRow( int Order, int Width, int Height, int Samples, long Bytes, long Stamps, long Jobs, long Compacted );
+	internal readonly record struct VisibilityMemoryRow( string Name, int Order, int Width, int Height, int Samples, long Bytes, long Stamps, long Jobs, long Compacted, int JobCapacity, long JobsAsked );
 
 	/// <summary>
 	/// Diagnostics: every view that holds visibility buffers now, largest first; a view whose buffers were let go while idle
-	/// (<see cref="VisibilityViewsIdled"/>) holds none and isn't listed.
+	/// (<see cref="VisibilityViewsIdled"/>) holds none and isn't listed. With <paramref name="readJobs"/> (the device idle, as
+	/// after a frame and <c>WaitIdle</c>), each view's copy jobs its last meshlet pass asked for, read back from their header's
+	/// first word (more than <see cref="VisibilityView.JobCapacity"/>: fragments past it drew whole); else -1.
 	/// </summary>
-	internal List<VisibilityMemoryRow> VisibilityMemory()
+	internal List<VisibilityMemoryRow> VisibilityMemory( bool readJobs = false )
 	{
 		var rows = new List<VisibilityMemoryRow>();
+		var jobs = new List<BufferHandle>();
 		Span<BufferHandle> buffers = stackalloc BufferHandle[VisibilityView.BufferCount];
 		lock ( visibilityViews )
 		{
-			foreach ( var (_, state) in visibilityViews )
+			foreach ( var (view, state) in visibilityViews )
 			{
 				var count = state.Buffers( buffers );
 				var bytes = 0L;
 				foreach ( var buffer in buffers[..count] ) bytes += SizeOrZero( buffer );
 				if ( bytes == 0 ) continue;
 				var compacted = SizeOrZero( state.Compacted ) + SizeOrZero( state.PrepassCompacted ) + SizeOrZero( state.PrepassCompacted16 );
-				rows.Add( new VisibilityMemoryRow( state.Order, state.Width, state.Height, state.Samples, bytes, SizeOrZero( state.MeshletStamps ), SizeOrZero( state.MeshletJobs ), compacted ) );
+				rows.Add( new VisibilityMemoryRow( (view as ViewPass)?.View?.Name, state.Order, state.Width, state.Height, state.Samples, bytes, SizeOrZero( state.MeshletStamps ), SizeOrZero( state.MeshletJobs ), compacted, state.JobCapacity, -1 ) );
+				jobs.Add( state.MeshletJobs );
 			}
+		}
+
+		if ( readJobs && jobs.Exists( j => j.IsValid ) )
+		{
+			var readback = Gpu.CreateBuffer( new BufferInfo { Size = jobs.Count * 4, Usage = BufferUsage.CopyDestination, Memory = MemoryLocation.Readback, Name = "Borealis meshlet jobs asked readback" } );
+			var list = Gpu.BeginCommandList( QueueType.Graphics, "Meshlet jobs asked" );
+			for ( int i = 0; i < jobs.Count; i++ )
+			{
+				if ( jobs[i].IsValid ) list.CopyBuffer( jobs[i], 0, readback, i * 4, 4 );
+			}
+
+			Gpu.Submit( list );
+			Gpu.WaitIdle();
+			var asked = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>( Gpu.Map( readback )[..(jobs.Count * 4)] );
+			for ( int i = 0; i < rows.Count; i++ )
+			{
+				if ( jobs[i].IsValid ) rows[i] = rows[i] with { JobsAsked = asked[i] };
+			}
+
+			Gpu.Destroy( readback );
 		}
 
 		rows.Sort( static ( a, b ) => b.Bytes != a.Bytes ? b.Bytes.CompareTo( a.Bytes ) : a.Order.CompareTo( b.Order ) );

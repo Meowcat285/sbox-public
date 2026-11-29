@@ -76,6 +76,30 @@ public class ViewLifetimeTests : GpuTest
 	}
 
 	/// <summary>
+	/// A view's meshlet copy jobs follow its size: one first drawn small that grows to 1280x720 at 4x gets the most jobs
+	/// (it kept its first 4,096 and drew the rest whole), and one that shrinks back lets them go again.
+	/// </summary>
+	[TestMethod]
+	public void MeshletJobsFollowTheViewsSize()
+	{
+		using var backend = new BackendDevice( Device );
+		backend.BeginFrame();
+		var view = new object();
+		var state = backend.VisibilityFor( view, TextureInfo.RenderTarget( 64, 32, Format.D32Float ) );
+		backend.PrepassCompactedFor( state );
+		Assert.AreEqual( 1 << 12, state.JobCapacity );
+
+		Assert.AreSame( state, backend.VisibilityFor( view, TextureInfo.RenderTarget( 1280, 720, Format.D32Float, 4 ) ) );
+		Assert.AreEqual( BackendDevice.MeshletJobCapacity, state.JobCapacity, "grown with the view" );
+		Assert.AreEqual( 16 + (long)BackendDevice.MeshletJobCapacity * 16, Device.SizeOf( state.MeshletJobs ) );
+
+		Assert.AreSame( state, backend.VisibilityFor( view, TextureInfo.RenderTarget( 64, 32, Format.D32Float ) ) );
+		Assert.AreEqual( 1 << 12, state.JobCapacity, "shrunk with the view" );
+		Assert.AreEqual( 16 + (1L << 12) * 16, Device.SizeOf( state.MeshletJobs ) );
+		GC.KeepAlive( view );
+	}
+
+	/// <summary>
 	/// borealislab's visibility memory report lists every view holding buffers, largest first, each with its bytes and its
 	/// stamps', jobs' and compacted indices' (it kept only the first eight it met, so a ninth, largest view went missing).
 	/// </summary>

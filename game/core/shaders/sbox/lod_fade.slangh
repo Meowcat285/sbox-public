@@ -35,7 +35,10 @@ uint4 LodFadeState( uint nSlot, uint nTarget, uint nNear, uint nFar, uint nNow, 
 	uint nTime = nNow & 0x3fffu;
 	uint nFrame = ( nNow >> 14 ) & 0x3ffu;
 	uint nAt = nSlot * 4;
-	uint nState = g_LodFade.Load( nAt );
+	// Read and written atomically: a frame's decisions for the slot (each LOD's and draw's batch, a call's prepass and
+	// forward) run concurrently, each working out the state from what it read
+	uint nState;
+	g_LodFade.InterlockedOr( nAt, 0, nState );
 	bool bSeen = ( nState & 15 ) != 0 && ( ( nFrame - ( nState >> 22 ) ) & 0x3ffu ) <= 1;
 	uint nCurrent = bSeen ? ( nState & 15 ) - 1 : nTarget;
 	uint nPrevious = bSeen ? ( ( nState >> 4 ) & 15 ) - 1 : nTarget;
@@ -63,7 +66,11 @@ uint4 LodFadeState( uint nSlot, uint nTarget, uint nNear, uint nFar, uint nNow, 
 
 	uint nNew = ( nCurrent + 1 ) | ( nPrevious + 1 ) << 4 | ( ( nTime - nElapsed ) & 0x3fffu ) << 8 | nFrame << 22;
 	if ( nNew != nState )
-		g_LodFade.Store( nAt, nNew );
+	{
+		// Where another decision wrote first, it wrote this state or one that reads back as it (below), which stays
+		uint nOriginal;
+		g_LodFade.InterlockedCompareExchange( nAt, nState, nNew, nOriginal );
+	}
 
 	if ( nPrevious == nCurrent )
 		return uint4( nCurrent, nCurrent, nCurrent, 0 );
