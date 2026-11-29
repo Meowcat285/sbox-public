@@ -50,10 +50,14 @@ public sealed partial class BackendDevice
 		while ( ReadAheadBytes >= max && !workItems.IsClosed && Stopwatch.GetElapsedTime( start ).TotalMilliseconds < ReadAheadWaitMs ) Thread.Sleep( 1 );
 	}
 
-	// A texture read ahead joins readTextures (sign 1) or leaves it (-1), under loadedTextures' lock
-	void CountAhead( TextureFile file, int sign )
+	// A texture read ahead joins readTextures (sign 1) or leaves it (-1), under loadedTextures' lock: its pooled mips, and the
+	// image and staging buffer its worker made, which the upload budget counts until it's made or dropped
+	void CountAhead( in (TextureFile File, Borealis.Gpu.TextureHandle Image, Borealis.Gpu.BufferHandle Staged, long ReadAt) ahead, int sign )
 	{
-		if ( file is null ) return;
+		var image = ahead.Image.IsValid ? Gpu.MemorySizeOf( ahead.Image ) : 0;
+		var staged = ahead.Staged.IsValid ? Gpu.SizeOf( ahead.Staged ) : 0;
+		Uploads.Hold( sign * staged, sign * image );
+		if ( ahead.File is not { } file ) return;
 		var bytes = readAheadBytes + sign * file.HeldBytes;
 		Volatile.Write( ref readAheadBytes, bytes );
 		if ( bytes > PeakReadAheadBytes ) PeakReadAheadBytes = bytes;
@@ -79,7 +83,7 @@ public sealed partial class BackendDevice
 			{
 				if ( ahead.ReadAt > due ) continue;
 				readTextures.Remove( path );
-				CountAhead( ahead.File, -1 );
+				CountAhead( ahead, -1 );
 				ReleaseAhead( ahead );
 			}
 		}
@@ -782,8 +786,17 @@ public sealed partial class BackendDevice
 		}
 
 		materialReads.TryRemove( path, out _ );
-		using ( Gpu.DeferUploads() )
-			return ModelMaterial( path );
+		// What its textures upload counts in the models' share of the frame, as a model's does
+		var deferred = Gpu.DeferredUploadBytes;
+		try
+		{
+			using ( Gpu.DeferUploads() )
+				return ModelMaterial( path );
+		}
+		finally
+		{
+			Uploads.Charge( UploadUse.Models, Gpu.DeferredUploadBytes - deferred );
+		}
 	}
 
 	/// <summary>
@@ -964,7 +977,7 @@ public sealed partial class BackendDevice
 				ahead.ReadAt = Stopwatch.GetTimestamp();
 				if ( !loadedTextures.ContainsKey( path ) && readTextures.TryAdd( path, ahead ) )
 				{
-					CountAhead( ahead.File, 1 );
+					CountAhead( ahead, 1 );
 					ahead = default;
 				}
 			}

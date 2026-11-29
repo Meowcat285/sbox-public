@@ -76,11 +76,39 @@ public sealed class UploadBudget
 	/// <inheritdoc cref="VideoBudget"/>
 	public long VideoRoom { get; private set; }
 
-	/// <summary>The most video memory in use at a frame's start so far (<see cref="VideoUsed"/>), until <see cref="ResetPeak"/>.</summary>
-	public long PeakVideoUsed { get; private set; }
+	/// <summary>
+	/// The most video memory in use so far (<see cref="Device.PeakDeviceLocalUsed"/>: counted as memory blocks are made, not
+	/// only at frames' starts), until <see cref="ResetPeak"/>.
+	/// </summary>
+	public long PeakVideoUsed => gpu.PeakDeviceLocalUsed;
 
-	/// <summary>Bytes of new images made and written but not swapped in yet (<see cref="Device.ReplacingBytes"/>): in memory beside the ones they replace.</summary>
-	public long IncomingBytes => gpu.ReplacingBytes;
+	/// <summary>
+	/// Bytes of images made ahead of their upload or swap: those workers made (<see cref="Hold"/>: textures read ahead, streamed
+	/// textures' builds) and new images waiting to be swapped in (<see cref="Device.ReplacingBytes"/>), beside the ones they replace.
+	/// </summary>
+	public long IncomingBytes => gpu.ReplacingBytes + HeldIncomingBytes;
+
+	long heldStaging, heldIncoming;
+
+	/// <summary>Bytes of staging buffers workers filled that wait for their upload (<see cref="Hold"/>).</summary>
+	public long HeldStagingBytes => Interlocked.Read( ref heldStaging );
+
+	/// <summary>Bytes of images workers made that wait for their upload or swap (<see cref="Hold"/>).</summary>
+	public long HeldIncomingBytes => Interlocked.Read( ref heldIncoming );
+
+	/// <summary>
+	/// A worker made a staging buffer of <paramref name="staging"/> bytes, or an image of <paramref name="incoming"/>, ahead of
+	/// the frame that uploads or swaps it in: counted (<see cref="StagingBytes"/>, <see cref="IncomingBytes"/>) until
+	/// <see cref="Release"/>, when it's uploaded, swapped in or dropped. Any thread.
+	/// </summary>
+	public void Hold( long staging, long incoming )
+	{
+		if ( staging != 0 ) Interlocked.Add( ref heldStaging, staging );
+		if ( incoming != 0 ) Interlocked.Add( ref heldIncoming, incoming );
+	}
+
+	/// <summary>What <see cref="Hold"/> counted is uploaded, swapped in or dropped.</summary>
+	public void Release( long staging, long incoming ) => Hold( -staging, -incoming );
 
 	/// <summary>
 	/// Bytes of memory on its way out: images waiting replacements will replace (<see cref="Device.ReplacedBytes"/>) and
@@ -88,12 +116,16 @@ public sealed class UploadBudget
 	/// </summary>
 	public long RetiringBytes => gpu.ReplacedBytes + gpu.RetiringBytes;
 
-	/// <summary>Bytes uploaded in the last few frames (as many as can be in flight), whose upload memory the GPU may still be reading.</summary>
+	/// <summary>
+	/// Bytes of staging memory, an estimate: what workers hold for uploads to come (<see cref="HeldStagingBytes"/>), and what was
+	/// uploaded in the last few frames (as many as can be in flight), whose upload memory the GPU may still be reading; those
+	/// frames aren't checked for completion.
+	/// </summary>
 	public long StagingBytes
 	{
 		get
 		{
-			long bytes = 0;
+			var bytes = HeldStagingBytes;
 			var frames = Math.Clamp( gpu.FramesInFlight + 1, 1, StagingFrames );
 			for ( int i = 0; i < frames; i++ ) bytes += Interlocked.Read( ref staging[(stagingAt - i + StagingFrames) % StagingFrames] );
 			return bytes;
@@ -123,7 +155,6 @@ public sealed class UploadBudget
 		VideoBudget = budget;
 		VideoUsed = used;
 		VideoRoom = budget - used - Math.Max( HeadroomBytes, budget / 10 );
-		if ( used > PeakVideoUsed ) PeakVideoUsed = used;
 
 		var waited = gpu.QueueWaitTicks;
 		QueueWaitMs = (waited - waitTicksAtFrame) * 1000.0 / Stopwatch.Frequency;
@@ -131,7 +162,7 @@ public sealed class UploadBudget
 	}
 
 	/// <summary>Forget <see cref="PeakVideoUsed"/>, to measure a new peak from now (a load).</summary>
-	public void ResetPeak() => PeakVideoUsed = VideoUsed;
+	public void ResetPeak() => gpu.ResetPeakDeviceLocal();
 
 	/// <summary><paramref name="use"/>'s share of this frame.</summary>
 	public long Share( UploadUse use ) => shares[(int)use];
@@ -180,7 +211,7 @@ public sealed class UploadBudget
 		return $"uploaded models {Uploaded( UploadUse.Models ) / MiB} MiB ({FramesAtShare( UploadUse.Models )} frames at share), meshlets {Uploaded( UploadUse.Meshlets ) / MiB} ({FramesAtShare( UploadUse.Meshlets )}), "
 			+ $"lods {Uploaded( UploadUse.Lods ) / MiB} ({FramesAtShare( UploadUse.Lods )}), textures {Uploaded( UploadUse.Textures ) / MiB} ({FramesAtShare( UploadUse.Textures )}); "
 			+ $"video used {VideoUsed / MiB} of {VideoBudget / MiB} MiB (peak {PeakVideoUsed / MiB}), room {VideoRoom / MiB}, incoming {IncomingBytes / MiB}, staging {StagingBytes / MiB}, retiring {RetiringBytes / MiB}; "
-			+ $"queue waits {gpu.QueueWaitTicks * 1000.0 / Stopwatch.Frequency:F1} ms (replacement {Ms( QueueWaitReason.Replacement ):F1}, relocation {Ms( QueueWaitReason.Relocation ):F1}, upload {Ms( QueueWaitReason.Upload ):F1}, caller {Ms( QueueWaitReason.Caller ):F1}, present {Ms( QueueWaitReason.Present ):F1})";
+			+ $"queue waits {gpu.QueueWaitTicks * 1000.0 / Stopwatch.Frequency:F1} ms (replacement {Ms( QueueWaitReason.Replacement ):F1}, relocation {Ms( QueueWaitReason.Relocation ):F1}, upload {Ms( QueueWaitReason.Upload ):F1}, caller {Ms( QueueWaitReason.Caller ):F1}, present {Ms( QueueWaitReason.Present ):F1}, drain {Ms( QueueWaitReason.Drain ):F1})";
 	}
 
 	double Ms( QueueWaitReason reason ) => gpu.QueueWaitTicksFor( reason ) * 1000.0 / Stopwatch.Frequency;

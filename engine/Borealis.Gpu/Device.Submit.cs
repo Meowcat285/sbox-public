@@ -380,8 +380,8 @@ public sealed unsafe partial class Device
 		for ( int i = 0; i < frames.Length; i++ )
 		{
 			if ( i == FrameSlot ) continue;
-			graphicsQueue.Wait( frames[i].Graphics );
-			computeQueue.Wait( frames[i].Compute );
+			Waited( QueueWaitReason.Drain, graphicsQueue.Wait( frames[i].Graphics ) );
+			Waited( QueueWaitReason.Drain, computeQueue.Wait( frames[i].Compute ) );
 		}
 	}
 
@@ -1729,6 +1729,17 @@ public sealed unsafe partial class Device
 	/// </summary>
 	public void WriteTexture( TextureHandle texture, ReadOnlySpan<byte> data, int mip = 0, int layer = 0, ImageLayout from = ImageLayout.Undefined )
 	{
+		var info = InfoOf( texture );
+		WriteTextureRows( texture, data, mip, layer, 0, Math.Max( info.Height >> mip, 1 ), from );
+	}
+
+	/// <summary>
+	/// As <see cref="WriteTexture"/>, only the band of a 2D mip's <paramref name="height"/> texel rows from <paramref name="y"/>
+	/// (a multiple of the format's block height): a mip written a band at a time, each band after the first from
+	/// <see cref="ImageLayout.ShaderRead"/> so the bands before it stay.
+	/// </summary>
+	public void WriteTextureRows( TextureHandle texture, ReadOnlySpan<byte> data, int mip, int layer, int y, int height, ImageLayout from )
+	{
 		var deferred = DeferredUploads();
 		var list = deferred ?? BeginCommandList( QueueType.Graphics, "WriteTexture" );
 		try
@@ -1749,7 +1760,7 @@ public sealed unsafe partial class Device
 				LayerCount = 1,
 			} );
 
-			list.UpdateTexture( texture, data, mip, layer, Math.Max( info.Width >> mip, 1 ), Math.Max( info.Height >> mip, 1 ) );
+			list.UpdateTexture( texture, data, mip, layer, Math.Max( info.Width >> mip, 1 ), height, 0, y );
 			list.Barrier( new TextureBarrier
 			{
 				Texture = texture,

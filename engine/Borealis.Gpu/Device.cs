@@ -799,6 +799,31 @@ public sealed unsafe partial class Device : IDisposable
 	}
 
 	/// <summary>
+	/// The most the largest device-local heap's use (<see cref="DeviceLocalMemory"/>) has reached since
+	/// <see cref="ResetPeakDeviceLocal"/>, counted as memory blocks are made, between frames too.
+	/// </summary>
+	public long PeakDeviceLocalUsed => Allocator.PeakUsage( LargestDeviceLocalHeap() );
+
+	/// <summary>Start <see cref="PeakDeviceLocalUsed"/> again from the use now (a load's start).</summary>
+	public void ResetPeakDeviceLocal() => Allocator.ResetPeaks();
+
+	int LargestDeviceLocalHeap()
+	{
+		Span<MemoryHeapBudget> heaps = stackalloc MemoryHeapBudget[16];
+		var count = Allocator.GetHeaps( heaps );
+		int largest = 0;
+		long size = 0;
+		foreach ( var heap in heaps[..count] )
+		{
+			if ( !heap.DeviceLocal || heap.Size <= size ) continue;
+			size = heap.Size;
+			largest = heap.Index;
+		}
+
+		return largest;
+	}
+
+	/// <summary>
 	/// Each memory heap's budget and use, written into <paramref name="heaps"/> as far as it reaches (16 is enough for any
 	/// device); the number of heaps. Allocates nothing.
 	/// </summary>
@@ -954,8 +979,8 @@ public sealed unsafe partial class Device : IDisposable
 	void WaitFlushed()
 	{
 		if ( IsLost ) return;
-		graphicsQueue.Wait( Volatile.Read( ref graphicsQueue.Flushed ) );
-		if ( computeQueue != graphicsQueue ) computeQueue.Wait( Volatile.Read( ref computeQueue.Flushed ) );
+		Waited( QueueWaitReason.Drain, graphicsQueue.Wait( Volatile.Read( ref graphicsQueue.Flushed ) ) );
+		if ( computeQueue != graphicsQueue ) Waited( QueueWaitReason.Drain, computeQueue.Wait( Volatile.Read( ref computeQueue.Flushed ) ) );
 		if ( !IsLost ) Check( Vk.vkDeviceWaitIdle( Vk.Device ), "vkDeviceWaitIdle" );
 	}
 

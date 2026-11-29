@@ -116,6 +116,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		driverUsage = new long[heapCount];
 		driverBudget = new long[heapCount];
 		reservedAtFetch = new long[heapCount];
+		heapPeak = new long[heapCount];
 		for ( int i = 0; i < heapCount; i++ ) driverBudget[i] = (long)(properties.Heap( i ).size / 10 * 8);
 
 		// Small blocks: a part-used block holds back at most this much, and one emptied by a level or play mode goes back
@@ -190,7 +191,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	public long SystemFallbackBytes { get; private set; }
 
 	// Per heap: bytes of blocks and bytes handed out; the driver's usage and budget when last read, and our reserved then
-	readonly long[] heapReserved, heapUsed, driverUsage, driverBudget, reservedAtFetch;
+	readonly long[] heapReserved, heapUsed, driverUsage, driverBudget, reservedAtFetch, heapPeak;
 
 	/// <summary>
 	/// An artificial budget in bytes for each device-local heap, or 0 for the driver's alone: device-local allocations that
@@ -262,6 +263,25 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 			}
 
 			return heapReserved.Length;
+		}
+	}
+
+	/// <summary>
+	/// The most a heap's usage (<see cref="GetHeaps"/>'s, the driver's figure as of its last sample adjusted for what this
+	/// allocator reserved since) has reached as blocks were made, since <see cref="ResetPeaks"/>: a load's peak, which
+	/// sampling between frames misses when what it took was freed before the next.
+	/// </summary>
+	public long PeakUsage( int heap )
+	{
+		lock ( allocationLock ) return heap < heapPeak.Length ? Math.Max( heapPeak[heap], HeapUsage( heap ) ) : 0;
+	}
+
+	/// <summary>Start every heap's <see cref="PeakUsage"/> again from its usage now.</summary>
+	public void ResetPeaks()
+	{
+		lock ( allocationLock )
+		{
+			for ( int i = 0; i < heapPeak.Length; i++ ) heapPeak[i] = HeapUsage( i );
 		}
 	}
 
@@ -1541,7 +1561,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		long longest;
 		while ( ticks > (longest = System.Threading.Interlocked.Read( ref longestDriverAllocation )) && System.Threading.Interlocked.CompareExchange( ref longestDriverAllocation, ticks, longest ) != longest ) { }
 
-		var block = new MemoryBlock( size ) { Memory = memory, TypeIndex = type, Images = image };
+		var block = new MemoryBlock( size ) { Memory = memory, TypeIndex = type, Images = image, DeviceLocal = (properties.Type( type ).propertyFlags & Vk.MemoryDeviceLocal) != 0 };
 		if ( AllocationTrace.Enabled ) AllocationTrace.Note( false, size, type, (byte)(trace | (image ? AllocationTrace.Image : 0) | (content ? AllocationTrace.Content : 0)), frame, start, ticks );
 
 		if ( (properties.Type( type ).propertyFlags & Vk.MemoryHostVisible) != 0 )
@@ -1593,7 +1613,9 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		if ( !block.Dedicated ) KindOf( block ).Blocks.Add( block );
 		if ( block.Used == 0 ) KeepSpare( block );
 		Reserved += block.Size;
-		heapReserved[properties.Type( block.TypeIndex ).heapIndex] += (long)block.Size;
+		var heap = (int)properties.Type( block.TypeIndex ).heapIndex;
+		heapReserved[heap] += (long)block.Size;
+		lock ( allocationLock ) heapPeak[heap] = Math.Max( heapPeak[heap], HeapUsage( heap ) );
 
 		// Only shared blocks: allocations of their own (big streamed textures, upload pages) come and go all the time and
 		// leave no holes, and counting them kept blocks from ever draining while textures streamed. Nor the one block moves

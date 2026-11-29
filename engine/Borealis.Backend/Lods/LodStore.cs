@@ -52,6 +52,18 @@ internal sealed class LodStore : IDisposable
 	/// <summary>Where level ranges' meshlets are asked for, or null.</summary>
 	public MeshletStore Meshlets { get; set; }
 
+	/// <summary>The device's upload budget, which counts the staging its workers hold (<see cref="UploadBudget.Hold"/>); none in tests.</summary>
+	public UploadBudget Uploads { get; init; }
+
+	// An entry's staging buffer goes: uploaded from (once the GPU is done with it), or dropped
+	void FreeStaging( Entry entry )
+	{
+		if ( entry.Staging.IsValid ) gpu.Destroy( entry.Staging );
+		Uploads?.Release( entry.StagingBytes, 0 );
+		entry.StagingBytes = 0;
+		entry.Staging = default;
+	}
+
 	/// <summary>Bytes a frame uploads at most (level indices); the rest waits for the next frame.</summary>
 	public long FrameUploadBytes { get; set; } = 16 << 20;
 
@@ -82,6 +94,7 @@ internal sealed class LodStore : IDisposable
 		/// (<see cref="Stage"/>) for the upload to copy.
 		/// </summary>
 		public BufferHandle Staging;
+		public long StagingBytes;
 		public long[] LevelsAt;
 
 		/// <summary>Cooked levels' own index buffers, with their meshlets, for the levels' meshlet requests; null when made here.</summary>
@@ -117,6 +130,8 @@ internal sealed class LodStore : IDisposable
 		}
 
 		var staging = gpu.CreateBuffer( new BufferInfo { Size = Math.Max( size, 4 ), Usage = BufferUsage.CopySource, Memory = MemoryLocation.Upload, Name = "Borealis LOD staging" } );
+		Uploads?.Hold( Math.Max( size, 4 ), 0 );
+		entry.StagingBytes = Math.Max( size, 4 );
 		var mapped = gpu.Map( staging );
 		for ( int k = 0; k < levels.Length; k++ )
 		{
@@ -158,8 +173,7 @@ internal sealed class LodStore : IDisposable
 			{
 				var entry = ready[i];
 				if ( entry.Range.PageSlot != slot ) continue;
-				if ( entry.Staging.IsValid ) gpu.Destroy( entry.Staging );
-				entry.Staging = default;
+				FreeStaging( entry );
 				ready.RemoveAt( i );
 			}
 
@@ -604,13 +618,8 @@ internal sealed class LodStore : IDisposable
 			}
 		}
 
-		if ( entry.Staging.IsValid )
-		{
-			gpu.Destroy( entry.Staging );
-			Interlocked.Increment( ref StagingFreedLate );
-		}
-
-		entry.Staging = default;
+		if ( entry.Staging.IsValid ) Interlocked.Increment( ref StagingFreedLate );
+		FreeStaging( entry );
 	}
 
 	/// <summary>Staging buffers builds that ended after <see cref="Dispose"/> freed themselves, for tests.</summary>
@@ -711,12 +720,17 @@ internal sealed class LodStore : IDisposable
 				ready.Add( entry );
 			}
 
+			// A chain goes whole: one that doesn't fit what's left of the frame's bytes waits, unless it's the frame's first, so a
+			// chain larger than a frame's bytes still goes
 			for ( int i = 0; i < ready.Count && budget < most; i++ )
 			{
 				var entry = ready[i];
 				if ( !entry.Color ) continue;
+				long chain = 0;
+				foreach ( var level in entry.Chain.Levels ) chain += level.Length * 4L;
+				if ( budget > 0 && budget + chain > most ) break;
 				(publish ??= new()).Add( entry );
-				foreach ( var level in entry.Chain.Levels ) budget += level.Length * 4L;
+				budget += chain;
 				ready.RemoveAt( i-- );
 			}
 		}
@@ -794,8 +808,7 @@ internal sealed class LodStore : IDisposable
 			}
 
 			// Freed once the GPU has run the copies
-			if ( entry.Staging.IsValid ) gpu.Destroy( entry.Staging );
-			entry.Staging = default;
+			FreeStaging( entry );
 			entry.LevelBuffers = null;
 
 			uint[] draws;
@@ -1120,10 +1133,7 @@ internal sealed class LodStore : IDisposable
 		{
 			drained = true;
 			while ( built.TryDequeue( out var entry ) ) ready.Add( entry );
-			foreach ( var entry in ready )
-			{
-				if ( entry.Staging.IsValid ) gpu.Destroy( entry.Staging );
-			}
+			foreach ( var entry in ready ) FreeStaging( entry );
 		}
 
 		if ( table.IsValid ) gpu.Destroy( table );

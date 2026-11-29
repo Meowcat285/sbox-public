@@ -558,8 +558,10 @@ public class TextureStreamingTests : GpuTest
 	[TestMethod]
 	public void GrowthCopiesTheMipsItHolds()
 	{
+		// A texture whose mips are stored compressed: one that decodes, so what's left undecoded shows
 		var content = ContentFiles.FindGame();
-		var path = StreamingTextures( 1 )[0];
+		var path = StreamingTextures( 400 ).FirstOrDefault( p => TextureFile.Read( content.TryRead( p ) ).DecodedBytes > 0 );
+		if ( path is null ) Missing.Content( "No streaming texture stored compressed" );
 		var full = TextureFile.Read( content.TryRead( path ) );
 		foreach ( var copy in new[] { true, false } )
 		{
@@ -570,9 +572,12 @@ public class TextureStreamingTests : GpuTest
 			streamer.CopyResidentMips = copy;
 			using var material = new BackendMaterial( "streamed", null, null, new( StringComparer.OrdinalIgnoreCase ) { ["g_tColor"] = texture } );
 
-			// A step at a time: the mip above the tail first, swapped in, then every mip
+			// A step at a time: the mip above the tail first, swapped in, then every mip. Each step copies exactly the mips the
+			// texture held and writes exactly the finer ones (or, copies off, writes them all)
 			foreach ( var top in new[] { stream.TailTop - 1, 0 } )
 			{
+				var held = stream.ResidentTop;
+				var (written, copied, decoded) = (streamer.WrittenBytes, streamer.CopiedBytes, streamer.DecodedBytes);
 				for ( int frame = 0; frame < 200 && stream.ResidentTop > top; frame++ )
 				{
 					backend.AskTextures( material, Math.Max( stream.MaxSide >> top, 1 ) );
@@ -581,6 +586,9 @@ public class TextureStreamingTests : GpuTest
 				}
 
 				Assert.AreEqual( top, stream.ResidentTop, $"copy {copy}" );
+				Assert.AreEqual( copy ? MipsBytes( full, held, full.Mips ) : 0, streamer.CopiedBytes - copied, $"copy {copy}: bytes copied growing to mip {top}" );
+				Assert.AreEqual( copy ? MipsBytes( full, top, held ) : MipsBytes( full, top, full.Mips ), streamer.WrittenBytes - written, $"copy {copy}: bytes written growing to mip {top}" );
+				Assert.IsTrue( streamer.DecodedBytes - decoded <= streamer.WrittenBytes - written, $"copy {copy}: decoded {streamer.DecodedBytes - decoded} bytes, no more than those written" );
 				SettleImage( backend, texture, Math.Max( texture.Width >> top, 1 ) );
 			}
 
@@ -590,6 +598,145 @@ public class TextureStreamingTests : GpuTest
 			for ( int mip = 0; mip < full.Mips; mip++ ) Assert.IsTrue( ReadMip( texture.Handle, mip ).AsSpan().SequenceEqual( full.Mip( mip ) ), $"copy {copy}: mip {mip}" );
 			Device.WaitIdle();
 		}
+	}
+
+	// Bytes of a file's mips from first up to (not including) end
+	static long MipsBytes( TextureFile file, int first, int end )
+	{
+		long bytes = 0;
+		for ( int mip = first; mip < end; mip++ ) bytes += file.MipBytes( mip );
+		return bytes;
+	}
+
+	/// <summary>
+	/// A texture asked to grow while its last swap still waits (<see cref="Device.ReplaceAfterFrames"/>): its image isn't yet the
+	/// one its resident mips say, so nothing is copied from it; every mip is written from the file, and the image it ends with
+	/// is the file's.
+	/// </summary>
+	[TestMethod]
+	public void GrowthWhileASwapWaitsWritesEveryMip()
+	{
+		var content = ContentFiles.FindGame();
+		var path = StreamingTextures( 1 )[0];
+		var full = TextureFile.Read( content.TryRead( path ) );
+		var after = Device.ReplaceAfterFrames;
+		try
+		{
+			using var backend = new BackendDevice( Device ) { StreamTextures = true };
+			var texture = (BackendTexture)backend.MaterialTextureFile( path );
+			var stream = texture.Stream;
+			var streamer = backend.Streamer;
+			using var material = new BackendMaterial( "streamed", null, null, new( StringComparer.OrdinalIgnoreCase ) { ["g_tColor"] = texture } );
+			Device.ReplaceAfterFrames = 100_000;
+
+			// The mip above the tail, its swap left waiting
+			for ( int frame = 0; frame < 200 && stream.ResidentTop > stream.TailTop - 1; frame++ )
+			{
+				backend.AskTextures( material, Math.Max( stream.MaxSide >> (stream.TailTop - 1), 1 ) );
+				backend.BeginFrame();
+				Thread.Sleep( 5 );
+			}
+
+			Assert.IsTrue( Device.IsReplacing( texture.Handle ), "its swap waits" );
+			var (written, copied) = (streamer.WrittenBytes, streamer.CopiedBytes);
+			for ( int frame = 0; frame < 200 && stream.ResidentTop > 0; frame++ )
+			{
+				backend.AskTextures( material, TextureSizes.All );
+				backend.BeginFrame();
+				Thread.Sleep( 5 );
+			}
+
+			Assert.AreEqual( 0, stream.ResidentTop );
+			Assert.AreEqual( 0, streamer.CopiedBytes - copied, "nothing copied from an image that isn't the resident one yet" );
+			Assert.AreEqual( MipsBytes( full, 0, full.Mips ), streamer.WrittenBytes - written, "every mip written" );
+
+			Device.ReplaceAfterFrames = after;
+			SettleImage( backend, texture, texture.Width );
+			for ( int mip = 0; mip < full.Mips; mip++ ) Assert.IsTrue( ReadMip( texture.Handle, mip ).AsSpan().SequenceEqual( full.Mip( mip ) ), $"mip {mip}" );
+			Device.WaitIdle();
+		}
+		finally
+		{
+			Device.ReplaceAfterFrames = after;
+		}
+	}
+
+	/// <summary>
+	/// A texture's file rebuilt between its tail being made and its growth, the same size and format but other pixels: its
+	/// growth copies nothing from the image of the old file's tail, and every mip it ends with is the new file's.
+	/// </summary>
+	[TestMethod]
+	public void GrowthAfterTheFileIsRebuiltCopiesNothing()
+	{
+		var game = ContentFiles.FindGame();
+		var paths = StreamingTextures( 400 );
+		string first = null, second = null;
+		for ( int i = 0; i < paths.Count && second is null; i++ )
+		{
+			var a = TextureFile.Read( game.TryRead( paths[i] ) );
+			for ( int j = i + 1; j < paths.Count; j++ )
+			{
+				var b = TextureFile.Read( game.TryRead( paths[j] ) );
+				if ( a.Width != b.Width || a.Height != b.Height || a.Format != b.Format || a.Mips != b.Mips || a.TailTop != b.TailTop ) continue;
+				if ( a.Mip( a.TailTop ).SequenceEqual( b.Mip( b.TailTop ) ) ) continue;
+				(first, second) = (paths[i], paths[j]);
+				break;
+			}
+		}
+
+		if ( second is null ) Missing.Content( "No two streaming textures alike but for their pixels" );
+		var rebuilt = File.ReadAllBytes( game.Find( second ) );
+		var expected = TextureFile.Read( rebuilt );
+		var folder = Path.Combine( Path.GetTempPath(), $"borealis-rebuilt-{Guid.NewGuid():N}" );
+		var file = Path.Combine( folder, first + "_c" );
+		Directory.CreateDirectory( Path.GetDirectoryName( file ) );
+		File.WriteAllBytes( file, File.ReadAllBytes( game.Find( first ) ) );
+		try
+		{
+			var content = new ContentFiles( Path.Combine( folder, "empty" ) ) { Resolve = name => name.EndsWith( ".vtex_c", StringComparison.OrdinalIgnoreCase ) ? Path.Combine( folder, name ) : null };
+			Directory.CreateDirectory( Path.Combine( folder, "empty" ) );
+			using var backend = new BackendDevice( Device, content ) { StreamTextures = true };
+			var texture = (BackendTexture)backend.MaterialTextureFile( first );
+			var stream = texture.Stream;
+			Assert.AreEqual( stream.TailTop, stream.ResidentTop );
+			using var material = new BackendMaterial( "streamed", null, null, new( StringComparer.OrdinalIgnoreCase ) { ["g_tColor"] = texture } );
+
+			// Rebuilt: the same path, size and format, the other texture's pixels
+			File.WriteAllBytes( file, rebuilt );
+			for ( int frame = 0; frame < 200 && stream.ResidentTop > 0; frame++ )
+			{
+				backend.AskTextures( material, TextureSizes.All );
+				backend.BeginFrame();
+				Thread.Sleep( 5 );
+			}
+
+			Assert.AreEqual( 0, stream.ResidentTop );
+			Assert.AreEqual( 0, backend.Streamer.MipsCopied, "the old file's tail isn't copied into the new file's image" );
+			SettleImage( backend, texture, texture.Width );
+			for ( int mip = 0; mip < expected.Mips; mip++ ) Assert.IsTrue( ReadMip( texture.Handle, mip ).AsSpan().SequenceEqual( expected.Mip( mip ) ), $"mip {mip}" );
+			Device.WaitIdle();
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>Copies between mips (<see cref="Device.CopyMips"/>) that Vulkan doesn't allow are refused before anything is recorded: into the texture itself, or with a multisampled end.</summary>
+	[TestMethod]
+	public void CopyMipsRefusesInvalidCopies()
+	{
+		var single = Device.CreateTexture( TextureInfo.Texture2D( 64, 64, Format.RGBA8Unorm, name: "Single" ) );
+		var info = TextureInfo.Texture2D( 64, 64, Format.RGBA8Unorm, name: "Multisampled" );
+		info.Samples = 4;
+		info.Usage = TextureUsage.ColorTarget | TextureUsage.Sampled | TextureUsage.CopySource | TextureUsage.CopyDestination;
+		var multi = Device.CreateTexture( info );
+		Assert.ThrowsException<ArgumentException>( () => Device.CopyMips( single, ImageLayout.ShaderRead, 0, single, 0, 1 ) );
+		Assert.ThrowsException<ArgumentException>( () => Device.CopyMips( single, ImageLayout.ShaderRead, 0, multi, 0, 1 ) );
+		Assert.ThrowsException<ArgumentException>( () => Device.CopyMips( multi, ImageLayout.ShaderRead, 0, single, 0, 1 ) );
+		Device.Destroy( single );
+		Device.Destroy( multi );
+		Device.WaitIdle();
 	}
 
 	// One mip of a sampled texture, read back
@@ -607,6 +754,42 @@ public class TextureStreamingTests : GpuTest
 		var data = Device.Map( buffer ).ToArray();
 		Device.Destroy( buffer );
 		return data;
+	}
+
+	/// <summary>
+	/// A mip larger than a frame's share of the uploads (<see cref="TextureStreamer.UploadBytesPerFrame"/>) goes a band of rows
+	/// a frame: no frame uploads more than the share, the texture still reaches its finest mip, and every mip is the file's.
+	/// </summary>
+	[TestMethod]
+	public void AMipLargerThanTheFramesShareGoesInBands()
+	{
+		var content = ContentFiles.FindGame();
+		var path = StreamingTextures( 1 )[0];
+		var full = TextureFile.Read( content.TryRead( path ) );
+		using var backend = new BackendDevice( Device ) { StreamTextures = true };
+		var texture = (BackendTexture)backend.MaterialTextureFile( path );
+		var stream = texture.Stream;
+		var share = full.MipBytes( 0 ) / 4;
+		backend.Streamer.UploadBytesPerFrame = share;
+		using var material = new BackendMaterial( "streamed", null, null, new( StringComparer.OrdinalIgnoreCase ) { ["g_tColor"] = texture } );
+
+		long most = 0;
+		int frames = 0;
+		for ( int frame = 0; frame < 400 && stream.ResidentTop > 0; frame++ )
+		{
+			backend.AskTextures( material, TextureSizes.All );
+			backend.BeginFrame();
+			most = Math.Max( most, backend.Streamer.Uploaded );
+			if ( backend.Streamer.Uploaded > 0 ) frames++;
+			Thread.Sleep( 2 );
+		}
+
+		Assert.AreEqual( 0, stream.ResidentTop, "it gets there" );
+		Assert.IsTrue( most <= share, $"a frame uploaded {most} bytes of a {share}-byte share" );
+		Assert.IsTrue( frames >= 4, $"its top mip took {frames} frames" );
+		SettleImage( backend, texture, texture.Width );
+		for ( int mip = 0; mip < full.Mips; mip++ ) Assert.IsTrue( ReadMip( texture.Handle, mip ).AsSpan().SequenceEqual( full.Mip( mip ) ), $"mip {mip}" );
+		Device.WaitIdle();
 	}
 
 	/// <summary>

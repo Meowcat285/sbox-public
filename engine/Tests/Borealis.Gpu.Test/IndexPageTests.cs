@@ -44,4 +44,50 @@ public class IndexPageTests : GpuTest
 		Assert.IsFalse( tables.TryAddLevelIndices( slot, IndexFormat.UInt16, 16, out _, out _ ), "and then it's full" );
 		Device.WaitIdle();
 	}
+
+	/// <summary>
+	/// The census of an index page shared by two meshes of unaligned sizes, with a generated level at its far end: once one
+	/// mesh goes, its aligned bytes are a hole in a page still held, the level's bytes are levels and not a hole, and the dead
+	/// share is the hole over the page's filled mesh bytes.
+	/// </summary>
+	[TestMethod]
+	public void CensusCountsAnIndexPagesHoleExactly()
+	{
+		using var tables = new GpuDrivenTables( Device ) { LevelRoom = 1f, SmallFirstPages = false };
+		var (_, slot, _) = tables.AddIndices( new byte[1000], IndexFormat.UInt16, rangeBytes: 1000 );
+		var (_, other, _) = tables.AddIndices( new byte[3002], IndexFormat.UInt16 );
+		Assert.AreEqual( slot, other );
+		Assert.IsTrue( tables.TryAddLevelIndices( slot, IndexFormat.UInt16, 600, out _, out _ ) );
+
+		tables.ReleaseRange( slot, 1000 );
+		tables.FreeEmptyPages();
+		var census = tables.Census();
+		Assert.AreEqual( 1, census.Pages );
+		Assert.AreEqual( 1008L, census.IndexHoleBytes, "the mesh's bytes, aligned to 16" );
+		Assert.AreEqual( 0L, census.VertexHoleBytes );
+		Assert.AreEqual( 1008L, census.HeldHoleBytes );
+		Assert.AreEqual( 608L, census.LevelBytes, "the level, aligned, from the page's end" );
+		Assert.AreEqual( 1008L + 3008, census.UsedBytes );
+		Assert.AreEqual( 3008L, census.LiveBytes );
+		Assert.AreEqual( 1, census.PagesWithHoles );
+		Assert.AreEqual( 1008.0 / (1008 + 3008), census.WorstHoleFraction, 1e-9 );
+		Assert.AreEqual( (long)GpuDrivenTables.IndexPageSize, census.WorstHolePageBytes );
+		Assert.AreEqual( 0, census.EmptyPages );
+	}
+
+	/// <summary>
+	/// A page whose first mesh had no indices holds nothing yet but is the one being filled: it isn't counted as waiting to be
+	/// freed, and freeing empty pages leaves it.
+	/// </summary>
+	[TestMethod]
+	public void AnEmptyFillPageIsntWaitingToBeFreed()
+	{
+		using var tables = new GpuDrivenTables( Device ) { SmallFirstPages = false };
+		tables.AddIndices( ReadOnlySpan<byte>.Empty, IndexFormat.UInt32 );
+		Assert.AreEqual( 0, tables.Census().EmptyPages );
+		tables.FreeEmptyPages();
+		Assert.AreEqual( 0, tables.PagesFreed );
+		Assert.AreEqual( 1, tables.Census().Pages );
+		Assert.AreEqual( 0, tables.Census().EmptyPages );
+	}
 }

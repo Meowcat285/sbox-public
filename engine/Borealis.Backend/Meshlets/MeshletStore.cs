@@ -92,6 +92,21 @@ internal sealed class MeshletStore : IDisposable
 	/// </summary>
 	public ScratchPools Scratch { get; init; } = ScratchPools.Shared;
 
+	// A built range that didn't fit a frame's bytes, uploaded first in the next
+	Entry waiting;
+
+	/// <summary>The device's upload budget, which counts the staging its workers hold (<see cref="UploadBudget.Hold"/>); none in tests.</summary>
+	public UploadBudget Uploads { get; init; }
+
+	// An entry's staging buffer goes: uploaded from (once the GPU is done with it), or dropped
+	void FreeStaging( Entry entry )
+	{
+		if ( entry.Staging.IsValid ) gpu.Destroy( entry.Staging );
+		Uploads?.Release( entry.StagingBytes, 0 );
+		entry.StagingBytes = 0;
+		entry.Staging = default;
+	}
+
 	/// <summary>Bytes a frame uploads at most (indices and records); the rest waits for the next frame.</summary>
 	public long FrameUploadBytes { get; set; } = 16 << 20;
 
@@ -122,6 +137,7 @@ internal sealed class MeshletStore : IDisposable
 		/// records, then its local triangles and vertices; null when the upload writes them itself.
 		/// </summary>
 		public BufferHandle Staging;
+		public long StagingBytes;
 		public long IndexBytes, LocalTrianglesAt, LocalVerticesAt, LocalVertexBytes;
 		public long UploadedFrame;
 		public uint PageSlot, First, Count, Global;
@@ -328,7 +344,10 @@ internal sealed class MeshletStore : IDisposable
 		var triangleBytes = local is null ? 0 : local.Triangles.Length * 4L;
 		var vertexBytes = local is null ? 0 : (local.Vertices.Length * (wide ? 4L : 2L) + 3) & ~3L;
 		var tableBytes = entry.Corners is { } firstCorners ? firstCorners.Words.Length * 4L : 0;
-		var staging = gpu.CreateBuffer( new BufferInfo { Size = Math.Max( indexBytes + recordBytes + triangleBytes + vertexBytes + tableBytes, 4 ), Usage = BufferUsage.CopySource, Memory = MemoryLocation.Upload, Name = "Borealis meshlet staging" } );
+		var stagingBytes = Math.Max( indexBytes + recordBytes + triangleBytes + vertexBytes + tableBytes, 4 );
+		var staging = gpu.CreateBuffer( new BufferInfo { Size = stagingBytes, Usage = BufferUsage.CopySource, Memory = MemoryLocation.Upload, Name = "Borealis meshlet staging" } );
+		Uploads?.Hold( stagingBytes, 0 );
+		entry.StagingBytes = stagingBytes;
 		var mapped = gpu.Map( staging );
 		if ( !set.InPlace ) Write( mapped, set.IndexSpan, wide );
 		MemoryMarshal.AsBytes( set.Meshlets.AsSpan() ).CopyTo( mapped[(int)indexBytes..] );
@@ -471,13 +490,8 @@ internal sealed class MeshletStore : IDisposable
 			}
 		}
 
-		if ( entry.Staging.IsValid )
-		{
-			gpu.Destroy( entry.Staging );
-			Interlocked.Increment( ref StagingFreedLate );
-		}
-
-		entry.Staging = default;
+		if ( entry.Staging.IsValid ) Interlocked.Increment( ref StagingFreedLate );
+		FreeStaging( entry );
 		entry.Set?.DropIndices();
 	}
 
@@ -790,18 +804,35 @@ internal sealed class MeshletStore : IDisposable
 			}
 		}
 
-		if ( built.IsEmpty ) return;
+		if ( built.IsEmpty && waiting is null ) return;
 		using var zone = Zones.MeshletUpload.Start();
 		CommandList list = null;
 		long bytes = 0;
 		var most = uploads?.Room( UploadUse.Meshlets ) ?? UploadBudget;
-		while ( bytes < most && built.TryDequeue( out var entry ) )
+		while ( bytes < most )
 		{
-			lock ( gate ) Built++;
+			// The range that didn't fit last frame first, then the next built
+			var entry = waiting;
+			waiting = null;
+			if ( entry is null )
+			{
+				if ( !built.TryDequeue( out entry ) ) break;
+				lock ( gate ) Built++;
+			}
+
 			if ( entry.Set is not { } set )
 			{
 				lock ( gate ) entry.State = State.None;
 				continue;
+			}
+
+			// A range goes whole: one that doesn't fit what's left of the frame's bytes waits for the next frame, unless it's the
+			// frame's first, so a range larger than a frame's bytes still goes
+			var estimate = entry.StagingBytes > 0 ? entry.StagingBytes : (set.InPlace ? 0 : set.IndexCount * 4L) + set.Meshlets.Length * (long)MeshletSet.RecordBytes;
+			if ( bytes > 0 && bytes + estimate > most )
+			{
+				waiting = entry;
+				break;
 			}
 
 			if ( list is null )
@@ -875,8 +906,7 @@ internal sealed class MeshletStore : IDisposable
 			if ( entry.Corners is { } table ) bytes += UploadCorners( list, table, entry );
 
 			// Freed once the GPU has run the copies
-			if ( staging.IsValid ) gpu.Destroy( staging );
-			entry.Staging = default;
+			FreeStaging( entry );
 
 			lock ( gate )
 			{
@@ -1091,10 +1121,11 @@ internal sealed class MeshletStore : IDisposable
 		lock ( gate )
 		{
 			drained = true;
+			if ( waiting is not null ) FreeStaging( waiting );
+			waiting = null;
 			while ( built.TryDequeue( out var entry ) )
 			{
-				if ( entry.Staging.IsValid ) gpu.Destroy( entry.Staging );
-				entry.Staging = default;
+				FreeStaging( entry );
 			}
 		}
 

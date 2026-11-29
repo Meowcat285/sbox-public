@@ -25,6 +25,9 @@ internal sealed class MemoryBlock
 	/// <summary>Whether it holds device allocations made in system memory because video memory was full or over budget.</summary>
 	public bool Fallback;
 
+	/// <summary>Whether its memory type is device-local (mapped or not: an integrated GPU's, or host-visible video memory).</summary>
+	public bool DeviceLocal;
+
 	/// <summary>Whether it's a big buffer's own allocation, which can be kept empty as a spare for the next of its size.</summary>
 	public bool Reusable;
 

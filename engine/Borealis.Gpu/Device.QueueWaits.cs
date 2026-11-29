@@ -23,11 +23,14 @@ public enum QueueWaitReason
 
 	/// <summary>A swap chain's present waiting for its frame to be drawn (<see cref="SwapChain.PresentWaitsForGpu"/>): pacing, not a stall.</summary>
 	Present,
+
+	/// <summary>Everything earlier waited for at once: <see cref="Device.WaitForEarlierFrames"/> (a growing cache), <see cref="Device.WaitIdle"/>.</summary>
+	Drain,
 }
 
 public sealed partial class Device
 {
-	const int QueueWaitReasons = 5;
+	const int QueueWaitReasons = 6;
 	readonly long[] queueWaitTicks = new long[QueueWaitReasons];
 	readonly long[] queueWaitCounts = new long[QueueWaitReasons];
 
@@ -37,7 +40,7 @@ public sealed partial class Device
 	/// </summary>
 	public long QueueWaitTicksFor( QueueWaitReason reason ) => Interlocked.Read( ref queueWaitTicks[(int)reason] );
 
-	/// <summary>Waits for <paramref name="reason"/> that found the GPU not there yet, so far.</summary>
+	/// <summary>Waits for <paramref name="reason"/> that found the GPU not there yet, so far: one for each queue that blocked.</summary>
 	public long QueueWaitsFor( QueueWaitReason reason ) => Interlocked.Read( ref queueWaitCounts[(int)reason] );
 
 	/// <summary>Every <see cref="QueueWaitTicksFor"/> added up but <see cref="QueueWaitReason.Present"/>'s (pacing): the stalls.</summary>
@@ -71,9 +74,8 @@ public sealed partial class Device
 	bool WaitSubmitted( QueueWaitReason reason )
 	{
 		var (graphics, compute) = (graphicsQueue.Submitted, computeQueue.Submitted);
-		var ticks = graphicsQueue.Wait( graphics );
-		if ( computeQueue != graphicsQueue ) ticks += computeQueue.Wait( compute );
-		Waited( reason, ticks );
+		Waited( reason, graphicsQueue.Wait( graphics ) );
+		if ( computeQueue != graphicsQueue ) Waited( reason, computeQueue.Wait( compute ) );
 		return SeenToFinish( new SyncPoint( QueueType.Graphics, graphics ) ) && SeenToFinish( new SyncPoint( QueueType.Compute, compute ) );
 	}
 

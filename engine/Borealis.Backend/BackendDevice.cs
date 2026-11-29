@@ -247,8 +247,8 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// </summary>
 	public bool GpuDriven { get; set; }
 
-	/// <summary>The GPU-driven tables' records and bytes, for reports.</summary>
-	public string GpuDrivenReport => gpuDrivenTables is not { } t ? "off" : $"{t.Records.Geometry} geometry, {t.Records.Draws} draw and {t.Records.Materials} material records ({t.Bytes.Geometry / 1024} + {t.Bytes.Draws / 1024} + {t.Bytes.Materials / 1024} KiB), {t.Bytes.Pages / (1 << 20)} MiB of pages; visibility {t.VisibilityUse.Bits / 8 / (1 << 20)} of {t.OwnerVisibilityBits / 8 / (1 << 20)} MiB of owners' vertex bits ({t.VisibilityGrowths} growths), {t.VisibilityNoRoom} requests without room, {t.VisibilityRunsAged} runs let go unnamed"
+	/// <summary>The GPU-driven tables' records and bytes, and what their pages hold (<see cref="GpuDrivenTables.Census"/>), for reports.</summary>
+	public string GpuDrivenReport => gpuDrivenTables is not { } t ? "off" : $"{t.Records.Geometry} geometry, {t.Records.Draws} draw and {t.Records.Materials} material records ({t.Bytes.Geometry / 1024} + {t.Bytes.Draws / 1024} + {t.Bytes.Materials / 1024} KiB), {t.Bytes.Pages / (1 << 20)} MiB of pages; visibility {t.VisibilityUse.Bits / 8 / (1 << 20)} of {t.OwnerVisibilityBits / 8 / (1 << 20)} MiB of owners' vertex bits ({t.VisibilityGrowths} growths), {t.VisibilityNoRoom} requests without room, {t.VisibilityRunsAged} runs let go unnamed; pages: {t.Census()}"
 		+ (GpuDrivenLeftClassic.IsEmpty ? "" : "; aggregate batches left classic (batch draws while timed, shader, mode, why): " + string.Join( ", ", GpuDrivenLeftClassic.OrderByDescending( x => x.Value ).Select( x => $"{x.Value} {x.Key}" ) ));
 
 	/// <summary>While <see cref="TimeDraws"/>, aggregate batches the GPU-driven path left to the classic one, by shader, mode and why.</summary>
@@ -982,7 +982,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			{
 				if ( !meshletStoreTried )
 				{
-					meshletStore = Borealis.Backend.Meshlets.MeshOptimizer.Available ? new Borealis.Backend.Meshlets.MeshletStore( Gpu, Borealis.Backend.Meshlets.MeshletConfig.Parse( SwitchValue( "-meshlets" ) ), MeshletThreads, MeshletCacheFolder() ) { LocalData = MeshletTasks && Gpu.Capabilities.MeshShaders, CornerData = IdsNormals, UseCooked = CookedMeshlets, Scratch = Scratch } : null;
+					meshletStore = Borealis.Backend.Meshlets.MeshOptimizer.Available ? new Borealis.Backend.Meshlets.MeshletStore( Gpu, Borealis.Backend.Meshlets.MeshletConfig.Parse( SwitchValue( "-meshlets" ) ), MeshletThreads, MeshletCacheFolder() ) { LocalData = MeshletTasks && Gpu.Capabilities.MeshShaders, CornerData = IdsNormals, UseCooked = CookedMeshlets, Scratch = Scratch, Uploads = Uploads } : null;
 					if ( meshletStore is not null ) gpuDrivenTables.Meshlets = meshletStore;
 					Volatile.Write( ref meshletStoreTried, true );
 				}
@@ -1129,7 +1129,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			{
 				if ( !lodStoreTried )
 				{
-					lodStore = new Borealis.Backend.Lods.LodStore( Gpu, gpuDrivenTables, Borealis.Backend.Lods.LodConfig.Default with { Permissive = permissiveLods }, LodThreads, CacheFolder( "-no-lod-cache", "borealislods" ) ) { UseCooked = CookedMeshlets, Scratch = Scratch };
+					lodStore = new Borealis.Backend.Lods.LodStore( Gpu, gpuDrivenTables, Borealis.Backend.Lods.LodConfig.Default with { Permissive = permissiveLods }, LodThreads, CacheFolder( "-no-lod-cache", "borealislods" ) ) { UseCooked = CookedMeshlets, Scratch = Scratch, Uploads = Uploads };
 					gpuDrivenTables.Lods = lodStore;
 					Volatile.Write( ref lodStoreTried, true );
 				}
@@ -1344,7 +1344,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	{
 		// Read ahead on a worker for a model loading asynchronously (LoadModelAsync), else from the content's folders or
 		// packages (a map's VPK); a streamed texture's tail, unless it doesn't stream. Its mips are pooled until written.
-		if ( readTextures.Remove( path, out var ahead ) ) CountAhead( ahead.File, -1 );
+		if ( readTextures.Remove( path, out var ahead ) ) CountAhead( ahead, -1 );
 		try
 		{
 			if ( !streamed && ahead.File?.TopMip > 0 )
@@ -1695,9 +1695,12 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 				var world = read ?? Borealis.Source2.World.WorldFile.Load( Content, $"{folder}/world.vwrld" );
 
 				// Their mips and slices written with the frame's next submission, not each waited for
+				// and counted in the models' share of the frame's uploads, as what a model makes is
+				var deferred = Gpu.DeferredUploadBytes;
 				using ( Zones.MapLightmaps.Start() )
 				using ( WaitForLightmapUploads ? default : Gpu.DeferUploads() )
 					made = LightmapParameters( world.Lightmaps, world.LightmapUvScale );
+				Uploads.Charge( UploadUse.Models, Gpu.DeferredUploadBytes - deferred );
 				mapLightmapPaths[folder] = [.. world.Lightmaps];
 			}
 			catch ( Exception e ) when ( e is IOException or InvalidDataException or KeyNotFoundException )

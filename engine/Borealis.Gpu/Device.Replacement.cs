@@ -87,14 +87,14 @@ public sealed unsafe partial class Device
 			throw new ArgumentException( $"{next.Info.Name} can't take {live.Info.Name}'s place: its format, dimension, layers, samples or usage differ" );
 		}
 
-		var bytes = (long)next.Memory.Size;
-		var leaving = (long)live.Memory.Size;
+		var bytes = VideoBytes( next.Memory );
+		var leaving = VideoBytes( live.Memory );
 		TextureHandle superseded;
 		var had = false;
 		lock ( replacements )
 		{
 			had = replacements.Remove( texture, out superseded );
-			if ( had ) replaceBytes -= (long)Get( superseded ).Memory.Size;
+			if ( had ) replaceBytes -= VideoBytes( Get( superseded ).Memory );
 			else
 			{
 				if ( replacements.Count == 0 ) (replaceSince, replaceSinceTicks) = (FrameNumber, System.Diagnostics.Stopwatch.GetTimestamp());
@@ -106,6 +106,19 @@ public sealed unsafe partial class Device
 		}
 
 		if ( had ) Destroy( superseded );
+	}
+
+	// A texture destroyed with a replacement waiting (its memory, live): the replacement's forgotten, and its image, which
+	// the caller destroys, returned
+	TextureHandle CancelReplacement( TextureHandle texture, in Memory.Allocation live )
+	{
+		lock ( replacements )
+		{
+			if ( replacements.Count == 0 || !replacements.Remove( texture, out var image ) ) return default;
+			replaceBytes -= VideoBytes( Get( image ).Memory );
+			replacedBytes -= VideoBytes( live );
+			return image;
+		}
 	}
 
 	/// <summary>Have every waiting replacement swapped in by the next <see cref="BeginFrame"/>: video memory ran short.</summary>

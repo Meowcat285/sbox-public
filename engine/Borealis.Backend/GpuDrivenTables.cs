@@ -303,12 +303,12 @@ internal sealed class GpuDrivenTables : IDisposable
 		lock ( pagesLock )
 		{
 			var census = new PageCensus();
-			Count( ref census, vertexPagesBySlot, vertices: true );
-			Count( ref census, indexPagesBySlot, vertices: false );
+			Count( ref census, vertexPagesBySlot, vertices: true, emptyPages );
+			Count( ref census, indexPagesBySlot, vertices: false, emptyPages );
 			return census;
 		}
 
-		static void Count( ref PageCensus census, Dictionary<int, Page> pages, bool vertices )
+		static void Count( ref PageCensus census, Dictionary<int, Page> pages, bool vertices, List<Page> waiting )
 		{
 			foreach ( var page in pages.Values )
 			{
@@ -320,7 +320,8 @@ internal sealed class GpuDrivenTables : IDisposable
 				census.LevelBytes += page.Size - page.Limit;
 				if ( vertices ) census.VertexHoleBytes += holes;
 				else census.IndexHoleBytes += holes;
-				if ( page.Live <= 0 )
+				// Waiting to be freed only once it's queued: a page filled with nothing yet (an empty first mesh) is held
+				if ( page.Live <= 0 && waiting.Contains( page ) )
 				{
 					census.EmptyPages++;
 					census.EmptyHoleBytes += holes;
@@ -359,7 +360,7 @@ internal sealed class GpuDrivenTables : IDisposable
 		/// <inheritdoc cref="VertexHoleBytes"/>
 		public long IndexHoleBytes;
 
-		/// <summary>Pages no mesh holds any more, waiting to be freed (<see cref="FreeEmptyPages"/>).</summary>
+		/// <summary>Pages no mesh holds any more, queued to be freed (<see cref="FreeEmptyPages"/>).</summary>
 		public int EmptyPages;
 
 		/// <summary>Pages still held with released ranges in them, the largest dead share of one's filled bytes, and that page's size.</summary>

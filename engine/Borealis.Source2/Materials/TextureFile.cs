@@ -139,6 +139,7 @@ public sealed class TextureFile
 		pooledMips[mip] = piece;
 		MipData[mip] = piece.Array;
 		mipOffsets[mip] = piece.Offset;
+		DecodedBytes += size;
 	}
 
 	// The file's piece back once no mip is read from it
@@ -205,7 +206,7 @@ public sealed class TextureFile
 	/// arrays, given back with <see cref="Release"/> once they're written, so streaming makes no garbage. A PNG's mips are
 	/// never pooled.
 	/// </summary>
-	public static TextureFile Read( ReadOnlySpan<byte> data, int top, bool pooled ) => Read( data, top, pooled, default, true );
+	public static TextureFile Read( ReadOnlySpan<byte> data, int top, bool pooled ) => Read( data, top, pooled, default, int.MaxValue );
 
 	/// <summary>
 	/// As <see cref="Read(ReadOnlySpan{byte}, int, bool)"/> pooled, from a <see cref="ContentBuffers"/> piece of the file's
@@ -214,11 +215,18 @@ public sealed class TextureFile
 	/// ones in it too, for <see cref="Stage"/> to decode straight into its upload buffer (or <see cref="Decode"/>, or
 	/// <see cref="Mip"/> as it's asked for).
 	/// </summary>
-	public static TextureFile ReadPooled( ContentBuffer file, int top, bool decode = true )
+	public static TextureFile ReadPooled( ContentBuffer file, int top, bool decode = true ) => ReadPooledUndecodedFrom( file, top, decode ? int.MaxValue : 0 );
+
+	/// <summary>
+	/// As <see cref="ReadPooled(ContentBuffer, int, bool)"/>, decoding only the mips finer than <paramref name="undecodedFrom"/>:
+	/// those from it on are left in the file, decoded if they're asked for (<see cref="Mip"/>). A streamed texture's growth
+	/// copies the mips it holds on the GPU and needs only the finer ones decoded.
+	/// </summary>
+	public static TextureFile ReadPooledUndecodedFrom( ContentBuffer file, int top, int undecodedFrom )
 	{
 		try
 		{
-			return Read( file.Span, top, true, file, decode );
+			return Read( file.Span, top, true, file, undecodedFrom );
 		}
 		catch
 		{
@@ -227,12 +235,14 @@ public sealed class TextureFile
 		}
 	}
 
-	static TextureFile Read( ReadOnlySpan<byte> data, int top, bool pooled, ContentBuffer owned, bool decode )
+	static TextureFile Read( ReadOnlySpan<byte> data, int top, bool pooled, ContentBuffer owned, int undecodedFrom )
 	{
 		var header = new Header( data );
 		top = Math.Clamp( top < 0 ? header.TailTop : top, 0, header.Mips - 1 );
 
 		var mipData = new byte[header.Mips][];
+		var hashes = new long[header.Mips];
+		long decoded = 0;
 		ContentBuffer[] pieces = null;
 		int[] offsets = null, positions = null, storedSizes = null;
 		var inFile = false;
@@ -278,6 +288,7 @@ public sealed class TextureFile
 					}
 
 					var source = data.Slice( position, stored );
+					hashes[mip] = Hash( source );
 					if ( !owned.IsNull )
 					{
 						positions[mip] = position;
@@ -291,7 +302,7 @@ public sealed class TextureFile
 						offsets[mip] = owned.Offset + position;
 						inFile = true;
 					}
-					else if ( !owned.IsNull && !decode )
+					else if ( !owned.IsNull && mip >= undecodedFrom )
 					{
 						inFile = true;
 					}
@@ -302,12 +313,14 @@ public sealed class TextureFile
 						mipData[mip] = piece.Array;
 						offsets[mip] = piece.Offset;
 						Decompress( source, piece.Span, header.Compression );
+						if ( stored != size ) decoded += size;
 					}
 					else
 					{
 						var bytes = new byte[size];
 						mipData[mip] = bytes;
 						Decompress( source, bytes, header.Compression );
+						if ( stored != size ) decoded += size;
 					}
 
 					position += stored;
@@ -351,7 +364,40 @@ public sealed class TextureFile
 			filePositions = positions,
 			fileStored = storedSizes,
 			compression = header.Compression,
+			mipHashes = hashes,
+			DecodedBytes = decoded,
 		};
+	}
+
+	/// <summary>Bytes of compressed mips decompressed so far, as it was read and since (<see cref="Mip"/>): not those stored raw.</summary>
+	public long DecodedBytes { get; private set; }
+
+	// Each read mip's stored bytes, hashed as they're read (0 for a PNG's, which are made from it)
+	long[] mipHashes;
+
+	static long Hash( ReadOnlySpan<byte> bytes )
+	{
+		var hash = new HashCode();
+		hash.AddBytes( bytes );
+		return (long)(uint)hash.ToHashCode() << 32 | (uint)bytes.Length;
+	}
+
+	/// <summary>
+	/// A hash of what the file stores for the mips from <paramref name="from"/> to the last (each mip's stored bytes, hashed
+	/// as it was read; this process's only): two reads of a texture give the same one for the same mips unless the file
+	/// changed between them. 0 when they weren't all read, or are a PNG's.
+	/// </summary>
+	public long ContentHash( int from )
+	{
+		if ( mipHashes is null || from < TopMip || from >= Mips ) return 0;
+		var hash = new HashCode();
+		for ( int mip = from; mip < Mips; mip++ )
+		{
+			if ( mipHashes[mip] == 0 ) return 0;
+			hash.Add( mipHashes[mip] );
+		}
+
+		return (long)(uint)hash.ToHashCode() << 32 | (uint)(Mips - from) | 1L << 31;
 	}
 
 	/// <summary>
@@ -564,6 +610,40 @@ public sealed class TextureFile
 			Name = name,
 			Content = true,
 		} );
+	}
+
+	/// <summary>Block rows of a mip: what <see cref="WriteRows"/> writes a band of.</summary>
+	public int MipRows( int mip ) => Format.Rows( Math.Max( Height >> mip, 1 ) );
+
+	/// <summary>
+	/// Write a band of one read mip into <see cref="CreateEmpty"/>'s texture: block rows from <paramref name="firstRow"/>, as
+	/// many whole rows as fit <paramref name="maxBytes"/> (at least one with <paramref name="atLeastOne"/>), so a mip larger
+	/// than a frame's uploads goes over several. A volume or a texture of several slices goes whole, if it fits or
+	/// <paramref name="atLeastOne"/>. The rows written; their bytes in <paramref name="bytes"/>.
+	/// </summary>
+	public int WriteRows( Device gpu, TextureHandle texture, int mip, int firstRow, long maxBytes, bool atLeastOne, out long bytes )
+	{
+		bytes = 0;
+		var rows = MipRows( mip );
+		var data = Mip( mip );
+		if ( Slices > 1 || Dimension == TextureDimension.Texture3D )
+		{
+			if ( data.Length > maxBytes && !atLeastOne ) return 0;
+			bytes = Write( gpu, texture, mip );
+			return rows;
+		}
+
+		var pitch = Format.RowPitch( Math.Max( Width >> mip, 1 ) );
+		var count = (int)Math.Min( rows - firstRow, Math.Max( maxBytes, 0 ) / pitch );
+		if ( count <= 0 && atLeastOne ) count = 1;
+		if ( count <= 0 ) return 0;
+
+		var blockHeight = Format.IsCompressed() ? 4 : 1;
+		var height = Math.Max( Height >> mip, 1 );
+		var y = firstRow * blockHeight;
+		gpu.WriteTextureRows( texture, data.Slice( firstRow * pitch, count * pitch ), mip - TopMip, 0, y, Math.Min( count * blockHeight, height - y ), firstRow == 0 ? ImageLayout.Undefined : ImageLayout.ShaderRead );
+		bytes = (long)count * pitch;
+		return count;
 	}
 
 	/// <summary>Write one read mip, every slice, into <see cref="CreateEmpty"/>'s texture; its bytes.</summary>

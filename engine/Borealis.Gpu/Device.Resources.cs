@@ -740,7 +740,8 @@ public sealed unsafe partial class Device
 	{
 		var from = InfoOf( source );
 		var to = InfoOf( destination );
-		if ( from.Dimension != TextureDimension.Texture2D || to.Dimension != TextureDimension.Texture2D || from.Format != to.Format || from.Layers != to.Layers || from.Samples > 1 ) throw new ArgumentException( $"{from.Name}'s mips can't be copied into {to.Name}: copies are between 2D textures of one format and layer count" );
+		if ( source == destination ) throw new ArgumentException( $"{from.Name}'s mips can't be copied into itself" );
+		if ( from.Dimension != TextureDimension.Texture2D || to.Dimension != TextureDimension.Texture2D || from.Format != to.Format || from.Layers != to.Layers || from.Samples > 1 || to.Samples > 1 ) throw new ArgumentException( $"{from.Name}'s mips can't be copied into {to.Name}: copies are between single-sampled 2D textures of one format and layer count" );
 		ArgumentOutOfRangeException.ThrowIfNegative( sourceMip );
 		ArgumentOutOfRangeException.ThrowIfNegative( destinationMip );
 		ArgumentOutOfRangeException.ThrowIfGreaterThan( sourceMip + mips, from.Mips, nameof( mips ) );
@@ -1334,15 +1335,13 @@ public sealed unsafe partial class Device
 		/// <summary>This, tagged with the queues' values it waits for.</summary>
 		public Garbage Tagged( ulong graphics, ulong compute ) => new( this, graphics, compute );
 
-		/// <summary>The video memory a buffer or texture holds (not mapped memory, which is the CPU's to write); 0 for anything else.</summary>
+		/// <summary>The device-local memory a buffer or texture holds (<see cref="VideoBytes"/>); 0 for anything else.</summary>
 		public long MemoryBytes => Kind switch
 		{
 			GarbageKind.Buffer => VideoBytes( Buffer.Memory ),
 			GarbageKind.Texture => VideoBytes( Texture.Memory ),
 			_ => 0,
 		};
-
-		static long VideoBytes( in Allocation memory ) => memory.Block is { Mapped: 0 } ? (long)memory.Size : 0;
 	}
 
 	readonly List<Garbage> garbage = new();
@@ -1374,7 +1373,13 @@ public sealed unsafe partial class Device
 	long retiringBytes;
 
 	/// <summary>
-	/// Bytes of video memory (not mapped) held by buffers and textures destroyed and not freed yet: waiting for the GPU to
+	/// An allocation's bytes if its memory type is device-local, mapped or not (an integrated GPU's memory, host-visible
+	/// video memory); 0 for system memory. What <see cref="RetiringBytes"/> and the replacements' bytes count.
+	/// </summary>
+	internal static long VideoBytes( in Allocation memory ) => memory.Block is { DeviceLocal: true } ? (long)memory.Size : 0;
+
+	/// <summary>
+	/// Bytes of device-local memory (<see cref="VideoBytes"/>) held by buffers and textures destroyed and not freed yet: waiting for the GPU to
 	/// finish the frames that may use them. Memory a load or a stream's swap has let go of but can't reuse yet.
 	/// </summary>
 	public long RetiringBytes => Interlocked.Read( ref retiringBytes );
@@ -1489,6 +1494,9 @@ public sealed unsafe partial class Device
 		}
 
 		Defer( new Garbage( record ) );
+
+		// A new image waiting to be swapped in goes with it, counted once: as retiring, not as replacing or replaced too
+		if ( CancelReplacement( texture, record.Memory ) is { IsValid: true } waiting ) Destroy( waiting );
 	}
 
 	void FreeTexture( in TextureRecord record )
