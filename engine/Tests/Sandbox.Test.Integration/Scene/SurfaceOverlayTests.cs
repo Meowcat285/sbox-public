@@ -192,7 +192,7 @@ public class SurfaceOverlayTests
 	/// <summary>
 	/// A Hammer quad mesh as a .vmap stores it: half-edge streams and per-corner texture coordinates.
 	/// </summary>
-	static string QuadMesh( string type, string name, Vector3[] corners, Vector2[] uvs, string material, string extra = "" )
+	internal static string QuadMesh( string type, string name, Vector3[] corners, Vector2[] uvs, string material, string extra = "" )
 	{
 		static string Ints( params int[] values ) => string.Join( ", ", values.Select( v => $"\"{v}\"" ) );
 		static string Stream( string semantic, string type, IEnumerable<string> values ) => $$"""

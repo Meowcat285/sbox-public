@@ -39,6 +39,12 @@ static partial class MapSceneImporter
 		public SourceNode[] Children;
 		public SourceNode Target;
 		public Element Overlay;
+		/// <summary>A tile or tile set's Hammer data.</summary>
+		public Element TileElement;
+		/// <summary>A tile mesh's painted faces, one per tile placed among its children.</summary>
+		public List<TileFaceRecord> TileFaces;
+		/// <summary>A tile mesh whose faces all lie under tiles that hide them.</summary>
+		public bool TileMeshHidden;
 		public Element[] Connections;
 		public SourceNode SkyboxWorld;
 		public bool IsSkyboxWorld;

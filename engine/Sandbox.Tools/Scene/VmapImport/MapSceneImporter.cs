@@ -126,6 +126,8 @@ internal static partial class MapSceneImporter
 		public LightingChoice Lighting { get; }
 		public IReadOnlyList<string> Warnings => conversion.Warnings;
 		public IReadOnlyCollection<string> Prefabs => conversion.Prefabs.Keys;
+		/// <summary>The tile sets made from the map's Hammer tile sets, by the path they'd be saved to.</summary>
+		public IReadOnlyDictionary<string, TileSet> TileSets => conversion.TileSets;
 
 		public void Dispose() => conversion.Dispose();
 	}
@@ -216,12 +218,14 @@ internal static partial class MapSceneImporter
 		{
 			foreach ( var (path, prefab) in Prefabs ) yield return (path, prefab);
 			foreach ( var (path, skybox) in Skyboxes ) yield return (path, skybox);
+			foreach ( var (path, set) in TileSets ) yield return (path, set);
 			yield return (scenePath, scene);
 		}
 
 		public void Save( SceneFile file )
 		{
 			foreach ( var (path, skybox) in Skyboxes ) SaveNewResource( path, skybox );
+			foreach ( var (path, set) in TileSets ) SaveNewResource( path, set );
 			SaveNewResource( scenePath, file );
 
 			// Registration creates asset metadata. Wait until all source files are on disk.
@@ -256,6 +260,7 @@ internal static partial class MapSceneImporter
 			if ( saved ) return;
 			foreach ( var prefab in Prefabs.Values ) prefab.DestroyInternal();
 			foreach ( var skybox in Skyboxes.Values ) skybox.DestroyInternal();
+			foreach ( var set in TileSets.Values ) set.DestroyInternal();
 			// A failed import owns only the files it created. Shared grading textures are content-addressed.
 			foreach ( var path in createdFiles )
 			{
@@ -429,6 +434,12 @@ internal static partial class MapSceneImporter
 			}
 
 			ConvertChildren( node, result );
+
+			if ( node.TileFaces is not null ) ConvertTileMesh( node, result );
+
+			// A tile set also becomes a tile set asset, each tile a prefab, to paint with the Tiles tool.
+			if ( node.TypeString == "CMapTileSet" && node.TileElement is not null )
+				conversion.ConvertTileSet( node, $"{node.Name}_{node.NodeId}" );
 
 			if ( node.Kind == NodeKind.Entity && node.Entity.TypeName == "func_water" )
 				ConvertWater( result, node.Entity, conversion.Warnings );

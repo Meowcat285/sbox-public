@@ -398,6 +398,7 @@ static partial class MapSceneImporter
 						break;
 					case "CMapTile":
 						node.Kind = NodeKind.GroupOrMesh;
+						node.TileElement = element;
 						tileData.Add( node, element );
 						break;
 					case "CMapDotaTileGrid":
@@ -413,6 +414,7 @@ static partial class MapSceneImporter
 					case "CMapGlobalTileGridMaps":
 						goto case "CMapGroup";
 					case "CMapTileSet":
+						node.TileElement = element;
 						tileData.Add( node, element );
 						goto case "CMapGroup";
 					case "CMapIsoSurface":

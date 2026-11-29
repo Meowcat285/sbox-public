@@ -61,10 +61,16 @@ static partial class MapSceneImporter
 		return selected;
 	}
 
+	/// <summary>
+	/// One face of a Hammer tile mesh: the tile set (its node and the map it came from), the tile placed, and the placement node.
+	/// </summary>
+	internal sealed record TileFaceRecord( int Face, SourceNode Set, string SetMap, SourceNode Tile, SourceNode Placement );
+
 	sealed partial class VmapReader
 	{
 		readonly Dictionary<SourceNode, Element> tileData = new();
 		readonly Dictionary<SourceNode, Element> ownerSet = new();
+		readonly Dictionary<SourceNode, SourceNode> ownerSetNode = new();
 		readonly Dictionary<(Element Set, int Index, int SkyboxSlot, int Limit), Dictionary<string, string>> materialSets = new();
 		readonly Dictionary<SourceNode, Dictionary<int, SourceNode>> tileSets = new();
 
@@ -72,15 +78,18 @@ static partial class MapSceneImporter
 		{
 			if ( tileSets.TryGetValue( world, out var tiles ) ) return tiles;
 			tiles = new();
-			void Visit( SourceNode node, Element set )
+			void Visit( SourceNode node, Element set, SourceNode setNode )
 			{
 				if ( node.NodeId > 0 ) tiles.Add( node.NodeId, node );
-				if ( node.TypeString == "CMapTileSet" ) set = tileData[node];
+				if ( node.TypeString == "CMapTileSet" ) { set = tileData[node]; setNode = node; }
 				if ( node.TypeString is "CMapTile" or "CMapTileProxy" or "CMapGroupProxy" )
+				{
 					ownerSet[node] = set;
-				foreach ( var child in node.Children ) Visit( child, set );
+					if ( setNode is not null ) ownerSetNode[node] = setNode;
+				}
+				foreach ( var child in node.Children ) Visit( child, set, setNode );
 			}
-			Visit( world, null );
+			Visit( world, null, null );
 			tileSets.Add( world, tiles );
 			return tiles;
 		}
@@ -168,6 +177,7 @@ static partial class MapSceneImporter
 			var assignments = new Dictionary<int, int>( faces.Length );
 			for ( int i = 0; i < faces.Length; i++ ) assignments.Add( faces[i], sets[i] );
 			var placements = new List<SourceNode>( faces.Length );
+			var records = new List<TileFaceRecord>( faces.Length );
 			var hidden = new List<HalfEdgeMesh.FaceHandle>();
 			for ( int i = 0; i < faces.Length && !state.IsEmpty; i++ )
 			{
@@ -194,11 +204,20 @@ static partial class MapSceneImporter
 				if ( i < tinted.Length && tinted[i] != 0 )
 					tint = i < colors.Length ? colors[i] : Color32.White;
 				int materialSet = i < materials.Length ? materials[i] : 0;
-				placements.Add( PlaceTile( path, referenced[set], tile, placement, tint, materialSet, fit: fit ) );
+				var placed = PlaceTile( path, referenced[set], tile, placement, tint, materialSet, fit: fit );
+				placements.Add( placed );
+				if ( ownerSetNode.TryGetValue( tile, out var setNode ) ) records.Add( new( faces[i], setNode, names[set], tile, placed ) );
 				if ( !definition.Get( "displayBaseFace", false ) ) hidden.Add( face );
 			}
-			mesh.RemoveFaces( hidden );
-			if ( !mesh.FaceHandles.Any() ) parent.Meshes = [];
+			// Keep a mesh whose every face is under a hiding tile whole, hidden in game, so its faces can be painted
+			// again. Hammer drops the hidden faces; where only some are, so does the import.
+			parent.TileFaces = records.Count > 0 ? records : null;
+			if ( records.Count > 0 && hidden.Count == mesh.FaceHandles.Count() ) parent.TileMeshHidden = true;
+			else
+			{
+				mesh.RemoveFaces( hidden );
+				if ( !mesh.FaceHandles.Any() ) parent.Meshes = [];
+			}
 			return placements.ToArray();
 		}
 
