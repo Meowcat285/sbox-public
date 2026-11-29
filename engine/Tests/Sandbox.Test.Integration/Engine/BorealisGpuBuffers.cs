@@ -137,6 +137,13 @@ public class BorealisGpuBuffersTest
 			CollectionAssert.AreEqual( new uint[] { 1 }, now, "the synchronous read counts uints" );
 			CollectionAssert.AreEqual( new uint[] { 1 }, typed, "and so does the asynchronous one" );
 			CollectionAssert.AreEqual( new uint[] { 4, 5, 6, 7 }, elements, "reading the buffer's own elements as uints" );
+
+			// Code written when the async range counted the buffer's elements is told how to keep that; a read of the
+			// buffer's own element type isn't
+			Assert.IsTrue( buffer.WarnedRangeUnits, "a ranged read of another size than the elements says GetElementsAsync" );
+			using var typedBuffer = new GpuBuffer<uint>( 4 );
+			using ( Graphics.Scope.CreateOn( borealis ) ) typedBuffer.GetDataAsync( _ => { }, 1, 1 );
+			Assert.IsFalse( typedBuffer.WarnedRangeUnits );
 			Assert.AreEqual( 0, borealis.ValidationErrors );
 		}
 		finally
