@@ -336,7 +336,7 @@ void PrepareSunShadow( const FinalCombinerInput_t f, float3 vReceiverNormalWs, b
 	// Read by the baked light loop, which shades the sun on baked surfaces, or else by the sun's fast path when it's on
 	[branch]
 	if ( g_DirectionalLightCascadeCount > 0 && ( bBaked || g_DirectionalLightEnabled ) )
-		s_flSunShadow = DirectionalLightShadow::GetVisibilityWithOffset( f.vPositionWithOffsetWs, vReceiverNormalWs, f.vPositionSs );
+		s_flSunShadow = LightShadow::Sun( f.vPositionWithOffsetWs, vReceiverNormalWs, f.vPositionSs );
 }
 
 /// One binned light (spot, point, the sun or an extra sun) added to the sums. bBaked: from the baked loop, which takes the
@@ -372,31 +372,17 @@ void ComputeDirectLightingForLight( const FinalCombinerInput_t f, float3 vReceiv
 	if ( bReject )
 		return;
 
-	float flShadow = 1.0f;
+	// The sun's from its cascades, taken before the loops (PrepareSunShadow, 1 without them); an extra sun's from its own
+	// map; a local light's from its map, when the shader keeps them
+	const bool bLocalShadows = bBaked ? NoBakedLightShadows == 0 : NoClusteredLightShadows == 0;
+	float flShadow = LightShadow::Visibility( lightData, f.vPositionWs, vReceiverNormalWs, f.vPositionSs.xy, s_flSunShadow, bLocalShadows );
+
 	// Unshadowed lights have no thickness to go by: a thin default
 	float3 vThickness = 0.1f;
-	const uint nShadow = lightData.ShadowMapIndex;
-
-	if ( lightData.HasDynamicShadows() && ( bBaked ? NoBakedLightShadows == 0 : NoClusteredLightShadows == 0 ) )
-	{
-		if ( lightData.Type == LightType::LightTypePoint )
-			flShadow = ProjectedShadowCube::GetVisibility( nShadow, f.vPositionWs, vReceiverNormalWs );
-		else if ( lightData.Type == LightType::LightTypeSpot )
-			flShadow = ProjectedShadow::GetVisibility( nShadow, f.vPositionWs, vReceiverNormalWs, f.vPositionSs.xy );
-
-	#if ( S_TRANSMISSIVE )
+#if ( S_TRANSMISSIVE )
+	if ( lightData.HasDynamicShadows() && bLocalShadows )
 		vThickness = GetTransmissiveThickness( f, lightData );
-	#endif
-	}
-
-	// The sun's from its cascades, taken before the loops (PrepareSunShadow); an extra sun's from its own map
-	if ( lightData.Type == LightType::LightTypeDirectional )
-	{
-		if ( lightData.IsExtraSun() )
-			flShadow = ProjectedShadow::GetSunVisibility( nShadow, f.vPositionWs, vReceiverNormalWs, f.vPositionSs.xy );
-		else if ( g_DirectionalLightCascadeCount > 0 )
-			flShadow = s_flSunShadow;
-	}
+#endif
 
 #if ( !S_TRANSMISSIVE && !defined( SURFACE_LIGHT_HOOK ) )
 	// Fully shadowed adds nothing unless light gets through, as it does from behind with backface transmission
@@ -515,7 +501,7 @@ void ComputeExtraSuns( const FinalCombinerInput_t f, float3 vReceiverNormalWs, b
 		if ( LightModulators::Active() )
 			vLightColor *= LightModulators::EvaluateSun( f.vPositionWs, vToLightDirWs );
 
-		float flShadow = ProjectedShadow::GetSunVisibility( lightData.ShadowMapIndex, f.vPositionWs, vReceiverNormalWs, f.vPositionSs.xy );
+		float flShadow = LightShadow::Visibility( lightData, f.vPositionWs, vReceiverNormalWs, f.vPositionSs.xy, 1.0f );
 
 	#if ( !S_TRANSMISSIVE && !defined( SURFACE_LIGHT_HOOK ) )
 		if ( flShadow <= 0.0 && S_TRANSMISSIVE_BACKFACE_NDOTL == 0 )
@@ -633,9 +619,7 @@ void ComputeBakedLighting( inout LightingTerms_t o, const FinalCombinerInput_t f
 	if ( LightmappedLight::UsesLightmaps() )
 	{
 		float3 vUvw = float3( f.vLightmapUV, 0 );
-		vIndices = int4( Tex2DArrayS( LightMap( 0 ), g_sPointClamp, vUvw ).rgba * 255.0 );
-		vStrengths = Tex2DArrayS( LightMap( 1 ), g_sTrilinearClamp, vUvw ).rgba;
-		vStrengths *= vStrengths;
+		LightmappedLight::Decode( Tex2DArrayS( LightMap( 0 ), g_sPointClamp, vUvw ), Tex2DArrayS( LightMap( 1 ), g_sTrilinearClamp, vUvw ), vIndices, vStrengths );
 	}
 	else
 	{
@@ -857,18 +841,13 @@ void CalculateIndirectLighting( inout LightingTerms_t lightingTerms, const Final
 		// Wave-uniform by construction (WaveActiveMin in Cluster::Next), which Slang can't prove: hence asDynamicUniform
 		const uint index = cubes.Item;
 
-		// Distance inside the cube's box (negative outside), half a unit in to hide the edge
-		// .xyz as the box projection takes it, so the two transforms are one
+		// Where the pixel is against the cube's box (EnvMapBlend). .xyz as the box projection takes it, so the two transforms
+		// are one
 		const float3 vCubePos = mul( float4( vPositionWs.xyz, 1.0 ), EnvMapWorldToLocal( index ) ).xyz;
-		const float flFeathering = EnvMapFeathering( index );
-		const float3 vBoxMin = EnvMapBoxMins( index );
-		const float3 vBoxMax = EnvMapBoxMaxs( index );
-		const float3 vInsideA = min( ( vCubePos - vBoxMin ), ( vBoxMax - vCubePos ) );
-		const float3 vInsideB = min( ( vCubePos - vBoxMax ), ( vBoxMin - vCubePos ) );
-		const float flDistance = min( min( vInsideA.x, min( vInsideA.y, vInsideA.z ) ), min( -vInsideB.x, -min( vInsideB.y, vInsideB.z ) ) ) + 0.5f;
+		const EnvMapBlend blend = EnvMapBlend::At( index, vCubePos );
 
 		// Outside its box and its feathering: skipped rather than sampled
-		if ( flDistance + max( flFeathering, 0.0f ) < 0.0 )
+		if ( !blend.Reaches() )
 			continue;
 
 		// The box projection before the probe-space normal, so the normal isn't held through it
@@ -934,10 +913,8 @@ void CalculateIndirectLighting( inout LightingTerms_t lightingTerms, const Final
 			vCubeDiffuse = lerp( vCubeDiffuse, vDiffuseTexel, 1.0 - flCovered );
 		}
 
-		flCovered += RemapValClamped( flDistance, min( -flFeathering, 0.0f ), max( -flFeathering, 0.0f ), 0.0, 1.0 );
-
 		// Covered: no more cubes
-		if ( flCovered >= 1.0 )
+		if ( blend.Cover( flCovered ) )
 			break;
 	}
 

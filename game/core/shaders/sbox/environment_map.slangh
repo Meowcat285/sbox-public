@@ -37,6 +37,43 @@ float3 EnvMapBoxMaxs( uint nEnvMap ) { return BinnedEnvMapBuffer[nEnvMap].BoxMax
 float3 EnvMapColor( uint nEnvMap ) { return BinnedEnvMapBuffer[nEnvMap].Color.xyz; }
 float EnvMapFeathering( uint nEnvMap ) { return BinnedEnvMapBuffer[nEnvMap].Color.w; }
 
+/// How a probe blends at a position, for every walk over a cluster's probes (the stock shading's, EnvMap::From,
+/// AmbientLight::FromEnvMapProbe): in cluster order, each probe's sample over what the earlier ones left uncovered,
+///   vColor = lerp( vColor, vSample, 1.0 - flCovered ); if ( blend.Cover( flCovered ) ) break;
+/// skipping a probe that doesn't reach the position.
+struct EnvMapBlend
+{
+	float Distance;     // inside the probe's box (negative outside), half a unit in to hide the edge
+	float Feathering;
+
+	/// At a position in the probe's space (mul( float4( position, 1 ), EnvMapWorldToLocal( nEnvMap ) )).
+	static EnvMapBlend At( uint nEnvMap, float3 vPositionLocal )
+	{
+		const float3 vBoxMin = EnvMapBoxMins( nEnvMap );
+		const float3 vBoxMax = EnvMapBoxMaxs( nEnvMap );
+		const float3 vInsideA = min( vPositionLocal - vBoxMin, vBoxMax - vPositionLocal );
+		const float3 vInsideB = min( vPositionLocal - vBoxMax, vBoxMin - vPositionLocal );
+
+		EnvMapBlend blend;
+		blend.Distance = min( min( vInsideA.x, min( vInsideA.y, vInsideA.z ) ), min( -vInsideB.x, -min( vInsideB.y, vInsideB.z ) ) ) + 0.5f;
+		blend.Feathering = EnvMapFeathering( nEnvMap );
+		return blend;
+	}
+
+	/// Inside its box or its feathering: one that isn't is skipped, not sampled.
+	bool Reaches() { return Distance + max( Feathering, 0.0f ) >= 0.0f; }
+
+	/// Its share of the pixel, 0 at the feathering's outer edge to 1 at its inner.
+	float Coverage() { return RemapValClamped( Distance, min( -Feathering, 0.0f ), max( -Feathering, 0.0f ), 0.0f, 1.0f ); }
+
+	/// Adds its share to what the earlier probes cover: true once the pixel is covered and the walk can stop.
+	bool Cover( inout float flCovered )
+	{
+		flCovered += Coverage();
+		return flCovered >= 1.0f;
+	}
+};
+
 /// Envmap `nEnvMap` (an index into the binned buffer) sampled at a roughness level and tinted.
 float3 SampleEnvironmentMapLevel( float3 vReflectionDirWs, float flLevel, uint nEnvMap )
 {

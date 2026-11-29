@@ -97,11 +97,19 @@ struct LightmappedLight
         return UsesBakedLightmaps;
     }
 
-    // Reads baked light indices and strengths from a lightmap texture
+    // A texel's four baked lights: layer 0 holds their indices as 8-bit unorm (index / 255), layer 1 the square roots of
+    // their strengths. The stock baked loop decodes through this too
+    static void Decode( float4 vIndexTexel, float4 vStrengthTexel, out int4 indices, out float4 strengths )
+    {
+        indices = int4( vIndexTexel * 255.0 + 0.5 );
+        strengths = vStrengthTexel * vStrengthTexel;
+    }
+
+    // Reads baked light indices and strengths from a lightmap texture; at mip 0, so it's valid inside a light loop
     static void Init( float2 vLightMapUV, out int4 indices, out float4 strengths )
     {
-        indices = (int4)LightMap(0).SampleLevel( g_sPointClamp, float3( vLightMapUV, 0.0f ), 0 );
-        strengths = LightMap(1).SampleLevel( g_sTrilinearClamp, float3( vLightMapUV, 0.0f ), 0 );
+        Decode( LightMap(0).SampleLevel( g_sPointClamp, float3( vLightMapUV, 0.0f ), 0 ),
+            LightMap(1).SampleLevel( g_sTrilinearClamp, float3( vLightMapUV, 0.0f ), 0 ), indices, strengths );
     }
 
     static StaticLightSample Sample( float2 vLightMapUV, uint subIndex )
@@ -137,6 +145,82 @@ struct StaticLight
             return LightmappedLight::Sample( vLightMapUV, subIndex );
 
         return StaticLightSample::None();
+    }
+};
+
+//-----------------------------------------------------------------------------
+// Which shadow a light has, for the stock light loops and Light alike
+//-----------------------------------------------------------------------------
+struct LightShadow
+{
+    // The sun's cascades at a position with the lighting offset taken off (f.vPositionWithOffsetWs), 1 without cascades.
+    // Filtered once per pixel, in uniform control flow, ahead of any light loop
+    static float Sun( float3 vPositionWithOffsetWs, float3 vReceiverNormalWs, float4 vPositionSs )
+    {
+        if ( g_DirectionalLightCascadeCount == 0 )
+            return 1.0f;
+
+        return DirectionalLightShadow::GetVisibilityWithOffset( vPositionWithOffsetWs, vReceiverNormalWs, vPositionSs );
+    }
+
+    // Whether a light's shadow is the sun's cascades (Sun): the sun's, or a baked sun's indexed entry. An extra sun has its own map
+    static bool FromSunCascades( BinnedLight lightData )
+    {
+        return lightData.Type == LightType::LightTypeDirectional && !lightData.IsExtraSun();
+    }
+
+    // A light's shadow at the receiver: an extra sun's orthographic map, a point light's cube, a spot's projection, or for the
+    // sun flSunVisibility (Sun, taken before the loop). bLocalShadows false leaves point and spot maps out (the lit shaders'
+    // NoClusteredLightShadows and NoBakedLightShadows)
+    static float Visibility( BinnedLight lightData, float3 vPositionWs, float3 vReceiverNormalWs, float2 vPositionSs, float flSunVisibility, bool bLocalShadows = true )
+    {
+        if ( lightData.Type == LightType::LightTypeDirectional )
+        {
+            if ( lightData.IsExtraSun() )
+                return ProjectedShadow::GetSunVisibility( lightData.ShadowMapIndex, vPositionWs, vReceiverNormalWs, vPositionSs );
+            return flSunVisibility;
+        }
+
+        if ( !bLocalShadows || !lightData.HasDynamicShadows() )
+            return 1.0f;
+
+        if ( lightData.Type == LightType::LightTypePoint )
+            return ProjectedShadowCube::GetVisibility( lightData.ShadowMapIndex, vPositionWs, vReceiverNormalWs );
+        if ( lightData.Type == LightType::LightTypeSpot )
+            return ProjectedShadow::GetVisibility( lightData.ShadowMapIndex, vPositionWs, vReceiverNormalWs, vPositionSs );
+        return 1.0f;
+    }
+};
+
+//-----------------------------------------------------------------------------
+// The view's suns: the sun from its constants, then the extra suns (ExtraSunByIndex)
+//-----------------------------------------------------------------------------
+struct SunLight
+{
+    // The sun laid out as the binner lays out an extra sun (LightBinnerFeature.PackExtraSun): forward towards it, far along it
+    static BinnedLight Primary()
+    {
+        BinnedLight lightData = {};
+        const float3 vForward = -g_DirectionalLightDirection.xyz;
+        lightData.Type = (uint)LightType::LightTypeDirectional;
+        lightData.Flags = (uint)LightFlags::DiffuseEnabled | (uint)LightFlags::SpecularEnabled | (uint)LightFlags::TransmissiveEnabled;
+        lightData.LightToWorld[0] = float4( vForward, 0.0f );
+        lightData.LightToWorld[3] = float4( vForward * 2.0e6f, 1.0f );
+        lightData.Color = g_DirectionalLightColor.rgb;
+        lightData.Radius = 3.402823466e+38f;
+        lightData.RadiusSquared = 3.402823466e+38f;
+        lightData.SpotLightInnerOuterConeCosines = float4( 0.0f, -1.0f, 1.0f, 0.0f );
+        lightData.ShadowMapIndex = 0xFFFFFFFF;
+        lightData.LightCookieTextureIndex = 0xFFFFFFFF;
+        lightData.ShadowMaskTextureIndex = 0xFFFFFFFF;
+        return lightData;
+    }
+
+    // As the stock loops light them: a surface without baked lights gets the sun (when it's on) then every extra sun; a baked
+    // one gets the baked suns through its baked lights instead, so the sun isn't listed and a baked extra sun's slot is empty
+    static uint Count( bool bBaked )
+    {
+        return ( ( !bBaked && g_DirectionalLightEnabled ) ? 1 : 0 ) + ExtraSunCount();
     }
 };
 
@@ -214,12 +298,19 @@ struct Light
 
     float3 GetLightDirection(float3 vPositionWs)
     {
+        // A sun's points at it
+        if ( LightData.Type == LightType::LightTypeDirectional )
+            return LightData.GetDirection();
+
         float3 vLightDir = normalize(GetLightPosition() - vPositionWs);
         return vLightDir;
     }
 
     float GetLightAttenuation(float3 vPositionWs)
     {
+        if ( LightData.Type == LightType::LightTypeDirectional )
+            return 1.0f;
+
         const float3 vPositionToLightRayWs = GetLightPosition() - vPositionWs.xyz; // "L"
         const float3 vPositionToLightDirWs = normalize(vPositionToLightRayWs.xyz);
         const float flDistToLightSq = dot(vPositionToLightRayWs.xyz, vPositionToLightRayWs.xyz);
@@ -240,18 +331,14 @@ struct Light
         return flLightMask;
     }
 
+    // The light's shadow as the stock loops take it (LightShadow)
     float Shadows( float3 vPositionWs, float4 vPositionSs, float3 vReceiverNormalWs )
     {
-        float flShadowScalar = 1.0;
+        float flSun = 1.0f;
+        if ( LightShadow::FromSunCascades( LightData ) )
+            flSun = LightShadow::Sun( vPositionWs - g_vHighPrecisionLightingOffsetWs.xyz, vReceiverNormalWs, vPositionSs );
 
-        if (LightData.Type == LightType::LightTypeDirectional)
-            flShadowScalar = DirectionalLightShadow::GetVisibility( vPositionWs, vReceiverNormalWs, vPositionSs );
-        else if (LightData.Type == LightType::LightTypePoint)
-            flShadowScalar = ProjectedShadowCube::GetVisibility( LightData.ShadowMapIndex, vPositionWs, vReceiverNormalWs );
-        else if (LightData.Type == LightType::LightTypeSpot)
-            flShadowScalar = ProjectedShadow::GetVisibility( LightData.ShadowMapIndex, vPositionWs, vReceiverNormalWs, vPositionSs.xy );
-
-        return flShadowScalar;
+        return LightShadow::Visibility( LightData, vPositionWs, vReceiverNormalWs, vPositionSs.xy, flSun );
     }
 
     // Derivatives require uniform control flow. Inside a light loop, pass a receiver normal computed before it.
@@ -286,8 +373,10 @@ struct Light
         Init( vPositionWs, lightData, vPositionSs, ComputeShadowReceiverNormal( vPositionWs ) );
     }
 
-    // Lights are addressed as one flat list per pixel: the cluster's dynamic lights first, then up
-    // to StaticLight::Count() baked ones. Compute vReceiverNormalWs once before entering the light loop.
+    // Lights are addressed as one flat list per pixel, every light the stock shading lights it with: the cluster's dynamic
+    // lights first, then StaticLight::Count() baked ones, then the suns (SunLight::Count). A slot with nothing in it (a
+    // baked slot without a light, a baked extra sun on a baked surface) is a black light. Compute vReceiverNormalWs once
+    // before entering the light loop.
     static Light From( float3 vPositionWs, float4 vPositionSs, uint nLightIndex, float2 vLightMapUV, float3 vReceiverNormalWs )
     {
         Light light = {};
@@ -304,13 +393,39 @@ struct Light
             return light;
         }
 
-        StaticLightSample sample = StaticLight::Sample( vPositionWs, vLightMapUV, nLightIndex - range.Count );
-        if ( !sample.IsValid() )
+        uint nStaticIndex = nLightIndex - range.Count;
+        if ( nStaticIndex < StaticLight::Count() )
+        {
+            StaticLightSample sample = StaticLight::Sample( vPositionWs, vLightMapUV, nStaticIndex );
+            if ( !sample.IsValid() )
+                return light;
+
+            light.Init( vPositionWs, sample.GetLightData(), vPositionSs, vReceiverNormalWs );
+            light.Attenuation = sample.Strength;
+            return light;
+        }
+
+        // The suns: the sun first where it's listed, then the extra suns
+        const bool bBaked = StaticLight::Count() > 0;
+        uint nSun = nStaticIndex - StaticLight::Count();
+        if ( !bBaked && g_DirectionalLightEnabled )
+        {
+            if ( nSun == 0 )
+            {
+                light.Init( vPositionWs, SunLight::Primary(), vPositionSs, vReceiverNormalWs );
+                return light;
+            }
+            nSun--;
+        }
+
+        if ( nSun >= ExtraSunCount() )
             return light;
 
-        light.Init( vPositionWs, sample.GetLightData(), vPositionSs, vReceiverNormalWs );
-        light.Attenuation = sample.Strength;
+        BinnedLight sun = ExtraSunByIndex( nSun );
+        if ( bBaked && sun.IsIndexedLight() )
+            return light;
 
+        light.Init( vPositionWs, sun, vPositionSs, vReceiverNormalWs );
         return light;
     }
 
@@ -322,7 +437,7 @@ struct Light
 
     static uint Count( float4 vPositionSs )
     {
-        return Cluster::Query( ClusterItemType_Light, vPositionSs ).Count + StaticLight::Count();
+        return Cluster::Query( ClusterItemType_Light, vPositionSs ).Count + StaticLight::Count() + SunLight::Count( StaticLight::Count() > 0 );
     }
 };
 

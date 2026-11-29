@@ -631,7 +631,7 @@ public class EmbeddedSourceTests : GpuTest
 	/// Each program's source as the compiler embeds it: the whole <c>.shader</c> with HEADER, MODES, FEATURES and the
 	/// other programs' blocks blanked, and the block names and braces of COMMON and its own program, so lines stay put.
 	/// </summary>
-	static Dictionary<string, string> Embedded( string shader )
+	internal static Dictionary<string, string> Embedded( string shader )
 	{
 		shader = shader.Replace( "\r\n", "\n" );
 		var blocks = new List<(string Name, int Start, int Open, int Close)>();
@@ -681,7 +681,7 @@ public class EmbeddedSourceTests : GpuTest
 	/// A compiled file as an older engine would have written it: its programs stamped with another ABI epoch, and the
 	/// embedded source (null for none) in an <c>HLSL</c> block, as the compiler writes a package's.
 	/// </summary>
-	static byte[] Outdated( byte[] current, Dictionary<string, string> source )
+	internal static byte[] Outdated( byte[] current, Dictionary<string, string> source )
 	{
 		var file = (byte[])current.Clone();
 		var resource = Borealis.Source2.Resources.ResourceFile.Read( file );

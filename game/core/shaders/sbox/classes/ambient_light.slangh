@@ -61,24 +61,9 @@ struct AmbientLight
             // Transform world position to environment map local space
             const float3 localPos = mul(float4(WorldPosition, 1.0f), EnvMapWorldToLocal(index)).xyz;
 
-            // Get edge feathering value
-            const float edgeFeathering = EnvMapFeathering(index);
-
-            // Environment map boundaries
-            const float3 envMapMin = EnvMapBoxMins(index);
-            const float3 envMapMax = EnvMapBoxMaxs(index);
-
-            // Calculate intersection distances
-            const float3 intersectA = min(localPos - envMapMin, envMapMax - localPos);
-            const float3 intersectB = min(localPos - envMapMax, envMapMin - localPos);
-
-            const float distance = min(
-                min(intersectA.x, min(intersectA.y, intersectA.z)),
-                min(-intersectB.x, -min(intersectB.y, intersectB.z))
-            ) + 0.5f; // Offset to avoid edge artifacts
-
             // Skip if outside of influence range
-            if (distance + max(edgeFeathering, 0.0f) < 0.0)
+            const EnvMapBlend blend = EnvMapBlend::At( index, localPos );
+            if ( !blend.Reaches() )
                 continue;
 
             // Compute diffuse lighting from environment map
@@ -101,14 +86,9 @@ struct AmbientLight
             }
             #endif*/
 
-            // Blend the ambient light color
+            // Over what the earlier probes left uncovered, until the pixel is covered
             ambientLightColor = lerp(ambientLightColor, envMapColor, 1.0 - accumulatedDistance);
-
-            // Update the accumulated distance
-            accumulatedDistance += RemapValClamped(distance, min(-edgeFeathering, 0.0f), max(-edgeFeathering, 0.0f), 0.0, 1.0);
-
-            // Break if we've accumulated enough light
-            if (accumulatedDistance >= 1.0)
+            if ( blend.Cover( accumulatedDistance ) )
                 break;
         }
 

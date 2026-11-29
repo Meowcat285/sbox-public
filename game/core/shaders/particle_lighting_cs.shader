@@ -115,19 +115,14 @@ float3 IndirectLight( float3 vPositionWs, float3 vToCameraWs, uint cluster )
 	{
 		const uint index = envRange.Item;
 		const float3 vCubePos = mul( float4( vPositionWs, 1.0 ), EnvMapWorldToLocal( index ) ).xyz;
-		const float flEdgeFeathering = EnvMapFeathering( index );
-		const float3 vIntersectA = min( vCubePos - EnvMapBoxMins( index ), EnvMapBoxMaxs( index ) - vCubePos );
-		const float3 vIntersectB = min( vCubePos - EnvMapBoxMaxs( index ), EnvMapBoxMins( index ) - vCubePos );
-		const float flDistance = min( min( vIntersectA.x, min( vIntersectA.y, vIntersectA.z ) ), min( -vIntersectB.x, -min( vIntersectB.y, vIntersectB.z ) ) ) + 0.5f;
-
-		if ( flDistance + max( flEdgeFeathering, 0.0f ) < 0.0 )
+		const EnvMapBlend blend = EnvMapBlend::At( index, vCubePos );
+		if ( !blend.Reaches() )
 			continue;
 
 		const float3 vDirLocal = mul( float4( vToCameraWs, 0.0f ), EnvMapWorldToLocal( index ) ).xyz;
 		vCube = lerp( vCube, SampleEnvironmentMapLevel( vDirLocal, 1.0f, index, EnvMapTexture( asDynamicUniform( UniformIndex( index ) ) ) ), 1.0 - flDistAccumulated );
 
-		flDistAccumulated += RemapValClamped( flDistance, min( -flEdgeFeathering, 0.0f ), max( -flEdgeFeathering, 0.0f ), 0.0, 1.0 );
-		if ( flDistAccumulated >= 1.0 )
+		if ( blend.Cover( flDistAccumulated ) )
 			break;
 	}
 

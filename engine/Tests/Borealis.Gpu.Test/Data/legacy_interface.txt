@@ -279,7 +279,7 @@ uint g_nMorphTextureAtlasWidth<Attribute("MorphTextureAtlasWidth");
 #ifndef __SLANG__
 #pragma sbox_slang_begin
 #endif
-#if defined( LIGHT_HLSL ) || defined( AMBIENTLIGHT_HLSL )
+#if defined( LIGHT_HLSL ) || defined( AMBIENTLIGHT_HLSL ) || defined( ENVIRONMENTMAPPING_HLSL ) || defined( DIRECTIONAL_LIGHT_SHADOW_HLSL )
 float4 EmbeddedPositionSs(float3 vPositionWs){...}
 #endif
 #ifdef LIGHT_HLSL
@@ -289,12 +289,52 @@ extension Light{
   static uint Count(float2 vPositionSs){...}
   static Light From(float2 vPositionSs,float3 vPositionWs,uint nLightIndex,float2 vLightMapUV=0.0f){...}
 }
+#ifdef SBOX_EMBEDDED_DYNAMIC_LIGHT
+typealias DynamicLight=Light;
+#endif
+#endif
+#if defined( SBOX_EMBEDDED_LIGHT_SHADOW_FRUSTA ) && defined( BINNEDLIGHT_HLSL )
+struct EmbeddedShadowMatrices{
+  __subscript(uint nFrustum)->float4x4{...}
+}
+struct EmbeddedShadowBounds{
+  __subscript(uint nFrustum)->float4{...}
+}
+extension BinnedLight{
+  uint NumShadowFrusta(){...}
+  property EmbeddedShadowMatrices WorldToShadow{...}
+  property EmbeddedShadowBounds ShadowBounds{...}
+}
+float ComputeShadow(float3 vPositionWs,float4x4 matWorldToShadow,float4 vShadowBounds){...}
+#endif
+#if defined( SBOX_EMBEDDED_INSTANCING_MATRIX ) && defined( VR_COMMON_VS_CODE_FXC )
+float3x4 CalculateInstancingObjectToWorldMatrix(VS_INPUT i){...}
+#endif
+#ifdef SBOX_EMBEDDED_TERRAIN_SINGLE_MESH
+float3 Terrain_ClipmapSingleMesh(uint nInstance,float3 vPositionAndLod,Texture2D tHeightMap,float flUnitsPerTexel,float4x4 matTransformInv){...}
 #endif
 #ifdef AMBIENTLIGHT_HLSL
 extension AmbientLight{
   static float3 From(float3 WorldPosition,float3 WorldNormal,float2 LightMapUV=0.0f){...}
   static float3 FromEnvMapProbe(float3 WorldPosition,float3 WorldNormal){...}
+  static float3 From(float3 WorldPosition,float2 PositionSs,float3 WorldNormal){...}
 }
+#endif
+#ifdef ENVIRONMENTMAPPING_HLSL
+extension EnvMap{
+  static float3 From(float3 WorldPosition,float2 PositionSs,float3 WorldNormal,float2 Roughness=0.0f){...}
+}
+#endif
+#ifdef DIRECTIONAL_LIGHT_SHADOW_HLSL
+extension DirectionalLightShadow{
+  static float GetVisibility(float3 worldPosition,float2 vPositionSs){...}
+}
+#endif
+#ifdef SHADOWS_SHADOWFILTERING
+float3 ApplyShadowNormalOffset(float3 vPositionWs,float flTexelWorldSize,float flHardness){...}
+#endif
+#ifdef VR_LIGHTING_FXC
+void ComputeDirectLightingForLight(const FinalCombinerInput_t f,const BinnedLight lightData,inout float3 vDiffuse,inout float3 vSpecular,inout float3 vTransmissive){...}
 #endif
 float3 operator+(float3 a,float4 b){...}
 float3 operator+(float4 a,float3 b){...}
@@ -1052,12 +1092,22 @@ bool UsesBakedLightmaps<Attribute("UsesBakedLightmaps");
 #define DIRECTIONAL_LIGHTMAP_MINZ 0.05
 struct LightmappedLight{
   static bool UsesLightmaps(){...}
+  static void Decode(float4 vIndexTexel,float4 vStrengthTexel,out int4 indices,out float4 strengths){...}
   static void Init(float2 vLightMapUV,out int4 indices,out float4 strengths){...}
   static StaticLightSample Sample(float2 vLightMapUV,uint subIndex){...}
 };
 struct StaticLight{
   static uint Count(){...}
   static StaticLightSample Sample(float3 vPositionWs,float2 vLightMapUV,uint subIndex){...}
+};
+struct LightShadow{
+  static float Sun(float3 vPositionWithOffsetWs,float3 vReceiverNormalWs,float4 vPositionSs){...}
+  static bool FromSunCascades(BinnedLight lightData){...}
+  static float Visibility(BinnedLight lightData,float3 vPositionWs,float3 vReceiverNormalWs,float2 vPositionSs,float flSunVisibility,bool bLocalShadows=true){...}
+};
+struct SunLight{
+  static BinnedLight Primary(){...}
+  static uint Count(bool bBaked){...}
 };
 struct Light{
   float3 Color;
@@ -1562,6 +1612,14 @@ float3 EnvMapBoxMins(uint nEnvMap){...}
 float3 EnvMapBoxMaxs(uint nEnvMap){...}
 float3 EnvMapColor(uint nEnvMap){...}
 float EnvMapFeathering(uint nEnvMap){...}
+struct EnvMapBlend{
+  float Distance;
+  float Feathering;
+  static EnvMapBlend At(uint nEnvMap,float3 vPositionLocal){...}
+  bool Reaches(){...}
+  float Coverage(){...}
+  bool Cover(inout float flCovered){...}
+};
 float3 SampleEnvironmentMapLevel(float3 vReflectionDirWs,float flLevel,uint nEnvMap){...}
 TextureCube EnvMapTexture(dynamic_uniform UniformIndex nEnvMap){...}
 float3 SampleEnvironmentMapLevel(float3 vReflectionDirWs,float flLevel,uint nEnvMap,TextureCube tEnvMap){...}
