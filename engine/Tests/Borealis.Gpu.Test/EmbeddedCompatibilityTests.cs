@@ -439,27 +439,6 @@ public class EmbeddedCompatibilityTests
 	}
 
 	/// <summary>
-	/// For vfx's recompile (ShaderUpgrade) the shims' text goes in whole, since vfx doesn't find <c>sbox/</c>'s includes,
-	/// with their Slang (extensions, operators) between the pragmas that take it past vfx's own HLSL parser to Slang
-	/// alone; and the package's copy of an engine cbuffer is the engine's there too.
-	/// </summary>
-	[TestMethod]
-	public void RecompileTextHasTheShimsInline()
-	{
-		var (_, shaders) = Compiler();
-		var text = EmbeddedCompatibility.ForRecompile( "#include \"system.fxc\"\ncbuffer DirectionalLightCB { float4 g_DirectionalLightColor; };\nTranslucent();\nfloat4 MainPs() : SV_Target0 { return g_DirectionalLightColor; }\n", shaders );
-		Assert.IsFalse( text.Contains( "#include \"sbox/", StringComparison.Ordinal ), text );
-		Assert.IsTrue( text.Contains( "#define Translucent()", StringComparison.Ordinal ) );
-		Assert.IsTrue( text.Contains( "#include \"common/ViewEnvironment.hlsl\"", StringComparison.Ordinal ) );
-		Assert.IsFalse( text.Contains( "cbuffer DirectionalLightCB", StringComparison.Ordinal ) );
-		var begin = text.IndexOf( "#pragma sbox_slang_begin", StringComparison.Ordinal );
-		var end = text.IndexOf( "#pragma sbox_slang_end", StringComparison.Ordinal );
-		Assert.IsTrue( begin >= 0 && begin < text.IndexOf( "extension Light", StringComparison.Ordinal ), text );
-		Assert.IsTrue( text.IndexOf( "float3 operator+( float3 a, float4 b )", StringComparison.Ordinal ) is var op && op > begin && op < end, text );
-		Assert.IsTrue( end > text.IndexOf( "extension TraceResult", StringComparison.Ordinal ), text );
-	}
-
-	/// <summary>
 	/// A package's own copy of an older system header declares common.fxc's descriptor sets (a post-process library's
 	/// <c>Class/System.slang</c>); vfx's parser takes each once, so the package's are the engine's include.
 	/// </summary>
@@ -485,7 +464,7 @@ public class EmbeddedCompatibilityTests
 
 	/// <summary>
 	/// Includes no package ships (a library's <c>tonemap_exempt.hlsl</c>, Mouse Fishing's materials; retro_shader's own
-	/// <c>void_infection.hlsl</c>) are their stand-ins, so the shaders compile, here and, inlined, in vfx's recompile.
+	/// <c>void_infection.hlsl</c>) are their stand-ins, so the shaders compile.
 	/// </summary>
 	[TestMethod]
 	public void IncludesNoPackageShipsAreStandIns()
@@ -507,12 +486,6 @@ public class EmbeddedCompatibilityTests
 			}
 			""";
 		Compiles( pixel, "embedded_stand_ins" );
-
-		var (_, shaders) = Compiler();
-		var text = EmbeddedCompatibility.ForRecompile( pixel, shaders );
-		Assert.IsFalse( text.Contains( "tonemap_exempt.hlsl\"", StringComparison.Ordinal ) || text.Contains( "void_infection.hlsl\"", StringComparison.Ordinal ), text );
-		Assert.IsFalse( text.Contains( "#include \"sbox/", StringComparison.Ordinal ), text );
-		Assert.IsTrue( text.Contains( "float4 MarkTonemapExempt(", StringComparison.Ordinal ) && text.Contains( "void GetVoidFactors(", StringComparison.Ordinal ), text );
 	}
 
 	/// <summary>

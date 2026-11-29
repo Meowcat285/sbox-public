@@ -149,21 +149,6 @@ public static partial class EmbeddedCompatibility
 	[GeneratedRegex( @"(?<=^|\n)(?<lead>[ \t]*)#[ \t]*include[ \t]+""common/pixel\.hlsl""" )]
 	private static partial Regex PixelInclude();
 
-	/// <summary>
-	/// One program's text adjusted as <see cref="Apply"/> does, with <c>sbox/embedded.slangh</c>'s macros first, for vfx to
-	/// compile on its own (a package shader recompiled for the engine's material system as it installs). vfx's compile
-	/// doesn't find <c>sbox/</c>'s includes, so their text, from the engine's <paramref name="shaders"/> folder, goes in
-	/// whole (from its <c>legacy</c> folder). Applying it again to its own result changes nothing that compiles differently.
-	/// </summary>
-	public static string ForRecompile( string body, string shaders )
-	{
-		var text = "#include \"sbox/embedded.slangh\"\n" + Apply( body );
-		return ShimInclude().Replace( text, m => System.IO.File.ReadAllText( System.IO.Path.Combine( shaders, LegacyShaders.Folder, "sbox", m.Groups["file"].Value ) ).Replace( "\r\n", "\n" ) + "\n" );
-	}
-
-	[GeneratedRegex( @"^[ \t]*#include ""sbox/(?<file>embedded(?:_end)?\.slangh|standins/\w+\.slangh)""[ \t]*\r?\n", RegexOptions.Multiline )]
-	private static partial Regex ShimInclude();
-
 	[GeneratedRegex( @"(?<=^|\n)(?<lead>[ \t]*)#[ \t]*include[ \t]+""(?<path>[^""\n]+)""" )]
 	private static partial Regex IncludeLine();
 
