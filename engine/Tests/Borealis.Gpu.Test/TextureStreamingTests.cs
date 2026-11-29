@@ -604,6 +604,46 @@ public class TextureStreamingTests : GpuTest
 	}
 
 	/// <summary>
+	/// The texture quality's largest side (<see cref="BackendDevice.TextureMaxSide"/>): asked for every mip, a texture grows only
+	/// to the first mip that fits it; a smaller one gives the finer mips back, and none lets it grow to every mip.
+	/// </summary>
+	[TestMethod]
+	public void LargestSideCapsStreamedMips()
+	{
+		var path = StreamingTextures( 1 )[0];
+		using var backend = new BackendDevice( Device ) { StreamTextures = true };
+		var texture = (BackendTexture)backend.MaterialTextureFile( path );
+		var stream = texture.Stream;
+		using var material = new BackendMaterial( "streamed", null, null, new( StringComparer.OrdinalIgnoreCase ) { ["g_tColor"] = texture } );
+		if ( stream.TailTop < 2 ) Assert.Inconclusive( "The texture has too few mips above its tail." );
+
+		void Ask( int frames, Func<bool> until )
+		{
+			for ( int frame = 0; frame < frames && !until(); frame++ )
+			{
+				backend.AskTextures( material, TextureSizes.All );
+				backend.BeginFrame();
+				Thread.Sleep( 5 );
+			}
+		}
+
+		backend.TextureMaxSide = stream.MaxSide >> 1;
+		Ask( 400, () => stream.ResidentTop == 1 );
+		Ask( 20, () => false );
+		Assert.AreEqual( 1, stream.ResidentTop, "grows to the cap and no further" );
+
+		backend.TextureMaxSide = stream.MaxSide >> 2;
+		Ask( 400, () => stream.ResidentTop == 2 );
+		Assert.AreEqual( 2, stream.ResidentTop, "a smaller cap gives the finer mips back" );
+		Assert.IsTrue( backend.Streamer.CappedBack > 0, "counted" );
+
+		backend.TextureMaxSide = 0;
+		Ask( 400, () => stream.ResidentTop == 0 );
+		Assert.AreEqual( 0, stream.ResidentTop, "no cap, every mip" );
+		Device.WaitIdle();
+	}
+
+	/// <summary>
 	/// The streamer only looks again at textures that may have come to want more mips (asked for finer, built, added,
 	/// pinned), not at every texture each frame: one that settled at its tail with nothing asking grows once it's pinned,
 	/// with no ask.

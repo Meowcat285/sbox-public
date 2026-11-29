@@ -30,6 +30,7 @@ internal sealed partial class BorealisGpuRenderBackend
 		var next = Application.FrameCount + 1;
 		SubmitUploads( later: true );
 		LimitAnisotropy();
+		LimitTextureSize();
 		BiasMips( next );
 		BorealisGpuFrame.LoadViewTextures();
 		services.Loading = GameLoading( Sandbox.Engine.GlobalContext.Game?.ActiveScene );
@@ -62,6 +63,7 @@ internal sealed partial class BorealisGpuRenderBackend
 		if ( staged.Count > 0 ) WriteStaged();
 		SubmitUploads( later: true );
 		LimitAnisotropy();
+		LimitTextureSize();
 		BiasMips( next );
 		BorealisGpuFrame.LoadViewTextures();
 		services.Loading = GameLoading( Sandbox.Engine.GlobalContext.Game?.ActiveScene );

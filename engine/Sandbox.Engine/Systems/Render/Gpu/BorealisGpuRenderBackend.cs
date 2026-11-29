@@ -438,6 +438,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		FreeModelGeometry();
 		FreeCollectedBackings();
 		LimitAnisotropy();
+		LimitTextureSize();
 		BiasMips( Application.FrameCount );
 
 		// Behind a loading screen nobody watches the frames: what a map loads is made and streamed with bigger budgets
@@ -473,6 +474,21 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		if ( changes == anisotropyChanges ) return;
 		anisotropyChanges = changes;
 		gpu.SetAnisotropyLimit( ConVarSystem.GetFloat( "r_max_anisotropy", 4, true ) );
+	}
+
+	int textureSizeChanges = -1;
+
+	/// <summary>
+	/// The largest side streamed textures' mips may have: native's <c>r_texture_stream_max_resolution</c> (-1 for any), which the
+	/// texture quality profiles set; read again when a convar changed, before anything records in the frame.
+	/// </summary>
+	void LimitTextureSize()
+	{
+		var changes = ConVarSystem.Changes;
+		if ( changes == textureSizeChanges ) return;
+		textureSizeChanges = changes;
+		var side = ConVarSystem.GetFloat( "r_texture_stream_max_resolution", -1, true );
+		services.TextureMaxSide = side >= 1 ? (int)side : 0;
 	}
 
 	float mipBias;

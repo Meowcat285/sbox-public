@@ -174,6 +174,16 @@ public sealed partial class BackendDevice
 		set => Streamer.BudgetBytes = value;
 	}
 
+	/// <summary>
+	/// The largest side a streamed texture's mips may have, or 0 for any: the texture quality's
+	/// <c>r_texture_stream_max_resolution</c>. Textures that hold finer mips give them back.
+	/// </summary>
+	public int TextureMaxSide
+	{
+		get => Streamer.MaxSide;
+		set => Streamer.MaxSide = value;
+	}
+
 	TextureStreamer streamer;
 
 	/// <summary>Textures of this device disposed so far (<see cref="BackendTexture.Dispose"/>, any thread): the streamer looks for disposed ones when it moves.</summary>

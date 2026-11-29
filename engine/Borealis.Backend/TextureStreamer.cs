@@ -105,8 +105,20 @@ internal sealed class StreamedTexture
 	/// <summary>The finest mip a build may start from: what it wants, coarser than any it couldn't read.</summary>
 	public int Reachable => Math.Max( Wanted, Unreadable + 1 );
 
-	/// <summary>The finest mip it wants: what was asked for lately, or its tail.</summary>
-	public int Wanted => Pinned ? 0 : Math.Min( Math.Min( Asked, AskedBefore ), TailTop );
+	/// <summary>The finest mip it wants: what was asked for lately, or its tail, no finer than <see cref="Coarsest"/>.</summary>
+	public int Wanted => Pinned ? 0 : Math.Max( Math.Min( Math.Min( Asked, AskedBefore ), TailTop ), Coarsest );
+
+	/// <summary>The finest mip it may hold unless it's pinned: the first no larger than its streamer's <see cref="TextureStreamer.MaxSide"/>.</summary>
+	public int Coarsest;
+
+	/// <summary>The first of its mips no larger than <paramref name="maxSide"/> (0 for any), at most its tail.</summary>
+	public int CoarsestFor( int maxSide )
+	{
+		if ( maxSide <= 0 ) return 0;
+		var top = 0;
+		while ( top < TailTop && (MaxSide >> top) > maxSide ) top++;
+		return top;
+	}
 
 	/// <summary>Bytes of an image of mips <paramref name="top"/> to the last.</summary>
 	public long BytesFrom( int top )
@@ -269,6 +281,25 @@ internal sealed class TextureStreamer
 	/// <summary>A budget in bytes for streamed textures, or 0 for as much as video memory has room for.</summary>
 	public long BudgetBytes { get; set; }
 
+	/// <summary>
+	/// The largest side streamed textures' mips may have, or 0 for any (the texture quality's): set on any thread, taken at the
+	/// next <see cref="Update"/>, where textures holding finer mips start giving them back, a few builds at a time.
+	/// </summary>
+	public int MaxSide
+	{
+		get => Volatile.Read( ref maxSide );
+		set
+		{
+			if ( Interlocked.Exchange( ref maxSide, value ) != value ) Volatile.Write( ref maxSideChanged, true );
+		}
+	}
+
+	int maxSide;
+	bool maxSideChanged, capping;
+
+	/// <summary>Mips given back for a smaller <see cref="MaxSide"/>, for tests.</summary>
+	public int CappedBack { get; private set; }
+
 	/// <summary>Streamed textures.</summary>
 	public int Count => textures.Count;
 
@@ -370,9 +401,24 @@ internal sealed class TextureStreamer
 		{
 			texture.LastAskedTime = updateTime;
 			Volatile.Write( ref texture.Rechecks, rechecks );
+			texture.Coarsest = texture.CoarsestFor( maxSide );
 			textures.Add( texture );
 			touched.Add( texture );
 			ResidentBytes += texture.ResidentBytes;
+		}
+
+		if ( Volatile.Read( ref maxSideChanged ) )
+		{
+			Volatile.Write( ref maxSideChanged, false );
+			var side = MaxSide;
+			foreach ( var texture in textures )
+			{
+				var coarsest = texture.CoarsestFor( side );
+				if ( coarsest < texture.Coarsest ) touched.Add( texture );
+				texture.Coarsest = coarsest;
+			}
+
+			capping = true;
 		}
 
 		if ( now % (uint)Math.Max( WindowFrames, 1 ) == 0 )
@@ -403,6 +449,7 @@ internal sealed class TextureStreamer
 		Measure( now );
 		GiveBack();
 		GiveBackIdle( now, updateTime );
+		GiveBackCapped();
 		MoveOutOfSparseBlocks();
 		MoveOutOfDrainingBlocks();
 		Start();
@@ -425,6 +472,21 @@ internal sealed class TextureStreamer
 			StartBuild( texture, texture.TailTop, texture.BytesFrom( texture.TailTop ) );
 			IdleGivenBack++;
 		}
+	}
+
+	// After MaxSide shrank: textures holding mips finer than it allows go to its size, a few builds at a time, until none do
+	void GiveBackCapped()
+	{
+		if ( !capping ) return;
+		foreach ( var texture in textures )
+		{
+			if ( texture.Pinned || texture.ResidentTop >= texture.Coarsest ) continue;
+			if ( builds.Count >= BuildsAtOnce || texture.Building is not null ) return;
+			StartBuild( texture, texture.Coarsest, texture.BytesFrom( texture.Coarsest ) );
+			CappedBack++;
+		}
+
+		capping = false;
 	}
 
 	/// <summary>
