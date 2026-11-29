@@ -8,16 +8,3 @@ native static class RenderTools as NativeEngine.RenderTools
 	float GetTextureLodScale( bool bFallback );
 
 }
-
-native class VertexLayout as NativeEngine.VertexLayout
-{
-	static VertexLayout Create( string name, int size ); [new]
-	
-	void Destroy(); [delete]
-	void Free();
-
-	void Add( string semanticName, int semanticIndex, uint format, int offset );
-	void Build();
-
-	int m_Size;
-}

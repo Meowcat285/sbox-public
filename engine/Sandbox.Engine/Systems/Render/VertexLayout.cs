@@ -12,18 +12,6 @@ namespace Sandbox;
 [Expose]
 public static class VertexLayout
 {
-	static readonly ConcurrentDictionary<Type, NativeEngine.VertexLayout> entries = new();
-
-	internal static NativeEngine.VertexLayout Get<T>() where T : unmanaged
-	{
-		return Get( typeof( T ) );
-	}
-
-	internal static NativeEngine.VertexLayout Get( Type t )
-	{
-		return entries.GetOrAdd( t, Create );
-	}
-
 	static readonly ConcurrentDictionary<Type, Borealis.Source2.Models.VertexField[]> fields = new();
 
 	/// <summary>
@@ -33,20 +21,6 @@ public static class VertexLayout
 	internal static Borealis.Source2.Models.VertexField[] FieldsOf( Type t )
 	{
 		return fields.GetOrAdd( t, Describe );
-	}
-
-	private static NativeEngine.VertexLayout Create( Type t )
-	{
-		var layout = NativeEngine.VertexLayout.Create( t.Name, Marshal.SizeOf( t ) );
-
-		foreach ( var field in FieldsOf( t ) )
-		{
-			layout.Add( field.Semantic, field.SemanticIndex, (uint)field.Format, field.Offset );
-		}
-
-		layout.Build();
-
-		return layout;
 	}
 
 	private static Borealis.Source2.Models.VertexField[] Describe( Type t )
@@ -120,22 +94,13 @@ public static class VertexLayout
 
 
 	/// <summary>
-	/// Drop every cached layout so the next <see cref="Get(Type)"/> rebuilds it. Called on hotload,
+	/// Drop every cached layout so the next <see cref="FieldsOf(Type)"/> describes it again. Called on hotload,
 	/// where a vertex struct's byte layout can change while its <see cref="Type"/> identity is preserved.
 	/// </summary>
 	internal static void FreeAll()
 	{
 		BorealisGpuRenderBackend.ForgetVertexLayouts();
 		fields.Clear();
-
-		foreach ( var key in entries.Keys )
-		{
-			if ( entries.TryRemove( key, out var value ) )
-			{
-				value.Free();
-				value.Destroy();
-			}
-		}
 	}
 
 	[EditorBrowsable( EditorBrowsableState.Never )]
