@@ -80,6 +80,17 @@ struct PixelInput
     // Colour grading's method (0 none, 1 temperature, 2 LUT) and per-channel colour space (0 none, 1 RGB, 2 HSV): method + 4 * space
     int UberGrading < Attribute( "UberGrading" ); Default( 0 ); >;
 
+    // Drawn by the output copy over what the cameras before it drew: the frame of a camera that doesn't clear colour, its
+    // coverage in alpha (premultiplied)
+    DynamicCombo( D_OVER, 0..1, Sys( ALL ) );
+    #if ( D_OVER )
+        RenderState( BlendEnable, true );
+        RenderState( SrcBlend, ONE );
+        RenderState( DstBlend, INV_SRC_ALPHA );
+        RenderState( SrcBlendAlpha, ONE );
+        RenderState( DstBlendAlpha, INV_SRC_ALPHA );
+    #endif
+
     bool Has( int effect ) { return ( UberEffects & effect ) != 0; }
 
     Texture2D g_tColorBuffer < Attribute( "ColorBuffer" ); SrgbRead( true ); >;
@@ -690,8 +701,16 @@ struct PixelInput
         // HDR, before the tonemap
         if ( Has( UBER_VIGNETTE ) ) color = Vignette( color, i.vPositionSs.xy / g_vRenderTargetSize );
 
-        // As the copy writes a linear-bound 8-bit target: sRGB-encoded, opaque
-        if ( Has( UBER_ENCODE ) ) color = float4( SrgbLinearToGamma( color.rgb ), 1.0 );
+        // As the copy writes a linear-bound 8-bit target: sRGB-encoded, opaque. Over the cameras before it, what it didn't
+        // cover is left alone (grain and grading change nothing there), and the encode is of the unpremultiplied colour,
+        // premultiplied again, so the blend over the encoded target is as a gamma-space one
+        #if ( D_OVER )
+            float flCoverage = saturate( color.a );
+            if ( flCoverage <= 0.0 ) color = 0.0;
+            else if ( Has( UBER_ENCODE ) ) color = float4( SrgbLinearToGamma( color.rgb / flCoverage ) * flCoverage, flCoverage );
+        #else
+            if ( Has( UBER_ENCODE ) ) color = float4( SrgbLinearToGamma( color.rgb ), 1.0 );
+        #endif
 
         return color;
     }

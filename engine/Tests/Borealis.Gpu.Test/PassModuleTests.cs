@@ -61,6 +61,33 @@ public class PassModuleTests : GpuTest
 		CollectionAssert.AreEqual( new[] { ("BlendEnable", "0"), ("CullMode", "NONE") }, module.RenderStates( new Dictionary<string, int> { ["F_BACK"] = 1 } ).ToArray() );
 	}
 
+	/// <summary>
+	/// The output copies of a camera that doesn't clear colour (SceneBridge.CopyFrame, D_OVER) blend its frame over what the
+	/// cameras before it drew, premultiplied by its coverage; without it they replace the output.
+	/// </summary>
+	[TestMethod]
+	public void OutputCopiesBlendOverWithoutAColourClear()
+	{
+		if ( Core is null ) Missing.Content( "No game content with pass modules" );
+		var shaders = Path.Combine( Core, "shaders" );
+		foreach ( var path in new[] { "copytexture.shader", "postprocess/pp_uber.shader" } )
+		{
+			var module = PassModule.Read( Path.Combine( shaders, path ), [shaders] );
+			foreach ( var encode in new[] { 0, 1 } )
+			{
+				var over = module.RenderStates( new Dictionary<string, int> { ["D_OVER"] = 1, ["D_SRGB_TRANSFER"] = encode } ).ToDictionary();
+				Assert.AreEqual( "1", over["BlendEnable"], $"{path} over" );
+				Assert.AreEqual( "ONE", over["SrcBlend"], $"{path} over" );
+				Assert.AreEqual( "INV_SRC_ALPHA", over["DstBlend"], $"{path} over" );
+				Assert.AreEqual( "ONE", over["SrcBlendAlpha"], $"{path} over" );
+				Assert.AreEqual( "INV_SRC_ALPHA", over["DstBlendAlpha"], $"{path} over" );
+
+				var replace = module.RenderStates( new Dictionary<string, int> { ["D_SRGB_TRANSFER"] = encode } ).ToDictionary();
+				Assert.AreNotEqual( "1", replace.GetValueOrDefault( "BlendEnable" ), $"{path} replaces" );
+			}
+		}
+	}
+
 	[TestMethod]
 	public void CombosFollowTheirRules()
 	{

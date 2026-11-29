@@ -64,6 +64,9 @@ DynamicCombo( D_MSAA_COLOR, 0..1, Sys( ALL ) ); // A multisampled colour source,
 // 1: write the source sRGB-encoded with zero coverage. 2: decode the source back over the target where it has coverage.
 DynamicCombo( D_SRGB_TRANSFER, 0..2, Sys( ALL ) );
 
+// Over what the cameras before it drew: the frame of a camera that doesn't clear colour, its coverage in alpha (premultiplied)
+DynamicCombo( D_OVER, 0..1, Sys( ALL ) );
+
 #if ( D_MSAA_COLOR )
 	Texture2DMS< float4 > g_tCopyColor < Attribute( "CustomTexture1" ); SrgbRead( false ); >;
 #elif !( D_MSAA )
@@ -85,6 +88,12 @@ RenderState( DepthWriteEnable, false );
 	RenderState( BlendEnable, true );
 	RenderState( SrcBlend, ONE );
 	RenderState( DstBlend, ZERO );
+	RenderState( SrcBlendAlpha, ONE );
+	RenderState( DstBlendAlpha, INV_SRC_ALPHA );
+#elif ( D_OVER )
+	RenderState( BlendEnable, true );
+	RenderState( SrcBlend, ONE );
+	RenderState( DstBlend, INV_SRC_ALPHA );
 	RenderState( SrcBlendAlpha, ONE );
 	RenderState( DstBlendAlpha, INV_SRC_ALPHA );
 #else
@@ -148,7 +157,12 @@ struct PS_OUTPUT
 		vColorOutput.rgb *= g_vColorTint.rgb;
 	}
 
-	#if ( D_SRGB_TRANSFER == 1 )
+	#if ( D_SRGB_TRANSFER == 1 && D_OVER )
+		// Encoded unpremultiplied, then premultiplied again, so the blend over the encoded target is as a gamma-space one
+		float flCoverage = saturate( vColorOutput.a );
+		vColorOutput.rgb = flCoverage > 0.0 ? SrgbLinearToGamma( vColorOutput.rgb / flCoverage ) * flCoverage : 0.0;
+		vColorOutput.a = flCoverage;
+	#elif ( D_SRGB_TRANSFER == 1 )
 		vColorOutput = float4( SrgbLinearToGamma( vColorOutput.rgb ), 1.0 );
 	#elif ( D_SRGB_TRANSFER == 2 )
 		clip( vColorOutput.a > 0.0 ? 1.0 : -1.0 );

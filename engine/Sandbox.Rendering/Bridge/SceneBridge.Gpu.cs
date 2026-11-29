@@ -10,6 +10,7 @@ internal sealed partial class SceneBridge
 	static readonly StringToken UIGammaOutput = new( "UIGammaOutput" );
 	static readonly StringToken CopySource = new( "CustomTexture1" );
 	static readonly StringToken SrgbTransfer = new( "D_SRGB_TRANSFER" );
+	static readonly StringToken OverName = new( "D_OVER" );
 	static readonly StringToken FlipXName = new( "FlipX" );
 	static readonly StringToken FlipYName = new( "FlipY" );
 	static readonly StringToken UberEffectsName = new( "UberEffects" );
@@ -618,6 +619,10 @@ internal sealed partial class SceneBridge
 	void CopyFrame( SceneCamera camera, BorealisGpuFrame frame, bool encode, bool flipX, bool flipY, bool withRun )
 	{
 		var output = Output;
+
+		// A camera that doesn't clear colour (a view model's over the world's) draws over what the cameras before it drew: its
+		// frame, cleared to nothing, blended over the output by its coverage
+		var over = (camera.ClearFlags & ClearFlags.Color) == 0 ? 1 : 0;
 		var uberAttributes = output.UberAttributes ??= RenderAttributes.CreateManaged();
 		uberAttributes.Clear();
 		var effects = uberMaterial is null ? UberPostEffect.None : camera.OutputPostProcess( withRun, uberAttributes );
@@ -629,6 +634,7 @@ internal sealed partial class SceneBridge
 			uberAttributes.Set( UberSource, frame.Color );
 			uberAttributes.Set( FlipXName, flipX );
 			uberAttributes.Set( FlipYName, flipY );
+			uberAttributes.SetCombo( OverName, over );
 			BorealisGpuFrame.SetViewTextures( uberAttributes );
 			var uberTimed = Gpu?.BeginTimed( "Output uber post" ) ?? default;
 			Graphics.Blit( uberMaterial, uberAttributes );
@@ -641,6 +647,7 @@ internal sealed partial class SceneBridge
 		copyAttributes.Set( FlipXName, flipX );
 		copyAttributes.Set( FlipYName, flipY );
 		copyAttributes.SetCombo( SrgbTransfer, encode ? 1 : 0 );
+		copyAttributes.SetCombo( OverName, over );
 		var timed = Gpu?.BeginTimed( "Output copy" ) ?? default;
 		Graphics.Blit( copyMaterial, copyAttributes );
 		Gpu?.EndTimed( timed );
