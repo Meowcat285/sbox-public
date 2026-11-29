@@ -786,6 +786,11 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		services.Surfaces.Info = message => Log.Info( message );
 		services.Surfaces.Error = message => Log.Warning( $"Borealis.Gpu: {message}" );
 		services.Warn = message => Log.Warning( message );
+#if !RETAIL
+		// Development builds check what draws and dispatches bind against their shaders, once a variant and attribute set
+		ShaderDrawer.CheckBindingsByDefault = true;
+		BindingChecks.DefaultReport = message => Log.Warning( $"Borealis.Gpu: {message}" );
+#endif
 		drawer = new ShaderDrawer( services );
 		context = new GraphicsContext( gpu, drawer, null ) { Warn = message => Log.Warning( message ) };
 
@@ -2247,6 +2252,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 			Size = size,
 			Usage = BufferUsage.Storage | BufferUsage.Index | BufferUsage.Vertex | BufferUsage.Indirect | BufferUsage.CopySource | BufferUsage.CopyDestination,
 			Name = "Engine buffer",
+			Stride = buffer.ElementSize,
 		} );
 
 		buffers.Add( buffer, new Backing<BufferHandle>( handle ) { Collected = collectedBuffers } );

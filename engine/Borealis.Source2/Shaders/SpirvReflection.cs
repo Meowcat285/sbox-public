@@ -201,12 +201,22 @@ public sealed class SpirvReflection
 			}
 
 			if ( storage != StorageUniformConstant && storage != StorageUniform && storage != StorageBuffer ) continue;
-			bindings.Add( new SpirvBinding( (int)descriptorSet, (int)binding, type, arrayCount, dimension ) );
+
+			// A structured buffer's element size: the stride of the runtime array its block ends with
+			var elementStride = 0;
+			if ( type == BindingType.StorageBuffer && elementOp == OpTypeStruct && types[element].Count > 0 )
+			{
+				var last = words[elementStart + types[element].Count - 1];
+				if ( types.TryGetValue( last, out var lastType ) && lastType.Op == OpTypeRuntimeArray && decorations.TryGetValue( last, out var lastDecorations ) && lastDecorations.TryGetValue( DecorationArrayStride, out var stride ) )
+					elementStride = (int)stride;
+			}
+
+			bindings.Add( new SpirvBinding( (int)descriptorSet, (int)binding, type, arrayCount, dimension ) { ElementStride = elementStride } );
 
 			// A uniform buffer's members, in declaration order
 			if ( type == BindingType.UniformBuffer && elementOp == OpTypeStruct )
 			{
-				var memberCount = types[element].Count - 1;
+				var memberCount = types[element].Count;
 				var members = new SpirvMember[memberCount];
 				for ( int m = 0; m < memberCount; m++ )
 				{
@@ -422,7 +432,11 @@ public sealed class SpirvReflection
 /// <summary>
 /// A descriptor binding: set, binding, what it is and how many (0 for a runtime array).
 /// </summary>
-public readonly record struct SpirvBinding( int Set, int Binding, BindingType Type, int Count, SpirvImageDimension Dimension );
+public readonly record struct SpirvBinding( int Set, int Binding, BindingType Type, int Count, SpirvImageDimension Dimension )
+{
+	/// <summary>A structured buffer's element size in bytes (its runtime array's stride); 0 for other bindings, or where unknown.</summary>
+	public int ElementStride { get; init; }
+}
 
 /// <summary>
 /// A uniform buffer: its set, binding, name (null where stripped) and members.

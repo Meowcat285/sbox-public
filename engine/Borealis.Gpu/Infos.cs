@@ -21,6 +21,12 @@ public struct BufferInfo
 
 	/// <summary>Content a map loads and frees as a whole (its geometry), whose memory is kept apart from long-lived resources'.</summary>
 	public bool Content;
+
+	/// <summary>
+	/// Bytes of one element where it holds structured elements (a game's <c>GpuBuffer&lt;T&gt;</c>), checked against what
+	/// shaders read it as (<see cref="Device.StrideOf"/>); 0 where it doesn't say.
+	/// </summary>
+	public int Stride;
 }
 
 /// <summary>

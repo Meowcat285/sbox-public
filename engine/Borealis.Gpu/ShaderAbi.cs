@@ -58,30 +58,52 @@ public static class ShaderAbi
 	/// </summary>
 	public const string ViewEnvironment = "ViewEnvironment";
 
-	/// <summary>Bytes of <see cref="ViewEnvironment"/>.</summary>
-	public const int ViewEnvironmentSize = 5536;
+	/// <summary>
+	/// The view environment's one description: each block's attribute and size in order, each starting on a 16-byte
+	/// register, then the lookup indices' <c>uint4</c>. Every offset and size below is worked out from it; the shader's
+	/// cbuffer and the structs that fill each block are checked against it (<c>ViewEnvironmentTests</c>), and development
+	/// builds say when a block is set at another size.
+	/// </summary>
+	static readonly (string Attribute, int Size)[] ViewEnvironmentDescription =
+	[
+		("PerViewConstantBufferVR_t", 592),
+		("ViewLightingConfigV2", 4128),
+		("DirectionalLightCB", 416),
+		("ClusteredLightingConstants", 80),
+		("FogConstants", 304),
+	];
+
+	/// <summary>
+	/// <see cref="ViewEnvironment"/>'s blocks, laid out from <see cref="ViewEnvironmentDescription"/>: the attribute each is
+	/// set as, where it starts and its size.
+	/// </summary>
+	public static readonly (string Attribute, int Offset, int Size)[] ViewEnvironmentBlocks = LayOut( ViewEnvironmentDescription, out ViewEnvironmentLookupsOffset );
 
 	/// <summary>
 	/// Where in <see cref="ViewEnvironment"/>, after its blocks, the bindless indices (2D, linear) of the view's lookup
 	/// textures are, one uint each, in the order of <see cref="ViewEnvironmentLookups"/>.
 	/// </summary>
-	public const int ViewEnvironmentLookupsOffset = 5520;
+	public static readonly int ViewEnvironmentLookupsOffset;
+
+	/// <summary>Bytes of <see cref="ViewEnvironment"/>: its blocks and the lookups' <c>uint4</c>.</summary>
+	public static readonly int ViewEnvironmentSize = ViewEnvironmentLookupsOffset + 16;
 
 	/// <summary>The lookup textures <see cref="ViewEnvironment"/> holds the indices of, by attribute name.</summary>
 	public static readonly string[] ViewEnvironmentLookups = ["SheetTexture", "BlueNoise"];
 
-	/// <summary>
-	/// <see cref="ViewEnvironment"/>'s blocks, as <c>g_ViewEnvironmentBlocks</c> (<c>scenesystem/viewdescriptorset.h</c>):
-	/// the attribute each is set as, where it starts and its size.
-	/// </summary>
-	public static readonly (string Attribute, int Offset, int Size)[] ViewEnvironmentBlocks =
-	[
-		("PerViewConstantBufferVR_t", 0, 592),
-		("ViewLightingConfigV2", 592, 4128),
-		("DirectionalLightCB", 4720, 416),
-		("ClusteredLightingConstants", 5136, 80),
-		("FogConstants", 5216, 304),
-	];
+	static (string, int, int)[] LayOut( (string Attribute, int Size)[] description, out int end )
+	{
+		var blocks = new (string, int, int)[description.Length];
+		var offset = 0;
+		for ( int i = 0; i < description.Length; i++ )
+		{
+			blocks[i] = (description[i].Attribute, offset, description[i].Size);
+			offset += (description[i].Size + 15) & ~15;
+		}
+
+		end = offset;
+		return blocks;
+	}
 
 	/// <summary>Where <c>b#</c> registers start.</summary>
 	public const int ConstantBufferBase = 0;

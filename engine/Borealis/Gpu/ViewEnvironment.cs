@@ -50,7 +50,7 @@ internal sealed class ViewEnvironment : IDisposable
 	/// Mirror of <c>cbuffer ViewLightingConfigV2</c> (sbox/light_binner.slangh).
 	/// </summary>
 	[StructLayout( LayoutKind.Sequential )]
-	unsafe struct LightingConfigData
+	internal unsafe struct LightingConfigData
 	{
 		public fixed int NumLights[4];
 		public fixed int BakedLightIndexMapping[256 * 4];

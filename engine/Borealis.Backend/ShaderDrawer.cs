@@ -194,7 +194,7 @@ public sealed class ShaderAttributes
 	internal int? GetCombo( int id ) => combos.Count != 0 && combos.TryGetValue( id, out var value ) ? value : under?.GetCombo( id );
 
 	// Whether a value is set here, not under
-	bool Own( int id ) => (uint)id < (uint)stamps.Length && stamps[id] == generation;
+	internal bool Own( int id ) => (uint)id < (uint)stamps.Length && stamps[id] == generation;
 
 	/// <summary>
 	/// A set whose values and combos show through where this one has none of the same name, until <see cref="Clear"/>: the
@@ -804,6 +804,20 @@ public sealed partial class ShaderDrawer : IDisposable
 	/// </summary>
 	public bool MaterialObjects { get; set; } = true;
 
+	/// <summary>
+	/// Check each variant's bindings against what it's given, the first time it's bound with an attribute set
+	/// (<see cref="BindingChecks"/>): development builds. From <see cref="CheckBindingsByDefault"/> as the drawer is made.
+	/// </summary>
+	public bool CheckBindings { get; set; } = CheckBindingsByDefault;
+
+	/// <summary>Whether drawers made from now on check their bindings (<see cref="CheckBindings"/>): the engine's development builds turn it on.</summary>
+	public static bool CheckBindingsByDefault { get; set; }
+
+	/// <summary>The binding checks (<see cref="CheckBindings"/>), and where they report.</summary>
+	public BindingChecks Checks => checks ??= new BindingChecks( gpu ) { Report = BindingChecks.DefaultReport };
+
+	BindingChecks checks;
+
 	MaterialObjectCache Cache => cache ??= new MaterialObjectCache( gpu, defaults );
 
 	/// <summary>Material objects made, descriptor sets written through them, and sets held now, for tests and benchmarks.</summary>
@@ -1325,6 +1339,7 @@ public sealed partial class ShaderDrawer : IDisposable
 	bool BindForDraw( CommandList list, ShaderVariant variant, ShaderAttributes attributes, Format color, Format depth, int samples, VertexStreamLayout layout, PrimitiveTopology topology, System.Numerics.Vector4 viewport )
 	{
 		if ( BackendDevice.DrawMarkers ) list.Marker( BackendDevice.DrawMarkerName( variant ) );
+		if ( CheckBindings ) Checks.Check( variant, attributes );
 		var ids = ReadsInstanceIds( variant );
 		var redrawn = RedrawnEveryFrame.Active;
 		var tools = color == Format.Unknown ? ToolsPass.None : ToolsViewStage.ReadyPass( shaders, ToolsPass );
@@ -1579,6 +1594,7 @@ public sealed partial class ShaderDrawer : IDisposable
 
 	void BindForDispatch( CommandList list, ShaderVariant variant, ShaderAttributes attributes )
 	{
+		if ( CheckBindings ) Checks.Check( variant, attributes );
 		if ( MaterialObjects )
 		{
 			// Found in the cache once a variant: an object with no material is never made again
@@ -2046,7 +2062,12 @@ public sealed partial class ShaderDrawer : IDisposable
 		public ShaderAttributes Attributes;
 		public System.Numerics.Vector4 Viewport;
 
-		public override float[] Floats( string attribute ) => Attributes.Get( attribute ) as float[];
+		public override float[] Floats( string attribute ) => Attributes.Get( attribute ) switch
+		{
+			float[] floats => floats,
+			BindlessTexture bindless => drawer.SlotOf( bindless ),
+			_ => null,
+		};
 
 		public override Binding Resolve( MaterialLayout layout, int set, int slot, in ShaderResource resource, ShaderStage stage, bool dynamic, out uint dynamicOffset )
 		{

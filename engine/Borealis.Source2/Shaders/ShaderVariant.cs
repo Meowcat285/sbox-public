@@ -58,6 +58,9 @@ public sealed class ShaderVariant
 	/// </summary>
 	public bool UsesBindlessStorageTextures { get; }
 
+	/// <summary>Whether a stage reads the view set (<see cref="ShaderAbi.ViewSet"/>), whose bindings the view fills, not a draw's attributes.</summary>
+	public bool UsesViewSet { get; }
+
 	/// <summary>The vertex shader's inputs, by location, with the semantic each reads.</summary>
 	public IReadOnlyList<VertexInput> VertexInputs { get; }
 
@@ -103,6 +106,7 @@ public sealed class ShaderVariant
 				// The bindless set's arrays a stage reaches: reflection lists only what its code uses
 				if ( binding.Set == ShaderAbi.BindlessSet && binding.Binding == ShaderAbi.BindlessTextures ) ReadsBindlessTextures = true;
 				if ( binding.Set == ShaderAbi.BindlessSet && binding.Binding == ShaderAbi.BindlessStorageTextures ) UsesBindlessStorageTextures = true;
+				if ( binding.Set == ShaderAbi.ViewSet ) UsesViewSet = true;
 				if ( binding.Set >= ShaderAbi.BindlessSet ) continue;
 				if ( binding.Dimension is SpirvImageDimension.Buffer or SpirvImageDimension.SubpassData )
 					throw new InvalidDataException( $"{shader.Name}: binding {binding.Set}.{binding.Binding} is a texel buffer or input attachment, which Borealis.Gpu doesn't bind" );
@@ -249,6 +253,7 @@ public sealed class ShaderVariant
 		resources = source.resources;
 		ReadsBindlessTextures = source.ReadsBindlessTextures;
 		UsesBindlessStorageTextures = source.UsesBindlessStorageTextures;
+		UsesViewSet = source.UsesViewSet;
 		VertexInputs = source.VertexInputs;
 		FromModule = source.FromModule;
 		State = state;

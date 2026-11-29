@@ -263,6 +263,7 @@ public class GraphicsContextTests : GpuTest
 		Mode( Default );
 		#include "sbox/system.slangh"
 		#if ( PROGRAM == VFX_PROGRAM_CS )
+		#include "sbox/view.slangh"
 		#include "sbox/classes/bindless.slangh"
 		int SourceIndex < Attribute( "SourceIndex" ); >;
 		int TargetIndex < Attribute( "TargetIndex" ); >;
@@ -301,7 +302,8 @@ public class GraphicsContextTests : GpuTest
 			var context = new GraphicsContext( Device, compute, list );
 			var usage = TextureUsage.Sampled | TextureUsage.Storage | TextureUsage.CopyDestination | TextureUsage.CopySource;
 			var a = Device.CreateTexture( TextureInfo.Texture2D( 16, 16, Format.RGBA8Unorm, name: "A" ) with { Usage = usage } );
-			var b = Device.CreateTexture( TextureInfo.Texture2D( 16, 16, Format.RGBA8Unorm, name: "B" ) with { Usage = usage } );
+			// Written through g_bindless_RWTexture2D, an rgba32f image: B has that format
+			var b = Device.CreateTexture( TextureInfo.Texture2D( 16, 16, Format.RGBA32Float, name: "B" ) with { Usage = usage } );
 			var c = Device.CreateTexture( TextureInfo.Texture2D( 16, 16, Format.RGBA8Unorm, name: "C" ) with { Usage = usage } );
 			Assert.IsTrue( Device.StorageIndex( b ) >= 0, "B has a bindless storage slot" );
 
@@ -321,23 +323,134 @@ public class GraphicsContextTests : GpuTest
 			var variant = compute.Variant( shader, attributes );
 			Assert.IsTrue( variant.ReadsBindlessTextures && variant.UsesBindlessStorageTextures, "the shader uses both bindless arrays" );
 
-			Assert.IsTrue( context.Dispatch( shader, attributes, 2, 2, 1 ) );
+			Assert.IsTrue( context.Dispatch( shader, attributes, 16, 16, 1 ) );
 			Assert.AreEqual( ImageLayout.ShaderRead, context.LayoutOf( a ), "sampled by index: as its descriptor names" );
 			Assert.AreEqual( ImageLayout.General, context.LayoutOf( b ), "written by index" );
 			Assert.AreEqual( ImageLayout.CopyDestination, context.LayoutOf( c ), "no access told: left alone" );
 
-			var readback = Device.CreateBuffer( new BufferInfo { Size = 16 * 16 * 4, Memory = MemoryLocation.Readback, Name = "B" } );
+			var readback = Device.CreateBuffer( new BufferInfo { Size = 16 * 16 * 16, Memory = MemoryLocation.Readback, Name = "B" } );
 			list.Barrier( TextureBarrier.Transition( b, ImageLayout.General, ImageLayout.CopySource, PipelineStage.AllCommands, MemoryAccess.MemoryWrite, PipelineStage.Transfer, MemoryAccess.TransferRead ) );
 			list.CopyTextureToBuffer( b, 0, 0, readback );
 			list.Barrier( new BufferBarrier { Buffer = readback, SourceStage = PipelineStage.Transfer, SourceAccess = MemoryAccess.TransferWrite, DestinationStage = PipelineStage.Host, DestinationAccess = MemoryAccess.HostRead } );
 			Device.Wait( Device.Submit( list ) );
-			Assert.AreEqual( ((byte)10, (byte)200, (byte)30, (byte)255), Pixel( Device.Map( readback ).ToArray(), 16, 9, 9 ), "B holds what was sampled from A" );
+			var texel = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>( Device.Map( readback ).ToArray() ).Slice( (9 * 16 + 9) * 4, 4 ).ToArray();
+			Assert.IsTrue( Math.Abs( texel[0] - 10 / 255f ) < 0.01f && Math.Abs( texel[1] - 200 / 255f ) < 0.01f && Math.Abs( texel[2] - 30 / 255f ) < 0.01f && Math.Abs( texel[3] - 1 ) < 0.01f,
+				$"B holds what was sampled from A, not {string.Join( ", ", texel )}" );
 
 			context.Release();
 			Device.Destroy( readback );
 			Device.Destroy( a );
 			Device.Destroy( b );
 			Device.Destroy( c );
+		}
+		finally
+		{
+			System.IO.Directory.Delete( folder, true );
+		}
+	}
+
+	// A compute module with each kind of binding the checks look at: a structured buffer, a constant buffer, a storage
+	// texture, and the view set
+	const string CheckedBindings = """
+		#include "sbox/pass.slangh"
+		Mode( Default );
+		#include "sbox/system.slangh"
+		#if ( PROGRAM == VFX_PROGRAM_CS )
+		#include "sbox/view.slangh"
+		#include "sbox/view_environment.slangh"
+		struct Item { float4 Position; float4 Colour; };
+		StructuredBuffer<Item> Items < Attribute( "Items" ); >;
+		cbuffer Settings { float4 g_vTint; float g_flStrength; };
+		RWTexture2D<float4> Output < Attribute( "Output" ); >;
+		[numthreads( 8, 8, 1 )]
+		[shader( "compute" )] void MainCs( uint3 id : SV_DispatchThreadID )
+		{
+			Output[id.xy] = Items[0].Position * Items[0].Colour * g_vTint * g_flStrength + FogControl;
+		}
+		#endif
+		""";
+
+	[System.Runtime.InteropServices.StructLayout( System.Runtime.InteropServices.LayoutKind.Sequential )]
+	struct SettingsSwapped
+	{
+		public float Strength;
+		public float Pad0, Pad1, Pad2;
+		public Vector4 Tint;
+	}
+
+	/// <summary>
+	/// Development builds check what a dispatch binds against its shader at its first bind (<see cref="BindingChecks"/>),
+	/// each mistake said once naming the shader and binding: a misspelled name, a value of the wrong kind, a structured
+	/// buffer of another element size, a constant buffer struct whose fields sit where the shader has other members, and a
+	/// view-owned name set on the draw. Each drew wrong with no word before.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void BindingsAreCheckedAgainstTheShader()
+	{
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-binding-checks-{Guid.NewGuid():N}" );
+		System.IO.Directory.CreateDirectory( System.IO.Path.Combine( folder, "shaders" ) );
+		try
+		{
+			System.IO.File.WriteAllText( System.IO.Path.Combine( folder, "shaders", "checked_bindings_test.shader" ), CheckedBindings );
+			using var compiling = new BackendDevice( Device );
+			compiling.Passes.CacheFolder = System.IO.Path.Combine( folder, "cache" );
+			compiling.Passes.UseOffline = false;
+			compiling.Content.Add( folder );
+			using var compute = new ShaderDrawer( compiling ) { CheckBindings = true };
+			var said = new List<string>();
+			compute.Checks.Report = said.Add;
+			var shader = compiling.Shaders.Load( "shaders/checked_bindings_test.shader" );
+			Assert.IsNotNull( shader, "the test module loads" );
+
+			var output = Device.CreateTexture( TextureInfo.Texture2D( 8, 8, Format.RGBA32Float, name: "Output" ) with { Usage = TextureUsage.Sampled | TextureUsage.Storage } );
+			var items = Device.CreateBuffer( new BufferInfo { Size = 64 * 3, Usage = BufferUsage.Storage, Name = "Items of three vectors", Stride = 48 } );
+			var list = Device.BeginCommandList( QueueType.Graphics, "Checked bindings" );
+			var context = new GraphicsContext( Device, compute, list );
+			context.Track( output, ImageLayout.Undefined );
+
+			// The view's own values under the draw's, as the engine lowers a block's
+			var view = new ShaderAttributes();
+			view.SetData( "FogConstants", new byte[304] );
+
+			var attributes = new ShaderAttributes { Under = view };
+			attributes.Set( "Itemz", items );
+			attributes.Set( "Output", items );
+			var settings = new byte[System.Runtime.CompilerServices.Unsafe.SizeOf<SettingsSwapped>()];
+			BindingChecks.Describe( settings, typeof( SettingsSwapped ) );
+			attributes.SetData( "Settings", settings );
+			attributes.SetData( "DirectionalLightCB", new byte[416] );
+			context.Dispatch( shader, attributes, 8, 8, 1 );
+
+			string Said( string what ) => said.FirstOrDefault( s => s.Contains( what, StringComparison.Ordinal ) );
+			Assert.IsNotNull( Said( "'Items' was given nothing" ), "a misspelling: " + string.Join( "\n", said ) );
+			Assert.IsTrue( Said( "'Items' was given nothing" ).Contains( "'Itemz'" ), "names what it found" );
+			Assert.IsNotNull( Said( "'Output' is a storage texture and was given a buffer" ), string.Join( "\n", said ) );
+			Assert.IsNotNull( Said( "g_vTint is at byte 0, and SettingsSwapped.Tint at 16" ), string.Join( "\n", said ) );
+			Assert.IsNotNull( Said( "g_flStrength is at byte 16, and SettingsSwapped.Strength at 0" ), "its last member too: " + string.Join( "\n", said ) );
+			Assert.IsNotNull( Said( "'DirectionalLightCB' is set on the draw, but the view set owns it" ), string.Join( "\n", said ) );
+			Assert.IsNull( Said( "'FogConstants'" ), "the view's own values aren't the draw's" );
+			Assert.IsTrue( said.All( s => s.Contains( "checked_bindings_test", StringComparison.Ordinal ) ), "each names the shader" );
+
+			// Fixed: the stride is checked once the buffer binds
+			var count = said.Count;
+			attributes.Set( "Items", items );
+			attributes.Set( "Output", output );
+			var again = new ShaderAttributes { Under = view };
+			again.Set( "Items", items );
+			again.Set( "Output", output );
+			context.Dispatch( shader, again, 8, 8, 1 );
+			Assert.IsNotNull( Said( "reads 32-byte elements, and was given 'Items of three vectors' of 48-byte elements" ), string.Join( "\n", said ) );
+
+			// Said once: the same pair binds again quietly
+			count = said.Count;
+			context.Dispatch( shader, again, 8, 8, 1 );
+			Assert.AreEqual( count, said.Count, "each said once" );
+
+			Device.Wait( Device.Submit( list ) );
+			context.Release();
+			Device.Destroy( items );
+			Device.Destroy( output );
 		}
 		finally
 		{

@@ -16,6 +16,9 @@ internal struct BufferRecord
 	public MemoryLocation Location;
 	public string Name;
 
+	/// <summary>Bytes of one element, as made (<see cref="BufferInfo.Stride"/>); 0 where it didn't say.</summary>
+	public int Stride;
+
 	/// <summary>Its slot in the bindless raw buffer array plus one, or 0 when it isn't there.</summary>
 	public int BindlessSlot;
 
@@ -298,7 +301,7 @@ public sealed unsafe partial class Device
 			}
 
 			SetName( VkObjectType.Buffer, buffer, info.Name );
-			var (index, generation) = Buffers.Add( new BufferRecord { Buffer = buffer, Memory = memory, Size = info.Size, Usage = info.Usage, Location = info.Memory, Name = info.Name } );
+			var (index, generation) = Buffers.Add( new BufferRecord { Buffer = buffer, Memory = memory, Size = info.Size, Usage = info.Usage, Location = info.Memory, Name = info.Name, Stride = info.Stride } );
 			var handle = new BufferHandle( index, generation );
 			Allocator.SetOwner( memory, OwnerOf( handle ) );
 			return handle;
@@ -317,6 +320,12 @@ public sealed unsafe partial class Device
 
 	/// <summary>A buffer's size in bytes.</summary>
 	public long SizeOf( BufferHandle buffer ) => Get( buffer ).Size;
+
+	/// <summary>Bytes of one of a buffer's elements, as it was made with (<see cref="BufferInfo.Stride"/>); 0 where it didn't say.</summary>
+	public int StrideOf( BufferHandle buffer ) => Get( buffer ).Stride;
+
+	/// <summary>A buffer's name, as it was made with.</summary>
+	public string NameOf( BufferHandle buffer ) => Get( buffer ).Name;
 
 	/// <summary>Whether a handle names a buffer that hasn't been destroyed.</summary>
 	public bool IsAlive( BufferHandle buffer ) => Buffers.IsAlive( buffer.Index, buffer.Generation );

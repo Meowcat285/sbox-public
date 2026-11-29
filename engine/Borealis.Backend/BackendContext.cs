@@ -610,8 +610,12 @@ internal sealed partial class BackendContext : GpuContext
 				target.Clear();
 				foreach ( var (block, blockOffset, blockSize) in ViewEnvironmentBlocks )
 				{
-					if ( attributes.Get( block ) is byte[] data )
-						data.AsSpan( 0, Math.Min( data.Length, blockSize ) ).CopyTo( target[blockOffset..] );
+					if ( attributes.Get( block ) is not byte[] data ) continue;
+					data.AsSpan( 0, Math.Min( data.Length, blockSize ) ).CopyTo( target[blockOffset..] );
+
+					// Cut short or zero-filled: development builds say so, once
+					if ( data.Length != blockSize && ShaderDrawer.CheckBindingsByDefault )
+						BindingChecks.SayOnce( $"the view environment's {block} block is {blockSize} bytes, and was set with {data.Length}: {(data.Length > blockSize ? "the rest is dropped" : "the rest reads zeros")}" );
 				}
 
 				// Then the lookup textures' bindless indices, read through the bindless set

@@ -34,7 +34,7 @@ internal sealed partial class LightBinnerFeature : RenderFeature
 	/// Shared culling and shading constants (<c>ClusteredLightingConstants</c>).
 	/// </summary>
 	[StructLayout( LayoutKind.Sequential )]
-	struct ClusterConstants
+	internal struct ClusterConstants
 	{
 		public Vector4 Counts;         // xyz = counts, w = total
 		public Vector4 InvCounts;      // xyz = 1 / counts
