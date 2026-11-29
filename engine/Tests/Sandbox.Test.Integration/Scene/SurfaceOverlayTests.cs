@@ -131,6 +131,55 @@ public class SurfaceOverlayTests
 		Assert.AreEqual( 64 * 32, Area( shallow.Components.Get<MeshComponent>() ), 1 );
 	}
 
+	/// <summary>
+	/// An overlay over a curb wraps down its side: it's still read back in the frame it was made in, at the size it was
+	/// made, and editing it again doesn't grow it.
+	/// </summary>
+	[TestMethod]
+	public void OverlayOverAnEdgeKeepsItsFrameAndSize()
+	{
+		// A curb 8 high along x = 0, the road below it at x > 0, with the riser facing +x
+		Surface( "Curb", Floor( -128, -128, 0, 128, 8 ), [new( 0, -128, 0 ), new( 0, 128, 0 ), new( 0, 128, 8 ), new( 0, -128, 8 )] );
+		Surface( "Road", Floor( 0, -128, 128, 128, 0 ) );
+		var made = new Transform( new Vector3( 0, 0, 8 ), SurfaceOverlay.Orient( Vector3.Up ) );
+		var go = SurfaceOverlay.CreateOverlay( _scene, null, made, new Vector2( 32, 32 ), 32 );
+		var mesh = go.Components.Get<MeshComponent>();
+		Assert.IsTrue( Points( mesh ).Any( p => p.z.AlmostEqual( 0, 0.001f ) ) && Points( mesh ).Any( p => p.z.AlmostEqual( 8, 0.001f ) ), "it lies on the curb and the road" );
+
+		var frame = SurfaceOverlay.FrameOf( mesh );
+		Assert.IsTrue( frame.Rotation.Forward.AlmostEqual( Vector3.Down, 0.001f ), $"read back facing {-frame.Rotation.Forward}" );
+		Assert.AreEqual( 32, SurfaceOverlay.SizeOf( mesh ).x, 0.05f );
+		Assert.AreEqual( 32, SurfaceOverlay.SizeOf( mesh ).y, 0.05f );
+
+		for ( int i = 0; i < 3; i++ )
+			Assert.IsTrue( SurfaceOverlay.Edit( mesh, SurfaceOverlay.FrameOf( mesh ), Vector2.One, 32 ) );
+		Assert.AreEqual( 32, SurfaceOverlay.SizeOf( mesh ).x, 0.05f, "edits don't grow it" );
+		Assert.AreEqual( 32, SurfaceOverlay.SizeOf( mesh ).y, 0.05f, "edits don't grow it" );
+	}
+
+	/// <summary>
+	/// An overlay on a floor that also lands on a sloped strut crossing just above it (as on ad_billboard_a's beams): it
+	/// is read back in the floor's frame, not one tilted towards the strut, at the size it was made, and edits keep it.
+	/// </summary>
+	[TestMethod]
+	public void OverlayUnderACrossingSlopeKeepsTheFloorsFrame()
+	{
+		Surface( "Floor", Floor( -64, -64, 64, 64, 0 ) );
+		Surface( "Strut", new Vector3[] { new( -4, 8, 4 ), new( -4, -8, 12 ), new( 4, -8, 12 ), new( 4, 8, 4 ) } );
+		var go = SurfaceOverlay.CreateOverlay( _scene, null, new Transform( new Vector3( 0, 0, 2 ), SurfaceOverlay.Orient( Vector3.Up ) ), new Vector2( 16, 16 ), 32 );
+		var mesh = go.Components.Get<MeshComponent>();
+		Assert.IsTrue( Points( mesh ).Any( p => p.z > 4 ), "it lands on the strut too" );
+
+		var frame = SurfaceOverlay.FrameOf( mesh );
+		Assert.IsTrue( frame.Rotation.Forward.AlmostEqual( Vector3.Down, 0.001f ), $"read back facing {-frame.Rotation.Forward}" );
+		Assert.AreEqual( 16, SurfaceOverlay.SizeOf( mesh ).x, 0.05f );
+		Assert.AreEqual( 16, SurfaceOverlay.SizeOf( mesh ).y, 0.05f );
+
+		Assert.IsTrue( SurfaceOverlay.Edit( mesh, SurfaceOverlay.FrameOf( mesh ), new Vector2( 1.5f, 1 ), 32 ) );
+		Assert.AreEqual( 24, SurfaceOverlay.SizeOf( mesh ).x, 0.05f );
+		Assert.AreEqual( 16, SurfaceOverlay.SizeOf( mesh ).y, 0.05f );
+	}
+
 	[TestMethod]
 	public void EditMovesAnOverlayOntoAWallFollowingItsNormal()
 	{

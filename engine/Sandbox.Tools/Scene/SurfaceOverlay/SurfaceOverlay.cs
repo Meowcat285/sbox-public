@@ -114,19 +114,28 @@ public static class SurfaceOverlay
 	/// </summary>
 	public static Transform FrameOf( PolygonMesh mesh, Transform world )
 	{
-		var normal = Vector3.Zero;
+		// The overlay's plane is the surface carrying most of it: one that wraps over an edge, or onto something crossing
+		// it, also lies on other planes, and averaging them in would tilt the frame
+		var planes = new List<(Vector3 Normal, float Area)>();
 		var centre = Vector3.Zero;
 		float area = 0;
 		foreach ( var (a, b, c) in Triangles( mesh, world ) )
 		{
 			var cross = (b - a).Cross( c - a );
-			normal += cross;
 			float w = cross.Length;
+			if ( w < 1e-8f ) continue;
 			centre += (a + b + c) / 3 * w;
 			area += w;
+			var n = cross / w;
+			int plane = planes.FindIndex( p => p.Normal.Dot( n ) > 0.9998f );
+			if ( plane < 0 ) planes.Add( (n, w) );
+			else planes[plane] = (planes[plane].Normal, planes[plane].Area + w);
 		}
-		if ( area <= 1e-6f || normal.Length < 1e-6f ) return world.WithScale( 1 );
-		normal = normal.Normal;
+		if ( area <= 1e-6f ) return world.WithScale( 1 );
+		var normal = planes.MaxBy( p => p.Area ).Normal;
+		// An object already facing into one of its main surfaces (the tool's, or an earlier edit's) keeps its frame
+		var own = planes.FindIndex( p => world.Rotation.Forward.Dot( -p.Normal ) > 0.9998f && p.Area >= area * 0.25f );
+		if ( own >= 0 ) normal = planes[own].Normal;
 		Rotation rotation;
 		if ( world.Rotation.Forward.Dot( -normal ) > 0.9998f ) rotation = world.Rotation;
 		else
