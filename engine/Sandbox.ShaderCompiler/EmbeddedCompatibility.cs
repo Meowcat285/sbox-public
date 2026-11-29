@@ -93,6 +93,23 @@ public static partial class EmbeddedCompatibility
 
 		if ( turnsFaces ) body = "#define SBOX_TURNS_BACK_FACES\n" + body;
 
+		// A feature given a combo's name (#define S_TRANSMISSIVE F_TRANSMISSIVE) that no program has as a combo: vfx's #if read
+		// the undefined name as 0, so the code it guards was never in the compiled file. Today's includes read some of those
+		// names in code (lighting's S_TRANSMISSIVE), where an undefined one doesn't compile: it's 0 there too
+		body = FeatureAsCombo().Replace( body, m => $"{m.Groups["lead"].Value}#ifndef {m.Groups["feature"].Value}\n{m.Groups["lead"].Value}#define {m.Groups["feature"].Value} 0 // no program's combo: 0, as vfx's #if read it\n{m.Groups["lead"].Value}#endif\n{m.Value}" );
+
+		// The view's lights buffer before it was BinnedLightBufferV2 (cs2water's own light loop)
+		if ( BinnedLightBufferUse().IsMatch( body ) && !BinnedLightBufferDeclaration().IsMatch( body ) ) body = "#define BinnedLightBuffer BinnedLightBufferV2\n" + body;
+
+		// terrain/TerrainClipmap.hlsl's one mesh of rings around the camera, before the clipmap was instanced blocks: the mesh
+		// the engine draws now is a block per instance, so the vertex input takes the instance and the call places the vertex
+		// in its block (sbox/embedded_end.slangh)
+		if ( TerrainSingleMeshCall().IsMatch( body ) && !TerrainSingleMeshDeclaration().IsMatch( body ) && VertexInputStruct().IsMatch( body ) )
+		{
+			body = VertexInputStruct().Replace( body, m => m.Value + "\n\tuint EmbeddedInstanceId : SV_InstanceID < Semantic( InstanceTransformUv ); >;", 1 );
+			body = TerrainSingleMeshCall().Replace( body, m => $"Terrain_ClipmapSingleMesh( {m.Groups["input"].Value}.EmbeddedInstanceId, {m.Groups["input"].Value}." );
+		}
+
 		// Older engines' common/pixel.hlsl included Material.CommonInputs.hlsl unless the shader defined CUSTOM_MATERIAL_INPUTS,
 		// so a shader of then reads its textures, tint and sampler without including it; today's doesn't: it goes in before each
 		// (its include guard keeps one)
@@ -109,6 +126,9 @@ public static partial class EmbeddedCompatibility
 		if ( InvProjectPositionUse().IsMatch( body ) && !InvProjectPositionDeclaration().IsMatch( body ) ) end.Append( "#define SBOX_EMBEDDED_INV_PROJECT_POSITION\n" );
 		if ( MaterialFromSamples().IsMatch( body ) ) end.Append( "#define SBOX_EMBEDDED_MATERIAL_FROM_SAMPLES\n" );
 		if ( DynamicLightUse().IsMatch( body ) && !DynamicLightDeclaration().IsMatch( body ) ) end.Append( "#define SBOX_EMBEDDED_DYNAMIC_LIGHT\n" );
+		if ( ShadowFrustaUse().IsMatch( body ) ) end.Append( "#define SBOX_EMBEDDED_LIGHT_SHADOW_FRUSTA\n" );
+		if ( InstancingMatrixUse().IsMatch( body ) && !InstancingMatrixDeclaration().IsMatch( body ) ) end.Append( "#define SBOX_EMBEDDED_INSTANCING_MATRIX\n" );
+		if ( body.Contains( ".EmbeddedInstanceId, ", StringComparison.Ordinal ) ) end.Append( "#define SBOX_EMBEDDED_TERRAIN_SINGLE_MESH\n" );
 		end.Append( "#include \"sbox/embedded_end.slangh\"\n" );
 		return body + end;
 	}
@@ -273,6 +293,37 @@ public static partial class EmbeddedCompatibility
 
 	[GeneratedRegex( @"\b(?:struct|class|typedef|typealias)\s+(?:\w+\s+)?DynamicLight\b" )]
 	private static partial Regex DynamicLightDeclaration();
+
+	// A combo's name defined as a feature's, on its own line
+	[GeneratedRegex( @"(?<=^|\n)(?<lead>[ \t]*)#[ \t]*define[ \t]+S_\w+[ \t]+(?<feature>F_\w+)[ \t]*(?=\r?\n)" )]
+	private static partial Regex FeatureAsCombo();
+
+	[GeneratedRegex( @"\bBinnedLightBuffer\b" )]
+	private static partial Regex BinnedLightBufferUse();
+
+	[GeneratedRegex( @"\bStructuredBuffer\s*<[^>]*>\s*BinnedLightBuffer\b|#define\s+BinnedLightBuffer\b" )]
+	private static partial Regex BinnedLightBufferDeclaration();
+
+	/// <summary>An older BinnedLight's shadow frusta, each light with its own.</summary>
+	[GeneratedRegex( @"\.\s*NumShadowFrusta\s*\(" )]
+	private static partial Regex ShadowFrustaUse();
+
+	// instancing.fxc's object-to-world matrix given the vertex input, before the instance's transform was read by index
+	[GeneratedRegex( @"\bCalculateInstancingObjectToWorldMatrix\(\s*\w+\s*\)" )]
+	private static partial Regex InstancingMatrixUse();
+
+	[GeneratedRegex( @"\bfloat3x4\s+CalculateInstancingObjectToWorldMatrix\s*\(" )]
+	private static partial Regex InstancingMatrixDeclaration();
+
+	// The single mesh's placement called with the vertex input's member, the first argument
+	[GeneratedRegex( @"\bTerrain_ClipmapSingleMesh\(\s*(?<input>\w+)\s*\." )]
+	private static partial Regex TerrainSingleMeshCall();
+
+	[GeneratedRegex( @"\bfloat3\s+Terrain_ClipmapSingleMesh\s*\(" )]
+	private static partial Regex TerrainSingleMeshDeclaration();
+
+	[GeneratedRegex( @"\bstruct\s+VertexInput\s*\{" )]
+	private static partial Regex VertexInputStruct();
 
 	[GeneratedRegex( @"\bTextureFiltering\b" )]
 	private static partial Regex TextureFilteringUse();

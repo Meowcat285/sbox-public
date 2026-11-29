@@ -152,6 +152,45 @@ typealias DynamicLight = Light;
 #endif
 #endif
 
+// An older BinnedLight, which carried each of its shadow's frusta (NumShadowFrusta, WorldToShadow, ShadowBounds) for the
+// shader's own filtering (ComputeShadow): today's light keeps its shadow in the view's shadow maps, by ShadowMapIndex. The
+// older light reads as one with no frusta, so such a shader's own loop leaves the light unshadowed
+#if defined( SBOX_EMBEDDED_LIGHT_SHADOW_FRUSTA ) && defined( BINNEDLIGHT_HLSL )
+struct EmbeddedShadowMatrices { __subscript( uint nFrustum ) -> float4x4 { get { return float4x4( 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 ); } } }
+struct EmbeddedShadowBounds { __subscript( uint nFrustum ) -> float4 { get { return float4( 0, 0, 0, 0 ); } } }
+
+extension BinnedLight
+{
+	uint NumShadowFrusta() { return 0; }
+	property EmbeddedShadowMatrices WorldToShadow { get { EmbeddedShadowMatrices m; return m; } }
+	property EmbeddedShadowBounds ShadowBounds { get { EmbeddedShadowBounds b; return b; } }
+}
+
+float ComputeShadow( float3 vPositionWs, float4x4 matWorldToShadow, float4 vShadowBounds )
+{
+	return 1.0;
+}
+#endif
+
+// instancing.fxc's object-to-world matrix from the vertex input, before it took the transform's index
+#if defined( SBOX_EMBEDDED_INSTANCING_MATRIX ) && defined( VR_COMMON_VS_CODE_FXC )
+float3x4 CalculateInstancingObjectToWorldMatrix( VS_INPUT i )
+{
+	return GetTransformMatrix( i.nInstanceTransformID, i.nBoneIndex.x );
+}
+#endif
+
+// terrain/TerrainClipmap.hlsl's single mesh, rings of vertices around the camera, before the clipmap became instanced blocks
+// (sbox/terrain/clipmap.slangh): the engine draws a block per instance now, so the vertex is placed in its instance's block
+// (the converter passes the instance first). Local position with the height unscaled, as both return it
+#ifdef SBOX_EMBEDDED_TERRAIN_SINGLE_MESH
+float3 Terrain_ClipmapSingleMesh( uint nInstance, float3 vPositionAndLod, Texture2D tHeightMap, float flUnitsPerTexel, float4x4 matTransformInv )
+{
+	float flLod;
+	return Terrain_ClipmapMeshlet( vPositionAndLod.xy, g_TerrainMeshlets[nInstance], tHeightMap, flUnitsPerTexel, flLod );
+}
+#endif
+
 // common/classes/AmbientLight.hlsl's before it took a screen position
 #ifdef AMBIENTLIGHT_HLSL
 extension AmbientLight

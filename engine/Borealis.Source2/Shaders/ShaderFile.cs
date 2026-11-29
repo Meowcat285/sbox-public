@@ -127,6 +127,10 @@ public sealed class ShaderFile
 			if ( reader.Fixed( 4 ) is var magic && magic != "vcs2" ) throw new InvalidDataException( $"{name}: program {(ShaderProgramType)type} isn't VCS ({magic})" );
 
 			var vcs = reader.Int();
+
+			// A geometry or tessellation program an older compile left in the file (black_unlit's VCS 64 geometry stage beside
+			// its VCS 65 ones) is never drawn: it's left unread rather than the file refused
+			if ( (vcs < MinVcsVersion || vcs > MaxVcsVersion) && type is (int)ShaderProgramType.Geometry or (int)ShaderProgramType.Hull or (int)ShaderProgramType.Domain ) continue;
 			if ( vcs < MinVcsVersion || vcs > MaxVcsVersion ) throw new InvalidDataException( $"{name}: VCS version {vcs}, can read {MinVcsVersion}..{MaxVcsVersion}" );
 			var abi = reader.Int();
 			if ( abi != AbiVersion )
