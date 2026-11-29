@@ -108,13 +108,23 @@ internal class SlangMaterialCompiler : ResourceCompiler
 		return true;
 	}
 
-	/// <summary>The folders a material's files are looked for in: its own content folder first, then the engine's core.</summary>
+	/// <summary>
+	/// The folders a material's files are looked for in: its own content folder first, then the other active projects' (a
+	/// game's material names a library's shader, textures and the like by their content path, as it does at run time), then
+	/// the engine's core.
+	/// </summary>
 	List<string> Roots()
 	{
 		var roots = new List<string>();
 		var absolute = Context.AbsolutePath.Replace( '\\', '/' );
 		var relative = Context.RelativePath.Replace( '\\', '/' );
 		if ( absolute.EndsWith( relative, StringComparison.OrdinalIgnoreCase ) ) roots.Add( absolute[..^relative.Length] );
+
+		foreach ( var project in Project.All.Where( p => p.Active && p.HasAssetsPath() ) )
+		{
+			var folder = project.GetAssetsPath();
+			if ( !roots.Exists( r => SameFolder( r, folder ) ) ) roots.Add( folder );
+		}
 
 		if ( EngineFileSystem.Root?.GetFullPath( "/core" ) is { } core && !roots.Exists( r => SameFolder( r, core ) ) ) roots.Add( core );
 		return roots;
@@ -185,7 +195,7 @@ internal class SlangMaterialCompiler : ResourceCompiler
 		lock ( modules )
 		{
 			if ( modules.TryGetValue( path, out var known ) && known.Written == written ) return known.Module;
-			var folders = roots.Select( r => Path.Combine( r, "shaders" ) ).Where( Directory.Exists ).ToList();
+			var folders = roots.SelectMany( r => new[] { Path.Combine( r, "shaders" ), r } ).Where( Directory.Exists ).ToList();
 			var text = File.ReadAllText( path );
 			PassModule module;
 			if ( ShaderFormat.IsVfxSource( text ) )

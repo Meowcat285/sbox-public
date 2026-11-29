@@ -57,7 +57,55 @@ public enum CompilePhase
 public sealed partial class SlangCompiler
 {
 	readonly string slangDirectory;
-	readonly List<string> searchPaths;
+	/// <summary>The engine's folders (the core shaders first): what an include is looked for in after its own folder, and what counts as engine content.</summary>
+	readonly List<string> engineFolders;
+
+	List<string> searchPathsCache;
+	IReadOnlyList<string> searchPathsFor;
+
+	/// <summary>
+	/// Everything an include is looked for in after its own folder: <see cref="engineFolders"/>, then each of <see cref="ContentRoots"/>
+	/// (<c>shaders</c> inside it, then it). A file in any of them can be named by a cache entry (<see cref="DependencyPaths"/>), so a
+	/// shader reading a header that sits outside its own folder (a library's, another folder's) still compiles offline.
+	/// </summary>
+	List<string> searchPaths
+	{
+		get
+		{
+			var roots = ContentRoots;
+			lock ( engineFolders )
+			{
+				if ( searchPathsCache is null || !ReferenceEquals( roots, searchPathsFor ) )
+				{
+					searchPathsCache = [.. engineFolders, .. ContentFolders( roots )];
+					searchPathsFor = roots;
+				}
+
+				return searchPathsCache;
+			}
+		}
+	}
+
+	/// <summary>
+	/// The content folders of the game and its libraries (their assets): searched for includes after the engine's, as the
+	/// <c>shaders</c> folder in each (<c>postprocess/common.hlsl</c>) and the folder itself (<c>shaders/shadingmodels/x.hlsl</c>).
+	/// Set by whatever knows them (the editor: the active projects; a device: its mounted content). Replace the list to change it.
+	/// </summary>
+	public static IReadOnlyList<string> ContentRoots { get; set; } = [];
+
+	/// <summary>The include folders for <paramref name="roots"/>: each one's <c>shaders</c> folder when it has one, then the folder.</summary>
+	public static IEnumerable<string> ContentFolders( IEnumerable<string> roots )
+	{
+		var seen = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+		foreach ( var root in roots ?? [] )
+		{
+			if ( string.IsNullOrEmpty( root ) || !Directory.Exists( root ) ) continue;
+			var full = Path.GetFullPath( root );
+			var shaders = Path.Combine( full, "shaders" );
+			if ( Directory.Exists( shaders ) && seen.Add( shaders ) ) yield return shaders;
+			if ( seen.Add( full ) ) yield return full;
+		}
+	}
 
 	/// <summary>The engine's legacy include set (<see cref="LegacyShaders"/>), searched only by legacy compiles; null for none.</summary>
 	readonly string legacyFolder;
@@ -69,8 +117,8 @@ public sealed partial class SlangCompiler
 	public SlangCompiler( string slangDirectory, IEnumerable<string> searchPaths )
 	{
 		this.slangDirectory = slangDirectory;
-		this.searchPaths = searchPaths.Select( p => Path.GetFullPath( p ) ).ToList();
-		legacyFolder = LegacyShaders.In( this.searchPaths );
+		this.engineFolders = searchPaths.Select( p => Path.GetFullPath( p ) ).ToList();
+		legacyFolder = LegacyShaders.In( engineFolders );
 	}
 
 	/// <summary>Whether a compile of the module at <paramref name="path"/> searches the legacy include set (<see cref="LegacyShaders.Sees"/>).</summary>
@@ -331,7 +379,7 @@ public sealed partial class SlangCompiler
 			}
 		}
 
-		bool Engine( string file ) => searchPaths.Exists( p => Path.GetFullPath( file ).StartsWith( p.TrimEnd( '/', '\\' ) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase ) );
+		bool Engine( string file ) => engineFolders.Exists( p => Path.GetFullPath( file ).StartsWith( p.TrimEnd( '/', '\\' ) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase ) );
 	}
 
 	/// <summary>The offline compiles of the source at <paramref name="path"/> that exist.</summary>

@@ -85,6 +85,8 @@ internal static class GameSlangShaders
 	/// <summary>Compile every active project's Slang shaders whose offline compile is missing or out of date; how many failed.</summary>
 	internal static async Task<int> CompileAsync( CancellationToken cancel = default )
 	{
+		// The game's and its libraries' content: where their shaders' includes are found, as a shader includes a header by its content path
+		SlangCompiler.ContentRoots = Folders().ToList();
 		var failed = 0;
 		do
 		{

@@ -152,6 +152,8 @@ public sealed partial class PassModules : IShaderModules
 			CompileZones.Install();
 			RuntimeShaderCompiles.AddEngineFolder( Path.Combine( Core, "shaders" ) );
 			RuntimeShaderCompiles.AddEngineFolder( Path.Combine( game, "addons" ) );
+			// Without an editor that knows the game's projects, a device's mounted content is the game's: its shaders include each other's headers by their content path
+			if ( SlangCompiler.ContentRoots.Count == 0 ) SlangCompiler.ContentRoots = device.Content.Roots.Where( r => !File.Exists( Path.Combine( r, "shaders", "sbox", "pass.slangh" ) ) ).ToList();
 			return compiler = new SlangCompiler( EngineFolders.NativeIn( game ), [Path.Combine( Core, "shaders" )] )
 			{
 				CacheFolder = CacheFolder ?? Path.Combine( game, ".source2", "borealispasses" ),
@@ -238,7 +240,7 @@ public sealed partial class PassModules : IShaderModules
 			text = "";
 		}
 
-		var module = text.Contains( "sbox/pass.slangh", StringComparison.Ordinal ) ? Kept( PassModule.FromText( info.FullName, text, [Path.Combine( Core, "shaders" )] ) ) : null;
+		var module = text.Contains( "sbox/pass.slangh", StringComparison.Ordinal ) ? Kept( PassModule.FromText( info.FullName, text, [Path.Combine( Core, "shaders" ), .. SlangCompiler.ContentFolders( SlangCompiler.ContentRoots )] ) ) : null;
 		ReportNotes( Path.GetFileName( path ), text );
 		module?.ReadDerived();
 		lock ( modules ) modules[path] = (info.LastWriteTimeUtc, now, module);
