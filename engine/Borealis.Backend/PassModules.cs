@@ -169,8 +169,9 @@ public sealed partial class PassModules : IShaderModules
 				// A module made from a package shader's embedded source never has a _c: told as such
 				Compiled = compile => RuntimeShaderCompiles.Record( compile.Cause == RuntimeCompileCause.NoCompiled && IsEmbedded( compile.Path ) ? compile with { Cause = RuntimeCompileCause.EmbeddedSource } : compile, Info ),
 				Warning = message => Info?.Invoke( $"Borealis.Gpu: {message}" ),
-				// A package shader's module: its author's compiler checked it, and the check is most of its compile
-				Unvalidated = IsEmbedded,
+				// A package shader's module: its author's compiler checked it (an offline package compile checks it again before
+				// play: borealislab -package-precompile), so unchecked here unless asked
+				Unvalidated = CheckEmbeddedUniformity ? null : IsEmbedded,
 			};
 		}
 	}
@@ -357,6 +358,13 @@ public sealed partial class PassModules : IShaderModules
 	/// for looking at; <c>game/.source2/borealisembedded</c> unless set before the first.
 	/// </summary>
 	public string EmbeddedFolder { get; set; }
+
+	/// <summary>
+	/// Whether modules made from package shaders' embedded source compile with Slang's uniformity check (off: their author's
+	/// compiler checked them, and an offline package compile checks them again). For measuring what the check costs at load
+	/// (<c>borealislab -package-load</c>); set before the first compile.
+	/// </summary>
+	public bool CheckEmbeddedUniformity { get; set; }
 
 	/// <summary>
 	/// The module for an outdated shader's embedded source (<see cref="PassConverter.FromEmbedded"/>), made once per shader;

@@ -1,0 +1,123 @@
+using Borealis.Backend;
+using Borealis.Source2;
+using Sandbox.ShaderCompiler;
+using System.IO;
+
+namespace BorealisGpuTests;
+
+/// <summary>
+/// An offline compile with Slang's uniformity check (as <c>borealislab -package-precompile</c> makes a package's, before play)
+/// tells what the check finds, with where; and its output says whether it was checked, so a checked run doesn't take an
+/// unchecked compile (or one from before that was recorded) as already done.
+/// </summary>
+[TestClass]
+public class OfflineUniformityTests
+{
+	static string Core => ContentFiles.FindGame().Roots.First( r => File.Exists( Path.Combine( r, "shaders", "sbox", "pass.slangh" ) ) );
+
+	static SlangCompiler Compiler( bool? check, List<string> warnings = null ) => new( EngineFolders.NativeIn( Path.GetDirectoryName( Core ) ), [Path.Combine( Core, "shaders" )] )
+	{
+		CacheFolder = null,
+		UseOffline = false,
+		Unvalidated = check is { } c ? _ => !c : null,
+		Warning = warnings is null ? null : message => { lock ( warnings ) warnings.Add( message ); },
+	};
+
+	/// <summary>The engine's ui_basic pass module, with <paramref name="pixel"/> added to its pixel stage before it returns.</summary>
+	static string Module( string pixel = "" ) => File.ReadAllText( Path.Combine( Core, "shaders", "ui_basic.shader" ) )
+		.Replace( "\treturn UI_CommonProcessing_Post(", pixel + "\treturn UI_CommonProcessing_Post(", StringComparison.Ordinal );
+
+	static string Folder()
+	{
+		var folder = Path.Combine( Path.GetTempPath(), $"borealis-offline-uniformity-{Guid.NewGuid():N}" );
+		Directory.CreateDirectory( folder );
+		return folder;
+	}
+
+	/// <summary>Slang's uniformity warning, as it writes it, read as one line with its file and line; other warnings aren't.</summary>
+	[TestMethod]
+	public void UniformityWarningsAreReadWithWhere()
+	{
+		const string diagnostics = """
+			warning[E41012]: profile implicitly upgraded
+			  --> /tmp/a/rock.shader:42:31
+			   |
+			42 | [shader( "pixel" )] PS_OUTPUT MainPs( PS_INPUT i )
+			   |                               ^^^^^^ entry point 'MainPs' uses additional capabilities
+			---'
+			warning[E41201]: argument might not be dynamic uniform
+			  --> /tmp/a/rock.shader:51:36
+			   |
+			51 | o.vColor *= Bindless::GetTexture2D( nonUniform ).Sample( g_sAniso, i.vTexCoord.xy );
+			   |                                   ^ argument for 'nIndex' might not be a dynamic uniform, use `asDynamicUniform()` to silence this warning.
+			---'
+			""";
+		CollectionAssert.AreEqual( new[] { "/tmp/a/rock.shader(51): warning E41201: argument for 'nIndex' might not be a dynamic uniform, use `asDynamicUniform()` to silence this warning." }, ShaderApi.Uniformity( diagnostics ).ToArray() );
+		Assert.AreEqual( 0, ShaderApi.Uniformity( "warning[E41012]: profile implicitly upgraded\n" ).Count() );
+	}
+
+	/// <summary>
+	/// A pixel stage passing a per-pixel value where a dynamic uniform one is promised (a bindless index): checked, the compile
+	/// succeeds and its warning (E41201) comes with the file and line; unchecked, nothing is said.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void CheckedOfflineCompileTellsWhatTheCheckFinds()
+	{
+		var folder = Folder();
+		try
+		{
+			const string varying = "\tUniformIndex nonUniform;\n\tnonUniform.index = int( i.vTexCoord.x * 64.0 );\n\to.vColor *= Bindless::GetTexture2D( nonUniform ).Sample( g_sAniso, i.vTexCoord.xy );\n";
+			var source = Path.Combine( folder, "uniformity_test.shader" );
+			File.WriteAllText( source, Module( varying ) );
+
+			var log = new List<string>();
+			var unchecked_ = new List<string>();
+			Assert.AreEqual( OfflineResult.Compiled, Compiler( false, unchecked_ ).CompileOfflineAsync( source, Path.Combine( folder, "unchecked.shader_c" ), log.Add ).GetAwaiter().GetResult(), string.Join( "\n", log ) );
+			Assert.IsFalse( unchecked_.Any( w => w.Contains( "E4120", StringComparison.Ordinal ) ), string.Join( "\n", unchecked_ ) );
+
+			var warnings = new List<string>();
+			Assert.AreEqual( OfflineResult.Compiled, Compiler( true, warnings ).CompileOfflineAsync( source, Path.Combine( folder, "checked.shader_c" ), log.Add ).GetAwaiter().GetResult(), string.Join( "\n", log ) );
+			var found = warnings.Where( w => w.Contains( "warning E41201", StringComparison.Ordinal ) ).ToList();
+			Assert.IsTrue( found.Count > 0, $"the check's warning is told: {string.Join( "\n", warnings )}" );
+			Assert.IsTrue( found.Any( w => w.Contains( "uniformity_test.shader(", StringComparison.OrdinalIgnoreCase ) ), $"with where: {string.Join( "\n", found )}" );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// An unchecked offline compile, or one from before checking was recorded, isn't taken as a checked one: a checked run
+	/// compiles it again, and then finds its own up to date. An unchecked run takes its own as up to date too.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void CheckedRunsCompileUncheckedOutputsAgain()
+	{
+		var folder = Folder();
+		try
+		{
+			var source = Path.Combine( folder, "checked_freshness_test.shader" );
+			File.WriteAllText( source, Module() );
+			var output = Path.Combine( folder, "out.shader_c" );
+			var log = new List<string>();
+			OfflineResult Run( bool? check ) => Compiler( check ).CompileOfflineAsync( source, output, log.Add ).GetAwaiter().GetResult();
+
+			Assert.AreEqual( OfflineResult.Compiled, Run( false ), string.Join( "\n", log ) );
+			Assert.AreEqual( OfflineResult.UpToDate, Run( false ), "unchecked again: its own" );
+			Assert.AreEqual( OfflineResult.Compiled, Run( true ), "checked after unchecked: compiled again" );
+			Assert.AreEqual( OfflineResult.UpToDate, Run( true ), "checked again: its own" );
+
+			// One from a compiler that doesn't record it (as every package compile did before): not a checked one
+			File.Delete( output );
+			Assert.AreEqual( OfflineResult.Compiled, Run( null ) );
+			Assert.AreEqual( OfflineResult.Compiled, Run( true ), "checked after an unrecorded one: compiled again" );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+}

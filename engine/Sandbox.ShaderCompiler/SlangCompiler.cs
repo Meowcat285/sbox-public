@@ -326,7 +326,8 @@ public sealed partial class SlangCompiler
 	/// <summary>
 	/// Told each shader API warning once per process, as <c>path(line): warning: message</c>: a deprecated name (a shim kept
 	/// for the previous level, <see cref="ShaderApi"/>) used, or an author's file including a header that isn't public (an
-	/// engine-internal <c>sbox/*.slangh</c>, a legacy <c>.fxc</c> shim or HLSL header), naming the replacement. Null: none are looked for.
+	/// engine-internal <c>sbox/*.slangh</c>, a legacy <c>.fxc</c> shim or HLSL header), naming the replacement; and, in a compile
+	/// with the uniformity check, what it found (<see cref="ShaderApi.Uniformity"/>). Null: none are looked for.
 	/// </summary>
 	public Action<string> Warning { get; init; }
 
@@ -543,6 +544,8 @@ public sealed partial class SlangCompiler
 			request.Warned = ( _, diagnostics ) =>
 			{
 				foreach ( var line in ShaderApi.Deprecations( diagnostics ) ) Warn( line );
+				// Checked, what the uniformity check found (it only warns: the compile still succeeds)
+				if ( validateUniformity ) foreach ( var line in ShaderApi.Uniformity( diagnostics ) ) Warn( line );
 			};
 		}
 

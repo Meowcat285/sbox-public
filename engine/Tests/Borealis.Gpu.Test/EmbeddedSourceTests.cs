@@ -156,11 +156,13 @@ public class EmbeddedSourceTests : GpuTest
 	/// A package shader compiled offline from its <c>.shader_c</c> (<see cref="PassModules.CompileEmbeddedOfflineAsync"/>, as
 	/// publishing or a backend job could for every package): the module made from its embedded source and its offline compile
 	/// beside it, in the device's embedded folder, are read like any <c>_c</c>: the package mounts and draws with no compile at
-	/// run time.
+	/// run time, whether the offline compile checked uniformity (<c>-package-precompile</c>) or not (the device's own compiles).
 	/// </summary>
 	[TestMethod]
 	[TestCategory( "Slow" )]
-	public void EmbeddedModuleReadsAnOfflineCompileBesideIt()
+	[DataRow( true )]
+	[DataRow( false )]
+	public void EmbeddedModuleReadsAnOfflineCompileBesideIt( bool checkUniformity )
 	{
 		var folder = Folder();
 		try
@@ -168,7 +170,7 @@ public class EmbeddedSourceTests : GpuTest
 			using ( Backend( folder, out var current ) ) Write( folder, Outdated( current, Embedded( File.ReadAllText( Source() ) ) ) );
 
 			var core = ShaderFileTests.Files.Roots.First( r => File.Exists( Path.Combine( r, "shaders", "sbox", "pass.slangh" ) ) );
-			var offline = new Sandbox.ShaderCompiler.SlangCompiler( EngineFolders.NativeIn( Path.GetDirectoryName( core ) ), [Path.Combine( core, "shaders" )] ) { CacheFolder = Path.Combine( folder, "offline" ), UseOffline = false, Unvalidated = _ => true };
+			var offline = new Sandbox.ShaderCompiler.SlangCompiler( EngineFolders.NativeIn( Path.GetDirectoryName( core ) ), [Path.Combine( core, "shaders" )] ) { CacheFolder = Path.Combine( folder, "offline" ), UseOffline = false, Unvalidated = _ => !checkUniformity };
 			var log = new List<string>();
 			var result = PassModules.CompileEmbeddedOfflineAsync( Path.Combine( folder, "shaders", "package_vignette.shader_c" ), Path.Combine( folder, "embedded" ), offline, log.Add ).GetAwaiter().GetResult();
 			Assert.AreEqual( Sandbox.ShaderCompiler.OfflineResult.Compiled, result, string.Join( "\n", log ) );

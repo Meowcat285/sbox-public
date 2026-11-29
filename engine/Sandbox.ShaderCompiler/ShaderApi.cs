@@ -70,6 +70,48 @@ public static partial class ShaderApi
 		}
 	}
 
+	/// <summary>
+	/// Slang's uniformity warnings in a compile's diagnostics (<c>-validate-uniformity</c>: a value that may differ across a
+	/// wave passed where it must be dynamic uniform, as a bindless index), one line each as
+	/// <c>path(line): warning E41201: message</c>. Reads Slang's multi-line diagnostics (a <c>warning[E41201]</c> header and a
+	/// <c>--&gt;</c> location) and its one-line form.
+	/// </summary>
+	public static IEnumerable<string> Uniformity( string diagnostics )
+	{
+		if ( string.IsNullOrEmpty( diagnostics ) || !UniformityCode().IsMatch( diagnostics ) ) yield break;
+		var lines = diagnostics.Replace( "\r", "" ).Split( '\n' );
+		for ( int i = 0; i < lines.Length; i++ )
+		{
+			if ( UniformityOneLine().Match( lines[i] ) is { Success: true } single )
+			{
+				yield return $"{single.Groups["path"].Value}({single.Groups["line"].Value}): warning E{single.Groups["code"].Value}: {single.Groups["message"].Value.Trim()}";
+				continue;
+			}
+
+			if ( UniformityHeader().Match( lines[i] ) is not { Success: true } header ) continue;
+			// The message under the caret names the argument ("argument for 'nIndex' might not be a dynamic uniform, ..."); the
+			// header's is the fallback
+			string location = null, message = null;
+			for ( int j = i + 1; j < lines.Length && !lines[j].StartsWith( "warning", StringComparison.Ordinal ) && !lines[j].StartsWith( "error", StringComparison.Ordinal ); j++ )
+			{
+				if ( location is null && Location().Match( lines[j] ) is { Success: true } at ) location = $"{at.Groups["path"].Value}({at.Groups["line"].Value})";
+				else if ( message is null && Caret().Match( lines[j] ) is { Success: true } caret ) message = caret.Groups["message"].Value.Trim();
+				if ( location is not null && message is not null ) break;
+			}
+
+			yield return $"{location ?? "?"}: warning E{header.Groups["code"].Value}: {message ?? header.Groups["message"].Value.Trim()}";
+		}
+	}
+
+	[GeneratedRegex( @"(?<!\d)4120\d(?!\d)" )]
+	private static partial Regex UniformityCode();
+
+	[GeneratedRegex( @"^warning\[E(?<code>4120\d)\]:\s*(?<message>.*)$" )]
+	private static partial Regex UniformityHeader();
+
+	[GeneratedRegex( @"^(?<path>.+?)\((?<line>\d+)\):\s*warning\s*(?<code>4120\d):\s*(?<message>.*)$" )]
+	private static partial Regex UniformityOneLine();
+
 	[GeneratedRegex( @"^warning\[E\d+\]:.*deprecated", RegexOptions.IgnoreCase )]
 	private static partial Regex Header();
 
