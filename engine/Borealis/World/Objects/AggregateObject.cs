@@ -133,7 +133,7 @@ internal sealed class AggregateObject : RenderObject
 
 	/// <summary>
 	/// GPU occlusion culled, fragment by fragment (<c>SCENEOBJECTFLAG_NO_OCCLUSION_CULLING</c> off): the occlusion culler and
-	/// the GPU-driven Hi-Z test. A change is an entry change, so the resident lists and their plans are made again.
+	/// the GPU-driven Hi-Z test. A change is a draw change, so the resident lists and their plans are made again.
 	/// </summary>
 	public bool OcclusionCulling
 	{
@@ -142,7 +142,7 @@ internal sealed class AggregateObject : RenderObject
 		{
 			if ( field == value ) return;
 			field = value;
-			Changed( WorldNote.Entry );
+			Changed( WorldNote.Draw );
 		}
 	} = true;
 

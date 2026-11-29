@@ -178,6 +178,23 @@ public class HiZBuildTests : RenderGpuTest
 		Assert.IsFalse( BackendContext.HiZBuiltFor( view, 5, list, a ), "the depth cleared since" );
 	}
 
+	/// <summary>
+	/// A call defers candidates to the second phase only where its dispatches will be recorded
+	/// (<see cref="BackendContext.HiZVariantsReady(ShaderDrawer, ShaderFile, ShaderAttributes)"/>): the Hi-Z shader's build and
+	/// cull variants have compute stages; a shader without them (depth_only, which has none) doesn't, nor none at all.
+	/// </summary>
+	[TestMethod]
+	public void DeferralNeedsTheSecondPhasesVariants()
+	{
+		using var backend = new BackendDevice( Device );
+		var shader = backend.HiZShader ?? throw Missing.ContentError( "borealis_hiz_cs isn't built" );
+		using var drawer = new ShaderDrawer( backend );
+		var attributes = new ShaderAttributes();
+		Assert.IsTrue( BackendContext.HiZVariantsReady( drawer, shader, attributes ), "borealis_hiz_cs has them" );
+		Assert.IsFalse( BackendContext.HiZVariantsReady( drawer, backend.Shaders.Load( "shaders/depth_only.shader" ), attributes ), "a shader without compute stages doesn't" );
+		Assert.IsFalse( BackendContext.HiZVariantsReady( drawer, null, attributes ), "nor no shader" );
+	}
+
 	static GpuTexture Source( BackendDevice backend, float[] depth, int width, int height )
 	{
 		var bytes = new byte[depth.Length * 4];

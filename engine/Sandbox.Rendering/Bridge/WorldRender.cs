@@ -841,6 +841,7 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 			instances.IsStatic = flags.IsStatic;
 			instances.IsWorld = instances.IsStatic || flags.HasFlag( SceneObjectFlags.IsHammerGeometry );
 			instances.LayerMatch = SceneObject.LayerMatchFor( sceneObject.LayerMatchToken );
+			instances.OcclusionCulling = !flags.HasFlag( SceneObjectFlags.NoOcclusionCulling );
 		}
 
 		if ( (change & SceneObjectChange.Transform) != 0 )

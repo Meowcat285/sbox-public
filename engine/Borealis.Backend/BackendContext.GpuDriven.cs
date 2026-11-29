@@ -1934,7 +1934,40 @@ internal sealed partial class BackendContext
 		var frame = device.GpuDrivenFrame;
 		visibility.HiZEligibleFrame = frame;
 		return visibility.HiZDecidedFrame == frame && visibility.HiZTwoPhase && visibility.HiZVisible[0].IsValid && visibility.HiZVisible[1].IsValid && visibility.HiZ.IsValid
-			&& HiZBitsSlot( visibility ) != uint.MaxValue;
+			&& HiZBitsSlot( visibility ) != uint.MaxValue && HiZVariantsReady( device.HiZShader );
+	}
+
+	ShaderFile hizVariantsReady;
+
+	/// <summary>
+	/// Whether this context can record the second phase now (<see cref="HiZVariantsReady(ShaderDrawer, ShaderFile, ShaderAttributes)"/>),
+	/// kept once it can: a call defers its candidates only where the dispatches that cull and draw them will be recorded.
+	/// </summary>
+	bool HiZVariantsReady( ShaderFile shader )
+	{
+		if ( ReferenceEquals( hizVariantsReady, shader ) ) return true;
+		cullDrawer ??= new ShaderDrawer( device );
+		if ( !HiZVariantsReady( cullDrawer, shader, hizAttributes ??= new ShaderAttributes() ) ) return false;
+		hizVariantsReady = shader;
+		return true;
+	}
+
+	/// <summary>
+	/// Whether <c>borealis_hiz_cs</c>'s variants the second phase dispatches all have their compute stage (none missing, none
+	/// still compiling): the build from single-sampled and multisampled depth, and the cull.
+	/// </summary>
+	internal static bool HiZVariantsReady( ShaderDrawer drawer, ShaderFile shader, ShaderAttributes attributes )
+	{
+		if ( shader is null ) return false;
+		foreach ( var (fromDepth, msaa) in (ReadOnlySpan<(int, int)>)[(0, 0), (1, 0), (1, 1)] )
+		{
+			attributes.Clear();
+			attributes.SetCombo( "D_HIZ_DEPTH", fromDepth );
+			attributes.SetCombo( "D_MSAA", msaa );
+			if ( drawer.Variant( shader, attributes )?.Compute?.Bytecode is null ) return false;
+		}
+
+		return true;
 	}
 
 	/// <summary>
@@ -1948,10 +1981,21 @@ internal sealed partial class BackendContext
 	/// A batch's <see cref="BatchNoHiZ"/> and <see cref="BatchWhole"/>: its object opts out of occlusion culling, or its material
 	/// or its draw's own moves vertices (<see cref="MovesVertices"/>).
 	/// </summary>
+	/// <summary>
+	/// Whether a material is known to move vertices (<see cref="MovesVertices"/>, but not yet known counts as not): for a draw's
+	/// own material where a stand-in draws the pass, whose surface may never compile for it.
+	/// </summary>
+	static bool MovesVerticesKnown( GpuMaterial material ) => material switch
+	{
+		SurfaceMaterial { Program: { Stale: false } program } => program.Displaces || material.AnimatesVertices == true,
+		SurfaceMaterial => false,
+		_ => material.AnimatesVertices == true || material.PlacesVertices == true,
+	};
+
 	static uint HiZFlags( in GpuDrivenBatch batch, bool surfaceDisplaces )
 	{
 		// The draw's own material too: a depth pass may draw it with a stand-in (depth_only, its shadow fast path)
-		if ( MovesVertices( batch.Material, surfaceDisplaces ) || batch.Draw.Material is { } own && !ReferenceEquals( own, batch.Material ) && MovesVertices( own, false ) ) return BatchNoHiZ | BatchWhole;
+		if ( MovesVertices( batch.Material, surfaceDisplaces ) || batch.Draw.Material is { } own && !ReferenceEquals( own, batch.Material ) && MovesVerticesKnown( own ) ) return BatchNoHiZ | BatchWhole;
 		return batch.Owner is AggregateObject { OcclusionCulling: false } || batch.Owner is ResidentMeshes { NoOcclusion: true } ? BatchNoHiZ : 0;
 	}
 
@@ -2781,7 +2825,9 @@ internal sealed partial class BackendContext
 		var idsBefore = !clearIds ? ImageLayout.ColorTarget : visibility.Whole ? ImageLayout.ShaderRead : ImageLayout.Undefined;
 		r.List.Barrier( Borealis.Gpu.TextureBarrier.Transition( visibility.Ids, idsBefore, ImageLayout.ColorTarget, PipelineStage.ColorTargetOutput | PipelineStage.ComputeShader, MemoryAccess.ColorTargetWrite, PipelineStage.ColorTargetOutput, MemoryAccess.ColorTargetWrite | MemoryAccess.ColorTargetRead ) );
 		r.List.Barrier( Borealis.Gpu.TextureBarrier.Transition( visibility.Scratch, ImageLayout.Undefined, ImageLayout.ColorTarget, PipelineStage.ColorTargetOutput, MemoryAccess.ColorTargetWrite, PipelineStage.ColorTargetOutput, MemoryAccess.ColorTargetWrite ) );
-		// A pending depth/stencil clear belongs to the first raster scope. The ids targets have the depth target's size.
+		// A pending depth/stencil clear belongs to the first raster scope (a Hi-Z built before it no longer holds: HiZBuiltFor).
+		// The ids targets have the depth target's size.
+		if ( clearDepth ) System.Threading.Interlocked.Increment( ref depthTexture.DepthClears );
 		Transition( depthTexture, ImageLayout.DepthTarget );
 		r.List.BeginRendering(
 			[new ColorTarget { Texture = visibility.Scratch, Load = LoadOp.DontCare, Store = StoreOp.DontCare }, new ColorTarget { Texture = visibility.Ids, Load = loadIds ? LoadOp.Load : LoadOp.Clear, Store = StoreOp.Store, ClearColor = default }],

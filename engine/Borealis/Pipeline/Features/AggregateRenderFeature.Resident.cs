@@ -1783,7 +1783,8 @@ internal sealed partial class AggregateRenderFeature
 			var moved = settles ? GpuContext.MovedWord( member.Moved, obj.IsStatic ) : 0;
 			var key = new InstancedKey( obj, casters, mask );
 			instancedOwners.TryGetValue( key, out var kept );
-			if ( kept is null || !ReferenceEquals( kept.Placement, placement ) || !ReferenceEquals( kept.Mesh, model ) || kept.Slot != member.Slot || kept.Moved != moved )
+			var noOcclusion = !shadow && !obj.OcclusionCulling;
+			if ( kept is null || !ReferenceEquals( kept.Placement, placement ) || !ReferenceEquals( kept.Mesh, model ) || kept.Slot != member.Slot || kept.Moved != moved || kept.Owner.NoOcclusion != noOcclusion )
 			{
 				if ( kept is not null ) ReleaseOwner( kept.Owner );
 
@@ -1801,6 +1802,7 @@ internal sealed partial class AggregateRenderFeature
 
 				// Cross-faded LODs in main views, for draws whose material can dither them; shadows switch at once
 				var owner = new GpuContext.ResidentMeshes( model, placement.Centers, placement.Extents, slots, placement.Scales, null, null, movedWords ) { FadesLods = !shadow && model.LodCount > 1 && DithersLodFade( model ) };
+				owner.NoOcclusion = noOcclusion;
 				instancedOwners[key] = kept = new InstancedOwner { Owner = owner, Placement = placement, Mesh = model, Slot = member.Slot, Moved = moved };
 			}
 

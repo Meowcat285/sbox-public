@@ -65,6 +65,21 @@ public sealed class InstancedMeshObject : RenderObject
 	} = true;
 
 	/// <summary>
+	/// Can be occlusion culled (inverse of <c>SCENEOBJECTFLAG_NO_OCCLUSION_CULLING</c>): off, the GPU-driven Hi-Z test never
+	/// takes its placements (<see cref="Gpu.GpuContext.ResidentMeshes.NoOcclusion"/>). A change is a draw change.
+	/// </summary>
+	public bool OcclusionCulling
+	{
+		get;
+		set
+		{
+			if ( field == value ) return;
+			field = value;
+			DrawChanged();
+		}
+	} = true;
+
+	/// <summary>
 	/// Replace every placement, copying them. <paramref name="tints"/> is a colour per placement (alpha ignored), or empty for none.
 	/// </summary>
 	public void SetInstances( ReadOnlySpan<Transform> transforms, ReadOnlySpan<Color> tints )

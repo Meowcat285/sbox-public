@@ -75,8 +75,8 @@ public class HiZExemptionTests : RenderGpuTest
 	/// An alpha-tested surface that displaces its vertices from behind the large trashcan into view: its fragment's bounds
 	/// enclose only where its vertices start (coarse), or enclose both (fine: only its meshlets' boxes lie hidden). Either way
 	/// it's never a candidate, so neither its fragment nor its meshlets are tested, while an undisplaced alpha-tested trashcan
-	/// hidden beside where it starts is still culled. (Its draw keeps the shadow fast path, so the prepass draws it with
-	/// depth_only: the draw's own material decides.)
+	/// hidden beside where it starts is still culled; and the displaced one is in view and draws from the frame it appears in
+	/// as it does without Hi-Z.
 	/// </summary>
 	[TestMethod]
 	[DataRow( false, false )]
@@ -121,7 +121,7 @@ public class HiZExemptionTests : RenderGpuTest
 			{
 				backend.Surfaces.Error = reported;
 			}
-			var draw = Largest( model ) with { Material = shift, ShadowFastPath = true };
+			var draw = Largest( model ) with { Material = shift, ShadowFastPath = false };
 
 			// Where its vertices start, behind the large trashcan; fine: and where they're drawn, so only its meshlets lie
 			var at = new Transform( Hidden, Rotation.Identity, scale );
@@ -133,7 +133,7 @@ public class HiZExemptionTests : RenderGpuTest
 				Aggregate( model, draw with { Material = plain }, [(new Transform( Hidden + new Vector3( 0, 60, 0 ), Rotation.Identity, scale ), default)] )] );
 			Assert.IsTrue( shift is SurfaceMaterial { Program: { Displaces: true, Stale: false } }, "the displacing surface displaces" );
 			Assert.AreEqual( (1L, 1L), (counts.Candidates, counts.Occluded), "only the undisplaced one is a candidate, and it's culled" );
-			Assert.IsTrue( GpuDrivenTests.Same( without, with, roundingError: 1f / 2048 ), $"and the frame is as without Hi-Z ({GpuDrivenTests.Differences( without, with )})" );
+			Assert.IsTrue( GpuDrivenTests.Same( without, with, roundingError: 1f / 2048 ), $"and the displaced one draws in view from the frame it appears, as without Hi-Z ({GpuDrivenTests.Differences( without, with )})" );
 		} );
 	}
 
@@ -144,6 +144,94 @@ public class HiZExemptionTests : RenderGpuTest
 		for ( int i = 0; i < rgba.Length; i++ ) rgba[i] = (byte)Math.Clamp( (float)BitConverter.ToHalf( frame, i * 2 ) * 255, 0, 255 );
 		return rgba;
 	}
+
+	/// <summary>
+	/// The opt-out turned off on the same object, culled for frames from a resident plan the calls reused: an aggregate, a
+	/// resident mesh, or an instanced object's placements (the bridge's <c>SceneModelInstances</c>). Its next frames draw it as
+	/// without Hi-Z, and turned on again it's culled again once it's out of sight and back.
+	/// </summary>
+	[TestMethod]
+	[DataRow( "aggregate" )]
+	[DataRow( "mesh" )]
+	[DataRow( "instanced" )]
+	public void OptingOutTakesEffectOnTheSameObject( string kind )
+	{
+		Scene( residentCull: false, meshlets: false, ( backend, model, appear ) =>
+		{
+			var material = backend.CreateMaterial( "Hi-Z liar", new Color( 0.3f, 0.7f, 0.4f ) );
+			var draw = Largest( model ) with { Material = material, ShadowFastPath = true };
+			var scale = Scale( model, 60 );
+			var bounds = model.Bounds;
+			var offset = (Hidden - Shown) / scale;
+			var lying = new RenderMesh( model.Geometry, new BBox( bounds.Mins + offset, bounds.Maxs + offset ), [[draw]] );
+			RenderObject liar;
+			Action<bool> occlusionCulling;
+			switch ( kind )
+			{
+				case "aggregate":
+					var aggregate = Aggregate( model, draw, [(new Transform( Shown, Rotation.Identity, scale ), model.Bounds.Transform( new Transform( Hidden, Rotation.Identity, scale ) ))] );
+					(liar, occlusionCulling) = (aggregate, on => aggregate.OcclusionCulling = on);
+					break;
+				case "mesh":
+					var mesh = new MeshObject( lying, new Transform( Shown, Rotation.Identity, scale ) ) { IsStatic = true };
+					(liar, occlusionCulling) = (mesh, on => mesh.OcclusionCulling = on);
+					break;
+				default:
+					var instances = new InstancedMeshObject { Mesh = lying, IsStatic = true };
+					instances.SetInstances( [new Transform( Shown, Rotation.Identity, scale )], default );
+					(liar, occlusionCulling) = (instances, on => instances.OcclusionCulling = on);
+					break;
+			}
+
+			// Drawn once without Hi-Z (its records made), then Hi-Z's history has the large trashcan alone; the liar appears, is
+			// culled, and stays culled from reused plans
+			var world = sceneWorld;
+			world.Add( liar );
+			for ( int i = 0; i < 4; i++ ) sceneFrame( false );
+			world.Remove( liar );
+			for ( int i = 0; i < 4; i++ ) sceneFrame( true );
+			var empty = sceneFrame( true );
+			world.Add( liar );
+			for ( int i = 0; i < 3; i++ ) sceneFrame( true );
+			var hits = backend.GpuDrivenPlanHits;
+			var culled = sceneFrame( true );
+			Assert.IsTrue( backend.GpuDrivenPlanHits > hits, "a call drew from a reused plan" );
+			Assert.IsTrue( GpuDrivenTests.Same( empty, culled, roundingError: 1f / 2048 ), $"the liar is culled ({GpuDrivenTests.Differences( empty, culled )}; else this test shows nothing)" );
+
+			// Opted out: drawn from the next frames, as without Hi-Z
+			occlusionCulling( false );
+			sceneFrame( true );
+			var shown = sceneFrame( true );
+			var without = sceneFrame( false );
+			Assert.IsFalse( GpuDrivenTests.Same( empty, without, roundingError: 1f / 2048 ), "the liar is in view" );
+			Assert.IsTrue( GpuDrivenTests.Same( without, shown, roundingError: 1f / 2048 ), $"opted out, it draws ({GpuDrivenTests.Differences( without, shown )})" );
+			world.Remove( liar );
+		} );
+	}
+
+	/// <summary>
+	/// A depth clear the ids prepass records (its first raster scope's) counts against the Hi-Z built from that depth
+	/// (<see cref="BackendTexture.DepthClears"/>), as a context's own clears do: each two-phase frame clears its view's depth
+	/// once, through the prepass, so a later call can't reuse a Hi-Z of what the clear erased.
+	/// </summary>
+	[TestMethod]
+	public void PrepassDepthClearsCountAgainstTheHiZ()
+	{
+		Scene( residentCull: false, meshlets: false, ( backend, model, appear ) =>
+		{
+			var depth = (BackendTexture)sceneTarget.Depth;
+			for ( int i = 0; i < 3; i++ ) sceneFrame( true );
+			var calls = backend.HiZCalls;
+			var before = depth.DepthClears;
+			for ( int i = 0; i < 4; i++ ) sceneFrame( true );
+			Assert.IsTrue( backend.HiZCalls > calls, "the frames went two-phase" );
+			Assert.IsTrue( depth.DepthClears - before >= 4, $"each frame's clear was counted ({depth.DepthClears - before} in 4 frames)" );
+		} );
+	}
+
+	ViewTarget sceneTarget;
+	RenderWorld sceneWorld;
+	Func<bool, byte[]> sceneFrame;
 
 	static float Scale( RenderMesh model, float size ) => size / MathF.Max( MathF.Max( model.Bounds.Size.x, model.Bounds.Size.y ), 1 );
 
@@ -219,6 +307,7 @@ public class HiZExemptionTests : RenderGpuTest
 				return pixels;
 			}
 
+			(sceneTarget, sceneFrame, sceneWorld) = (target, Frame, world);
 			var appearances = 0;
 			(byte[], byte[], (long, long, long)) Appearance( Func<RenderObject[]> make )
 			{
@@ -239,18 +328,19 @@ public class HiZExemptionTests : RenderGpuTest
 				for ( int i = 0; i < 4; i++ ) empty = Frame( true );
 				objects = make();
 				foreach ( var obj in objects ) world.Add( obj );
-				Frame( true );
+				var with = Frame( true );
 				var (candidates, occluded) = backend.HiZCounts();
 				var counts = (candidates, occluded, backend.HiZIndices().Occluded);
-				Frame( true );
-				var with = Frame( true );
+				var later = Frame( true );
 				foreach ( var obj in objects ) world.Remove( obj );
+				Assert.IsTrue( GpuDrivenTests.Same( with, later, roundingError: 1f / 2048 ), $"the frame they appear in is the frame after it ({GpuDrivenTests.Differences( with, later )})" );
 				if ( Environment.GetEnvironmentVariable( "BOREALIS_HIZ_TEST_DUMP" ) is { Length: > 0 } dump )
 				{
 					foreach ( var (frame, name) in new[] { (empty, "empty"), (without, "without"), (with, "with") } ) Save( Rgba8( frame ), Width, Height, $"{dump}-{appearances}-{name}" );
 				}
 
 				appearances++;
+				Assert.IsFalse( GpuDrivenTests.Same( empty, without, roundingError: 1f / 2048 ), "what appears is in view" );
 				return (without, with, counts);
 			}
 
