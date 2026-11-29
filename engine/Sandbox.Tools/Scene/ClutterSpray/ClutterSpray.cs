@@ -7,11 +7,18 @@ namespace Editor;
 /// One stamp of the Clutter tool's brush: where it lands and how it thins what the scatterer offers.
 /// </summary>
 /// <param name="Center">Where the brush hit, in world space.</param>
-/// <param name="Radius">Brush radius. Only instances within it (measured flat, in x and y) are kept.</param>
+/// <param name="Radius">Brush radius. Only instances within it (measured across the brush's surface, see <see cref="ClutterSpray.BrushUp"/>) are kept.</param>
 /// <param name="Opacity">Share of the scattered instances a stamp keeps at the brush centre, 0 to 1.</param>
 /// <param name="Falloff">Share of the radius, from the edge in, over which the kept share eases to nothing. 0 is a hard edge.</param>
 /// <param name="ConstantDensity">Painting over clutter already there tops it up to the brush's density instead of adding more.</param>
-public readonly record struct ClutterStamp( Vector3 Center, float Radius, float Opacity = 1f, float Falloff = 0f, bool ConstantDensity = true );
+/// <param name="Normal">Normal of the surface the brush hit. Zero, or anything near level, paints a floor from above; a wall paints the wall and a ceiling the ceiling.</param>
+public readonly record struct ClutterStamp( Vector3 Center, float Radius, float Opacity = 1f, float Falloff = 0f, bool ConstantDensity = true, Vector3 Normal = default )
+{
+	/// <summary>
+	/// The direction the stamp sprays from, see <see cref="ClutterSpray.BrushUp"/>.
+	/// </summary>
+	public Vector3 Up => ClutterSpray.BrushUp( Normal );
+}
 
 /// <summary>
 /// What <see cref="ClutterSpray.Reproject"/> did to painted clutter.
@@ -37,6 +44,34 @@ public static class ClutterSpray
 	/// Instances closer than this to the surface found are left where they are.
 	/// </summary>
 	const float NoChangeDistance = 1f;
+
+	/// <summary>
+	/// A surface normal steeper than this (its z) from level counts as a floor, or below minus this as a ceiling.
+	/// </summary>
+	public const float LevelNormalZ = 0.7f;
+
+	/// <summary>
+	/// The least distance a stamp's traces reach each side of the brush's surface, however small the brush.
+	/// </summary>
+	public const float MinSpan = 128f;
+
+	/// <summary>
+	/// The direction a brush on a surface with <paramref name="normal"/> sprays from: world up for a floor or slope (and
+	/// for no normal), world down for a ceiling, and the normal itself for a wall. Clutter not aligned to the surface
+	/// stands along it.
+	/// </summary>
+	public static Vector3 BrushUp( Vector3 normal )
+	{
+		if ( normal.IsNearZeroLength )
+			return Vector3.Up;
+
+		normal = normal.Normal;
+		if ( normal.z >= LevelNormalZ )
+			return Vector3.Up;
+		if ( normal.z <= -LevelNormalZ )
+			return Vector3.Down;
+		return normal;
+	}
 
 	/// <summary>
 	/// The share of instances kept at <paramref name="distance"/> from the brush centre: 1 inside
@@ -73,7 +108,7 @@ public static class ClutterSpray
 
 	/// <summary>
 	/// Picks the instances one stamp places from what a scatterer offered over <paramref name="bounds"/> (the square
-	/// around the brush). Each instance inside the circle is kept with chance opacity times <see cref="FalloffWeight"/>,
+	/// around the brush). Each instance inside the circle (measured across the brush's surface) is kept with chance opacity times <see cref="FalloffWeight"/>,
 	/// so the kept ones spread evenly over the circle. With <see cref="ClutterStamp.ConstantDensity"/>, an instance within
 	/// <see cref="Spacing"/> of one in <paramref name="existing"/> (the same definition's clutter already painted) is
 	/// refused, so going over painted ground again fills gaps rather than stacking. Kept instances go into
@@ -88,12 +123,13 @@ public static class ClutterSpray
 		var spacingSq = spacing * spacing;
 		var checkExisting = stamp.ConstantDensity && existing is { Count: > 0 } && spacing > 0f;
 		var opacity = stamp.Opacity.Clamp( 0f, 1f );
+		var up = stamp.Up;
 		var added = 0;
 
 		foreach ( var instance in scattered )
 		{
 			var pos = instance.Transform.Position;
-			var flat = MathF.Sqrt( FlatDistanceSquared( pos, stamp.Center ) );
+			var flat = MathF.Sqrt( PlaneDistanceSquared( pos, stamp.Center, up ) );
 			var chance = opacity * FalloffWeight( flat, stamp.Radius, stamp.Falloff );
 			if ( chance <= 0f || (chance < 1f && random.NextSingle() >= chance) )
 				continue;
@@ -108,11 +144,15 @@ public static class ClutterSpray
 		return added;
 	}
 
-	static float FlatDistanceSquared( Vector3 a, Vector3 b )
+	/// <summary>
+	/// Squared distance from <paramref name="a"/> to <paramref name="b"/> across the plane facing <paramref name="up"/>
+	/// (a unit vector): in x and y for a floor or ceiling.
+	/// </summary>
+	static float PlaneDistanceSquared( Vector3 a, Vector3 b, Vector3 up )
 	{
-		var dx = a.x - b.x;
-		var dy = a.y - b.y;
-		return dx * dx + dy * dy;
+		var d = a - b;
+		var along = Vector3.Dot( d, up );
+		return MathF.Max( d.LengthSquared - along * along, 0f );
 	}
 
 	static bool HasNeighbour( IReadOnlyList<Vector3> points, Vector3 position, float distanceSq )
@@ -132,9 +172,19 @@ public static class ClutterSpray
 	/// objects (tagged <c>clutter_painted</c>) made from the definition's prefabs.
 	/// </summary>
 	public static void GatherPainted( ClutterGridSystem system, ClutterDefinition definition, Vector3 center, float range, List<Vector3> into )
+		=> GatherPainted( system, definition, center, range, Vector3.Up, into );
+
+	/// <summary>
+	/// As <see cref="GatherPainted(ClutterGridSystem, ClutterDefinition, Vector3, float, List{Vector3})"/>, measuring
+	/// <paramref name="range"/> across the plane facing <paramref name="up"/> (see <see cref="BrushUp"/>), as a brush on a
+	/// wall or ceiling does.
+	/// </summary>
+	public static void GatherPainted( ClutterGridSystem system, ClutterDefinition definition, Vector3 center, float range, Vector3 up, List<Vector3> into )
 	{
 		if ( system is null || definition is null )
 			return;
+
+		up = up.IsNearZeroLength ? Vector3.Up : up.Normal;
 
 		var rangeSq = range * range;
 		var storage = system.Storage;
@@ -159,7 +209,7 @@ public static class ClutterSpray
 
 			foreach ( var instance in storage.GetInstances( entry.Model.ResourcePath ) )
 			{
-				if ( FlatDistanceSquared( instance.Position, center ) <= rangeSq )
+				if ( PlaneDistanceSquared( instance.Position, center, up ) <= rangeSq )
 					into.Add( instance.Position );
 			}
 		}
@@ -169,7 +219,7 @@ public static class ClutterSpray
 
 		foreach ( var go in system.Scene.FindAllWithTag( "clutter_painted" ) )
 		{
-			if ( !go.Tags.Has( "clutter_painted", false ) || FlatDistanceSquared( go.WorldPosition, center ) > rangeSq )
+			if ( !go.Tags.Has( "clutter_painted", false ) || PlaneDistanceSquared( go.WorldPosition, center, up ) > rangeSq )
 				continue;
 
 			// A prefab without a source file can't be told apart, so every painted prefab counts for it.
@@ -184,6 +234,10 @@ public static class ClutterSpray
 	/// One stamp of the brush: scatters <paramref name="definition"/> over the square around the brush, keeps what
 	/// <see cref="Select"/> picks and paints it into <paramref name="system"/> (models into its storage, prefabs as
 	/// objects). Call <see cref="ClutterGridSystem.Flush"/> when the stroke ends. Returns how many were placed.
+	/// The scatterer's ground traces follow the surface the brush is on (<see cref="ClutterStamp.Normal"/>): they run
+	/// along <see cref="BrushUp"/> within twice the radius (at least <see cref="MinSpan"/>) of the brush's plane and
+	/// start under anything over it, so a floor indoors gets the clutter rather than the roof, a wall gets it on its face
+	/// and a ceiling underneath. Instances the scatterer stands on world up stand out of a wall or hang from a ceiling.
 	/// </summary>
 	public static int Paint( ClutterGridSystem system, ClutterDefinition definition, in ClutterStamp stamp, int seed )
 	{
@@ -191,7 +245,9 @@ public static class ClutterSpray
 			return 0;
 
 		var bounds = BBox.FromPositionAndSize( stamp.Center, stamp.Radius * 2f );
-		var scattered = scatterer.Scatter( bounds, definition, seed, system.Scene, system.SceneBounds );
+		var up = stamp.Up;
+		var projection = new ScatterProjection( stamp.Center, up, MathF.Max( stamp.Radius * 2f, MinSpan ) );
+		var scattered = scatterer.Scatter( bounds, definition, seed, system.Scene, projection );
 		scattered.RemoveAll( static x => x.Entry?.HasAsset is not true );
 
 		List<Vector3> existing = null;
@@ -199,7 +255,7 @@ public static class ClutterSpray
 		{
 			existing = [];
 			var spacing = Spacing( bounds, scattered.Count, stamp.Opacity );
-			GatherPainted( system, definition, stamp.Center, stamp.Radius + spacing, existing );
+			GatherPainted( system, definition, stamp.Center, stamp.Radius + spacing, up, existing );
 		}
 
 		var kept = new List<ClutterInstance>();

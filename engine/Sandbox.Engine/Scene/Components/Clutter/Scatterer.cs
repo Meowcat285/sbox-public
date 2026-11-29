@@ -24,6 +24,12 @@ public abstract class Scatterer
 	BBox? _sceneBounds;
 
 	/// <summary>
+	/// Set while <see cref="Scatter(BBox, ClutterDefinition, int, Scene, in ScatterProjection)"/> runs on this thread: the
+	/// ground traces then follow the brush's surface instead of running down through the scene.
+	/// </summary>
+	[ThreadStatic] static ScatterProjection? t_projection;
+
+	/// <summary>
 	/// Generates clutter instances for the given bounds.
 	/// The Random property is initialized before this is called.
 	/// </summary>
@@ -51,7 +57,49 @@ public abstract class Scatterer
 	}
 
 	/// <summary>
-	/// The scene's bounds, the vertical span of ground traces: the ones passed to <see cref="Scatter"/>, else walked from
+	/// Scatters onto the surface under a brush rather than the highest surface in the scene: the ground traces of
+	/// <see cref="TraceGround"/>, <see cref="BatchTraceGround"/> and <see cref="RentGroundTraces"/> are laid out on the
+	/// brush's plane and look along <see cref="ScatterProjection.Up"/> within <see cref="ScatterProjection.Span"/>, so a
+	/// brush on a floor indoors finds the floor and not the roof, and one on a wall or ceiling finds the wall or ceiling.
+	/// <paramref name="bounds"/> is the square around the brush in x and y, as for the other overload; each point's offset
+	/// from its centre is taken across the brush's plane. Results are in world space.
+	/// </summary>
+	internal List<ClutterInstance> Scatter( BBox bounds, ClutterDefinition clutter, int seed, Scene scene, in ScatterProjection projection )
+	{
+		var previous = t_projection;
+		t_projection = projection;
+		List<ClutterInstance> instances;
+		try
+		{
+			instances = Scatter( bounds, clutter, seed, scene, projection.Bounds );
+		}
+		finally
+		{
+			t_projection = previous;
+		}
+
+		// An instance standing on world up (not aligned to the surface) stands on the brush's surface instead, so on a
+		// wall it sticks out of the wall and under a ceiling it hangs from it. Ones aligned to the hit normal already do.
+		if ( !projection.IsFloor && instances is not null )
+		{
+			var frame = projection.Frame;
+			for ( int i = 0; i < instances.Count; i++ )
+			{
+				var instance = instances[i];
+				var t = instance.Transform;
+				if ( t.Rotation.Up.z < 0.999f )
+					continue;
+
+				instance.Transform = t.WithRotation( frame * t.Rotation );
+				instances[i] = instance;
+			}
+		}
+
+		return instances;
+	}
+
+	/// <summary>
+	/// The scene's bounds, the vertical span of ground traces: the ones passed to <see cref="Scatter(BBox, ClutterDefinition, int, Scene, BBox?)"/>, else walked from
 	/// <paramref name="scene"/>, which is slow on a big scene.
 	/// </summary>
 	protected BBox GetSceneBounds( Scene scene ) => _sceneBounds ?? scene.GetBounds();
@@ -141,7 +189,10 @@ public abstract class Scatterer
 	/// </summary>
 	protected static Rotation GetAlignedRotation( Vector3 normal, float yawDegrees )
 	{
-		var alignToSurface = Rotation.FromToRotation( Vector3.Up, normal );
+		// Straight down has no single axis to turn about: turn over about x, as for a ceiling
+		var alignToSurface = normal.z < -0.9999f
+			? Rotation.FromAxis( Vector3.Forward, 180f )
+			: Rotation.FromToRotation( Vector3.Up, normal );
 		var yawRotation = Rotation.FromAxis( normal, yawDegrees );
 		return yawRotation * alignToSurface;
 	}
@@ -151,6 +202,12 @@ public abstract class Scatterer
 	/// </summary>
 	protected static SceneTraceResult TraceGround( Scene scene, Vector3 position, BBox sceneBounds )
 	{
+		if ( t_projection is { } projection )
+		{
+			var ground = scene.PhysicsWorld.Trace.WithoutTags( "player", "trigger", "clutter" );
+			return SceneTraceResult.From( scene, projection.WithHeadroom( ground ).Trace( ground, position ) );
+		}
+
 		var traceStart = position.WithZ( sceneBounds.Maxs.z );
 		var traceEnd = position.WithZ( sceneBounds.Mins.z );
 
@@ -184,6 +241,16 @@ public abstract class Scatterer
 
 		// even though this is on the main thread, it's safe to do since nothing will change
 		// the physics world between now and when this completes
+		if ( t_projection is { } projection )
+		{
+			var projected = (Scene: scene, Trace: trace, Positions: positions, Projection: projection.WithHeadroom( trace ), Results: results);
+			JobDispatcher.For( positions.Count, projected, static ( s, i ) =>
+			{
+				s.Results[i] = SceneTraceResult.From( s.Scene, s.Projection.Trace( s.Trace, s.Positions[i] ) );
+			} );
+			return;
+		}
+
 		var state = (Scene: scene, Trace: trace, Positions: positions, Bounds: sceneBounds, Results: results);
 		JobDispatcher.For( positions.Count, state, static ( s, i ) =>
 		{

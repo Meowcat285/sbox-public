@@ -208,4 +208,42 @@ public class ClutterSprayTests
 		Assert.AreEqual( 20f, ClutterSpray.Spacing( bounds, 100, 0.25f ), 1e-4f );
 		Assert.AreEqual( 0f, ClutterSpray.Spacing( bounds, 0, 1f ) );
 	}
+
+	/// <summary>
+	/// A stamp on a wall measures its circle across the wall: points on the wall's face within the radius of the centre
+	/// (in y and z for a wall facing x) are kept, however far apart they are in x and y alone, and ones outside aren't.
+	/// </summary>
+	[TestMethod]
+	public void WallStampMeasuresTheCircleAcrossTheWall()
+	{
+		var center = new Vector3( 600, 0, 100 );
+		var scattered = new List<ClutterInstance>();
+		for ( var z = -200f; z <= 400f; z += 10f )
+			for ( var y = -200f; y <= 200f; y += 10f )
+				scattered.Add( new ClutterInstance { Transform = new Transform( new Vector3( 600, y, z ) ) } );
+
+		var stamp = new ClutterStamp( center, 100f, Normal: Vector3.Backward );
+		var kept = new List<ClutterInstance>();
+		ClutterSpray.Select( scattered, Square( center, 100f ), stamp, null, new Random( 1 ), kept );
+
+		var inside = scattered.Count( x => new Vector2( x.Transform.Position.y, x.Transform.Position.z - 100f ).Length <= 100f );
+		Assert.AreEqual( inside, kept.Count );
+		Assert.IsTrue( kept.Any( x => x.Transform.Position.z > 190f ) && kept.Any( x => x.Transform.Position.z < 10f ) );
+
+		// The same points with a floor stamp: only the column through the centre is within 100 in x and y.
+		kept.Clear();
+		ClutterSpray.Select( scattered, Square( center, 100f ), stamp with { Normal = Vector3.Up }, null, new Random( 1 ), kept );
+		Assert.IsTrue( kept.All( x => MathF.Abs( x.Transform.Position.y ) <= 100f ) );
+		Assert.AreEqual( scattered.Count( x => MathF.Abs( x.Transform.Position.y ) <= 100f ), kept.Count );
+	}
+
+	[TestMethod]
+	public void BrushUpFollowsTheSurface()
+	{
+		Assert.AreEqual( Vector3.Up, ClutterSpray.BrushUp( default ) );
+		Assert.AreEqual( Vector3.Up, ClutterSpray.BrushUp( new Vector3( 0.5f, 0, 1 ) ) );
+		Assert.AreEqual( Vector3.Down, ClutterSpray.BrushUp( new Vector3( 0, 0.3f, -1 ) ) );
+		Assert.AreEqual( Vector3.Left, ClutterSpray.BrushUp( Vector3.Left * 3 ) );
+		Assert.AreEqual( Vector3.Up, new ClutterStamp( Vector3.Zero, 1f ).Up );
+	}
 }

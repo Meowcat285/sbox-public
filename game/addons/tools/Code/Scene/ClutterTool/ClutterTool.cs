@@ -170,7 +170,7 @@ public sealed class ClutterTool : EditorTool
 		}
 		else
 		{
-			var stamp = new ClutterStamp( tr.HitPosition, brushRadius, BrushSettings.Opacity, SpraySettings.Falloff, SpraySettings.ConstantDensity );
+			var stamp = new ClutterStamp( tr.HitPosition, brushRadius, BrushSettings.Opacity, SpraySettings.Falloff, SpraySettings.ConstantDensity, tr.Normal );
 			ClutterSpray.Paint( system, SelectedClutter, stamp, Random.Shared.Next() );
 		}
 
