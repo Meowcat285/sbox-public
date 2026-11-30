@@ -141,8 +141,9 @@ public sealed class BindingChecks
 	{
 		var given = gpu.StrideOf( buffer );
 		if ( given == 0 ) return;
-		foreach ( var stage in Stages( variant ) )
+		for ( int s = 0; s < StageCount; s++ )
 		{
+			if ( StageAt( variant, s ) is not { } stage ) continue;
 			foreach ( var binding in stage.Reflection.Bindings )
 			{
 				// A byte-address buffer reads words of whatever it's given. In SPIR-V it's a uint array, as a
@@ -161,8 +162,9 @@ public sealed class BindingChecks
 	void CheckConstants( ShaderVariant variant, in ShaderResource resource, byte[] data, string where )
 	{
 		var name = resource.Variable.Name;
-		foreach ( var stage in Stages( variant ) )
+		for ( int s = 0; s < StageCount; s++ )
 		{
+			if ( StageAt( variant, s ) is not { } stage ) continue;
 			foreach ( var layout in stage.Program?.ConstantBuffers ?? [] )
 			{
 				if ( !string.Equals( layout.Name, name, StringComparison.OrdinalIgnoreCase ) && !string.Equals( layout.Name, resource.Name, StringComparison.OrdinalIgnoreCase ) ) continue;
@@ -255,14 +257,18 @@ public sealed class BindingChecks
 		}
 	}
 
-	static IEnumerable<ShaderStage> Stages( ShaderVariant variant )
+	const int StageCount = 5;
+
+	// A variant's stages by index, null where it has none: a loop over them allocates nothing, as an iterator would
+	static ShaderStage StageAt( ShaderVariant variant, int index ) => index switch
 	{
-		if ( variant.Vertex is { } vertex ) yield return vertex;
-		if ( variant.Pixel is { } pixel ) yield return pixel;
-		if ( variant.Compute is { } compute ) yield return compute;
-		if ( variant.Task is { } task ) yield return task;
-		if ( variant.Mesh is { } mesh ) yield return mesh;
-	}
+		0 => variant.Vertex,
+		1 => variant.Pixel,
+		2 => variant.Compute,
+		3 => variant.Task,
+		4 => variant.Mesh,
+		_ => null,
+	};
 
 	void Say( string message )
 	{
@@ -324,20 +330,36 @@ public sealed class BindingChecks
 	};
 
 	/// <summary>A name among the attributes a letter or two from <paramref name="name"/>, ignoring case and underscores; null if none.</summary>
+	/// <remarks>
+	/// It runs for each binding given nothing whenever its set's names change, which a set rebuilt every frame does every
+	/// frame: it allocates nothing.
+	/// </remarks>
 	static string NearName( string name, ShaderAttributes attributes, ShaderVariant variant )
 	{
-		var wanted = Plain( name );
-		if ( wanted.Length < 4 ) return null;
+		if ( PlainLength( name ) < 4 ) return null;
 		foreach ( var (other, _) in attributes.Values )
 		{
 			// A name the shader reads itself is another binding, not a misspelling of this one
 			if ( Reads( variant, other ) ) continue;
-			var plain = Plain( other );
-			if ( plain == wanted ) return other;
-			if ( Math.Abs( plain.Length - wanted.Length ) <= 2 && Distance( plain, wanted ) <= 2 ) return other;
+			if ( IsNearName( name, other ) ) return other;
 		}
 
 		return null;
+	}
+
+	/// <summary>
+	/// Whether <paramref name="other"/> is <paramref name="name"/>, or two letters or fewer from it, ignoring case and
+	/// underscores. Allocates nothing.
+	/// </summary>
+	internal static bool IsNearName( string name, string other )
+	{
+		if ( name is null || other is null ) return false;
+		Span<char> wanted = name.Length <= 128 ? stackalloc char[128] : new char[name.Length];
+		Span<char> plain = other.Length <= 128 ? stackalloc char[128] : new char[other.Length];
+		wanted = wanted[..Plain( name, wanted )];
+		plain = plain[..Plain( other, plain )];
+		if ( plain.SequenceEqual( wanted ) ) return true;
+		return Math.Abs( plain.Length - wanted.Length ) <= 2 && Distance( plain, wanted ) <= 2;
 	}
 
 	static bool Reads( ShaderVariant variant, string name )
@@ -347,18 +369,41 @@ public sealed class BindingChecks
 			if ( string.Equals( resource.Name, name, StringComparison.OrdinalIgnoreCase ) ) return true;
 		}
 
-		foreach ( var stage in Stages( variant ) )
+		for ( int s = 0; s < StageCount; s++ )
 		{
-			foreach ( var (variable, _) in stage.MaterialConstants )
+			if ( StageAt( variant, s ) is not { } stage ) continue;
+			var constants = stage.MaterialConstants;
+			for ( int i = 0; i < constants.Count; i++ )
 			{
-				if ( string.Equals( variable.Attribute, name, StringComparison.OrdinalIgnoreCase ) ) return true;
+				if ( string.Equals( constants[i].Variable.Attribute, name, StringComparison.OrdinalIgnoreCase ) ) return true;
 			}
 		}
 
 		return false;
 	}
 
-	static string Plain( string name ) => name.Replace( "_", "" ).ToLowerInvariant();
+	// The name without underscores, lower case, into the span; returns its length
+	static int Plain( string name, Span<char> into )
+	{
+		var length = 0;
+		foreach ( var c in name )
+		{
+			if ( c != '_' ) into[length++] = char.ToLowerInvariant( c );
+		}
+
+		return length;
+	}
+
+	static int PlainLength( string name )
+	{
+		var length = 0;
+		foreach ( var c in name )
+		{
+			if ( c != '_' ) length++;
+		}
+
+		return length;
+	}
 
 	// Shader members are often the field's name with a g_ and a type letter or two before it (g_vTint for Tint)
 	internal static bool SameMember( string member, string field )
@@ -370,7 +415,7 @@ public sealed class BindingChecks
 		return prefix is > 0 and <= 2 && m.EndsWith( field, StringComparison.OrdinalIgnoreCase ) && m[..prefix].All( char.IsLower ) && char.IsUpper( m[prefix] );
 	}
 
-	static int Distance( string a, string b )
+	static int Distance( ReadOnlySpan<char> a, ReadOnlySpan<char> b )
 	{
 		Span<int> row = stackalloc int[b.Length + 1];
 		for ( int j = 0; j <= b.Length; j++ ) row[j] = j;
