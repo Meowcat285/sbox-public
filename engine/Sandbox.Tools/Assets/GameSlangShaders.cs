@@ -18,6 +18,9 @@ internal static class GameSlangShaders
 	static Task running;
 	static bool again;
 
+	/// <summary>Whether the project's shaders are compiling.</summary>
+	internal static bool IsCompiling => running is { IsCompleted: false };
+
 	static string GameFolder => Path.GetFullPath( EngineFileSystem.Root.GetFullPath( "/" ) );
 
 	/// <summary>The asset folders of the active projects (the game and its libraries).</summary>

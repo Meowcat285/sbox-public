@@ -75,11 +75,34 @@ internal static class ClosedGameMemory
 
 		var paused = GC.GetTotalPauseDuration();
 		GC.Collect( GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true );
+		lastCompaction = Environment.TickCount64;
 		var after = GC.GetGCMemoryInfo();
 		var given = before.TotalCommittedBytes - after.TotalCommittedBytes;
 		Log.Info( $"Gave back {given >> 20} MiB of the managed heap after {cause} ({after.TotalCommittedBytes >> 20} MiB committed, {(GC.GetTotalPauseDuration() - paused).TotalMilliseconds:F0} ms)" );
 		return given;
 	}
+
+	/// <summary>When <see cref="Return"/> last compacted (<see cref="Environment.TickCount64"/>), 0 before the first.</summary>
+	static long lastCompaction;
+
+	/// <summary>Seconds since <see cref="Return"/> last compacted; infinite before the first.</summary>
+	internal static double SecondsSinceCompaction => lastCompaction == 0 ? double.PositiveInfinity : (Environment.TickCount64 - lastCompaction) / 1000.0;
+
+	/// <summary>Seconds without input to an unfocused or minimized editor before it compacts the heap (<see cref="IdleCompacts"/>).</summary>
+	internal static double IdleSeconds { get; set; } = 5 * 60;
+
+	/// <summary>Seconds after any compaction (a load's, or the last idle one) before an idle one may run.</summary>
+	internal static double IdleGapSeconds { get; set; } = 30 * 60;
+
+	/// <summary>
+	/// Whether the editor compacts the heap now, while nobody uses it: a working session leaves free space between what's live
+	/// (about 600 MB) that only an aggressive blocking compaction gives back, a pause of a second or more (1.5 s measured), so
+	/// it runs only once nobody has given the editor input for <see cref="IdleSeconds"/> while it's unfocused or minimized
+	/// (<paramref name="idleSeconds"/>), nothing plays or compiles (<paramref name="busy"/>), no compaction ran in the last
+	/// <see cref="IdleGapSeconds"/> (a load's included), and none ran yet in this idle stretch (<paramref name="ranThisStretch"/>).
+	/// </summary>
+	internal static bool IdleCompacts( double idleSeconds, bool busy, double sinceCompaction, bool ranThisStretch ) =>
+		idleSeconds >= IdleSeconds && !busy && sinceCompaction >= IdleGapSeconds && !ranThisStretch;
 
 	/// <summary>Counts scene loads, so a compaction queued for one is dropped when another starts.</summary>
 	static int loads;

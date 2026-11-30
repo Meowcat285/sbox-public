@@ -89,6 +89,15 @@ internal static class SlangWorkers
 		}
 	}
 
+	/// <summary>Whether a compile is queued or running.</summary>
+	internal static bool Busy
+	{
+		get
+		{
+			lock ( queue ) return queue.Count > 0 || waiting < threads;
+		}
+	}
+
 	/// <summary>Run <paramref name="job"/> on a compile thread, in the order <paramref name="priority"/> (null: urgent) puts it.</summary>
 	public static Task<T> Run<T>( Func<T> job, CompilePriority priority )
 	{

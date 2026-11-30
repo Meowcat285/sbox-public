@@ -134,6 +134,7 @@ internal static class ManagedTools
 
 		using ( CpuFrameEvents.Start() ) EditorEvent.Run( "tool.frame" );
 		using ( CpuThumbnails.Start() ) AssetThumbnail.Frame();
+		IdleMemory.Frame();
 	}
 
 	public static void Shutdown()
