@@ -21,7 +21,7 @@ public class AppendCounterTests : GpuTest
 		var errors = new List<string>();
 		backend.Passes.Error = e => errors.Add( e );
 		using var drawer = new ShaderDrawer( backend );
-		Cull( drawer, backend.Shaders.Load( "shaders/clutter_cull_cs.shader" ) );
+		Cull( drawer, backend.Shaders.Load( "shaders/passes/frame/clutter_cull_cs.shader" ) );
 		Assert.AreEqual( 0, errors.Count, string.Join( "\n", errors ) );
 	}
 

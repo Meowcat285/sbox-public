@@ -290,7 +290,7 @@ internal sealed class MorphAtlas( BackendDevice device )
 	ShaderAttributes compositeAttributes;
 
 	/// <summary>The composite shader (<c>materials/dev/morphcomposite.vmat</c>'s).</summary>
-	internal const string Shader = "shaders/morph_composite.shader";
+	internal const string Shader = "shaders/passes/frame/morph_composite.shader";
 
 	/// <summary>
 	/// Every weighted morph's rectangles for one pass, as native lays them out: from the morph set's texels into the

@@ -31,7 +31,7 @@ public class AutoExposureTests : GpuTest
 		var exposure = new AutoExposure( Device, logLuminance );
 		try
 		{
-			var shader = backend.Shaders.Load( "shaders/tonemap_query.shader" );
+			var shader = backend.Shaders.Load( "shaders/passes/frame/tonemap_query.shader" );
 			if ( shader is null ) Missing.Content( "tonemap_query isn't built" );
 
 			var pixels = new Half[Size * Size * 4];
@@ -114,7 +114,7 @@ public class AutoExposureTests : GpuTest
 		var exposure = new AutoExposure( Device );
 		try
 		{
-			var shader = backend.Shaders.Load( "shaders/tonemap_query.shader" );
+			var shader = backend.Shaders.Load( "shaders/passes/frame/tonemap_query.shader" );
 			if ( shader is null ) Missing.Content( "tonemap_query isn't built" );
 
 			var pixels = new Half[Size * Size * 4];
@@ -186,7 +186,7 @@ public class AutoExposureTests : GpuTest
 		var carried = new AutoExposure( Device );
 		try
 		{
-			var shader = backend.Shaders.Load( "shaders/tonemap_query.shader" );
+			var shader = backend.Shaders.Load( "shaders/passes/frame/tonemap_query.shader" );
 			if ( shader is null ) Missing.Content( "tonemap_query isn't built" );
 
 			TextureHandle Frame( float luminance, string name )
@@ -264,7 +264,7 @@ public class AutoExposureTests : GpuTest
 		var inFlight = new Queue<SyncPoint>();
 		try
 		{
-			var shader = backend.Shaders.Load( "shaders/tonemap_query.shader" );
+			var shader = backend.Shaders.Load( "shaders/passes/frame/tonemap_query.shader" );
 			if ( shader is null ) Missing.Content( "tonemap_query isn't built" );
 
 			var color = Device.CreateTexture( TextureInfo.Texture2D( Size, Size, Format.RGBA16Float, name: "Frame" ) );
@@ -325,7 +325,7 @@ public class AutoExposureTests : GpuTest
 		var exposure = new AutoExposure( Device );
 		try
 		{
-			var shader = backend.Shaders.Load( "shaders/tonemap_query.shader" );
+			var shader = backend.Shaders.Load( "shaders/passes/frame/tonemap_query.shader" );
 			if ( shader is null ) Missing.Content( "tonemap_query isn't built" );
 
 			// Log luminance -7.6 (the first bucket takes everything below -7.19) and -6.8 (the second, -7.19 to -6.38)

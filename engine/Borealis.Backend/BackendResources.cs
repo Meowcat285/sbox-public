@@ -1411,7 +1411,8 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 	internal static bool ProbeAttributeFromAlias( MaterialFile file )
 	{
 		if ( file is not { Shader: { Length: > 0 } named } || file.IntAttributes?.ContainsKey( "NeedsLightProbe" ) == true ) return false;
-		var path = SurfaceShaders.ShaderPath( named );
+		// A moved shader (ShaderAliases.Moved) is still itself, only found elsewhere
+		var path = ShaderAliases.ResolveMoved( SurfaceShaders.ShaderPath( named ) );
 		return !string.Equals( ShaderAliases.Resolve( path ), path, StringComparison.Ordinal );
 	}
 

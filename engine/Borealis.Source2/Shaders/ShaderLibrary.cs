@@ -212,6 +212,9 @@ public sealed class ShaderLibrary : IDisposable
 	{
 		var key = path.Replace( '\\', '/' );
 		if ( key.EndsWith( "_c", StringComparison.OrdinalIgnoreCase ) ) key = key[..^2];
+
+		// An engine shader named by its path from before it moved into a folder by role is the one there now
+		key = ShaderAliases.ResolveMoved( key );
 		retry = false;
 		for ( var attempt = 0; ; attempt++ )
 		{

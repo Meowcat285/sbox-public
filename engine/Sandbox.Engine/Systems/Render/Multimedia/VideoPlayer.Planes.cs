@@ -50,7 +50,7 @@ public sealed partial class VideoPlayer
 		if ( !rgba && yuvResolve is null )
 		{
 			if ( Graphics.IsActive ) return;
-			yuvResolve = new ComputeShader( "yuv_resolve_cs" );
+			yuvResolve = new ComputeShader( "shaders/passes/frame/yuv_resolve_cs.shader" );
 		}
 
 		if ( Graphics.IsActive )

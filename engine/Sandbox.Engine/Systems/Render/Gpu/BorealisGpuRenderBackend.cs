@@ -3366,12 +3366,12 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		{
 			// Gaussian and GGX: downsample_cs, a mip a pass, its kernel by the method
 			case Graphics.DownsampleMethod.GaussianBlur or Graphics.DownsampleMethod.GaussianBorder or Graphics.DownsampleMethod.GGX:
-				context.GenerateMips( TextureOf( texture ), Shader( "shaders/downsample_cs.shader" ), (int)method, initialMip );
+				context.GenerateMips( TextureOf( texture ), Shader( "shaders/passes/frame/downsample_cs.shader" ), (int)method, initialMip );
 				break;
 
 			// Box, min, max and min-max: downsample_spd, six mips a pass, as Source 2 runs them
 			default:
-				context.DownsampleSpd( TextureOf( texture ), Shader( "shaders/downsample_spd.shader" ), (int)method, initialMip );
+				context.DownsampleSpd( TextureOf( texture ), Shader( "shaders/passes/frame/downsample_spd.shader" ), (int)method, initialMip );
 				break;
 		}
 	}
@@ -3492,7 +3492,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	internal void BuildDepthChain( Texture depth, Texture chain )
 	{
 		_ = Recording;
-		context.BuildDepthChain( TextureOf( depth ), TextureOf( chain ), Shader( "shaders/downsample_spd.shader" ) );
+		context.BuildDepthChain( TextureOf( depth ), TextureOf( chain ), Shader( "shaders/passes/frame/downsample_spd.shader" ) );
 	}
 
 	/// <summary>
@@ -3502,7 +3502,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	internal void DeferDepthChain( Texture depth, Texture chain )
 	{
 		_ = Recording;
-		context.DeferDepthChain( TextureOf( depth ), TextureOf( chain ), Shader( "shaders/downsample_spd.shader" ) );
+		context.DeferDepthChain( TextureOf( depth ), TextureOf( chain ), Shader( "shaders/passes/frame/downsample_spd.shader" ) );
 	}
 
 	//
@@ -3537,7 +3537,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	internal void CountExposure( AutoExposure exposure, Texture color, Rect viewport, int samples = 1, int bucket = -1 )
 	{
 		_ = Recording;
-		exposure.Draw( context, Shader( "shaders/tonemap_query.shader" ), TextureOf( color ), (int)viewport.Left, (int)viewport.Top, (int)viewport.Width, (int)viewport.Height, samples, bucket );
+		exposure.Draw( context, Shader( "shaders/passes/frame/tonemap_query.shader" ), TextureOf( color ), (int)viewport.Left, (int)viewport.Top, (int)viewport.Width, (int)viewport.Height, samples, bucket );
 	}
 
 	/// <summary>

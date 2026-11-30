@@ -838,7 +838,7 @@ public class BorealisGpuTexturesTest
 			using var texture = Texture.Create( 4, 4, ImageFormat.RGBA8888 ).WithMips( 2 ).WithUAVBinding()
 				.WithData( Pixels( 4, 4, ( x, y ) => x < 2 ? new Color32( 255, 255, 255, 255 ) : new Color32( 0, 0, 0, 255 ) ) ).Finish();
 
-			var downsample = new ComputeShader( "downsample_cs" );
+			var downsample = new ComputeShader( "shaders/passes/frame/downsample_cs.shader" );
 			downsample.Attributes.SetCombo( "D_DOWNSAMPLE_METHOD", (int)Graphics.DownsampleMethod.GaussianBlur );
 			downsample.Attributes.Set( "MipLevel0", texture, 0 );
 			downsample.Attributes.Set( "MipLevel1", texture, 1 );

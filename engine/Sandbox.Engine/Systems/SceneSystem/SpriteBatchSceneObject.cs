@@ -20,7 +20,7 @@ internal sealed class SpriteBatchSceneObject : SceneCustomObject
 	internal Dictionary<Guid, SpriteRenderer> Components = new();
 
 	private static ComputeShader SpriteComputeShader = new( "sprite/sprite_cs" );
-	private static ComputeShader SortComputeShader = new( "sort_cs" );
+	private static ComputeShader SortComputeShader = new( "shaders/passes/frame/sort_cs.shader" );
 	private static readonly uint[] ZeroUint = [0];
 	private readonly GpuBuffer<uint> SpriteAtomicCounter;
 	private readonly CommandList _commandList = new( "SpriteBatch" );

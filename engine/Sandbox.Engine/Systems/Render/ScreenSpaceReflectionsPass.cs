@@ -41,8 +41,8 @@ internal sealed class ScreenSpaceReflectionsPass : IDisposable
 		BilateralUpscale = 1
 	}
 
-	static ComputeShader ShaderCs = new( "screen_space_reflections_cs" );
-	static ComputeShader ClassifyShaderCs = new( "screen_space_reflections_classify_cs" );
+	static ComputeShader ShaderCs = new( "shaders/passes/lighting/screen_space_reflections_cs.shader" );
+	static ComputeShader ClassifyShaderCs = new( "shaders/passes/lighting/screen_space_reflections_classify_cs.shader" );
 
 	static readonly ProfilingSampler[] PassProfiles =
 	[

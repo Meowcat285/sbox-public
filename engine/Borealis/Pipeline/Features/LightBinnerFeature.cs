@@ -365,7 +365,7 @@ internal sealed partial class LightBinnerFeature : RenderFeature
 
 	void EnsureResources()
 	{
-		cullingShader ??= RenderHost.Current.Device.MaterialFromShader( "shaders/clustered_light_culling_cs.shader" );
+		cullingShader ??= RenderHost.Current.Device.MaterialFromShader( "shaders/passes/lighting/clustered_light_culling_cs.shader" );
 
 		clusterCounts ??= new GpuBuffer<uint>( ClusterCount * 3, GpuBuffer.UsageFlags.Structured, "Borealis ClusterItemCounts" );
 	}

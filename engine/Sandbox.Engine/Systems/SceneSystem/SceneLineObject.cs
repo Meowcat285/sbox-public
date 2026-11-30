@@ -150,7 +150,7 @@ public class SceneLineObject : SceneCustomObject
 		[VertexLayout.TexCoord] public Vector2 TextureCoord = default;
 	}
 
-	private static ComputeShader _cs = new( "line_cs" );
+	private static ComputeShader _cs = new( "shaders/passes/frame/line_cs.shader" );
 	private RenderAttributes _csAttributes = new();
 	private GpuBuffer<LinePoint> _pointBuffer;
 	private GpuBuffer<LineVertex> _vertexBuffer;

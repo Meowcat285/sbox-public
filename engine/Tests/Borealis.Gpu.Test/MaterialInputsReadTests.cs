@@ -76,7 +76,7 @@ public class MaterialInputsReadTests
 		];
 
 		var read = 0;
-		foreach ( var path in ShaderFormat.SlangSources( shaders ) )
+		foreach ( var path in ShaderFormat.SlangSources( shaders, SearchOption.AllDirectories ) )
 		{
 			PassModule module;
 			try

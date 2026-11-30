@@ -14,7 +14,7 @@ public class DrawerLifetimeTests : GpuTest
 {
 	static ShaderFile CullShader( BackendDevice backend )
 	{
-		var shader = backend.Shaders.Load( "shaders/clutter_cull_cs.shader" );
+		var shader = backend.Shaders.Load( "shaders/passes/frame/clutter_cull_cs.shader" );
 		if ( shader is null ) Missing.Content( "clutter_cull_cs isn't compiled" );
 		return shader;
 	}

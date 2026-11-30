@@ -133,7 +133,7 @@ public sealed partial class AmbientOcclusion : BasePostProcess<AmbientOcclusion>
 
 	CommandList commands = new CommandList( "Ambient Occlusion" );
 
-	private static ComputeShader GtaoCs = new ComputeShader( "gtao_cs" );
+	private static ComputeShader GtaoCs = new ComputeShader( "shaders/passes/lighting/gtao_cs.shader" );
 
 	// A GPU profiler row per pass. The async compute queue has no timestamps, so +r_managed_async_compute 0 to see them
 	static readonly ProfilingSampler DepthChainSampler = new( "AO Depth Chain" );

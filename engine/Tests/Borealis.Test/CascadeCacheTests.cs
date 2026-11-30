@@ -380,7 +380,7 @@ public class CascadeCacheTests
 		RenderHost.Current.NextFrame();
 		system.Render( world, view, target );
 
-		Assert.AreEqual( 0, frame.Commands.Count( c => c.Op == GpuOp.Dispatch && c.Material?.Name == "shaders/borealis_shadow_tiles_cs.shader" ), "no tiles" );
+		Assert.AreEqual( 0, frame.Commands.Count( c => c.Op == GpuOp.Dispatch && c.Material?.Name == "shaders/passes/gpu_driven/borealis_shadow_tiles_cs.shader" ), "no tiles" );
 		var flags = system.ShadowMaps.Directional.Flags;
 		Assert.AreNotEqual( 0u, (flags >> 1) & 0xF, "the empty cascades flagged" );
 		Assert.AreEqual( 0u, flags >> 5, "and no tiles index" );
@@ -424,7 +424,7 @@ public class CascadeCacheTests
 
 			// The raw tiles a group of 8x4 threads to a tile, then widened a thread to a tile: the cascade's side in tiles each way
 			var tiles = made / 32;
-			var dispatches = frame.Commands.Where( c => c.Op == GpuOp.Dispatch && c.Material?.Name == "shaders/borealis_shadow_tiles_cs.shader" ).ToList();
+			var dispatches = frame.Commands.Where( c => c.Op == GpuOp.Dispatch && c.Material?.Name == "shaders/passes/gpu_driven/borealis_shadow_tiles_cs.shader" ).ToList();
 			var said = string.Join( ", ", dispatches.Select( c => c.Threads ) );
 			Assert.IsTrue( dispatches.Any( c => c.Threads == (tiles * 8, tiles * 4, 1) ), $"a cascade's raw tiles: {said}" );
 			Assert.IsTrue( dispatches.Any( c => c.Threads.X == tiles && c.Threads.Y == tiles ), $"and their widening: {said}" );
@@ -480,12 +480,12 @@ public class CascadeCacheTests
 		}
 
 		static ViewPass[] Cascades( ReadOnlySpan<ViewPass> passes ) => passes.ToArray().Where( p => p.View.Name.StartsWith( "CSM Cascade" ) ).ToArray();
-		static int Tiles( List<GpuCommand> commands ) => commands.Count( c => c.Op == GpuOp.Dispatch && c.Material?.Name == "shaders/borealis_shadow_tiles_cs.shader" );
+		static int Tiles( List<GpuCommand> commands ) => commands.Count( c => c.Op == GpuOp.Dispatch && c.Material?.Name == "shaders/passes/gpu_driven/borealis_shadow_tiles_cs.shader" );
 		int IntoCascades( List<GpuCommand> commands )
 		{
 			var maps = Cascades( system.ShadowMaps.Passes ).Select( p => p.TargetMap.Texture ).ToHashSet();
 			return commands.Count( c => (c.Op == GpuOp.Clear && maps.Contains( c.Depth )) || (c.Op == GpuOp.CopyTexture && maps.Contains( c.Texture ))
-				|| (c.Op == GpuOp.DrawFullscreen && c.Material?.Name == "shaders/borealis_shadow_cache_copy.shader" && maps.Contains( c.Depth )) );
+				|| (c.Op == GpuOp.DrawFullscreen && c.Material?.Name == "shaders/passes/gpu_driven/borealis_shadow_cache_copy.shader" && maps.Contains( c.Depth )) );
 		}
 
 		var commands = Frame();

@@ -931,8 +931,8 @@ public class GraphicsContextTests : GpuTest
 	[TestMethod]
 	public void ReflectionSaysWhichVariantsReachBindlessTextures()
 	{
-		var reflections = library.Load( "shaders/screen_space_reflections_cs.shader" );
-		var mips = library.Load( "shaders/downsample_cs.shader" );
+		var reflections = library.Load( "shaders/passes/lighting/screen_space_reflections_cs.shader" );
+		var mips = library.Load( "shaders/passes/frame/downsample_cs.shader" );
 		if ( reflections is null || mips is null ) Missing.Content( "screen_space_reflections_cs or downsample_cs isn't compiled" );
 
 		var attributes = new ShaderAttributes();
@@ -981,7 +981,7 @@ public class GraphicsContextTests : GpuTest
 		list.Barrier( TextureBarrier.Transition( texture, ImageLayout.Undefined, ImageLayout.CopyDestination, PipelineStage.None, MemoryAccess.None, PipelineStage.Transfer, MemoryAccess.TransferWrite ) );
 		list.UpdateTexture( texture, checker, 0, 0, 32, 32 );
 		context.Track( texture, ImageLayout.CopyDestination );
-		context.GenerateMips( texture, library.Load( "shaders/downsample_cs.shader" ), method: 2 );
+		context.GenerateMips( texture, library.Load( "shaders/passes/frame/downsample_cs.shader" ), method: 2 );
 
 		var readback = Device.CreateBuffer( new BufferInfo { Size = 16 * 16 * 4, Memory = MemoryLocation.Readback, Name = "Mip 1" } );
 		list.Barrier( TextureBarrier.Transition( texture, ImageLayout.ShaderRead, ImageLayout.CopySource, PipelineStage.AllCommands, MemoryAccess.MemoryWrite, PipelineStage.Transfer, MemoryAccess.TransferRead ) );
@@ -1025,7 +1025,7 @@ public class GraphicsContextTests : GpuTest
 		}
 
 		context.Track( texture, ImageLayout.CopyDestination );
-		context.GenerateMips( texture, library.Load( "shaders/downsample_cs.shader" ), method: 6 );
+		context.GenerateMips( texture, library.Load( "shaders/passes/frame/downsample_cs.shader" ), method: 6 );
 
 		list.Barrier( TextureBarrier.Transition( texture, ImageLayout.ShaderRead, ImageLayout.CopySource, PipelineStage.AllCommands, MemoryAccess.MemoryWrite, PipelineStage.Transfer, MemoryAccess.TransferRead ) );
 		for ( int mip = 1; mip < Mips; mip++ )
@@ -1060,7 +1060,7 @@ public class GraphicsContextTests : GpuTest
 	[TestMethod]
 	public void ShadowTilesHoldEachTilesDepthRange()
 	{
-		var shader = library.Load( "shaders/borealis_shadow_tiles_cs.shader" );
+		var shader = library.Load( "shaders/passes/gpu_driven/borealis_shadow_tiles_cs.shader" );
 		if ( shader is null ) Missing.Content( "borealis_shadow_tiles_cs isn't compiled" );
 
 		const int Side = 4, Resolution = Side * 32;
@@ -1146,7 +1146,7 @@ public class GraphicsContextTests : GpuTest
 		var main = context.CreateTarget( Size, Size, Format.RGBA8Unorm, name: "Main" );
 		context.SetTarget( main );
 		context.Clear( new Vector4( 1, 0, 0, 1 ) );
-		var grab = context.GrabFrame( 1, library.Load( "shaders/downsample_cs.shader" ), method: 1 );
+		var grab = context.GrabFrame( 1, library.Load( "shaders/passes/frame/downsample_cs.shader" ), method: 1 );
 		context.Clear( new Vector4( 0, 0, 1, 1 ) );
 
 		// Composite the grab back over half the target
@@ -1271,7 +1271,7 @@ public class GraphicsContextTests : GpuTest
 		list.Barrier( TextureBarrier.Transition( depth, ImageLayout.Undefined, ImageLayout.CopyDestination, PipelineStage.None, MemoryAccess.None, PipelineStage.Transfer, MemoryAccess.TransferWrite ) );
 		list.ClearTexture( depth, depth: 0.25f, stencil: 7 );
 		context.Track( depth, ImageLayout.CopyDestination );
-		context.BuildDepthChain( depth, chain, library.Load( "shaders/downsample_spd.shader" ) );
+		context.BuildDepthChain( depth, chain, library.Load( "shaders/passes/frame/downsample_spd.shader" ) );
 		Assert.AreEqual( ImageLayout.ShaderRead, context.LayoutOf( depth ), "the depth is sampled" );
 		Assert.AreEqual( ImageLayout.ShaderRead, context.LayoutOf( chain ), "the chain ends readable" );
 
@@ -1298,7 +1298,7 @@ public class GraphicsContextTests : GpuTest
 	public void DeferredDepthChainBuildsBeforeItsDepthIsWritten()
 	{
 		const int size = 64;
-		var spd = library.Load( "shaders/downsample_spd.shader" );
+		var spd = library.Load( "shaders/passes/frame/downsample_spd.shader" );
 		var list = Device.BeginCommandList( QueueType.Graphics, "Depth chain deferred" );
 		var context = new GraphicsContext( Device, drawer, list );
 		var color = context.CreateTarget( size, size, Format.RGBA8Unorm, name: "Colour" );
@@ -1348,7 +1348,7 @@ public class GraphicsContextTests : GpuTest
 		context.Track( depth, ImageLayout.CopyDestination );
 		context.SetTarget( color, depth );
 		context.ClearDepth();
-		context.BuildDepthChain( depth, chain, library.Load( "shaders/downsample_spd.shader" ) );
+		context.BuildDepthChain( depth, chain, library.Load( "shaders/passes/frame/downsample_spd.shader" ) );
 
 		var readback = Device.CreateBuffer( new BufferInfo { Size = size * size * 8, Memory = MemoryLocation.Readback, Name = "Chain" } );
 		context.CopyToBuffer( chain, readback, 0 );

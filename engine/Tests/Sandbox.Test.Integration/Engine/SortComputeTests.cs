@@ -60,7 +60,7 @@ public class SortComputeTests
 		distance.SetData( distances.AsSpan() );
 
 		// As SpriteBatchSceneObject records it
-		var shader = new ComputeShader( "sort_cs" );
+		var shader = new ComputeShader( "shaders/passes/frame/sort_cs.shader" );
 		var list = new CommandList( "Sort test" );
 		list.Attributes.Set( "SortBuffer", sort );
 		list.Attributes.Set( "DistanceBuffer", distance );

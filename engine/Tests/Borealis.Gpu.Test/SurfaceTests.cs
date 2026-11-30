@@ -1803,7 +1803,7 @@ public class SurfaceTests : GpuTest
 			using var drawer = new ShaderDrawer( backend );
 
 			// Standalone: waited for, the module's at the first ask
-			var standalone = backend.Shaders.Load( "shaders/clutter_cull_cs.shader" );
+			var standalone = backend.Shaders.Load( "shaders/passes/frame/clutter_cull_cs.shader" );
 			Assert.IsTrue( standalone is { ModuleOnly: true }, "clutter_cull_cs is standalone" );
 			Assert.IsTrue( drawer.Variant( standalone, new ShaderAttributes() ) is { FromModule: true }, "a standalone module's variant is waited for" );
 			Assert.AreEqual( 0, backend.Passes.PendingAsks );
@@ -1836,7 +1836,7 @@ public class SurfaceTests : GpuTest
 			backend.Passes.Error = errors.Add;
 			using var drawer = new ShaderDrawer( backend );
 
-			var standalone = backend.Shaders.Load( "shaders/clutter_cull_cs.shader" );
+			var standalone = backend.Shaders.Load( "shaders/passes/frame/clutter_cull_cs.shader" );
 			Assert.IsTrue( standalone is { ModuleOnly: true }, "clutter_cull_cs is standalone" );
 			using ( backend.Passes.Unseen() )
 			{
@@ -1880,7 +1880,7 @@ public class SurfaceTests : GpuTest
 				Assert.IsTrue( first.Passes.Prewarm().Wait( TimeSpan.FromMinutes( 1 ) ) );
 				Assert.AreEqual( 0, first.Passes.ReadAhead, "nothing kept yet" );
 				using var drawer = new ShaderDrawer( first );
-				Assert.IsTrue( drawer.Variant( first.Shaders.Load( "shaders/clutter_cull_cs.shader" ), new ShaderAttributes() ) is { FromModule: true } );
+				Assert.IsTrue( drawer.Variant( first.Shaders.Load( "shaders/passes/frame/clutter_cull_cs.shader" ), new ShaderAttributes() ) is { FromModule: true } );
 				first.Passes.SaveStages();
 			}
 
@@ -1898,7 +1898,7 @@ public class SurfaceTests : GpuTest
 			using var again = new ShaderDrawer( second );
 			using ( second.Passes.Unseen() )
 			{
-				Assert.IsTrue( again.Variant( second.Shaders.Load( "shaders/clutter_cull_cs.shader" ), new ShaderAttributes() ) is { FromModule: true }, "the read-ahead stage draws at once" );
+				Assert.IsTrue( again.Variant( second.Shaders.Load( "shaders/passes/frame/clutter_cull_cs.shader" ), new ShaderAttributes() ) is { FromModule: true }, "the read-ahead stage draws at once" );
 			}
 
 			Assert.AreEqual( 0, second.Passes.PendingAsks );
@@ -1963,7 +1963,7 @@ public class SurfaceTests : GpuTest
 			var shaders = Path.Combine( Core, "shaders" );
 			var module = Path.Combine( folder, "offline_rock.shader" );
 			File.WriteAllText( module, File.ReadAllText( Path.Combine( Surfaces, "rock.shader" ) ).Replace( "public struct Rock", "public struct OfflineRock", StringComparison.Ordinal ) );
-			var pass = PassModule.Read( Path.Combine( shaders, "depthresolve.shader" ), [shaders] );
+			var pass = PassModule.Read( Path.Combine( shaders, "passes", "frame", "depthresolve.shader" ), [shaders] );
 			var log = new List<string>();
 			var offline = new SlangCompiler( bin, [folder, shaders] ) { CacheFolder = Path.Combine( folder, "cache1" ), UseOffline = false };
 			Assert.AreEqual( OfflineResult.Compiled, offline.CompileOfflineAsync( module, log: log.Add ).GetAwaiter().GetResult(), string.Join( "\n", log ) );
@@ -2585,7 +2585,7 @@ public class SurfaceTests : GpuTest
 			Assert.IsTrue( told[0].Milliseconds > 0 );
 
 			var offline = new SlangCompiler( bin, [folder, shaders] ) { CacheFolder = Path.Combine( folder, "offline" ), UseOffline = false };
-			var pass = PassModule.Read( Path.Combine( shaders, "depthresolve.shader" ), [shaders] );
+			var pass = PassModule.Read( Path.Combine( shaders, "passes", "frame", "depthresolve.shader" ), [shaders] );
 			Assert.AreEqual( OfflineResult.Compiled, offline.CompileOfflineAsync( module ).GetAwaiter().GetResult() );
 			Assert.AreEqual( OfflineResult.Compiled, offline.CompileOfflineAsync( pass.Path, Path.Combine( folder, "depthresolve.shader_c" ) ).GetAwaiter().GetResult() );
 

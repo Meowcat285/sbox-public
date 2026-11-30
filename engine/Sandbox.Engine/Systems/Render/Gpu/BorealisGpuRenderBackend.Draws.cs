@@ -718,7 +718,7 @@ internal sealed partial class BorealisGpuRenderBackend
 		}
 
 		drawer.Material = null;
-		if ( !context.Dispatch( Shader( "shaders/borealis_instance_cull_cs.shader" ), cull, 1, 1, 1 ) ) return false;
+		if ( !context.Dispatch( Shader( "shaders/passes/gpu_driven/borealis_instance_cull_cs.shader" ), cull, 1, 1, 1 ) ) return false;
 
 		// Only the draws that read what it wrote wait for it, not the work before it
 		list.Barrier( PipelineStage.ComputeShader, MemoryAccess.ShaderWrite, PipelineStage.DrawIndirect | PipelineStage.VertexShader, MemoryAccess.IndirectRead | MemoryAccess.ShaderRead );

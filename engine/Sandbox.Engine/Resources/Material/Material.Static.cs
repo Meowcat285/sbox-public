@@ -107,6 +107,9 @@ public sealed partial class Material : Resource
 		if ( Application.IsShuttingDown )
 			return null;
 
+		// An engine shader named by its path from before it moved into a folder by role: the one there now, one material for both
+		path = Borealis.Source2.Shaders.ShaderAliases.ResolveMoved( path );
+
 		var pathSpan = path.AsSpan();
 		var shaderDirSpan = Path.GetDirectoryName( pathSpan );
 		var shaderNameSpan = Path.GetFileNameWithoutExtension( pathSpan );

@@ -73,7 +73,7 @@ public class MaterialServiceTests : GpuTest
 		context.Clear( new Vector4( 0.25f, 0.5f, 0.75f, 1 ) );
 		context.SetTarget( mipped );
 		context.Clear( new Vector4( 1, 0.5f, 0, 1 ) );
-		context.GenerateMips( mipped, library.Load( "shaders/downsample_cs.shader" ), method: 2 );
+		context.GenerateMips( mipped, library.Load( "shaders/passes/frame/downsample_cs.shader" ), method: 2 );
 
 		context.SetTarget( main );
 		context.Clear( new Vector4( 0.5f, 0.25f, 1, 1 ) );
@@ -137,7 +137,7 @@ public class MaterialServiceTests : GpuTest
 	[TestMethod]
 	public void ManyStructuresOfOneShaderResolveOnce()
 	{
-		var downsample = library.Load( "shaders/downsample_cs.shader" );
+		var downsample = library.Load( "shaders/passes/frame/downsample_cs.shader" );
 		var context = new GraphicsContext( Device, drawer, null );
 		context.Begin( Device.BeginCommandList( QueueType.Graphics, "Targets" ) );
 		var mipped = context.CreateTarget( 1024, 1024, Format.RGBA8Unorm, mips: 11, name: "Mipped" );

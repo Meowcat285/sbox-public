@@ -299,8 +299,8 @@ internal sealed class BorealisGpuUpscaler : IDisposable
 		if ( Active == Mode.Fsr1 )
 		{
 			intermediate = Target( intermediate, DisplaySize, ImageFormat.RGBA16161616F, "Borealis.Gpu FSR1 EASU" );
-			easu ??= new ComputeShader( "shaders/fsr1_easu.shader" );
-			rcas ??= new ComputeShader( "shaders/fsr1_rcas.shader" );
+			easu ??= new ComputeShader( "shaders/passes/frame/fsr1_easu.shader" );
+			rcas ??= new ComputeShader( "shaders/passes/frame/fsr1_rcas.shader" );
 			easuAttributes ??= RenderAttributes.CreateManaged();
 			rcasAttributes ??= RenderAttributes.CreateManaged();
 		}
@@ -335,8 +335,8 @@ internal sealed class BorealisGpuUpscaler : IDisposable
 				reactiveTarget = RenderTarget.From( reactiveMask );
 			}
 
-			motionMaterial ??= Material.FromShader( "shaders/motion_vectors.shader" );
-			reactiveMaterial ??= Material.FromShader( "shaders/reactive_mask_generate.shader" );
+			motionMaterial ??= Material.FromShader( "shaders/passes/frame/motion_vectors.shader" );
+			reactiveMaterial ??= Material.FromShader( "shaders/passes/frame/reactive_mask_generate.shader" );
 			reactiveAttributes ??= RenderAttributes.CreateManaged();
 			if ( debugReactiveMask ) reactiveDebugMaterial ??= Material.FromShader( "shaders/reactive_mask_debug.shader" );
 		}
@@ -453,14 +453,14 @@ internal sealed class BorealisGpuUpscaler : IDisposable
 	static readonly StringToken ReactiveMaskName = "ReactiveMask";
 
 	static Material depthResolve;
-	static Material DepthResolve => depthResolve ??= Material.FromShader( "shaders/depthresolve.shader" );
+	static Material DepthResolve => depthResolve ??= Material.FromShader( "shaders/passes/frame/depthresolve.shader" );
 
 	/// <summary>Make the materials upscaling draws with, on the main thread at startup: frames draw on the render thread.</summary>
 	internal static void WarmUp()
 	{
 		_ = DepthResolve;
-		motionMaterial ??= Material.FromShader( "shaders/motion_vectors.shader" );
-		reactiveMaterial ??= Material.FromShader( "shaders/reactive_mask_generate.shader" );
+		motionMaterial ??= Material.FromShader( "shaders/passes/frame/motion_vectors.shader" );
+		reactiveMaterial ??= Material.FromShader( "shaders/passes/frame/reactive_mask_generate.shader" );
 		reactiveDebugMaterial ??= Material.FromShader( "shaders/reactive_mask_debug.shader" );
 	}
 

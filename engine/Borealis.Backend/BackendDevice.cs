@@ -769,7 +769,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		{
 			if ( !residentCullShaderLoaded )
 			{
-				residentCullShader = Shaders.Load( "shaders/borealis_resident_cull_cs.shader" );
+				residentCullShader = Shaders.Load( "shaders/passes/gpu_driven/borealis_resident_cull_cs.shader" );
 				residentCullShaderLoaded = true;
 			}
 
@@ -1182,7 +1182,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			{
 				if ( !idsViewShaderLoaded )
 				{
-					var shader = Shaders.Load( "shaders/borealis_ids_view_cs.shader" );
+					var shader = Shaders.Load( "shaders/passes/gpu_driven/borealis_ids_view_cs.shader" );
 					idsViewShader = shader is not null && Passes.ModuleOf( shader ) is not null ? shader : null;
 					Volatile.Write( ref idsViewShaderLoaded, true );
 				}
@@ -3471,7 +3471,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		{
 			if ( !gpuDrivenCullShaderLoaded )
 			{
-				gpuDrivenCullShader = Shaders.Load( "shaders/borealis_gpu_driven_cull_cs.shader" );
+				gpuDrivenCullShader = Shaders.Load( "shaders/passes/gpu_driven/borealis_gpu_driven_cull_cs.shader" );
 				gpuDrivenCullShaderLoaded = true;
 			}
 
@@ -3511,9 +3511,9 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			{
 				if ( !visibilityShadersLoaded )
 				{
-					if ( Shaders.Load( "shaders/borealis_gpu_driven_ids.shader" ) is not null ) visibilityIds = MaterialFromShader( "shaders/borealis_gpu_driven_ids.shader" ) as BackendMaterial;
-					visibilityMark = Shaders.Load( "shaders/borealis_gpu_driven_mark_cs.shader" );
-					visibilityCompact = Shaders.Load( "shaders/borealis_gpu_driven_compact_cs.shader" );
+					if ( Shaders.Load( "shaders/passes/gpu_driven/borealis_gpu_driven_ids.shader" ) is not null ) visibilityIds = MaterialFromShader( "shaders/passes/gpu_driven/borealis_gpu_driven_ids.shader" ) as BackendMaterial;
+					visibilityMark = Shaders.Load( "shaders/passes/gpu_driven/borealis_gpu_driven_mark_cs.shader" );
+					visibilityCompact = Shaders.Load( "shaders/passes/gpu_driven/borealis_gpu_driven_compact_cs.shader" );
 					Volatile.Write( ref visibilityShadersLoaded, true );
 				}
 
@@ -3540,7 +3540,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			{
 				if ( !meshletShaderLoaded )
 				{
-					var shader = Shaders.Load( "shaders/borealis_meshlet_cull_cs.shader" );
+					var shader = Shaders.Load( "shaders/passes/gpu_driven/borealis_meshlet_cull_cs.shader" );
 					meshletShader = shader is not null && Passes.ModuleOf( shader ) is not null ? shader : null;
 					Volatile.Write( ref meshletShaderLoaded, true );
 				}
@@ -3567,7 +3567,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			{
 				if ( !hizShaderLoaded )
 				{
-					var shader = Shaders.Load( "shaders/borealis_hiz_cs.shader" );
+					var shader = Shaders.Load( "shaders/passes/gpu_driven/borealis_hiz_cs.shader" );
 					hizShader = shader is not null && Passes.ModuleOf( shader ) is not null ? shader : null;
 					Volatile.Write( ref hizShaderLoaded, true );
 				}
@@ -3598,7 +3598,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			{
 				if ( !idsNormalsShaderLoaded )
 				{
-					var shader = Shaders.Load( "shaders/borealis_ids_normals_cs.shader" );
+					var shader = Shaders.Load( "shaders/passes/gpu_driven/borealis_ids_normals_cs.shader" );
 					idsNormalsShader = shader is not null && Passes.ModuleOf( shader ) is not null ? shader : null;
 					Volatile.Write( ref idsNormalsShaderLoaded, true );
 				}
@@ -3635,7 +3635,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			{
 				if ( !meshletIdsLoaded )
 				{
-					const string path = "shaders/borealis_meshlet_ids.shader";
+					const string path = "shaders/passes/gpu_driven/borealis_meshlet_ids.shader";
 					if ( Shaders.Load( path ) is { } shader && Passes.ModuleOf( shader ) is not null && MaterialFromShader( path ) is BackendMaterial material
 						&& Shaders.Variant( shader, "Default", [] ) is { Mesh: not null, Task: not null } )
 						meshletIds = material;
@@ -3683,7 +3683,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// <summary>Where the frame's mesh draws' vertex bits start in the figure's mask.</summary>
 	public long FigureFrameBitBase { get; internal set; }
 
-	internal BackendMaterial FigureMaterial => figureMaterial ??= Shaders.Load( "shaders/borealis_gpu_driven_figure.shader" ) is not null ? MaterialFromShader( "shaders/borealis_gpu_driven_figure.shader" ) as BackendMaterial : null;
+	internal BackendMaterial FigureMaterial => figureMaterial ??= Shaders.Load( "shaders/passes/gpu_driven/borealis_gpu_driven_figure.shader" ) is not null ? MaterialFromShader( "shaders/passes/gpu_driven/borealis_gpu_driven_figure.shader" ) as BackendMaterial : null;
 	BackendMaterial figureMaterial;
 
 	readonly Dictionary<(ShaderVariant StateFrom, int Mode, Format Depth), PipelineHandle> figurePipelines = new();

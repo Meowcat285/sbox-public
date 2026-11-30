@@ -366,10 +366,10 @@ public class MeshletTests
 	[TestMethod]
 	public void MeshletIdsModuleCompiles()
 	{
-		var core = ContentFiles.FindGame().Roots.FirstOrDefault( r => File.Exists( Path.Combine( r, "shaders", "borealis_meshlet_ids.shader" ) ) );
+		var core = ContentFiles.FindGame().Roots.FirstOrDefault( r => File.Exists( Path.Combine( r, "shaders", "passes", "gpu_driven", "borealis_meshlet_ids.shader" ) ) );
 		if ( core is null ) Missing.Content( "No borealis_meshlet_ids.shader" );
 		var shaders = Path.Combine( core, "shaders" );
-		var module = PassModule.Read( Path.Combine( shaders, "borealis_meshlet_ids.shader" ), [shaders] );
+		var module = PassModule.Read( Path.Combine( shaders, "passes", "gpu_driven", "borealis_meshlet_ids.shader" ), [shaders] );
 		Assert.IsTrue( module.Has( StageKind.Task ), "task stage" );
 		Assert.IsTrue( module.Has( StageKind.Mesh ), "mesh stage" );
 		Assert.IsTrue( module.Has( StageKind.Pixel ), "pixel stage" );
@@ -383,6 +383,6 @@ public class MeshletTests
 
 		// The culls that fill its task runs, and the compactions that read its kept lists, as well
 		foreach ( var name in new[] { "borealis_meshlet_cull_cs", "borealis_gpu_driven_cull_cs", "borealis_resident_cull_cs", "borealis_gpu_driven_compact_cs" } )
-			Assert.IsTrue( compiler.CompilePass( PassModule.Read( Path.Combine( shaders, name + ".shader" ), [shaders] ), StageKind.Compute, none ).Stage.Spirv.Length > 0, name );
+			Assert.IsTrue( compiler.CompilePass( PassModule.Read( Path.Combine( shaders, "passes", "gpu_driven", name + ".shader" ), [shaders] ), StageKind.Compute, none ).Stage.Spirv.Length > 0, name );
 	}
 }

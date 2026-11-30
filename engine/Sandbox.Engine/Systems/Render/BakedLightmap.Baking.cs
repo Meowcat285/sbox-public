@@ -475,7 +475,7 @@ public sealed partial class BakedLightmap : ISceneCompile
 		// A luxel holds four lights, the sun one of them. Past that two share a channel and only the stronger shows
 		var crowded = lights.Length > 0 ? PackLights( lights, lightBuffer, bakeLightBuffer ) : 0;
 
-		var shader = new ComputeShader( "lightmap_bake_cs" );
+		var shader = new ComputeShader( "shaders/passes/lighting/lightmap_bake_cs.shader" );
 		var attributes = shader.Attributes;
 		bvh.Bind( attributes );
 		attributes.Set( "Luxels", luxelBuffer );

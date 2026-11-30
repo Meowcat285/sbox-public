@@ -17,7 +17,7 @@ namespace BorealisTests;
 [DoNotParallelize]
 public class ShadowReceiverMaskTests
 {
-	const string MaskShader = "shaders/borealis_shadow_receivers_cs.shader";
+	const string MaskShader = "shaders/passes/gpu_driven/borealis_shadow_receivers_cs.shader";
 
 	static HeadlessDevice Device => HeadlessRenderHost.Headless;
 

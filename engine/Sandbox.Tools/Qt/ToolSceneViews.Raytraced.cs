@@ -38,7 +38,7 @@ internal static partial class ToolSceneViews
 			Active = (request.DrawFlags & Flags.Raytraced) != 0;
 			if ( !Active ) return;
 
-			material ??= Material.FromShader( "shaders/copytexture.shader" );
+			material ??= Material.FromShader( "shaders/passes/frame/copytexture.shader" );
 			scale = request.RaytracedScale > 0 ? request.RaytracedScale : 1;
 			status = StatusOf( request.StatusText );
 

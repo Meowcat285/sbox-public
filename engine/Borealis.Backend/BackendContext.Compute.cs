@@ -209,7 +209,7 @@ internal sealed partial class BackendContext
 	/// </summary>
 	bool MaskFrameBufferCopy( BackendTexture copy, Rect viewport, BackendTexture source )
 	{
-		var shader = source is null ? "shaders/depthaware_mask_cs.shader" : "shaders/framecopy_mask_cs.shader";
+		var shader = source is null ? "shaders/passes/frame/depthaware_mask_cs.shader" : "shaders/passes/frame/framecopy_mask_cs.shader";
 		if ( device.MaterialFromShader( shader ) is not BackendMaterial { Shader: not null } mask ) return false;
 
 		var scope = BeginGpuScope( "Frame Buffer Copy Mask" );
@@ -272,8 +272,8 @@ internal sealed partial class BackendContext
 	void GenerateFrameBufferCopyMips( BackendTexture copy, Rect viewport )
 	{
 		if ( copy.Mips <= 1 ) return;
-		var tiled = device.FrameBufferCopyTiledMips && device.MaterialFromShader( "shaders/framecopy_mips_cs.shader" ) is BackendMaterial { Shader: not null } tiles ? tiles : null;
-		var downsample = tiled ?? device.MaterialFromShader( "shaders/downsample_cs.shader" ) as BackendMaterial;
+		var tiled = device.FrameBufferCopyTiledMips && device.MaterialFromShader( "shaders/passes/frame/framecopy_mips_cs.shader" ) is BackendMaterial { Shader: not null } tiles ? tiles : null;
+		var downsample = tiled ?? device.MaterialFromShader( "shaders/passes/frame/downsample_cs.shader" ) as BackendMaterial;
 		if ( downsample is not { Shader: not null } ) return;
 
 		// Around the copy's region; downsample_cs makes a mip whole
@@ -284,7 +284,7 @@ internal sealed partial class BackendContext
 		parameters.SetCombo( DownsampleMethod, 1 );
 
 		// The mips from the first of 32x32 or under in one group (framecopy_tail_cs), when it's there
-		var tail = tiled is not null && device.MaterialFromShader( "shaders/framecopy_tail_cs.shader" ) is BackendMaterial { Shader: not null } last ? last : null;
+		var tail = tiled is not null && device.MaterialFromShader( "shaders/passes/frame/framecopy_tail_cs.shader" ) is BackendMaterial { Shader: not null } last ? last : null;
 		var tailFrom = copy.Mips;
 		if ( tail is not null )
 		{

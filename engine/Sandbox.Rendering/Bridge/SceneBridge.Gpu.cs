@@ -115,7 +115,7 @@ internal sealed partial class SceneBridge
 		if ( frame is not null && !GameLoading( Sandbox.Engine.GlobalContext.Game?.ActiveScene ) ) RenderFor( camera.World ).Shown = true;
 
 		// Made outside any block: materials can't be made while drawing
-		copyMaterial ??= Material.FromShader( "shaders/copytexture.shader" );
+		copyMaterial ??= Material.FromShader( "shaders/passes/frame/copytexture.shader" );
 		uberMaterial ??= Material.FromShader( "shaders/postprocess/pp_uber.shader" );
 
 		var ui = setup.EnableUI ?? camera.RenderUI;
@@ -198,7 +198,7 @@ internal sealed partial class SceneBridge
 		var frame = RenderScene( backend, camera, size, BorealisGpuFrame.TextureRenderSamples, draw, out var state, destination: destination ?? target, fullTarget: true, leads: true );
 		try
 		{
-			copyMaterial ??= Material.FromShader( "shaders/copytexture.shader" );
+			copyMaterial ??= Material.FromShader( "shaders/passes/frame/copytexture.shader" );
 			uberMaterial ??= Material.FromShader( "shaders/postprocess/pp_uber.shader" );
 			gpuView.Target = OutputTarget( target );
 			gpuView.SrgbWrite = !Source2Formats.From( target.ImageFormat ).IsFloat();

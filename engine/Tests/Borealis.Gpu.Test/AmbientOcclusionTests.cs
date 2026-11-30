@@ -76,7 +76,7 @@ public class AmbientOcclusionTests : RenderGpuTest
 			if ( stage != RenderStage.AfterDepthPrepass ) return;
 
 			var rc = target.Context;
-			var shader = backend.MaterialFromShader( "gtao_cs" );
+			var shader = backend.MaterialFromShader( "shaders/passes/lighting/gtao_cs.shader" );
 			var p = backend.CreateParameters();
 			int aoW = Math.Max( 1, width / scale ), aoH = Math.Max( 1, height / scale );
 

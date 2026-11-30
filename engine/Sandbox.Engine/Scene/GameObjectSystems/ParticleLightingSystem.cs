@@ -85,7 +85,7 @@ internal sealed class ParticleLightingSystem : GameObjectSystem<ParticleLighting
 
 		if ( Debug ) DrawDebug();
 
-		shader ??= new ComputeShader( "shaders/particle_lighting_cs.shader" );
+		shader ??= new ComputeShader( "shaders/passes/lighting/particle_lighting_cs.shader" );
 
 		foreach ( var camera in Scene.Query<CameraComponent>() )
 		{

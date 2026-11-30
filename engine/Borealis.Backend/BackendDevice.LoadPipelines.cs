@@ -20,7 +20,7 @@ public sealed partial class BackendDevice
 	public static bool QueuesLoadPipelines { get; set; } = Environment.GetEnvironmentVariable( "BOREALIS_LOAD_PIPELINES" ) != "0";
 
 	/// <summary>The cube capture's filter shader (<see cref="CubeCapture"/>).</summary>
-	internal const string CubeFilterShader = "shaders/envmap_filtering_cs.shader";
+	internal const string CubeFilterShader = "shaders/passes/lighting/envmap_filtering_cs.shader";
 
 	// The filter's variants a capture dispatches (CubeCapture.Filter): the downsample, then GGX at either quality
 	static readonly (string Name, int Value)[][] cubeFilterCombos =
@@ -34,52 +34,52 @@ public sealed partial class BackendDevice
 	// buffer copy's masks and mips), with the combos they're dispatched with
 	static readonly (string Shader, (string Name, int Value)[] Combos)[] objectDispatches =
 	[
-		("shaders/line_cs.shader", []),
-		("shaders/depthaware_mask_cs.shader", []),
-		("shaders/framecopy_mask_cs.shader", [("D_COPY", 1)]),
-		("shaders/framecopy_mask_cs.shader", [("D_COPY", 2)]),
-		("shaders/framecopy_mask_cs.shader", [("D_COPY", 3)]),
-		("shaders/framecopy_mips_cs.shader", []),
-		("shaders/framecopy_tail_cs.shader", []),
-		("shaders/downsample_cs.shader", [("D_DOWNSAMPLE_METHOD", 1)]),
+		("shaders/passes/frame/line_cs.shader", []),
+		("shaders/passes/frame/depthaware_mask_cs.shader", []),
+		("shaders/passes/frame/framecopy_mask_cs.shader", [("D_COPY", 1)]),
+		("shaders/passes/frame/framecopy_mask_cs.shader", [("D_COPY", 2)]),
+		("shaders/passes/frame/framecopy_mask_cs.shader", [("D_COPY", 3)]),
+		("shaders/passes/frame/framecopy_mips_cs.shader", []),
+		("shaders/passes/frame/framecopy_tail_cs.shader", []),
+		("shaders/passes/frame/downsample_cs.shader", [("D_DOWNSAMPLE_METHOD", 1)]),
 		// The depth chain (SharedPasses.BuildDepthChain): min/max, fused with the depth's resolve or not, from multisampled
 		// depth (the main view) or not (an envmap capture face, whose first frame after a load made them inline)
-		("shaders/downsample_spd.shader", [("D_DOWNSAMPLE_METHOD", 5), ("D_FUSED_DEPTH", 1), ("D_MSAA", 0)]),
-		("shaders/downsample_spd.shader", [("D_DOWNSAMPLE_METHOD", 5), ("D_FUSED_DEPTH", 0), ("D_MSAA", 0)]),
-		("shaders/downsample_spd.shader", [("D_DOWNSAMPLE_METHOD", 5), ("D_FUSED_DEPTH", 1), ("D_MSAA", 1)]),
-		("shaders/downsample_spd.shader", [("D_DOWNSAMPLE_METHOD", 5), ("D_FUSED_DEPTH", 0), ("D_MSAA", 1)]),
-		("shaders/depthresolve_cs.shader", [("D_MSAA", 0), ("D_CONSERVATIVE_QUARTER", 0)]),
-		("shaders/depthresolve_cs.shader", [("D_MSAA", 1), ("D_CONSERVATIVE_QUARTER", 0)]),
+		("shaders/passes/frame/downsample_spd.shader", [("D_DOWNSAMPLE_METHOD", 5), ("D_FUSED_DEPTH", 1), ("D_MSAA", 0)]),
+		("shaders/passes/frame/downsample_spd.shader", [("D_DOWNSAMPLE_METHOD", 5), ("D_FUSED_DEPTH", 0), ("D_MSAA", 0)]),
+		("shaders/passes/frame/downsample_spd.shader", [("D_DOWNSAMPLE_METHOD", 5), ("D_FUSED_DEPTH", 1), ("D_MSAA", 1)]),
+		("shaders/passes/frame/downsample_spd.shader", [("D_DOWNSAMPLE_METHOD", 5), ("D_FUSED_DEPTH", 0), ("D_MSAA", 1)]),
+		("shaders/passes/frame/depthresolve_cs.shader", [("D_MSAA", 0), ("D_CONSERVATIVE_QUARTER", 0)]),
+		("shaders/passes/frame/depthresolve_cs.shader", [("D_MSAA", 1), ("D_CONSERVATIVE_QUARTER", 0)]),
 		// Skinning (BackendContext.DispatchSkinning), plain and deformed: the first skinned model drawn after a load made it
-		("shaders/skinning_cs.shader", [("D_MORPH", 0), ("D_DEFORMATION_VOLUME", 0)]),
-		("shaders/skinning_cs.shader", [("D_MORPH", 1), ("D_DEFORMATION_VOLUME", 0)]),
-		("shaders/skinning_cs.shader", [("D_MORPH", 0), ("D_DEFORMATION_VOLUME", 1)]),
+		("shaders/passes/frame/skinning_cs.shader", [("D_MORPH", 0), ("D_DEFORMATION_VOLUME", 0)]),
+		("shaders/passes/frame/skinning_cs.shader", [("D_MORPH", 1), ("D_DEFORMATION_VOLUME", 0)]),
+		("shaders/passes/frame/skinning_cs.shader", [("D_MORPH", 0), ("D_DEFORMATION_VOLUME", 1)]),
 		// Screen-space reflections (ScreenSpaceReflectionsPass.Trace): the classify, then the intersect and the upscale, with
 		// the G-buffer's normals multisampled or not. The load's last frames made them on the render thread (60-210 ms each
 		// with an empty driver cache, 0.3 s before the load ended on Mow)
-		("shaders/screen_space_reflections_classify_cs.shader", [("D_MSAA_NORMALS", 1)]),
-		("shaders/screen_space_reflections_classify_cs.shader", [("D_MSAA_NORMALS", 0)]),
-		("shaders/screen_space_reflections_cs.shader", [("D_PASS", 1), ("D_MSAA_NORMALS", 1)]),
-		("shaders/screen_space_reflections_cs.shader", [("D_PASS", 2), ("D_MSAA_NORMALS", 1)]),
-		("shaders/screen_space_reflections_cs.shader", [("D_PASS", 1), ("D_MSAA_NORMALS", 0)]),
-		("shaders/screen_space_reflections_cs.shader", [("D_PASS", 2), ("D_MSAA_NORMALS", 0)]),
+		("shaders/passes/lighting/screen_space_reflections_classify_cs.shader", [("D_MSAA_NORMALS", 1)]),
+		("shaders/passes/lighting/screen_space_reflections_classify_cs.shader", [("D_MSAA_NORMALS", 0)]),
+		("shaders/passes/lighting/screen_space_reflections_cs.shader", [("D_PASS", 1), ("D_MSAA_NORMALS", 1)]),
+		("shaders/passes/lighting/screen_space_reflections_cs.shader", [("D_PASS", 2), ("D_MSAA_NORMALS", 1)]),
+		("shaders/passes/lighting/screen_space_reflections_cs.shader", [("D_PASS", 1), ("D_MSAA_NORMALS", 0)]),
+		("shaders/passes/lighting/screen_space_reflections_cs.shader", [("D_PASS", 2), ("D_MSAA_NORMALS", 0)]),
 	];
 
 	// GPU-driven visibility's compute (BackendContext.GpuDriven: the cull, the ids' mark at either sample count and the
 	// mask's clear, the compaction's five kinds, the meshlet cull), each dispatched through a material object
 	static readonly (string Shader, (string Name, int Value)[] Combos)[] gpuDrivenDispatches =
 	[
-		("shaders/borealis_gpu_driven_cull_cs.shader", []),
-		("shaders/borealis_gpu_driven_mark_cs.shader", [("D_MSAA", 0)]),
-		("shaders/borealis_gpu_driven_mark_cs.shader", [("D_MSAA", 1)]),
-		("shaders/borealis_gpu_driven_mark_cs.shader", [("D_MASK_CLEAR", 1)]),
-		("shaders/borealis_gpu_driven_compact_cs.shader", [("D_PARTS", 0)]),
-		("shaders/borealis_gpu_driven_compact_cs.shader", [("D_PARTS", 1)]),
-		("shaders/borealis_gpu_driven_compact_cs.shader", [("D_PARTS", 2)]),
-		("shaders/borealis_gpu_driven_compact_cs.shader", [("D_PARTS", 3)]),
-		("shaders/borealis_gpu_driven_compact_cs.shader", [("D_PARTS", 4)]),
-		("shaders/borealis_meshlet_cull_cs.shader", []),
-		("shaders/borealis_meshlet_cull_cs.shader", [("D_SORT", 1)]),
+		("shaders/passes/gpu_driven/borealis_gpu_driven_cull_cs.shader", []),
+		("shaders/passes/gpu_driven/borealis_gpu_driven_mark_cs.shader", [("D_MSAA", 0)]),
+		("shaders/passes/gpu_driven/borealis_gpu_driven_mark_cs.shader", [("D_MSAA", 1)]),
+		("shaders/passes/gpu_driven/borealis_gpu_driven_mark_cs.shader", [("D_MASK_CLEAR", 1)]),
+		("shaders/passes/gpu_driven/borealis_gpu_driven_compact_cs.shader", [("D_PARTS", 0)]),
+		("shaders/passes/gpu_driven/borealis_gpu_driven_compact_cs.shader", [("D_PARTS", 1)]),
+		("shaders/passes/gpu_driven/borealis_gpu_driven_compact_cs.shader", [("D_PARTS", 2)]),
+		("shaders/passes/gpu_driven/borealis_gpu_driven_compact_cs.shader", [("D_PARTS", 3)]),
+		("shaders/passes/gpu_driven/borealis_gpu_driven_compact_cs.shader", [("D_PARTS", 4)]),
+		("shaders/passes/gpu_driven/borealis_meshlet_cull_cs.shader", []),
+		("shaders/passes/gpu_driven/borealis_meshlet_cull_cs.shader", [("D_SORT", 1)]),
 	];
 
 	// Graphics draws a frame after a load makes whatever the map, drawn through a material object (ShaderDrawer.Draw): the

@@ -41,7 +41,7 @@ internal sealed class OcclusionCullLayer : RenderLayer
 
 	public override void BeforeSegments( RenderFrame frame, GpuContext frameContext )
 	{
-		shader ??= RenderHost.Current.Device.MaterialFromShader( "shaders/occlusion_cull_cs.shader" );
+		shader ??= RenderHost.Current.Device.MaterialFromShader( "shaders/passes/frame/occlusion_cull_cs.shader" );
 		if ( early ) return;
 
 		var history = frame.System.OcclusionHistory;

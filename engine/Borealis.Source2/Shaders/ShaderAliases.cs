@@ -5,8 +5,8 @@ namespace Borealis.Source2.Shaders;
 /// standard's module, open in the material editor with standard's inputs and draw with its surface; the engine's own
 /// materials name standard itself, and these keep older and package materials working. Every lookup of a shader's source
 /// by name goes through here: the material compiler, the material editor, the surface drawing a material, the compiled
-/// shaders' leftover rule and materialsystem2 (handed <see cref="Names"/> as the engine starts). Names, not files: an
-/// alias holds whatever the shader's file is called.
+/// shaders' leftover rule and materialsystem2 (handed <see cref="Names"/> and <see cref="Moved"/> as the engine starts).
+/// Names, not files: an alias holds whatever the shader's file is called.
 /// </summary>
 public static class ShaderAliases
 {
@@ -19,21 +19,156 @@ public static class ShaderAliases
 	};
 
 	/// <summary>
+	/// The engine's shaders that moved into a folder by role: where one was under <c>shaders/</c> (<c>copytexture</c>,
+	/// <c>gizmo/gizmo_line</c>; no extension) to where it is now. Only material shaders stay at the top of
+	/// <c>core/shaders</c>. An old path keeps finding its shader (<see cref="Resolve"/>, <see cref="ResolveMoved"/>), with a warning
+	/// once (<see cref="Warn"/>), so game and package code that loads an engine shader by its old path doesn't break.
+	/// </summary>
+	public static IReadOnlyDictionary<string, string> Moved => moved;
+
+	static readonly Dictionary<string, string> moved = new( StringComparer.OrdinalIgnoreCase )
+	{
+		// GPU-driven culling, visibility ids and shadow tiles
+		["borealis_gpu_driven_compact_cs"] = "passes/gpu_driven/borealis_gpu_driven_compact_cs",
+		["borealis_gpu_driven_cull_cs"] = "passes/gpu_driven/borealis_gpu_driven_cull_cs",
+		["borealis_gpu_driven_figure"] = "passes/gpu_driven/borealis_gpu_driven_figure",
+		["borealis_gpu_driven_ids"] = "passes/gpu_driven/borealis_gpu_driven_ids",
+		["borealis_gpu_driven_mark_cs"] = "passes/gpu_driven/borealis_gpu_driven_mark_cs",
+		["borealis_hiz_cs"] = "passes/gpu_driven/borealis_hiz_cs",
+		["borealis_ids_normals_cs"] = "passes/gpu_driven/borealis_ids_normals_cs",
+		["borealis_ids_view_cs"] = "passes/gpu_driven/borealis_ids_view_cs",
+		["borealis_instance_cull_cs"] = "passes/gpu_driven/borealis_instance_cull_cs",
+		["borealis_meshlet_cull_cs"] = "passes/gpu_driven/borealis_meshlet_cull_cs",
+		["borealis_meshlet_ids"] = "passes/gpu_driven/borealis_meshlet_ids",
+		["borealis_resident_cull_cs"] = "passes/gpu_driven/borealis_resident_cull_cs",
+		["borealis_shadow_cache_copy"] = "passes/gpu_driven/borealis_shadow_cache_copy",
+		["borealis_shadow_receivers_cs"] = "passes/gpu_driven/borealis_shadow_receivers_cs",
+		["borealis_shadow_tiles_cs"] = "passes/gpu_driven/borealis_shadow_tiles_cs",
+
+		// Lighting
+		["clustered_light_culling_cs"] = "passes/lighting/clustered_light_culling_cs",
+		["cs_volumetric_fog"] = "passes/lighting/cs_volumetric_fog",
+		["envmap_filtering_cs"] = "passes/lighting/envmap_filtering_cs",
+		["gtao_cs"] = "passes/lighting/gtao_cs",
+		["lightmap_bake_cs"] = "passes/lighting/lightmap_bake_cs",
+		["particle_lighting_cs"] = "passes/lighting/particle_lighting_cs",
+		["screen_space_reflections_classify_cs"] = "passes/lighting/screen_space_reflections_classify_cs",
+		["screen_space_reflections_cs"] = "passes/lighting/screen_space_reflections_cs",
+		["screen_space_shadows_cs"] = "passes/lighting/screen_space_shadows_cs",
+
+		// The frame's copies, resolves, downsamples, upscales and compute work
+		["clutter_cull_cs"] = "passes/frame/clutter_cull_cs",
+		["copytexture"] = "passes/frame/copytexture",
+		["cs_compress_dxt5"] = "passes/frame/cs_compress_dxt5",
+		["depthaware_mask_cs"] = "passes/frame/depthaware_mask_cs",
+		["depthresolve"] = "passes/frame/depthresolve",
+		["depthresolve_cs"] = "passes/frame/depthresolve_cs",
+		["downsample_cs"] = "passes/frame/downsample_cs",
+		["downsample_depth"] = "passes/frame/downsample_depth",
+		["downsample_spd"] = "passes/frame/downsample_spd",
+		["framecopy_mask_cs"] = "passes/frame/framecopy_mask_cs",
+		["framecopy_mips_cs"] = "passes/frame/framecopy_mips_cs",
+		["framecopy_tail_cs"] = "passes/frame/framecopy_tail_cs",
+		["fsr1_easu"] = "passes/frame/fsr1_easu",
+		["fsr1_rcas"] = "passes/frame/fsr1_rcas",
+		["line_cs"] = "passes/frame/line_cs",
+		["morph_composite"] = "passes/frame/morph_composite",
+		["motion_vectors"] = "passes/frame/motion_vectors",
+		["occlusion_cull_cs"] = "passes/frame/occlusion_cull_cs",
+		["reactive_mask_generate"] = "passes/frame/reactive_mask_generate",
+		["skinning_cs"] = "passes/frame/skinning_cs",
+		["sort_cs"] = "passes/frame/sort_cs",
+		["text_gpufont_cs"] = "passes/frame/text_gpufont_cs",
+		["tonemap_query"] = "passes/frame/tonemap_query",
+		["yuv_resolve_cs"] = "passes/frame/yuv_resolve_cs",
+	};
+
+	/// <summary>
+	/// Where a warning goes the first time a shader is named by its old path (<see cref="Moved"/>): the engine's log once it
+	/// starts, standard error before that or without it.
+	/// </summary>
+	public static Action<string> Warn { get; set; } = message => Console.Error.WriteLine( message );
+
+	static readonly HashSet<string> warned = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>
 	/// The shader <paramref name="shader"/> stands for, written the same way (<c>shaders/complex.shader</c> to
 	/// <c>shaders/standard.shader</c>, <c>complex</c> to <c>standard</c>, <c>complex.vfx</c> to <c>standard.vfx</c>), or
-	/// <paramref name="shader"/> itself when it's no alias. Only a bare name or one in a <c>shaders</c> folder is one.
+	/// where a moved one is now (<see cref="ResolveMoved"/>), or <paramref name="shader"/> itself when it's neither. Only a
+	/// bare name or one in a <c>shaders</c> folder is one.
 	/// </summary>
 	public static string Resolve( string shader )
 	{
+		var moved = ResolveMoved( shader );
+		if ( !ReferenceEquals( moved, shader ) ) return moved;
+
+		if ( Split( shader ) is not var (folder, name, rest) ) return shader;
+		return Names.TryGetValue( name, out var standsFor ) ? folder + standsFor + rest : shader;
+	}
+
+	static readonly Dictionary<string, string>.AlternateLookup<ReadOnlySpan<char>> movedBySpan = moved.GetAlternateLookup<ReadOnlySpan<char>>();
+
+	/// <summary>
+	/// Where a shader named by its path from before it moved (<see cref="Moved"/>) is now: <c>shaders/copytexture.shader</c>
+	/// to <c>shaders/passes/frame/copytexture.shader</c>, <c>/shaders/gizmo/gizmo_line.shader_c</c> to
+	/// <c>/shaders/tools/gizmo/gizmo_line.shader_c</c>. A name without a <c>shaders</c> folder (<c>copytexture</c>,
+	/// <c>copytexture.shader</c>, <c>gizmo/gizmo_line</c>), which the engine looks for under <c>shaders/</c>, comes back as its
+	/// path there (<c>shaders/passes/frame/copytexture.shader</c>). <paramref name="shader"/> itself, the same instance and
+	/// without allocating, when it didn't move. Warns once per shader.
+	/// </summary>
+	public static string ResolveMoved( string shader )
+	{
 		if ( string.IsNullOrEmpty( shader ) ) return shader;
+
+		// The path under its shaders folder (all of it without one), up to the extension
+		var path = shader.AsSpan();
+		var start = UnderShaders( path );
+		var relative = path[start..];
+		var slash = relative.LastIndexOfAny( '/', '\\' );
+		var dot = relative[(slash + 1)..].IndexOf( '.' );
+		var stem = dot < 0 ? relative : relative[..(slash + 1 + dot)];
+
+		string now;
+		if ( stem.Contains( '\\' ) ) { if ( !moved.TryGetValue( stem.ToString().Replace( '\\', '/' ), out now ) ) return shader; }
+		else if ( !movedBySpan.TryGetValue( stem, out now ) ) return shader;
+
+		var rest = relative[stem.Length..];
+		var resolved = start > 0 ? string.Concat( path[..start], now, rest ) : string.Concat( "shaders/", now, rest.IsEmpty ? ".shader".AsSpan() : rest );
+
+		bool first;
+		lock ( warned ) first = warned.Add( now );
+		if ( first ) Warn?.Invoke( $"Shader '{shader}' has moved to '{resolved}': name it by its new path. The old one keeps working." );
+		return resolved;
+	}
+
+	/// <summary>Where the part of a path under its last <c>shaders</c> folder starts; 0 when it has none.</summary>
+	static int UnderShaders( ReadOnlySpan<char> path )
+	{
+		const string Folder = "shaders";
+		for ( int i = path.Length - Folder.Length - 1; i >= 0; i-- )
+		{
+			if ( (i == 0 || path[i - 1] is '/' or '\\') && path[i + Folder.Length] is '/' or '\\' && path.Slice( i, Folder.Length ).Equals( Folder, StringComparison.OrdinalIgnoreCase ) )
+				return i + Folder.Length + 1;
+		}
+
+		return 0;
+	}
+
+	/// <summary>
+	/// A shader named bare or in a <c>shaders</c> folder, split into the folder (with its slash, empty when bare), the name
+	/// and what follows it (its extension); null for one in any other folder.
+	/// </summary>
+	static (string Folder, string Name, string Extension)? Split( string shader )
+	{
+		if ( string.IsNullOrEmpty( shader ) ) return null;
 
 		var slash = shader.LastIndexOfAny( ['/', '\\'] );
 		var folder = shader[..(slash + 1)];
-		if ( folder.Length > 0 && !folder.TrimEnd( '/', '\\' ).Replace( '\\', '/' ).Split( '/' )[^1].Equals( "shaders", StringComparison.OrdinalIgnoreCase ) ) return shader;
+		if ( folder.Length > 0 && !folder.TrimEnd( '/', '\\' ).Replace( '\\', '/' ).Split( '/' )[^1].Equals( "shaders", StringComparison.OrdinalIgnoreCase ) ) return null;
 
 		var file = shader[(slash + 1)..];
 		var dot = file.IndexOf( '.' );
 		var name = dot < 0 ? file : file[..dot];
-		return Names.TryGetValue( name, out var standsFor ) ? folder + standsFor + file[name.Length..] : shader;
+		return (folder, name, file[name.Length..]);
 	}
 }

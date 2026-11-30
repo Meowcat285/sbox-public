@@ -101,14 +101,14 @@ public class SlangWorkerTests
 	[TestMethod]
 	public void BurstsBetweenIdleThreadsReflectThroughLiveSessions()
 	{
-		var core = ContentFiles.FindGame().Roots.FirstOrDefault( r => File.Exists( Path.Combine( r, "shaders", "morph_composite.shader" ) ) );
+		var core = ContentFiles.FindGame().Roots.FirstOrDefault( r => File.Exists( Path.Combine( r, "shaders", "passes", "frame", "morph_composite.shader" ) ) );
 		if ( core is null ) Missing.Content( "No core shaders" );
 		var native = EngineFolders.NativeIn( Path.GetDirectoryName( core ) );
 		if ( !File.Exists( Path.Combine( native, EngineFolders.Library( "slang" ) ) ) ) Missing.Content( "The engine's Slang isn't built" );
 
 		var shaders = Path.Combine( core, "shaders" );
 		var compiler = new SlangCompiler( native, [shaders] );
-		var module = PassModule.Read( Path.Combine( shaders, "morph_composite.shader" ), [shaders] );
+		var module = PassModule.Read( Path.Combine( shaders, "passes", "frame", "morph_composite.shader" ), [shaders] );
 		var timeout = SlangWorkers.IdleTimeout;
 		var max = SlangApi.MaxSessions;
 		try

@@ -13,13 +13,13 @@ public abstract class GpuDevice
 
 	internal GpuMaterial PassMaterial( GpuPassMaterial pass ) => passMaterials[(int)pass] ??= MaterialFromShader( pass switch
 	{
-		GpuPassMaterial.DepthResolveCompute => "shaders/depthresolve_cs.shader",
-		GpuPassMaterial.DepthResolve => "shaders/depthresolve.shader",
-		GpuPassMaterial.Spd => "downsample_spd",
-		GpuPassMaterial.ContactShadows => "screen_space_shadows_cs",
-		GpuPassMaterial.ShadowTiles => "shaders/borealis_shadow_tiles_cs.shader",
-		GpuPassMaterial.ShadowCacheCopy => "shaders/borealis_shadow_cache_copy.shader",
-		GpuPassMaterial.OutputFlip => "shaders/copytexture.shader",
+		GpuPassMaterial.DepthResolveCompute => "shaders/passes/frame/depthresolve_cs.shader",
+		GpuPassMaterial.DepthResolve => "shaders/passes/frame/depthresolve.shader",
+		GpuPassMaterial.Spd => "shaders/passes/frame/downsample_spd.shader",
+		GpuPassMaterial.ContactShadows => "shaders/passes/lighting/screen_space_shadows_cs.shader",
+		GpuPassMaterial.ShadowTiles => "shaders/passes/gpu_driven/borealis_shadow_tiles_cs.shader",
+		GpuPassMaterial.ShadowCacheCopy => "shaders/passes/gpu_driven/borealis_shadow_cache_copy.shader",
+		GpuPassMaterial.OutputFlip => "shaders/passes/frame/copytexture.shader",
 		GpuPassMaterial.ShadowDebug => "shaders/debug_shadow_map.shader",
 		GpuPassMaterial.IdsView => "shaders/debug_show_texture.shader",
 		_ => throw new ArgumentOutOfRangeException( nameof( pass ) ),

@@ -227,7 +227,7 @@ internal sealed class BorealisGpuFrame : IDisposable, IDeferredFrameDepth
 		depthRange = viewConstants.ViewportMaxZ > viewConstants.ViewportMinZ ? (viewConstants.ViewportMinZ, viewConstants.ViewportMaxZ) : (0, 1);
 
 		// Made here, outside any block: materials can't be made while drawing
-		if ( Multisampled ) depthResolve ??= Material.FromShader( "shaders/depthresolve.shader" );
+		if ( Multisampled ) depthResolve ??= Material.FromShader( "shaders/passes/frame/depthresolve.shader" );
 		depthResolved = false;
 		DrewNothing = false;
 		Uniform = null;
@@ -252,7 +252,7 @@ internal sealed class BorealisGpuFrame : IDisposable, IDeferredFrameDepth
 	/// <summary>Make the materials frames draw with, on the main thread at startup: frames draw on the render thread.</summary>
 	internal static void WarmUp()
 	{
-		depthResolve ??= Material.FromShader( "shaders/depthresolve.shader" );
+		depthResolve ??= Material.FromShader( "shaders/passes/frame/depthresolve.shader" );
 	}
 	RenderTarget resolveTarget;
 	RenderAttributes resolveAttributes;

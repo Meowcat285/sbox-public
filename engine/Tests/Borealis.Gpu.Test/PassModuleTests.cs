@@ -70,7 +70,7 @@ public class PassModuleTests : GpuTest
 	{
 		if ( Core is null ) Missing.Content( "No game content with pass modules" );
 		var shaders = Path.Combine( Core, "shaders" );
-		foreach ( var path in new[] { "copytexture.shader", "postprocess/pp_uber.shader" } )
+		foreach ( var path in new[] { "passes/frame/copytexture.shader", "postprocess/pp_uber.shader" } )
 		{
 			var module = PassModule.Read( Path.Combine( shaders, path ), [shaders] );
 			foreach ( var encode in new[] { 0, 1 } )

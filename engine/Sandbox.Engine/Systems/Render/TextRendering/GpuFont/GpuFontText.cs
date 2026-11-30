@@ -408,7 +408,7 @@ internal static class GpuFontText
 	internal static void PreloadShader()
 	{
 		if ( _shader is not null ) return;
-		lock ( _lock ) _shader ??= new ComputeShader( "text_gpufont_cs" );
+		lock ( _lock ) _shader ??= new ComputeShader( "shaders/passes/frame/text_gpufont_cs.shader" );
 	}
 
 	/// <summary>Where a block's instances landed in a frame's buffers and the pixel area they cover, for the shader compositing it.</summary>

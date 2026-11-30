@@ -19,7 +19,7 @@ public class CameraSunShadowReadsTests
 		var resolve = MaterialSunShadows.Resolve;
 		var shafts = Material.Create( "light shafts", "shaders/complex.shader" );
 		var plain = Material.Create( "plain blit", "shaders/complex.shader" );
-		var compute = new ComputeShader( "downsample_cs" );
+		var compute = new ComputeShader( "shaders/passes/frame/downsample_cs.shader" );
 		MaterialSunShadows.Resolve = m => m == shafts || m == compute.ComputeMaterial;
 
 		var scene = new Scene();

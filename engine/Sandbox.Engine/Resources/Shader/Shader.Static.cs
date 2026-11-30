@@ -7,13 +7,14 @@ public partial class Shader
 
 	/// <summary>
 	/// The path a shader is known by: <c>shaders/foo.shader</c> for <c>shaders/foo.shader_c</c>, <c>/shaders/foo.shader</c>
-	/// or <c>shaders/foo</c>.
+	/// or <c>shaders/foo</c>. An engine shader named by its path from before it moved into a folder by role is known by
+	/// where it is now (<see cref="Borealis.Source2.Shaders.ShaderAliases.Moved"/>).
 	/// </summary>
 	internal static string NormalizePath( string path )
 	{
 		path = FixPath( path );
 		if ( path.Length > 0 && string.IsNullOrEmpty( System.IO.Path.GetExtension( path ) ) ) path += ".shader";
-		return path;
+		return Borealis.Source2.Shaders.ShaderAliases.ResolveMoved( path );
 	}
 
 	static void Forget( Shader shader )

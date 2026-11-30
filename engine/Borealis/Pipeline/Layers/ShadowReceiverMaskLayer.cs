@@ -101,7 +101,7 @@ internal sealed class ShadowReceiverMaskLayer : RenderLayer
 	{
 		var target = frame.Output.Target;
 		var viewport = frame.View.Viewport;
-		var material = RenderHost.Current.Device.MaterialFromShader( "shaders/borealis_shadow_receivers_cs.shader" );
+		var material = RenderHost.Current.Device.MaterialFromShader( "shaders/passes/gpu_driven/borealis_shadow_receivers_cs.shader" );
 		if ( material is null || target.Depth is null )
 		{
 			masks.DisableAll();

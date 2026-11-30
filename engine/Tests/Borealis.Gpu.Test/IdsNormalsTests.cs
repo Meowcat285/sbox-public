@@ -750,7 +750,7 @@ public class IdsNormalsTests : RenderGpuTest
 	{
 		using var backend = new BackendDevice( Device );
 		using var drawer = new ShaderDrawer( backend );
-		var shader = backend.Shaders.Load( "shaders/motion_vectors.shader" );
+		var shader = backend.Shaders.Load( "shaders/passes/frame/motion_vectors.shader" );
 		if ( shader is null ) Missing.Content( "motion_vectors isn't built" );
 		var variant = drawer.Variant( shader, new ShaderAttributes() );
 		Assert.IsTrue( variant?.Resources.Any( r => r.Name == "BorealisObjectMotion" ) == true, "motion_vectors reads the object motion" );
@@ -838,7 +838,7 @@ public class IdsNormalsTests : RenderGpuTest
 		using var backend = new BackendDevice( Device );
 		using var drawer = new ShaderDrawer( backend );
 		var images = 0;
-		foreach ( var path in (string[])["shaders/borealis_gpu_driven_mark_cs.shader", "shaders/borealis_ids_normals_cs.shader"] )
+		foreach ( var path in (string[])["shaders/passes/gpu_driven/borealis_gpu_driven_mark_cs.shader", "shaders/passes/gpu_driven/borealis_ids_normals_cs.shader"] )
 		{
 			var shader = backend.Shaders.Load( path );
 			if ( shader is null ) Missing.Content( $"{path} isn't built" );

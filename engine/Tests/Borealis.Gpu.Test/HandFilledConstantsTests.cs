@@ -65,7 +65,7 @@ public class HandFilledConstantsTests : GpuTest
 	static ShaderAttributes DrawnAttributes( string path )
 	{
 		var attributes = new ShaderAttributes();
-		if ( path == "shaders/borealis_ids_normals_cs.shader" )
+		if ( path == "shaders/passes/gpu_driven/borealis_ids_normals_cs.shader" )
 		{
 			attributes.SetCombo( "D_IDS_NORMALS", 1 );
 			attributes.SetCombo( "D_OBJECT_MOTION", 1 );
