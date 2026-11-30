@@ -623,6 +623,107 @@ public class IdsNormalsTests : RenderGpuTest
 		}
 	}
 
+	/// <summary>
+	/// A camera that reads neither normals nor object motion from its ids never loads the resolve's module, even drawn
+	/// GPU-driven with visibility: what its frame reads is asked before whether the device resolves ids at all.
+	/// </summary>
+	[TestMethod]
+	public void ACameraThatReadsNothingLoadsNoResolve()
+	{
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true };
+		GpuDrivenTests.RequireGpuDrivenDepth( backend );
+		var previousHost = RenderHost.Current;
+		RenderHost.Current = new BackendRenderHost( backend );
+		try
+		{
+			using var system = new RenderSystem { ParallelRecording = false };
+			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "No reader test" );
+			var (world, view, _) = SliderScene( backend );
+			for ( int i = 0; i < 4; i++ )
+			{
+				backend.BeginFrame();
+				RenderHost.Current.NextFrame();
+				system.Render( world, view, target );
+				Device.WaitIdle();
+			}
+
+			Assert.IsTrue( backend.ExistingVisibility( system.MainPass ) is { IdsReady: true }, "the view draws ids" );
+			Assert.IsFalse( backend.IdsNormalsShaderLooked, "nothing looked for the resolve's module" );
+		}
+		finally
+		{
+			Device.WaitIdle();
+			RenderHost.Current = previousHost;
+		}
+	}
+
+	/// <summary>
+	/// A resolve whose dispatch doesn't run (a variant without compute bytecode) reports it, so the layer clears the normals and
+	/// object motion it asked for: their targets, recycled from frames that had both, hold zeros, not those frames' values.
+	/// </summary>
+	[TestMethod]
+	public void AResolveThatDoesntRunLeavesZeros()
+	{
+		var core = ContentFiles.FindGame().Roots.FirstOrDefault();
+		if ( core is not null ) Borealis.Backend.Meshlets.MeshOptimizer.Directory = EngineFolders.NativeIn( Path.GetDirectoryName( core ) );
+
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, Meshlets = true, IdsNormals = true };
+		GpuDrivenTests.RequireGpuDrivenDepth( backend );
+		if ( backend.IdsNormalsShader is null ) Assert.Inconclusive( "borealis_ids_normals_cs isn't built, or pass modules are off" );
+
+		var previousHost = RenderHost.Current;
+		RenderHost.Current = new BackendRenderHost( backend );
+		try
+		{
+			using var system = new RenderSystem { ParallelRecording = false };
+			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Failed resolve test" );
+			// An aggregate's boxes: their ids resolve to normals (its draws have corner runs) and to motion (zero, their objects known)
+			var (world, view, _, _) = BoxScene( backend );
+			view.ObjectMotion = true;
+			var layer = system.Layers.OfType<IdsNormalsLayer>().First();
+			(byte[] Normals, byte[] Motion) Frame()
+			{
+				backend.BeginFrame();
+				RenderHost.Current.NextFrame();
+				system.Render( world, view, target );
+				Device.WaitIdle();
+				byte[] Read( GpuTexture texture )
+				{
+					if ( texture is null ) return null;
+					var (handle, layout) = BackendDevice.Unwrap( texture );
+					var pixels = ReadBack( handle, layout );
+					BackendDevice.SetLayout( texture, ImageLayout.CopySource );
+					return pixels;
+				}
+
+				return (Read( layer.LastResolved ), Read( layer.LastMotion ));
+			}
+
+			(byte[] Normals, byte[] Motion) frame = default;
+			for ( int i = 0; i < 300 && (i < 6 || backend.MeshletStore is { Pending: > 0 }); i++ )
+			{
+				frame = Frame();
+				if ( backend.MeshletStore is { Pending: > 0 } ) Thread.Sleep( 10 );
+			}
+
+			frame = Frame();
+			Assert.IsTrue( frame.Normals is not null && frame.Normals.Any( b => b != 0 ), "frames that resolve have normals" );
+			Assert.IsTrue( frame.Motion is not null && Texels( frame.Motion ).Count( t => t.Known ) > 1000, "and object motion" );
+
+			BackendContext.FailIdsResolve = true;
+			frame = Frame();
+			Assert.IsTrue( frame.Normals is not null && frame.Motion is not null, "the layer still hands its targets on" );
+			Assert.IsTrue( frame.Normals.All( b => b == 0 ), "zero normals where the resolve didn't run" );
+			Assert.IsTrue( frame.Motion.All( b => b == 0 ), "zero object motion where the resolve didn't run" );
+		}
+		finally
+		{
+			BackendContext.FailIdsResolve = false;
+			Device.WaitIdle();
+			RenderHost.Current = previousHost;
+		}
+	}
+
 	/// <summary><c>Motion::Get</c>'s callers bind the object motion: <c>motion_vectors</c>, the upscalers' input, reads it.</summary>
 	[TestMethod]
 	public void MotionVectorsReadObjectMotion()

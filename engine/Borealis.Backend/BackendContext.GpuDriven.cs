@@ -984,7 +984,9 @@ internal sealed partial class BackendContext
 				var ownPixel = bucket.Surface is not null ? bucket.Surface.Pass.Pixel is not null : bucket.Variant.Pixel?.Bytecode is not null && bucket.Variant.Pixel.GpuDriven;
 				if ( ids && !ownPixel && shaders.Ids is not null ) idsShaderVariant ??= Variant( shaders.Ids, "Default" );
 				bucket.IdsShader = ids && !ownPixel && !bucket.Skinned && (bucket.Classic is not null || bucket.SurfacePositionsOnly) && shaders.Ids is not null && idsShaderVariant is not null;
-				bucket.Ids = ids && (ownPixel || bucket.IdsShader);
+				// Not a cut-out whose colour biases its depth: drawn unbiased here, its colour keeps its own depth test and coverage,
+				// so it draws whole in forward rather than only the triangles its ids kept
+				bucket.Ids = ids && (ownPixel || bucket.IdsShader) && !(bucket.Surface is not null && bucket.SurfaceState.AlphaTest && SurfaceProgram.HasDepthBias( bucket.SurfaceState ));
 				var bucketLists = lists && !bucket.DepthOnly;
 
 				// A shadow call's depth-only buckets whose vertex shader reads only positions (as the ids prepass's do): their

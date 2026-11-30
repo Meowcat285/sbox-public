@@ -67,6 +67,19 @@ public abstract class SurfaceMaterial : GpuMaterial, IStreamDependent
 
 	bool twoSided;
 
+	/// <summary>For the tests: a depth bias over the shader's (<c>[DepthBias]</c>), as a surface whose field sets one draws.</summary>
+	internal (float Constant, float Slope)? TestDepthBias
+	{
+		get => testDepthBias;
+		set
+		{
+			testDepthBias = value;
+			MarkChanged();
+		}
+	}
+
+	(float Constant, float Slope)? testDepthBias;
+
 	/// <summary>Its render state's defaults and the fields that change it: the shader's.</summary>
 	public SurfaceStateLayout States { get; }
 
@@ -85,6 +98,7 @@ public abstract class SurfaceMaterial : GpuMaterial, IStreamDependent
 		SurfaceRenderState state;
 		lock ( record ) state = States.Resolve( record );
 		state = state with { AlphaTest = state.AlphaTest || alphaTest, TwoSided = state.TwoSided || twoSided };
+		if ( testDepthBias is var (constant, slope) ) state = state with { DepthBias = constant, SlopeDepthBias = slope };
 		var depthOnly = state is { Blend: SurfaceBlend.Opaque, DepthWrite: true, DepthTest: true, DepthBias: 0, SlopeDepthBias: 0, AlphaTest: false, Translucent: false };
 		return resolved = new Resolved( v, state, depthOnly );
 	}

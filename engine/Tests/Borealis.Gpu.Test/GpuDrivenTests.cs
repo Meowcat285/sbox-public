@@ -2443,15 +2443,20 @@ public class GpuDrivenTests : RenderGpuTest
 	/// draws every sample's colour and depth as the classic path does (GPU-driven off), with visibility off, on its first frame
 	/// with visibility (no ids yet), once it draws ids and the frame after, at 1x and 4x. With ids, each sample the cut-out's ids
 	/// own is one its forward colour covers (nearer than the wall alone), and no other: the prepass's coverage is forward's,
-	/// at partly covered edges too. Its depth-only bucket draws ids with its variant's pixel shader and has a pixel material
-	/// record for it (record 0 there read another material's words, which lost the device).
+	/// at partly covered edges too. The wall is red, so the cut-out's own colour marks the samples colour drew it at: in every
+	/// frame they're those its depth covers, and with ids those its ids own. One whose colour biases its depth
+	/// (<c>[DepthBias]</c>, which the prepass doesn't) keeps its authored depth test and draws the same colour with visibility
+	/// on and off, not nothing. Its depth-only bucket draws ids with its variant's pixel shader and has a pixel material record
+	/// for it (record 0 there read another material's words, which lost the device).
 	/// </summary>
 	[TestMethod]
-	[DataRow( 1, true )]
-	[DataRow( 4, true )]
-	[DataRow( 1, false )]
-	[DataRow( 4, false )]
-	public void CutoutsMatchWithVisibilityOnAndOff( int samples, bool surface )
+	[DataRow( 1, true, false )]
+	[DataRow( 4, true, false )]
+	[DataRow( 1, true, true )]
+	[DataRow( 4, true, true )]
+	[DataRow( 1, false, false )]
+	[DataRow( 4, false, false )]
+	public void CutoutsMatchWithVisibilityOnAndOff( int samples, bool surface, bool biased )
 	{
 		// One call draws every id (no resident call before the view's own), so the ids hold the whole prepass's
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDrivenVisibility = true, GpuDrivenResident = false };
@@ -2485,7 +2490,7 @@ public class GpuDrivenTests : RenderGpuTest
 			world.Add( new MeshObject( meshBoxes, Transform.Zero ) );
 			// Behind them, so the cut-out holes show something with depth of its own: drawn the classic way, writing no ids, so the
 			// ids are the cut-out's alone. Alone in a world of its own, it gives each sample's depth without the cut-out
-			var (wallMesh, _) = Boxes( backend, backend.CreateMaterial( "Cut-out test wall", new Color( 0.9f, 0.9f, 0.9f ) ), 260 );
+			var (wallMesh, _) = Boxes( backend, backend.CreateMaterial( "Cut-out test wall", new Color( 1, 0, 0 ) ), 260 );
 			DepthBox Wall() => new( wallMesh ) { Transform = new Transform( Vector3.Zero, Rotation.Identity, new Vector3( 1, 1, 3 ) ), LocalBounds = wallMesh.Bounds, IsOpaque = true };
 			world.Add( Wall() );
 			var wallWorld = new RenderWorld();
@@ -2494,6 +2499,7 @@ public class GpuDrivenTests : RenderGpuTest
 			// It alpha tests once code sets the feature, after the meshes were made
 			backend.SetFeaturesOnMaterial( material, new Dictionary<string, int> { ["F_ALPHA_TEST"] = 1 } );
 			Assert.IsTrue( material.IsAlphaTest, "the feature set in code alpha tests" );
+			if ( biased ) ((SurfaceMaterial)material).TestDepthBias = (250, 0.5f);
 			var view = new RenderView { Name = "GPU-driven cut-out test", FieldOfView = 70, ZNear = 4, ZFar = 4000, ClearColor = new Color( 0.3f, 0.4f, 0.5f ), Viewport = new Rect( 0, 0, Width, Height ) };
 			view.Position = new Vector3( -500, -300, 300 );
 			view.Rotation = Rotation.LookAt( -view.Position.WithZ( view.Position.z - 40 ) );
@@ -2531,10 +2537,25 @@ public class GpuDrivenTests : RenderGpuTest
 			Assert.AreEqual( 0, Device.ValidationErrors, "no validation errors" );
 			Assert.IsFalse( coldIds, "the first frame with visibility draws no ids yet" );
 			Assert.IsTrue( drewIds && drewAgain, "the next frames draw ids" );
+			// The cut-out's colour: neither the red wall nor the clear (as a sample nothing drew holds it)
+			var clear = classic.First( c => c.Depth == 0 );
+			bool CutoutColour( SampleReadback.Sample c ) => !(c.G < c.R * 0.05f) && !(c.R == clear.R && c.G == clear.G);
+			HashSet<int> Coloured( SampleReadback.Sample[] a ) => Enumerable.Range( 0, a.Length ).Where( i => CutoutColour( a[i] ) ).ToHashSet();
+			var drawn = Coloured( classic );
+			Assert.IsTrue( drawn.Count > 1000, $"the cut-out's colour shows ({drawn.Count} samples)" );
+			foreach ( var (frame, name) in ((SampleReadback.Sample[], string)[])[(off, "visibility off"), (cold, "the first frame with visibility"), (ids, "a frame with ids"), (again, "the next")] )
+				Assert.IsTrue( Coloured( frame ).SetEquals( drawn ), $"{name} draws the cut-out's colour at the classic samples ({Coloured( frame ).Except( drawn ).Count()} more, {drawn.Except( Coloured( frame ) ).Count()} fewer)" );
+			if ( biased ) return;
+
 			Assert.AreEqual( 0, Unlike( off ), "GPU-driven without visibility draws the classic samples" );
 			Assert.AreEqual( 0, Unlike( cold ), "the first frame with visibility draws the classic samples" );
 			Assert.AreEqual( 0, Unlike( ids ), "a frame with ids draws the classic samples" );
 			Assert.AreEqual( 0, Unlike( again ), "and the next" );
+
+			// Its colour is at the samples its depth covers (nearer than the wall alone), in the classic frame as with ids
+			HashSet<int> Covered( SampleReadback.Sample[] a ) => Enumerable.Range( 0, a.Length ).Where( i => a[i].Depth > wallOnly[i].Depth ).ToHashSet();
+			Assert.IsTrue( Covered( classic ).SetEquals( drawn ), $"classic: the cut-out's colour is where its depth is ({Covered( classic ).Except( drawn ).Count()} depth without colour, {drawn.Except( Covered( classic ) ).Count()} colour without depth)" );
+			Assert.IsTrue( Covered( ids ).SetEquals( Coloured( ids ) ), $"with ids: the cut-out's colour is where its depth is ({Covered( ids ).Except( Coloured( ids ) ).Count()} depth without colour, {Coloured( ids ).Except( Covered( ids ) ).Count()} colour without depth)" );
 
 			// The cut-out's samples: those nearer than the wall alone. Its ids own exactly those
 			var covered = Enumerable.Range( 0, ids.Length ).Where( i => ids[i].Depth > wallOnly[i].Depth ).ToHashSet();
@@ -2542,8 +2563,9 @@ public class GpuDrivenTests : RenderGpuTest
 			var walls = Enumerable.Range( 0, ids.Length ).Count( i => wallOnly[i].Depth > 0 && ids[i].Depth == wallOnly[i].Depth );
 			Assert.IsTrue( owned.Count > 1000, $"the cut-out drew ids ({owned.Count} samples)" );
 			Assert.IsTrue( walls > 1000, $"the wall shows through ({walls} samples)" );
-			Assert.AreEqual( 0, covered.Except( owned ).Count(), "no sample the cut-out's colour covers without its prepass's id" );
-			Assert.AreEqual( 0, owned.Except( covered ).Count(), "no sample its prepass's id owns without its colour" );
+			Assert.AreEqual( 0, covered.Except( owned ).Count(), "no sample the cut-out's depth covers without its prepass's id" );
+			Assert.AreEqual( 0, owned.Except( covered ).Count(), "no sample its prepass's id owns without its depth" );
+			Assert.IsTrue( Coloured( ids ).SetEquals( owned ), "nor without its colour: the ids own exactly the samples its colour drew" );
 			if ( samples > 1 )
 			{
 				// Partly covered pixels, where the samples' owners differ, take part

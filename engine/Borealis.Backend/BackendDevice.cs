@@ -3076,6 +3076,9 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// pass module draws: null with <see cref="SlangPasses"/> off or the module missing, and ambient occlusion rebuilds its
 	/// normals from depth.
 	/// </summary>
+	/// <summary>Whether <see cref="IdsNormalsShader"/> was looked for yet (it loads its module), for the tests.</summary>
+	internal bool IdsNormalsShaderLooked => Volatile.Read( ref idsNormalsShaderLoaded );
+
 	internal ShaderFile IdsNormalsShader
 	{
 		get

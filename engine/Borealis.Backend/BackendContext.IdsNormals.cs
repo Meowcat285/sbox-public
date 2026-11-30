@@ -152,7 +152,15 @@ internal sealed partial class BackendContext
 		idsNormalsTables ??= new byte[Marshal.SizeOf<GpuDrivenConstants>()];
 		MemoryMarshal.Write( idsNormalsTables, new GpuDrivenConstants { Draws = (uint)slots.Draws, Geometry = (uint)slots.Geometry, Materials = (uint)slots.Materials, Lighting = (uint)slots.Lighting } );
 		attributes.SetData( "BorealisGpuDriven_t", idsNormalsTables );
-		cullDrawer.Dispatch( r.List, shader, attributes, width, height, 1 );
+		// A variant without compute bytecode dispatches nothing: the layer clears what it asked for, as for no ids
+		if ( FailIdsResolve || !cullDrawer.Dispatch( r.List, shader, attributes, width, height, 1 ) )
+		{
+			System.Threading.Interlocked.Increment( ref device.IdsNormalsSkipped );
+			r.List.Marker( end );
+			timer?.End( r.List, scope );
+			return false;
+		}
+
 		if ( output is not null ) System.Threading.Interlocked.Increment( ref device.IdsNormalsResolved );
 		if ( motionOutput is not null ) System.Threading.Interlocked.Increment( ref device.ObjectMotionResolved );
 
@@ -160,6 +168,9 @@ internal sealed partial class BackendContext
 		timer?.End( r.List, scope );
 		return true;
 	}
+
+	/// <summary>For the tests: the resolve dispatches nothing, as a variant without compute bytecode doesn't.</summary>
+	internal static bool FailIdsResolve { get; set; }
 
 	/// <summary>For the tests: calls write no owner depth, as one that can't does.</summary>
 	internal static bool SkipOwnerDepth { get; set; }

@@ -38,8 +38,12 @@ internal sealed class IdsNormalsLayer : RenderLayer
 	internal static IdsReads ReadsOf( RenderFrame frame )
 	{
 		if ( !((frame.Stages is not null || frame.World.Rendering <= 1) && frame.System.DepthPrepass && !frame.IsSkybox && !frame.View.Reflection && !frame.View.Capture)
-			|| RenderHost.Current?.Device is not { ResolvesIds: true } device ) return IdsReads.None;
-		return (device.ResolvesIdsNormals ? IdsReads.Normals : 0) | (frame.View.ObjectMotion ? IdsReads.Motion : 0);
+			|| RenderHost.Current?.Device is not { } device ) return IdsReads.None;
+
+		// What's asked first: whether the device resolves ids loads the resolve's module, which a camera that reads neither
+		// never needs (ResolvesIdsNormals asks -ids-normals before it)
+		var reads = (device.ResolvesIdsNormals ? IdsReads.Normals : 0) | (frame.View.ObjectMotion ? IdsReads.Motion : 0);
+		return reads != IdsReads.None && device.ResolvesIds ? reads : IdsReads.None;
 	}
 
 	public override bool IsNeeded( RenderFrame frame )

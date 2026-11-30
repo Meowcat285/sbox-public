@@ -1728,11 +1728,18 @@ internal sealed class SurfaceProgram : IDisposable
 
 			// Colour after a prepass that drew the same triangles: their depth isn't written again. An alpha-tested pass, whose
 			// prepass drew them with the same vertex stage, tests it equal, as foliage.shader's colour pass, so it keeps early
-			// depth testing; an opaque one keeps greater-or-equal, as its prepass may have pulled positions with another shader
+			// depth testing; an opaque one keeps greater-or-equal, as its prepass may have pulled positions with another shader.
+			// So does a cut-out whose colour biases its depth ([DepthBias]): the prepass drew it unbiased, so equal would fail.
+			// Testing equal, the prepass's alpha to coverage has decided the cut-out's samples: colour takes them as they are,
+			// without a second alpha to coverage of its own, which left some of them uncoloured and coloured others they lack
 			if ( depthEqual )
 			{
 				info.DepthWrite = false;
-				if ( state.AlphaTest ) info.DepthCompare = CompareFunction.Equal;
+				if ( state.AlphaTest && !HasDepthBias( state ) )
+				{
+					info.DepthCompare = CompareFunction.Equal;
+					info.AlphaToCoverage = false;
+				}
 			}
 
 			// The opaque pass's normals: written by an opaque surface (its pixel stage's output switched on), kept otherwise
