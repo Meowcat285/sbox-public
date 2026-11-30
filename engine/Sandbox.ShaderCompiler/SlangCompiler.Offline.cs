@@ -159,7 +159,7 @@ public sealed partial class SlangCompiler
 	/// <summary>
 	/// <paramref name="path"/> with each part spelled as it is on disk, as far as it exists; as given past that. Only where the
 	/// file system ignores case (<see cref="CaseInsensitiveFiles"/>): where it doesn't, a path that exists is spelled as on disk
-	/// already. Each folder's names are listed once (<see cref="DiskName"/>), not a listing per part of every path.
+	/// already. Each folder's names are listed once while its time stays (<see cref="DiskName"/>), not a listing per part of every path.
 	/// </summary>
 	internal static string OnDiskCasing( string path )
 	{
@@ -173,29 +173,60 @@ public sealed partial class SlangCompiler
 		return resolved;
 	}
 
-	/// <summary>Whether the file system ignores case in names (Windows, macOS): a name is found however it's spelled.</summary>
+	/// <summary>
+	/// Whether the platform's file systems usually ignore case in names (Windows, macOS). Each folder is still asked
+	/// (<see cref="FolderIgnoresCase"/>): a case-sensitive volume there keeps its names as given.
+	/// </summary>
 	internal static bool CaseInsensitiveFiles { get; set; } = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS();
 
-	// Each folder's entries, by name whatever its case, as spelled on disk
-	static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Dictionary<string, string>> diskNames = new( StringComparer.OrdinalIgnoreCase );
+	/// <summary>
+	/// Whether a folder ignores case: one of its names spelled in another case is found, and isn't an entry of its own.
+	/// A folder whose names have no case to change is taken to ignore it (there's nothing to spell otherwise). Tests set it.
+	/// </summary>
+	internal static Func<string, IReadOnlyList<string>, bool> FolderIgnoresCase { get; set; } = ( folder, names ) =>
+	{
+		foreach ( var name in names )
+		{
+			var other = name.ToUpperInvariant() != name ? name.ToUpperInvariant() : name.ToLowerInvariant();
+			if ( other == name ) continue;
+			return !names.Contains( other, StringComparer.Ordinal ) && Path.Exists( Path.Combine( folder, other ) );
+		}
+
+		return true;
+	};
+
+	// Each folder's entries as of its time (a rename, even of case alone, changes it), by name whatever its case: every
+	// spelling there, and whether the folder ignores case
+	static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTime Time, bool IgnoresCase, Dictionary<string, List<string>> Names)> diskNames = new( StringComparer.Ordinal );
 
 	/// <summary>How many folders <see cref="OnDiskCasing"/> has listed, for tests.</summary>
 	internal static int DiskNameListings;
 
 	/// <summary>
-	/// <paramref name="name"/> as it's spelled in <paramref name="folder"/>, or null when it isn't there. The folder is listed
-	/// again when a name isn't found in what it held (a file made since).
+	/// <paramref name="name"/> as it's spelled in <paramref name="folder"/>, or null to keep it as given: when it's there as
+	/// given, when it isn't there, when the folder doesn't ignore case, or when more than one name differs from it in case
+	/// alone (a case-sensitive volume's siblings). The folder is listed again when its time moves.
 	/// </summary>
 	static string DiskName( string folder, string name )
 	{
-		if ( diskNames.TryGetValue( folder, out var names ) && names.TryGetValue( name, out var known ) ) return known;
 		if ( !Directory.Exists( folder ) ) return null;
+		var time = Directory.GetLastWriteTimeUtc( folder );
+		if ( !diskNames.TryGetValue( folder, out var known ) || known.Time != time )
+		{
+			System.Threading.Interlocked.Increment( ref DiskNameListings );
+			var entries = Directory.EnumerateFileSystemEntries( folder ).Select( Path.GetFileName ).ToList();
+			var names = new Dictionary<string, List<string>>( StringComparer.OrdinalIgnoreCase );
+			foreach ( var entry in entries )
+			{
+				if ( !names.TryGetValue( entry, out var spellings ) ) names[entry] = spellings = [];
+				spellings.Add( entry );
+			}
 
-		System.Threading.Interlocked.Increment( ref DiskNameListings );
-		names = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase );
-		foreach ( var entry in Directory.EnumerateFileSystemEntries( folder ) ) names.TryAdd( Path.GetFileName( entry ), Path.GetFileName( entry ) );
-		diskNames[folder] = names;
-		return names.GetValueOrDefault( name );
+			diskNames[folder] = known = (time, FolderIgnoresCase( folder, entries ), names);
+		}
+
+		if ( !known.IgnoresCase || !known.Names.TryGetValue( name, out var found ) || found.Contains( name, StringComparer.Ordinal ) ) return null;
+		return found.Count == 1 ? found[0] : null;
 	}
 
 	/// <summary>
