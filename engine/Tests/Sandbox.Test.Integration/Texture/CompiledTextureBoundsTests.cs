@@ -77,7 +77,7 @@ public class CompiledTextureBoundsTests
 	{
 		var name = $"{scratchName}/{Guid.NewGuid():N}";
 		File.WriteAllBytes( Path.Combine( scratchPath, Path.GetFileName( name ) + ".vtex_c" ), file );
-		return Texture.FromNative( NativeGlue.Resources.GetTexture( name + ".vtex", Guid.Empty ) );
+		return Texture.Load( name + ".vtex", false );
 	}
 
 	static bool Rejected( Texture texture ) => texture is null || texture.IsError;

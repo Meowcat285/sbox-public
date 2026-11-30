@@ -1,3 +1,5 @@
+using Sandbox.Rendering;
+
 namespace SceneTests.Components;
 
 [TestClass]
