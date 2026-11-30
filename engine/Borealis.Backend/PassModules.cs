@@ -308,7 +308,7 @@ public sealed partial class PassModules : IShaderModules
 		var programs = new List<(ShaderProgramType, ShaderCombo[], ShaderCombo[])>();
 		foreach ( var (kind, type) in new[] { (StageKind.Vertex, ShaderProgramType.Vertex), (StageKind.Pixel, ShaderProgramType.Pixel), (StageKind.Compute, ShaderProgramType.Compute) } )
 		{
-			if ( !module.Has( kind ) ) continue;
+			if ( !module.MayHave( kind ) ) continue;
 			var combos = module.Combos( kind );
 			programs.Add( (type, combos.Where( c => c.Static && Settable( c ) ).Select( c => Combo( c, true ) ).ToArray(), combos.Where( c => !c.Static && c.Name != PassModule.GpuDrivenCombo ).Select( c => Combo( c, false ) ).ToArray()) );
 		}
@@ -704,7 +704,7 @@ public sealed partial class PassModules : IShaderModules
 		ModuleStage Stage( StageKind kind, out Dictionary<string, int> values, bool start = false )
 		{
 			values = null;
-			if ( !module.Has( kind ) ) return null;
+			if ( !module.MayHave( kind ) ) return null;
 			// A GPU-driven form where the stage's condition doesn't hold for the values asked (a skinned draw's) is none at all,
 			// even where other rules would take those values back
 			if ( gpuDriven && module.HasGpuDriven( kind ) && !module.GpuDrivenAllows( kind, AskedValues( module, kind, settings, featureValues, dynamicCombos ) ) ) throw new NoGpuDrivenForm();
@@ -783,7 +783,7 @@ public sealed partial class PassModules : IShaderModules
 	{
 		var module = ModuleOf( shader );
 		if ( module is null ) return null;
-		if ( !module.Has( StageKind.Pixel ) ) return [];
+		if ( !module.MayHave( StageKind.Pixel ) ) return [];
 
 		var featureValues = FeatureValues( module, shader, features );
 		var values = StageValues( module, StageKind.Pixel, Settings( mode ), featureValues, null );

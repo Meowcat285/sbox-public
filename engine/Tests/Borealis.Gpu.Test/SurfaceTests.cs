@@ -2001,14 +2001,48 @@ public class SurfaceTests : GpuTest
 	}
 
 	/// <summary>
-	/// A pass module's stage that only a combination between the extremes has (its <c>MainPs</c> under <c>#if ( D_A &amp;&amp; !D_B )</c>):
-	/// absent with every combo at its first value and with every one at its last, so discovery missed the stage and the
-	/// offline compile skipped it before it reached <c>D_A=1 D_B=0</c>. Now the stage is found, that one combination
-	/// compiles offline, and a game compiler reads it from the compiled file without compiling.
+	/// A pass module whose pixel entry only combinations between its combos' extremes have (<c>D_A=1 D_B=0</c>): absent with
+	/// every combo at its first value and with every one at its last. With <paramref name="inInclude"/> the entry is in a header
+	/// beside it that only those values include (<c>#include</c> under <c>#if ( D_A &amp;&amp; !D_B )</c>), so the module's own
+	/// text names no entry.
+	/// </summary>
+	static string ConditionalPixelModule( string folder, bool inInclude )
+	{
+		const string entry = "[shader( \"pixel\" )] float4 MainPs( PS_INPUT i ) : SV_Target0 { return 1; }";
+		var path = Path.Combine( folder, inInclude ? "between_included.shader" : "between.shader" );
+		if ( inInclude ) File.WriteAllText( Path.Combine( folder, "between_pixel.slangh" ), entry + "\n" );
+		File.WriteAllText( path, $$"""
+			#include "sbox/pass.slangh"
+			Mode( Default );
+			struct VS_INPUT { float3 vPositionSs : POSITION < Semantic( PosXyz ); >; };
+			struct PS_INPUT { float4 vPositionPs : SV_Position; };
+			#if ( PROGRAM == VFX_PROGRAM_VS )
+			[shader( "vertex" )] PS_INPUT MainVs( const VS_INPUT i ) { PS_INPUT o; o.vPositionPs = float4( i.vPositionSs, 1 ); return o; }
+			#endif
+			#if ( PROGRAM == VFX_PROGRAM_PS )
+			DynamicCombo( D_A, 0..1, Sys( ALL ) );
+			DynamicCombo( D_B, 0..1, Sys( ALL ) );
+			#if ( D_A && !D_B )
+			{{(inInclude ? "#include \"between_pixel.slangh\"" : entry)}}
+			#endif
+			#endif
+			""" );
+		return path;
+	}
+
+	/// <summary>
+	/// A pass module's pixel stage that only a combination between the combo extremes has, in the module or in a header it
+	/// includes there (<see cref="ConditionalPixelModule"/>): discovery missed the stage and the offline compile skipped it
+	/// before it reached <c>D_A=1 D_B=0</c>. The module may have the stage (nothing goes through its combinations as it
+	/// loads), exactly that combination compiles offline, the archive says the stage is there, and a player's compiler with only
+	/// the published <c>.shader_c</c> (its embedded sources extracted, a fresh module read from them) reads that variant from
+	/// it without compiling.
 	/// </summary>
 	[TestMethod]
 	[TestCategory( "Slow" )]
-	public void OfflineCompileFindsAStageBetweenTheComboExtremes()
+	[DataRow( false )]
+	[DataRow( true )]
+	public void OfflineCompileFindsAStageBetweenTheComboExtremes( bool inInclude )
 	{
 		Compiler();
 		var folder = Path.Combine( Path.GetTempPath(), "borealis-offline-between-test-" + Guid.NewGuid().ToString( "N" ) );
@@ -2017,30 +2051,76 @@ public class SurfaceTests : GpuTest
 		{
 			var bin = EngineFolders.NativeIn( Path.GetDirectoryName( Core ) );
 			var shaders = Path.Combine( Core, "shaders" );
-			var path = Path.Combine( folder, "between.shader" );
-			File.WriteAllText( path, """
-				#include "sbox/pass.slangh"
-				Mode( Default );
-				struct VS_INPUT { float3 vPositionSs : POSITION < Semantic( PosXyz ); >; };
-				struct PS_INPUT { float4 vPositionPs : SV_Position; };
-				#if ( PROGRAM == VFX_PROGRAM_VS )
-				[shader( "vertex" )] PS_INPUT MainVs( const VS_INPUT i ) { PS_INPUT o; o.vPositionPs = float4( i.vPositionSs, 1 ); return o; }
-				#endif
-				#if ( PROGRAM == VFX_PROGRAM_PS )
-				DynamicCombo( D_A, 0..1, Sys( ALL ) );
-				DynamicCombo( D_B, 0..1, Sys( ALL ) );
-				#if ( D_A && !D_B )
-				[shader( "pixel" )] float4 MainPs( PS_INPUT i ) : SV_Target0 { return 1; }
-				#endif
-				#endif
-				""" );
+			var path = ConditionalPixelModule( folder, inInclude );
 
 			var module = PassModule.Read( path, [folder, shaders] );
-			Assert.IsTrue( module.Has( StageKind.Pixel ), "the pixel stage is found" );
+			Assert.IsTrue( module.MayHave( StageKind.Pixel ), "the pixel stage may be there" );
+			Assert.IsTrue( module.HasConditionalStage );
 			var combinations = SlangCompiler.OfflineCombinations( module, StageKind.Pixel ).ToList();
 			Assert.AreEqual( 1, combinations.Count, string.Join( "; ", combinations.Select( c => string.Join( ' ', c ) ) ) );
 			Assert.AreEqual( 1, combinations[0]["D_A"] );
 			Assert.AreEqual( 0, combinations[0]["D_B"] );
+			Assert.IsTrue( module.Has( StageKind.Pixel ), "found by the variant that has it" );
+
+			var log = new List<string>();
+			var offline = new SlangCompiler( bin, [folder, shaders] ) { CacheFolder = Path.Combine( folder, "cache1" ), UseOffline = false };
+			Assert.AreEqual( OfflineResult.Compiled, offline.CompileOfflineAsync( path, log: log.Add ).GetAwaiter().GetResult(), string.Join( "\n", log ) );
+			Assert.AreEqual( OfflineResult.UpToDate, offline.CompileOfflineAsync( path ).GetAwaiter().GetResult() );
+			var compiled = SlangOutput.PathOf( path );
+			var written = PassModule.DeclaredStages( SlangOutput.Read( File.ReadAllBytes( compiled ) ).DeclarationsOf( ShaderFormat.ModuleText( path, File.ReadAllText( path ) ) ) );
+			Assert.IsTrue( written.Contains( StageKind.Pixel ), "the archive says the stage is there" );
+
+			// Published compiled alone: a player's fresh module from the sources it embeds, its compiler reading the archive
+			var alone = Path.Combine( folder, "package" );
+			Directory.CreateDirectory( alone );
+			File.Copy( compiled, Path.Combine( alone, Path.GetFileName( compiled ) ) );
+			var source = SlangOutput.SourceOf( Path.Combine( alone, Path.GetFileName( compiled ) ), Path.Combine( folder, "extracted" ), out var problem );
+			Assert.IsNotNull( source, problem );
+			if ( inInclude ) Assert.IsTrue( File.Exists( Path.Combine( Path.GetDirectoryName( source ), "between_pixel.slangh" ) ), "the header is embedded" );
+			var fresh = PassModule.Read( source, [alone, shaders] );
+			var compiling = new List<string>();
+			var player = new SlangCompiler( bin, [alone, shaders] ) { CacheFolder = Path.Combine( folder, "cache2" ), Compiling = compiling.Add };
+			Assert.IsTrue( fresh.MayHave( StageKind.Pixel ) );
+			Assert.IsTrue( player.CompilePass( fresh, StageKind.Pixel, combinations[0] ).Offline, "the pixel stage came from the published archive" );
+			Assert.AreEqual( 0, compiling.Count, string.Join( "; ", compiling ) );
+			Assert.IsFalse( fresh.Has( StageKind.Pixel, new Dictionary<string, int> { ["D_A"] = 1, ["D_B"] = 1 } ), "no entry where the condition fails" );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// An archive made before stages between the combo extremes were found: complete, its module's vertex stage alone, under
+	/// the identity every pass module had (<c>pass</c>). Rebuilding the unchanged source compiles it again (its identity says
+	/// such a module now, <see cref="SlangCompiler.ConditionalStagesKind"/>), and the missing pixel variant is then read from
+	/// it. A pass module without such a stage keeps its archive.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void AnArchiveWithoutAStageBetweenTheComboExtremesIsRebuilt()
+	{
+		Compiler();
+		var folder = Path.Combine( Path.GetTempPath(), "borealis-offline-upgrade-test-" + Guid.NewGuid().ToString( "N" ) );
+		Directory.CreateDirectory( folder );
+		try
+		{
+			var bin = EngineFolders.NativeIn( Path.GetDirectoryName( Core ) );
+			var shaders = Path.Combine( Core, "shaders" );
+			var path = ConditionalPixelModule( folder, inInclude: true );
+			var text = ShaderFormat.ModuleText( path, File.ReadAllText( path ) );
+
+			// The old archive, as the old offline compile made it: the vertex stage's entries, the stage list without the pixel stage
+			var entries = new Dictionary<string, byte[]>( StringComparer.Ordinal );
+			var read = new HashSet<(string Name, string Hash)>();
+			var old = new SlangCompiler( bin, [folder, shaders] ) { CacheFolder = Path.Combine( folder, "cache0" ), UseOffline = false };
+			typeof( SlangCompiler ).GetField( "saved", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance )
+				.SetValue( old, new Action<string, byte[], List<(string Name, string Hash)>>( ( key, bytes, dependencies ) => { entries[key] = bytes; read.UnionWith( dependencies ); } ) );
+			var module = PassModule.Read( path, [folder, shaders] );
+			old.CompilePass( module, StageKind.Vertex, new Dictionary<string, int>() );
+			Assert.IsTrue( entries.Count > 0 );
+			SlangOutput.Write( SlangOutput.PathOf( path ), $"{CompileCache.Identity( bin )}|pass", text, true, read, entries );
 
 			var log = new List<string>();
 			var offline = new SlangCompiler( bin, [folder, shaders] ) { CacheFolder = Path.Combine( folder, "cache1" ), UseOffline = false };
@@ -2048,8 +2128,16 @@ public class SurfaceTests : GpuTest
 
 			var compiling = new List<string>();
 			var game = new SlangCompiler( bin, [folder, shaders] ) { CacheFolder = Path.Combine( folder, "cache2" ), Compiling = compiling.Add };
-			Assert.IsTrue( game.CompilePass( module, StageKind.Pixel, combinations[0] ).Offline, "the pixel stage came from its offline compile" );
+			var values = new Dictionary<string, int> { ["D_A"] = 1, ["D_B"] = 0 };
+			Assert.IsTrue( game.CompilePass( PassModule.Read( path, [folder, shaders] ), StageKind.Pixel, values ).Offline, "the missing pixel variant, from the rebuilt archive" );
 			Assert.AreEqual( 0, compiling.Count, string.Join( "; ", compiling ) );
+
+			// A module whose stages both ends find keeps the identity it had: its archive stays current
+			var plain = Path.Combine( folder, "plain.shader" );
+			File.WriteAllText( plain, File.ReadAllText( path ).Replace( "#if ( D_A && !D_B )", "#if ( 1 )", StringComparison.Ordinal ) );
+			Assert.IsFalse( PassModule.Read( plain, [folder, shaders] ).HasConditionalStage );
+			Assert.AreEqual( OfflineResult.Compiled, offline.CompileOfflineAsync( plain ).GetAwaiter().GetResult() );
+			Assert.AreEqual( OfflineResult.UpToDate, offline.CompileOfflineAsync( plain ).GetAwaiter().GetResult() );
 		}
 		finally
 		{

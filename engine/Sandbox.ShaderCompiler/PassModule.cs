@@ -159,9 +159,7 @@ public sealed partial class PassModule
 				if ( HasEntry( stage, PassPreprocessor.ActiveLines( path, text, last, include ) ) ) stages.Add( stage );
 			}
 
-			// One some combos have and others take away (#if A && !B): absent at both extremes, so each combination is looked
-			// at, when the module's own text has the entry at all (a compute module has no MainPs to look for)
-			if ( !stages.Contains( stage ) && found.Count > 0 && HasEntry( stage, text.Split( '\n' ) ) && FindEntry( stage, found, path, text, include ) ) stages.Add( stage );
+			// One only combinations between the extremes have (#if A && !B) is found by the variants that ask for it (MayHave)
 
 			combos[stage] = found;
 			rules[stage] = stageRules;
@@ -215,7 +213,7 @@ public sealed partial class PassModule
 				Combos( list );
 				Rules( rules.TryGetValue( stage, out var r ) ? r : [] );
 				Rules( staticRules.TryGetValue( stage, out var s ) ? s : [] );
-				w.Write( stages.Contains( stage ) );
+				w.Write( Has( stage ) );
 				w.Write( gpuDrivenConditions.TryGetValue( stage, out var condition ) ? condition : "" );
 			}
 
@@ -225,6 +223,14 @@ public sealed partial class PassModule
 		}
 
 		return stream.ToArray();
+	}
+
+	/// <summary>The stages an offline compile's record of its module (<see cref="Declarations"/>) says it has.</summary>
+	internal static IReadOnlyCollection<StageKind> DeclaredStages( byte[] declarations )
+	{
+		var module = new PassModule( "declarations", "", [] );
+		module.ReadDeclarations( declarations );
+		return module.stages;
 	}
 
 	void ReadDeclarations( byte[] bytes )
@@ -571,28 +577,56 @@ public sealed partial class PassModule
 
 	readonly System.Collections.Concurrent.ConcurrentDictionary<string, Preprocessed> lines = new( StringComparer.Ordinal );
 
-	/// <summary>Whether it has an entry point for the stage (<c>MainVs</c>, <c>MainPs</c>, <c>MainCs</c>, <c>MainTs</c>, <c>MainMs</c>).</summary>
-	public bool Has( StageKind stage ) => stages.Contains( stage );
+	/// <summary>
+	/// Whether it has an entry point for the stage (<c>MainVs</c>, <c>MainPs</c>, <c>MainCs</c>, <c>MainTs</c>, <c>MainMs</c>):
+	/// found with every combo at its first value or every one at its last, declared by its offline compile, or found by a
+	/// variant that asked (<see cref="Has(StageKind, IReadOnlyDictionary{string, int})"/>).
+	/// </summary>
+	public bool Has( StageKind stage ) => stages.Contains( stage ) || confirmed.ContainsKey( stage );
 
 	/// <summary>
-	/// Whether the stage has its entry point with these combo values: a material's depth pass can have no pixel stage
-	/// (<c>#if</c> round its <c>MainPs</c>).
+	/// Whether the stage can have its entry point for some combo values: <see cref="Has(StageKind)"/>, or a vertex or pixel
+	/// entry, in a module with no compute or mesh stage, in its text or any file it can include, whatever the combos (one under <c>#if ( A &amp;&amp; !B )</c>, absent with every
+	/// combo at either end). Which values have it is for each variant to ask
+	/// (<see cref="Has(StageKind, IReadOnlyDictionary{string, int})"/>); nothing goes through the combinations here.
 	/// </summary>
-	public bool Has( StageKind stage, IReadOnlyDictionary<string, int> values )
+	public bool MayHave( StageKind stage ) => Has( stage ) || (stage is StageKind.Vertex or StageKind.Pixel && !stages.Contains( StageKind.Compute ) && !stages.Contains( StageKind.Mesh ) && candidates.GetOrAdd( stage, EntryInSource ));
+
+	/// <summary>Whether it has a stage only some combo values can have, which neither end of the combos found (<see cref="MayHave"/>).</summary>
+	public bool HasConditionalStage => (!stages.Contains( StageKind.Vertex ) && MayHave( StageKind.Vertex )) || (!stages.Contains( StageKind.Pixel ) && MayHave( StageKind.Pixel ));
+
+	readonly System.Collections.Concurrent.ConcurrentDictionary<StageKind, bool> candidates = new();
+	readonly System.Collections.Concurrent.ConcurrentDictionary<StageKind, bool> confirmed = new();
+
+	/// <summary>Whether its text or a file it can include, read as <see cref="BindingNames"/> reads them, has the stage's entry.</summary>
+	bool EntryInSource( StageKind stage )
 	{
-		if ( !Has( stage ) ) return false;
-		var all = ScratchValues( stage, values );
-		return Derived( all, EntryRead( stage ), lines =>
+		var seen = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+		bool Scan( string from, string text )
 		{
-			foreach ( var line in lines )
+			if ( HasEntry( stage, text.Split( '\n' ) ) ) return true;
+			foreach ( var name in PassPreprocessor.IncludeNames( text ) )
 			{
-				var comment = line.IndexOf( "//", StringComparison.Ordinal );
-				var code = comment >= 0 ? line[..comment] : line;
-				if ( EntryLine( stage ).IsMatch( code ) || EntryDefinition( stage ).IsMatch( code ) ) return true;
+				if ( Include( from, name ) is { } include && seen.Add( include.Path ) && Scan( include.Path, include.Text ) ) return true;
 			}
 
 			return false;
-		}, has => has ? "1" : "0", text => text == "1" );
+		}
+
+		return Scan( Path, Text );
+	}
+
+	/// <summary>
+	/// Whether the stage has its entry point with these combo values: a material's depth pass can have no pixel stage
+	/// (<c>#if</c> round its <c>MainPs</c>). One found for a stage only <see cref="MayHave"/> had makes <see cref="Has(StageKind)"/> true.
+	/// </summary>
+	public bool Has( StageKind stage, IReadOnlyDictionary<string, int> values )
+	{
+		if ( !MayHave( stage ) ) return false;
+		var all = ScratchValues( stage, values );
+		var has = Derived( all, EntryRead( stage ), lines => HasEntry( stage, lines ), has => has ? "1" : "0", text => text == "1" );
+		if ( has && !stages.Contains( stage ) ) confirmed.TryAdd( stage, true );
+		return has;
 	}
 
 	static string EntryRead( StageKind stage ) => stage switch
@@ -712,41 +746,6 @@ public sealed partial class PassModule
 		}
 
 		return false;
-	}
-
-	/// <summary>The most combinations <see cref="FindEntry"/> preprocesses before it takes the stage as there.</summary>
-	internal const int EntrySearchLimit = 4096;
-
-	/// <summary>
-	/// Whether some combination of the stage's combos has its entry point, each preprocessed in turn (the first combo changing
-	/// fastest) until one has. Past <see cref="EntrySearchLimit"/> combinations the stage is taken as there: each combination's
-	/// compile still asks <see cref="Has(StageKind, IReadOnlyDictionary{string, int})"/>.
-	/// </summary>
-	static bool FindEntry( StageKind stage, List<PassCombo> combos, string path, string text, PassPreprocessor.Includer include )
-	{
-		var values = ProgramValues( stage );
-		foreach ( var combo in combos ) values[combo.Name] = combo.Min;
-		for ( var tried = 0; tried < EntrySearchLimit; tried++ )
-		{
-			if ( HasEntry( stage, PassPreprocessor.ActiveLines( path, text, values, include ) ) ) return true;
-
-			var i = 0;
-			for ( ; i < combos.Count; i++ )
-			{
-				var combo = combos[i];
-				if ( values[combo.Name] < combo.Max )
-				{
-					values[combo.Name]++;
-					break;
-				}
-
-				values[combo.Name] = combo.Min;
-			}
-
-			if ( i == combos.Count ) return false;
-		}
-
-		return true;
 	}
 
 	static (int, int) Range( string text )
