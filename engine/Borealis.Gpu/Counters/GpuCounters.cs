@@ -181,9 +181,9 @@ public sealed unsafe class GpuCounters
 		uint waveSlots = 0, vgprs = 0, lds = 0;
 		var name = Gpa.GetDeviceName( context, &text ) == Gpa.Ok ? Gpa.Text( text ) : device.Adapter.Name;
 		Gpa.GetDeviceGeneration( context, &generation );
-		Gpa.GetDeviceMaxWaveSlots( context, &waveSlots );
-		Gpa.GetDeviceMaxVgprs( context, &vgprs );
-		Gpa.GetDeviceMaxLdsBytes( context, &lds );
+		if ( Gpa.GetDeviceMaxWaveSlots is not null ) Gpa.GetDeviceMaxWaveSlots( context, &waveSlots );
+		if ( Gpa.GetDeviceMaxVgprs is not null ) Gpa.GetDeviceMaxVgprs( context, &vgprs );
+		if ( Gpa.GetDeviceMaxLdsBytes is not null ) Gpa.GetDeviceMaxLdsBytes( context, &lds );
 		Hardware = (name, Gpa.Generation( generation ), (int)waveSlots, (int)vgprs, (int)lds);
 
 		// GPA 4 lists counters per session: list them from one made for the purpose

@@ -123,9 +123,11 @@ internal static unsafe class Gpa
 		CloseContext = (delegate* unmanaged[Cdecl]< nint, int >)Get( "GpaCloseContext" );
 		GetDeviceName = (delegate* unmanaged[Cdecl]< nint, byte**, int >)Get( "GpaGetDeviceName" );
 		GetDeviceGeneration = (delegate* unmanaged[Cdecl]< nint, int*, int >)Get( "GpaGetDeviceGeneration" );
-		GetDeviceMaxWaveSlots = (delegate* unmanaged[Cdecl]< nint, uint*, int >)Get( "GpaGetDeviceMaxWaveSlots" );
-		GetDeviceMaxVgprs = (delegate* unmanaged[Cdecl]< nint, uint*, int >)Get( "GpaGetDeviceMaxVgprs" );
-		GetDeviceMaxLdsBytes = (delegate* unmanaged[Cdecl]< nint, uint*, int >)Get( "GpaGetDeviceMaxLdsBytes" );
+		// GPA 4.4 added these; older copies (RenderDoc's before 1.47) lack them, and the hardware's limits read 0
+		static nint Optional( string name ) => NativeLibrary.TryGetExport( library, name, out var address ) ? address : 0;
+		GetDeviceMaxWaveSlots = (delegate* unmanaged[Cdecl]< nint, uint*, int >)Optional( "GpaGetDeviceMaxWaveSlots" );
+		GetDeviceMaxVgprs = (delegate* unmanaged[Cdecl]< nint, uint*, int >)Optional( "GpaGetDeviceMaxVgprs" );
+		GetDeviceMaxLdsBytes = (delegate* unmanaged[Cdecl]< nint, uint*, int >)Optional( "GpaGetDeviceMaxLdsBytes" );
 		GetNumCounters = (delegate* unmanaged[Cdecl]< nint, uint*, int >)Get( "GpaGetNumCounters" );
 		GetCounterName = (delegate* unmanaged[Cdecl]< nint, uint, byte**, int >)Get( "GpaGetCounterName" );
 		GetCounterGroup = (delegate* unmanaged[Cdecl]< nint, uint, byte**, int >)Get( "GpaGetCounterGroup" );
