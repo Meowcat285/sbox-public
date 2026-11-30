@@ -53,6 +53,11 @@ internal partial class ShadowMapper
 		if ( Waits( light, cacheEntry ) )
 			return InvalidShadowIndex;
 
+		// Its map can go between finding the entry and drawing it (the cache let it go for another view): drawn without one,
+		// the pass made for it threw every frame after
+		if ( cacheEntry.ShadowMap is null )
+			return InvalidShadowIndex;
+
 		if ( ReusesLocalMap( cacheEntry, out var inFlight ) )
 			return AddProjectedCubeShadow( cacheEntry );
 
