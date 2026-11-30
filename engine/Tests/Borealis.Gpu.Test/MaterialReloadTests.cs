@@ -12,6 +12,9 @@ namespace BorealisGpuTests;
 /// reloaded from glass to opaque leaves the translucent pass.
 /// </summary>
 [TestClass]
+// Each test makes and tears down a device and backend of its own; run side by side on the parallel workers, as the
+// other backend lifetime classes (ContentLifetimeTests) aren't, the test host crashed now and then in native code
+[DoNotParallelize]
 public class MaterialReloadTests : GpuTest
 {
 	static MaterialFile Standard( bool translucent ) => new()
