@@ -427,9 +427,10 @@ internal static class MirrorContent
 		var path = texture.ResourcePath;
 		if ( !string.IsNullOrEmpty( path ) ) return gpu.LoadTexture( path );
 
-		// A material's texture (a sky's cubemap for fog and sky lighting) is the material's, read by its path
+		// A material's texture (a sky's cubemap for fog and sky lighting) is the material's, read by its path: through a view,
+		// which holds it from the device while what takes it (another material) does, however its own material lets it go
 		if ( Sandbox.Texture.MaterialOrigins.TryGetValue( texture, out var origin ) && origin is Sandbox.Texture.MaterialOrigin o )
-			return gpu.LoadedMaterialTexture( o.Material, o.Parameter );
+			return engine is not null ? engine.BorealisViewOf( texture ) : gpu.LoadedMaterialTexture( o.Material, o.Parameter );
 
 		// Any other texture with no file (an engine texture of any shape) is the engine's copy on the device
 		return engine is not null && texture.IsValid ? engine.BorealisViewOf( texture ) : null;

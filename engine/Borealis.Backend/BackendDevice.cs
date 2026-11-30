@@ -1539,13 +1539,15 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 
 			try
 			{
-				return loadedTextures[path] = Load( path, streamed ) ?? Placeholder( path, cube: IsCubePath( path ) );
+				var loaded = loadedTextures[path] = Load( path, streamed ) ?? Placeholder( path, cube: IsCubePath( path ) );
+				loadedPaths.AddOrUpdate( loaded, path );
+				return loaded;
 			}
 			catch ( InvalidDataException e )
 			{
 				// A file that isn't a texture (a Git LFS pointer, a truncated download) draws as the placeholder from now
 				// on: thrown to whoever asked this once, so it's reported, not read and thrown again every frame
-				loadedTextures[path] = Placeholder( path, cube: IsCubePath( path ) );
+				loadedPaths.AddOrUpdate( loadedTextures[path] = Placeholder( path, cube: IsCubePath( path ) ), path );
 				throw new InvalidDataException( $"{path}: {e.Message}", e );
 			}
 		}
@@ -1988,7 +1990,9 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		{
 			foreach ( var path in paths )
 			{
-				if ( loadedTextures.TryGetValue( path, out var texture ) && loadedTextures.Remove( path ) ) textures.Add( texture );
+#pragma warning disable CA2000 // Disposed below, or by the last view holding it (ReleaseViewHold)
+				if ( loadedTextures.Remove( path, out var texture ) && LetGoOfLoaded( texture ) ) textures.Add( texture );
+#pragma warning restore CA2000
 				textureLives.Remove( path );
 			}
 
@@ -1996,7 +2000,9 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			var prefix = folder + "/";
 			foreach ( var path in loadedTextures.Keys.Where( p => p.StartsWith( prefix, StringComparison.OrdinalIgnoreCase ) ).ToList() )
 			{
-				if ( loadedTextures.Remove( path, out var texture ) ) textures.Add( texture );
+#pragma warning disable CA2000 // Disposed below, or by the last view holding it (ReleaseViewHold)
+				if ( loadedTextures.Remove( path, out var texture ) && LetGoOfLoaded( texture ) ) textures.Add( texture );
+#pragma warning restore CA2000
 				textureLives.Remove( path );
 			}
 		}
@@ -2280,26 +2286,72 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		return HoldTexture( path );
 	}
 
+	// Views' holds on textures loaded by path (HoldMaterialTexture), by the texture itself rather than its path: one let go of
+	// by path while views hold it (its material's release, a map's unload) is kept, out of loadedTextures, until their last
+	// hold ends (ReleaseViewHold), and a texture loaded again at the path is never charged for them. Under loadedTextures' lock
+	readonly Dictionary<GpuTexture, int> viewHolds = new( ReferenceEqualityComparer.Instance );
+	readonly HashSet<GpuTexture> retiredHeld = new( ReferenceEqualityComparer.Instance );
+	readonly ConditionalWeakTable<GpuTexture, string> loadedPaths = new();
+
 	/// <summary>
-	/// A hold on <paramref name="texture"/>, a texture this device loaded by path (a material's), as <see cref="HoldTexture"/>
-	/// takes one: its path, which <see cref="ReleaseTexture"/> lets go of; null for one no path loaded (the device's own, kept
-	/// for good). <paramref name="freed"/> when it's already being freed, so no hold can keep it.
+	/// The texture <paramref name="material"/> names for <paramref name="variable"/> (<see cref="LoadedMaterialTexture"/>),
+	/// found and held for a view in one lock, so it's the one a view binds however the material changes meanwhile:
+	/// <paramref name="held"/> when it was loaded by path, which keeps it until <see cref="ReleaseViewHold"/>; not for the
+	/// device's own (kept for good). Null when the material names none, or when the one it names is already let go of.
 	/// </summary>
-	internal string HoldLoadedTexture( GpuTexture texture, out bool freed )
+	internal GpuTexture HoldMaterialTexture( string material, string variable, out bool held )
+	{
+		held = false;
+
+		// Loaded first, outside the locks: a material not loaded yet reads its file
+		if ( LoadedMaterialTexture( material, variable ) is null ) return null;
+		lock ( sharedMaterials )
+		{
+			lock ( loadedTextures )
+			{
+				var texture = LoadedMaterialTexture( material, variable );
+				if ( texture is not { IsValid: true } ) return null;
+				if ( !loadedPaths.TryGetValue( texture, out var path ) ) return texture;
+				if ( !loadedTextures.TryGetValue( path, out var current ) || !ReferenceEquals( current, texture ) ) return null;
+				viewHolds[texture] = viewHolds.GetValueOrDefault( texture ) + 1;
+				held = true;
+				return texture;
+			}
+		}
+	}
+
+	/// <summary>A view's hold on <paramref name="texture"/> ends (<see cref="HoldMaterialTexture"/>): one already let go of by path goes with its last.</summary>
+	internal void ReleaseViewHold( GpuTexture texture )
 	{
 		lock ( loadedTextures )
 		{
-			freed = !texture.IsValid || texture is BackendTexture { Freeing: true };
-			if ( freed ) return null;
-			foreach ( var (path, loaded) in loadedTextures )
+			if ( !viewHolds.TryGetValue( texture, out var holds ) ) return;
+			if ( holds > 1 )
 			{
-				if ( !ReferenceEquals( loaded, texture ) || !textureLives.TryGetValue( path, out var life ) ) continue;
-				life.Holders++;
-				return path;
+				viewHolds[texture] = holds - 1;
+				return;
 			}
 
-			return null;
+			viewHolds.Remove( texture );
+			if ( !retiredHeld.Remove( texture ) ) return;
 		}
+
+		texture.Dispose();
+		TexturesFreed++;
+	}
+
+	/// <summary>Views' holds on <paramref name="texture"/>, for the tests.</summary>
+	internal int ViewHoldsOn( GpuTexture texture )
+	{
+		lock ( loadedTextures ) return viewHolds.GetValueOrDefault( texture );
+	}
+
+	/// <summary>Let go of <paramref name="texture"/>, removed from loadedTextures: kept while views hold it. Under loadedTextures' lock; false when it's kept.</summary>
+	bool LetGoOfLoaded( GpuTexture texture )
+	{
+		if ( texture is null || !viewHolds.ContainsKey( texture ) ) return true;
+		retiredHeld.Add( texture );
+		return false;
 	}
 
 	/// <summary>A holder of the texture at <paramref name="path"/> (<see cref="HoldTexture"/>) lets it go: held by nothing and unpinned, it's freed.</summary>
@@ -2315,11 +2367,9 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 				if ( !textureLives.TryGetValue( texture, out var life ) || life.Holders == 0 ) continue;
 				if ( --life.Holders > 0 || life.Pinned ) continue;
 				textureLives.Remove( texture );
-				if ( loadedTextures.Remove( texture, out var loaded ) )
-				{
-					if ( loaded is BackendTexture going ) going.Freeing = true;
-					(freed ??= new()).Add( loaded );
-				}
+#pragma warning disable CA2000 // Disposed below, or by the last view holding it (ReleaseViewHold)
+				if ( loadedTextures.Remove( texture, out var loaded ) && LetGoOfLoaded( loaded ) ) (freed ??= new()).Add( loaded );
+#pragma warning restore CA2000
 			}
 		}
 

@@ -70,9 +70,6 @@ internal sealed class BackendTexture : GpuTexture
 	/// </summary>
 	internal ITextureLease Lease { get; init; }
 
-	/// <summary>Set when the device lets go of it by path (<see cref="BackendDevice.ReleaseTextures"/>), before it's disposed: no new hold is taken on it.</summary>
-	internal volatile bool Freeing;
-
 	/// <summary>The tiled shader that last made a complete frame copy mip chain; null if it must be rebuilt.</summary>
 	internal ShaderFile FrameBufferMipShader { get; set; }
 
@@ -86,16 +83,19 @@ internal sealed class BackendTexture : GpuTexture
 	public override int Samples => Math.Max( desc.Samples, 1 );
 	public override bool IsCube => desc.Cube;
 	// What its image is, which a bindless read has to sample it as: a cube loaded from an array file is a cube array
-	public override bool IsArray => !disposed && device.Gpu.InfoOf( Handle ).Dimension is TextureDimension.TextureCubeArray or TextureDimension.Texture2DArray;
-	public override bool IsValid => !disposed;
-	public override int BindlessIndex => disposed ? device.MissingTextureViewIndex( false ) : Math.Max( device.Gpu.BindlessIndex( Handle ), 0 );
+	public override bool IsArray => Usable && device.Gpu.InfoOf( Handle ).Dimension is TextureDimension.TextureCubeArray or TextureDimension.Texture2DArray;
+	public override bool IsValid => Usable;
+	public override int BindlessIndex => Usable ? Math.Max( device.Gpu.BindlessIndex( Handle ), 0 ) : device.MissingTextureViewIndex( false );
+
+	// Not disposed, and for a view, its lease not closed with its owner (the backend that made the image)
+	bool Usable => !disposed && Lease is not { Closed: true };
 	public override Vector4 SheetData => default;
 
 	public override int ViewIndex( bool srgb, TextureViewDimension dimension )
 	{
 		// A plain 2D texture read as an array (a baked lightmap) needs a view of that shape: a descriptor of another shape in
 		// its slot is an invalid read
-		if ( dimension == TextureViewDimension.Texture2DArray && !disposed && Dimension == TextureDimension.Texture2D && Samples == 1 && !IsArray ) return ArrayViewIndex();
+		if ( dimension == TextureViewDimension.Texture2DArray && Usable && Dimension == TextureDimension.Texture2D && Samples == 1 && !IsArray ) return ArrayViewIndex();
 		return BindlessIndex + (srgb ? 1 : 0);
 	}
 
@@ -152,6 +152,9 @@ internal interface ITextureLease : IDisposable
 {
 	/// <summary>A view made over the image for the leased texture, destroyed when the lease ends.</summary>
 	void Adopt( TextureViewHandle view );
+
+	/// <summary>Whether the image's owner has gone (the backend that made it disposed): the texture is no longer usable.</summary>
+	bool Closed { get; }
 }
 
 /// <summary>

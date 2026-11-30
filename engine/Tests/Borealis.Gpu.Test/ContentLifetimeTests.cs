@@ -168,6 +168,7 @@ public class ContentLifetimeTests : RenderGpuTest
 	{
 		public int Ended;
 		public readonly List<TextureViewHandle> Adopted = new();
+		public bool Closed { get; set; }
 		public void Adopt( TextureViewHandle view ) => Adopted.Add( view );
 		public void Dispose() => Ended++;
 	}
@@ -216,35 +217,64 @@ public class ContentLifetimeTests : RenderGpuTest
 		Assert.AreEqual( 1, lease.Ended );
 		Assert.AreEqual( baseline + 1, Device.Views.Count, "left to the lease, not destroyed twice" );
 		foreach ( var made in lease.Adopted ) Device.Destroy( made );
+
+		// Its owner gone (the lease closed): no longer valid, and read as the missing texture
+		using var held = new BackendTexture( backend, image, desc, "Held" ) { Lease = lease };
+		Assert.IsTrue( held.IsValid );
+		lease.Closed = true;
+		Assert.IsFalse( held.IsValid, "a view whose owner closed isn't valid" );
+		Assert.AreEqual( backend.MissingTextureViewIndex( false ), held.BindlessIndex, "and binds the missing texture" );
 		Assert.AreEqual( baseline, Device.Views.Count, "the lease's retirement takes the views back to the baseline" );
 		Device.Destroy( image );
 		Device.WaitIdle();
 	}
 
 	/// <summary>
-	/// A hold taken on a texture the device loaded by path (a material's, which a view of the engine texture standing for it
-	/// takes) keeps it past its other holder's release, and it goes with the last; a texture already being freed takes none.
+	/// A view's hold on a material's texture (<see cref="BackendDevice.HoldMaterialTexture"/>) is on that very texture: the
+	/// material let go of (a map unloaded), the held texture is kept; the material loaded again names a new texture, held
+	/// on its own; the old one goes with its last hold, which doesn't touch the new one's.
 	/// </summary>
 	[TestMethod]
-	public void AHoldOnALoadedTextureKeepsItUntilReleased()
+	public void AViewsHoldIsOnTheTextureNotItsPath()
 	{
-		const string brdf = "textures/dev/ggx_integrate_brdf_lut_schlick.vtex";
+		const string sky = "materials/skybox/skybox_day_01.vmat";
 		using var backend = new BackendDevice( Device );
-		if ( backend.Content.TryRead( brdf ) is null ) { Missing.Content( "No compiled lookup table" ); return; }
+		if ( backend.Content.TryRead( sky ) is null ) { Missing.Content( "No compiled sky material" ); return; }
 
-		var texture = backend.HoldTexture( brdf );
-		Assert.AreEqual( brdf, backend.HoldLoadedTexture( texture, out var freed ), "held by its path" );
-		Assert.IsFalse( freed );
+		backend.ModelMaterial( sky );
+		var first = backend.HoldMaterialTexture( sky, "g_tSkyTexture", out var held );
+		Assert.IsNotNull( first );
+		if ( !held ) Assert.Inconclusive( "The sky's texture isn't loaded by path here" );
+		Assert.AreEqual( 1, backend.ViewHoldsOn( first ) );
 
-		backend.ReleaseTexture( brdf );
-		Assert.IsTrue( texture.IsValid, "the view's hold keeps it" );
-		backend.ReleaseTexture( brdf );
-		Assert.IsFalse( texture.IsValid, "it goes with the last hold" );
-		Assert.IsNull( backend.HoldLoadedTexture( texture, out freed ) );
-		Assert.IsTrue( freed, "a freed texture takes no hold" );
-		Assert.IsNull( backend.HoldLoadedTexture( backend.ErrorTexture, out freed ), "the device's own needs none" );
-		Assert.IsFalse( freed );
+		backend.ReleaseModelMaterial( sky );
+		Assert.IsTrue( first.IsValid, "let go of with its material, kept for the view" );
+
+		backend.ModelMaterial( sky );
+		var second = backend.HoldMaterialTexture( sky, "g_tSkyTexture", out held );
+		Assert.AreNotSame( first, second, "loaded again, a texture of its own" );
+		Assert.IsTrue( held );
+
+		backend.ReleaseViewHold( first );
+		Assert.IsFalse( first.IsValid, "the old one goes with its last hold" );
+		Assert.AreEqual( 1, backend.ViewHoldsOn( second ), "the new one's hold isn't charged" );
+		Assert.IsTrue( second.IsValid );
+
+		backend.ReleaseViewHold( second );
+		Assert.IsTrue( second.IsValid, "still its material's" );
+		backend.ReleaseModelMaterial( sky );
+		Assert.IsFalse( second.IsValid, "and goes with it" );
 		Device.WaitIdle();
+	}
+
+	/// <summary>The device's own textures (a material's defaults) need no hold: kept for good.</summary>
+	[TestMethod]
+	public void ReleasingAViewHoldNobodyTookDoesNothing()
+	{
+		using var backend = new BackendDevice( Device );
+		backend.ReleaseViewHold( backend.ErrorTexture );
+		Assert.IsTrue( backend.ErrorTexture.IsValid );
+		Assert.AreEqual( 0, backend.ViewHoldsOn( backend.ErrorTexture ) );
 	}
 
 	static readonly string[] MaterialPaths = ["materials/skybox/skybox_day_01.vmat", "materials/default.vmat", "materials/dev/dev_measuregeneric01.vmat", "materials/dev/reflectivity_30.vmat"];

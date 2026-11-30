@@ -34,23 +34,44 @@ internal sealed partial class BorealisGpuRenderBackend
 
 	/// <summary>
 	/// A lease that ended: the image it counted (none for a view of an image this backend doesn't own), the views made over the
-	/// image for the view (its array and mip views), and the path of the device texture it held (a material's).
+	/// image for the view (its array and mip views), and the device texture it held (a material's).
 	/// </summary>
-	readonly record struct EndedLease( TextureHandle Image, TextureViewHandle[] Views, string HeldPath );
+	readonly record struct EndedLease( TextureHandle Image, TextureViewHandle[] Views, Borealis.GpuTexture Held );
 
-	/// <summary>Where ended leases wait for the next frame; closed when the backend is disposed, after which they're dropped.</summary>
+	/// <summary>
+	/// Where ended leases wait for the next frame; closed when the backend is disposed, after which views are no longer valid
+	/// and ended leases are dropped. Admission and closing share a lock, so none lands after the closing drain.
+	/// </summary>
 	sealed class LeaseQueue
 	{
 		public readonly System.Collections.Concurrent.ConcurrentQueue<EndedLease> Ended = new();
-		public volatile bool Closed;
+		readonly Lock gate = new();
+		volatile bool closed;
+
+		public bool Closed => closed;
+
+		public void Admit( in EndedLease ended )
+		{
+			lock ( gate )
+			{
+				if ( !closed ) Ended.Enqueue( ended );
+			}
+		}
+
+		public void Close()
+		{
+			lock ( gate ) closed = true;
+		}
 	}
 
 	/// <summary>A view's lease on its image, and on the views made over it for the view: ended once, by disposing the view or by its finalizer.</summary>
-	sealed class ViewLease( TextureHandle image, string heldPath, LeaseQueue queue ) : ITextureLease
+	sealed class ViewLease( TextureHandle image, Borealis.GpuTexture held, LeaseQueue queue ) : ITextureLease
 	{
 		readonly Lock gate = new();
 		List<TextureViewHandle> views;
 		bool done;
+
+		public bool Closed => queue.Closed;
 
 		public void Adopt( TextureViewHandle view )
 		{
@@ -63,7 +84,7 @@ internal sealed partial class BorealisGpuRenderBackend
 				}
 			}
 
-			if ( !queue.Closed ) queue.Ended.Enqueue( new EndedLease( default, [view], null ) );
+			queue.Admit( new EndedLease( default, [view], null ) );
 		}
 
 		public void Dispose()
@@ -84,7 +105,7 @@ internal sealed partial class BorealisGpuRenderBackend
 				views = null;
 			}
 
-			if ( !queue.Closed ) queue.Ended.Enqueue( new EndedLease( image, made, heldPath ) );
+			queue.Admit( new EndedLease( image, made, held ) );
 			return true;
 		}
 	}
@@ -100,6 +121,9 @@ internal sealed partial class BorealisGpuRenderBackend
 
 	/// <summary>The layout the recording last left <paramref name="image"/> in, for the tests.</summary>
 	internal ImageLayout LayoutOfImage( TextureHandle image ) => context.LayoutOf( image );
+
+	/// <summary>Whether the recording tracks <paramref name="image"/>'s layout, for the tests.</summary>
+	internal bool TracksImage( TextureHandle image ) => context.Tracks( image );
 
 	/// <summary>Leases views hold on <paramref name="image"/>, counted at the last frame, for the tests.</summary>
 	internal int ViewLeasesOn( TextureHandle image )
@@ -127,14 +151,21 @@ internal sealed partial class BorealisGpuRenderBackend
 			for ( int attempt = 0; attempt < 4; attempt++ )
 			{
 				var handle = TextureOf( texture );
-				if ( view.Texture is { IsValid: true } && view.Handle == handle ) return view.Texture;
 
-				// A material's texture is the device's, freed with the material: the view holds it from there, by path
-				string held = null;
-				if ( MaterialTextureOf( texture ) is { } material && material.Handle == handle )
+				// A material's texture is the device's, freed with the material: found and held from there in one step, so the view
+				// binds the very texture held whatever the material names meanwhile
+				Borealis.GpuTexture held = null;
+				if ( !textures.TryGetValue( texture, out _ ) && Texture.MaterialOrigins.TryGetValue( texture, out var origin ) && origin is Texture.MaterialOrigin o )
 				{
-					held = services.HoldLoadedTexture( material, out var freed );
-					if ( freed ) continue;
+					if ( services.HoldMaterialTexture( o.Material, o.Parameter, out var isHeld ) is not BackendTexture material ) continue;
+					handle = material.Handle;
+					if ( isHeld ) held = material;
+				}
+
+				if ( view.Texture is { IsValid: true } && view.Handle == handle )
+				{
+					if ( held is not null ) services.ReleaseViewHold( held );
+					return view.Texture;
 				}
 
 				// The lease is taken under the lock the engine's release takes (ReleaseNow), so the image is either still owned
@@ -155,7 +186,7 @@ internal sealed partial class BorealisGpuRenderBackend
 
 				if ( lease is null )
 				{
-					if ( held is not null ) services.ReleaseTexture( held );
+					if ( held is not null ) services.ReleaseViewHold( held );
 					continue;
 				}
 
@@ -209,7 +240,7 @@ internal sealed partial class BorealisGpuRenderBackend
 		while ( leases.Ended.TryDequeue( out var ended ) )
 		{
 			foreach ( var made in ended.Views ?? [] ) gpu.Destroy( made );
-			if ( ended.HeldPath is not null ) services.ReleaseTexture( ended.HeldPath );
+			if ( ended.Held is not null ) services.ReleaseViewHold( ended.Held );
 
 			var image = ended.Image;
 			if ( !image.IsValid || !heldImages.TryGetValue( image, out var holds ) ) continue;
@@ -236,7 +267,7 @@ internal sealed partial class BorealisGpuRenderBackend
 		{
 			lock ( textureOwners )
 			{
-				leases.Closed = true;
+				leases.Close();
 				foreach ( var handle in textureOwners )
 				{
 					context.Forget( handle );
@@ -252,7 +283,7 @@ internal sealed partial class BorealisGpuRenderBackend
 				while ( leases.Ended.TryDequeue( out var ended ) )
 				{
 					foreach ( var made in ended.Views ?? [] ) gpu.Destroy( made );
-					if ( ended.HeldPath is not null ) services.ReleaseTexture( ended.HeldPath );
+					if ( ended.Held is not null ) services.ReleaseViewHold( ended.Held );
 				}
 
 				textureOwners.Clear();

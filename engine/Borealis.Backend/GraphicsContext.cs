@@ -1776,6 +1776,9 @@ public sealed class GraphicsContext
 
 	ImageLayout Layout( TextureHandle texture ) => layouts.TryGetValue( texture, out var layout ) ? layout : ImageLayout.ShaderRead;
 
+	/// <summary>Whether <paramref name="texture"/>'s layout is tracked (read as shader-readable when it isn't), for the tests.</summary>
+	internal bool Tracks( TextureHandle texture ) => layouts.ContainsKey( texture );
+
 	void SetLayout( TextureHandle texture, ImageLayout layout )
 	{
 		layouts[texture] = layout;

@@ -1153,8 +1153,11 @@ public class BorealisGpuTexturesTest
 		borealis.BeginBlock();
 		borealis.ClearTexture( target, Color.Red );
 		target.Dispose();
+		Assert.IsTrue( borealis.TracksImage( image ), "still tracked once released, while the view holds it" );
+		Assert.AreEqual( Borealis.Gpu.ImageLayout.CopyDestination, borealis.LayoutOfImage( image ), "as the clear left it" );
 		borealis.EndBlock();
 
+		Assert.IsTrue( borealis.TracksImage( image ) );
 		Assert.AreEqual( Borealis.Gpu.ImageLayout.ShaderRead, borealis.LayoutOfImage( image ), "the block's end made it readable" );
 		Assert.AreEqual( new Color32( 255, 0, 0, 255 ), ReadImage( borealis, image, size ) );
 		view.Dispose();
@@ -1222,6 +1225,56 @@ public class BorealisGpuTexturesTest
 		Assert.IsNull( borealis.BorealisViewOf( textures[0] ), "no view once disposed" );
 		foreach ( var view in views ) view.Dispose();
 		foreach ( var texture in textures ) texture.Dispose();
+	}
+
+	/// <summary>
+	/// A view held across the backend's disposal is no longer valid after it (what binds it reads the missing texture), and
+	/// disposing it then touches nothing.
+	/// </summary>
+	[TestMethod]
+	public void AViewHeldAcrossShutdownIsNoLongerValid()
+	{
+		RequireVulkan();
+		var borealis = BorealisGpuRenderBackend.Create( validation: true );
+		using var texture = Texture.Create( 4, 4, ImageFormat.RGBA8888 ).WithData( Pixels( 4, 4, ( _, _ ) => new Color32( 5, 5, 5, 255 ) ) ).Finish();
+		var view = borealis.BorealisViewOf( texture );
+		Assert.IsTrue( view.IsValid );
+
+		borealis.Dispose();
+		Assert.IsFalse( view.IsValid, "its backend is gone" );
+		view.Dispose();
+	}
+
+	/// <summary>
+	/// A material's texture (one with no file of its own: a sky's cubemap from <see cref="Material.GetTexture"/>) set on
+	/// another material is taken through a view holding it from the device, not the device's texture as is: its own
+	/// material letting it go leaves the other material's binding alive.
+	/// </summary>
+	[TestMethod]
+	public void AMaterialsTextureSetOnAnotherIsHeldThroughAView()
+	{
+		RequireVulkan();
+		using var borealis = BorealisGpuRenderBackend.Create( validation: true );
+		var host = Borealis.RenderHost.Current;
+		Borealis.RenderHost.Current = new DeviceHost( borealis.Services );
+		try
+		{
+			var source = Material.Load( "materials/skybox/skybox_day_01.vmat" );
+			var sky = source?.GetTexture( "g_tSkyTexture" );
+			if ( sky is null || !Texture.MaterialOrigins.TryGetValue( sky, out _ ) ) Assert.Inconclusive( "No sky material texture" );
+
+			var taken = Sandbox.Rendering.Bridge.MirrorContent.Texture( sky ) as Borealis.Backend.BackendTexture;
+			Assert.IsNotNull( taken?.Lease, "taken through a leased view" );
+			var device = borealis.Services.HoldMaterialTexture( source.ResourcePath, "g_tSkyTexture", out var held );
+			if ( held ) borealis.Services.ReleaseViewHold( device );
+			Assert.AreEqual( held ? 1 : 0, borealis.Services.ViewHoldsOn( device ), "the view holds the device's texture" );
+		}
+		finally
+		{
+			Borealis.RenderHost.Current = host;
+		}
+
+		Assert.AreEqual( 0, borealis.ValidationErrors );
 	}
 
 	/// <summary>
