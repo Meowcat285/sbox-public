@@ -14,7 +14,9 @@ namespace BorealisGpuTests;
 [DoNotParallelize]
 public class AmbientOcclusionTests : RenderGpuTest
 {
-	// GTAOConstants in gtao_cs (XeGTAO.h's layout), as AmbientOcclusion fills it
+	// GTAOConstants in gtao_cs (XeGTAO.h's layout), as AmbientOcclusion fills it; the shader works out the viewport's own
+	// members (GetConstants), and some are kept only for the layout
+#pragma warning disable CS0649
 	struct Constants
 	{
 		public Vector2Int ViewportSize;
@@ -35,6 +37,7 @@ public class AmbientOcclusionTests : RenderGpuTest
 		public float DepthMIPSamplingOffset;
 		public int NoiseIndex;
 	}
+#pragma warning restore CS0649
 
 	enum Pass { ViewDepthChain, MainPass, DenoiseSpatial, BilateralUpsample, ReconstructNormals }
 
