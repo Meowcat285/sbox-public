@@ -236,6 +236,53 @@ public class MemoryAllocatorTests : GpuTest
 	}
 
 	/// <summary>
+	/// A heap's peak (<see cref="MemoryAllocator.PeakUsage"/>) keeps a high driver sample after a lower one comes, with no
+	/// block made between.
+	/// </summary>
+	[TestMethod]
+	public void PeakKeepsAHighDriverSample()
+	{
+		using var allocator = new MemoryAllocator( Device.Vk, Device.Allocator.MemoryProperties, false );
+		var heaps = (int)Device.Allocator.MemoryProperties.memoryHeapCount;
+		var budget = new ulong[heaps];
+		var high = new ulong[heaps];
+		var low = new ulong[heaps];
+		for ( int i = 0; i < heaps; i++ ) (budget[i], high[i], low[i]) = (ulong.MaxValue / 4, 1ul << 30, 1ul << 20);
+
+		allocator.ResetPeaks();
+		allocator.UpdateBudget( high, budget );
+		allocator.UpdateBudget( low, budget );
+		for ( int i = 0; i < heaps; i++ ) Assert.IsTrue( allocator.PeakUsage( i ) >= 1L << 30, $"heap {i}: peak {allocator.PeakUsage( i )}" );
+	}
+
+	/// <summary>
+	/// A block queued for the driver's free still takes its memory until the driver frees it: a block made meanwhile is seen
+	/// on top of it in the heap's peak, though it no longer counts as reserved.
+	/// </summary>
+	[TestMethod]
+	public void PeakCountsBlocksWaitingForTheDriversFree()
+	{
+		using var allocator = new MemoryAllocator( Device.Vk, Device.Allocator.MemoryProperties, false ) { QuietSeconds = 0, GrowBlocks = false, MakeBlocksAhead = false, ShareLargeBlocks = true, HoldReleasesForTests = true };
+		var big = new VkMemoryRequirements { size = allocator.BlockSize / 2, alignment = 256, memoryTypeBits = ~0u };
+		var first = allocator.Allocate( big, MemoryLocation.Device, image: true, target: true );
+		var heap = (int)allocator.MemoryProperties.Type( first.Block.TypeIndex ).heapIndex;
+		var size = (long)first.Block.Size;
+		allocator.Free( first );
+		Assert.AreEqual( size, allocator.FreeingBytes( heap ), "queued for the driver's free, held" );
+
+		allocator.ResetPeaks();
+		var second = allocator.Allocate( big, MemoryLocation.Device, image: true, target: true );
+		Span<MemoryHeapBudget> now = stackalloc MemoryHeapBudget[16];
+		allocator.GetHeaps( now );
+		Assert.IsTrue( allocator.PeakUsage( heap ) >= now[heap].Usage + size, $"peak {allocator.PeakUsage( heap ) >> 20} MiB, use {now[heap].Usage >> 20} MiB with {size >> 20} MiB still the driver's" );
+
+		allocator.ReleaseHeldForTests();
+		Assert.AreEqual( 0, allocator.FreeingBytes( heap ) );
+		allocator.Free( second );
+		allocator.FinishReleases();
+	}
+
+	/// <summary>
 	/// A freed block's memory goes back to the driver on a worker, not on the thread that let it go (the frame thread's frame
 	/// start, where a map's unload freed 85 blocks in one frame): it stops counting as reserved at once, and the worker frees it.
 	/// </summary>

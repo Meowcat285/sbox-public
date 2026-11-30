@@ -117,6 +117,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		driverBudget = new long[heapCount];
 		reservedAtFetch = new long[heapCount];
 		heapPeak = new long[heapCount];
+		heapFreeing = new long[heapCount];
 		for ( int i = 0; i < heapCount; i++ ) driverBudget[i] = (long)(properties.Heap( i ).size / 10 * 8);
 
 		// Small blocks: a part-used block holds back at most this much, and one emptied by a level or play mode goes back
@@ -191,7 +192,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	public long SystemFallbackBytes { get; private set; }
 
 	// Per heap: bytes of blocks and bytes handed out; the driver's usage and budget when last read, and our reserved then
-	readonly long[] heapReserved, heapUsed, driverUsage, driverBudget, reservedAtFetch, heapPeak;
+	readonly long[] heapReserved, heapUsed, driverUsage, driverBudget, reservedAtFetch, heapPeak, heapFreeing;
 
 	/// <summary>
 	/// An artificial budget in bytes for each device-local heap, or 0 for the driver's alone: device-local allocations that
@@ -222,6 +223,9 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 				driverUsage[i] = (long)usage[i];
 				driverBudget[i] = (long)Math.Min( budget[i], properties.Heap( i ).size );
 				reservedAtFetch[i] = heapReserved[i];
+
+				// A sample above the peak is the peak, even if the next is lower and no block is made between
+				LatchPeak( i );
 			}
 
 			if ( overBudget && !AnyOverBudget() ) overBudget = false;
@@ -267,21 +271,30 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	}
 
 	/// <summary>
-	/// The most a heap's usage (<see cref="GetHeaps"/>'s, the driver's figure as of its last sample adjusted for what this
-	/// allocator reserved since) has reached as blocks were made, since <see cref="ResetPeaks"/>: a load's peak, which
-	/// sampling between frames misses when what it took was freed before the next.
+	/// The most a heap's usage (<see cref="GetHeaps"/>'s: the driver's figure as of its last sample, adjusted for what this
+	/// allocator reserved since) has reached since <see cref="ResetPeaks"/>, latched as blocks are made, as each driver sample
+	/// comes and when asked, with blocks queued for the driver's free counted until they're freed: a load's peak, which
+	/// sampling at frames' starts misses when what it took was freed before the next.
 	/// </summary>
 	public long PeakUsage( int heap )
 	{
-		lock ( allocationLock ) return heap < heapPeak.Length ? Math.Max( heapPeak[heap], HeapUsage( heap ) ) : 0;
+		lock ( allocationLock )
+		{
+			if ( heap >= heapPeak.Length ) return 0;
+			LatchPeak( heap );
+			return heapPeak[heap];
+		}
 	}
+
+	// Under the lock: the heap's usage now, with blocks queued for the driver's free that it hasn't freed yet, into its peak
+	void LatchPeak( int heap ) => heapPeak[heap] = Math.Max( heapPeak[heap], HeapUsage( heap ) + System.Threading.Interlocked.Read( ref heapFreeing[heap] ) );
 
 	/// <summary>Start every heap's <see cref="PeakUsage"/> again from its usage now.</summary>
 	public void ResetPeaks()
 	{
 		lock ( allocationLock )
 		{
-			for ( int i = 0; i < heapPeak.Length; i++ ) heapPeak[i] = HeapUsage( i );
+			for ( int i = 0; i < heapPeak.Length; i++ ) heapPeak[i] = HeapUsage( i ) + System.Threading.Interlocked.Read( ref heapFreeing[i] );
 		}
 	}
 
@@ -1615,7 +1628,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		Reserved += block.Size;
 		var heap = (int)properties.Type( block.TypeIndex ).heapIndex;
 		heapReserved[heap] += (long)block.Size;
-		lock ( allocationLock ) heapPeak[heap] = Math.Max( heapPeak[heap], HeapUsage( heap ) );
+		lock ( allocationLock ) LatchPeak( heap );
 
 		// Only shared blocks: allocations of their own (big streamed textures, upload pages) come and go all the time and
 		// leave no holes, and counting them kept blocks from ever draining while textures streamed. Nor the one block moves
@@ -1711,7 +1724,12 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		if ( disposed ) FreeMemory( block.Memory );
 		else
 		{
-			releasing.Enqueue( block.Memory );
+			// Still the driver's until it's freed: the heap's peak counts it until then (PeakUsage), so a new block made meanwhile
+			// is seen on top of it
+			var heap = (int)properties.Type( block.TypeIndex ).heapIndex;
+			var bytes = counted ? (long)block.Size : 0;
+			if ( bytes > 0 ) System.Threading.Interlocked.Add( ref heapFreeing[heap], bytes );
+			releasing.Enqueue( (block.Memory, heap, bytes) );
 			if ( System.Threading.Interlocked.Exchange( ref releaserQueued, 1 ) == 0 ) System.Threading.ThreadPool.UnsafeQueueUserWorkItem( releaser ??= new Releaser( this ), preferLocal: false );
 		}
 
@@ -1721,6 +1739,13 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		heapReserved[properties.Type( block.TypeIndex ).heapIndex] -= (long)block.Size;
 	}
 
+	// A block's memory the worker frees: no longer the heap's once the driver has it back
+	void FreeQueued( (ulong Memory, int Heap, long Bytes) queued )
+	{
+		FreeMemory( queued.Memory );
+		if ( queued.Bytes > 0 ) System.Threading.Interlocked.Add( ref heapFreeing[queued.Heap], -queued.Bytes );
+	}
+
 	void FreeMemory( ulong memory )
 	{
 		using ( Owner is { } watched ? watched.Enter( "vkFreeMemory" ) : default )
@@ -1728,7 +1753,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	}
 
 	// Blocks' memory waiting for the driver's free on a worker (FreeBlock), and whether the worker is queued
-	readonly System.Collections.Concurrent.ConcurrentQueue<ulong> releasing = new();
+	readonly System.Collections.Concurrent.ConcurrentQueue<(ulong Memory, int Heap, long Bytes)> releasing = new();
 	int releaserQueued, releasesRunning;
 	Releaser releaser;
 	long freesOnWorker;
@@ -1741,16 +1766,35 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		public void Execute() => allocator.ReleaseQueued();
 	}
 
+	/// <summary>For tests: blocks queued for the driver's free stay queued (counted as the heap's, <see cref="PeakUsage"/>) until <see cref="ReleaseHeldForTests"/>.</summary>
+	internal bool HoldReleasesForTests { get; set; }
+
+	/// <summary>For tests: free what <see cref="HoldReleasesForTests"/> held.</summary>
+	internal void ReleaseHeldForTests()
+	{
+		HoldReleasesForTests = false;
+		while ( releasing.TryDequeue( out var queued ) ) FreeQueued( queued );
+	}
+
+	/// <summary>Bytes of a heap's blocks queued for the driver's free and not freed yet.</summary>
+	internal long FreeingBytes( int heap ) => System.Threading.Interlocked.Read( ref heapFreeing[heap] );
+
 	void ReleaseQueued()
 	{
+		if ( HoldReleasesForTests )
+		{
+			System.Threading.Volatile.Write( ref releaserQueued, 0 );
+			return;
+		}
+
 		System.Threading.Interlocked.Increment( ref releasesRunning );
 		try
 		{
 			while ( true )
 			{
-				while ( releasing.TryDequeue( out var memory ) )
+				while ( releasing.TryDequeue( out var queued ) )
 				{
-					FreeMemory( memory );
+					FreeQueued( queued );
 					System.Threading.Interlocked.Increment( ref freesOnWorker );
 				}
 
@@ -1769,9 +1813,9 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	/// <summary>Wait for the driver's frees handed to the worker; any still queued are freed here. For disposing and the tests.</summary>
 	internal void FinishReleases()
 	{
-		while ( releasing.TryDequeue( out var memory ) ) FreeMemory( memory );
+		while ( releasing.TryDequeue( out var queued ) ) FreeQueued( queued );
 		while ( System.Threading.Volatile.Read( ref releasesRunning ) > 0 || System.Threading.Volatile.Read( ref releaserQueued ) != 0 && !releasing.IsEmpty ) System.Threading.Thread.Sleep( 1 );
-		while ( releasing.TryDequeue( out var memory ) ) FreeMemory( memory );
+		while ( releasing.TryDequeue( out var queued ) ) FreeQueued( queued );
 	}
 
 	public void Dispose()
