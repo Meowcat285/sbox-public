@@ -54,7 +54,7 @@ internal sealed unsafe class BindlessTable : IDisposable
 	/// <summary>
 	/// Hands out slots from <paramref name="first"/>: never-used ones first, then freed ones. With a <paramref name="split"/>
 	/// below the capacity, the slots from it up are a high range that asks for high slots take first, and the rest take
-	/// last: so the low slots stay for what has to name its slot in few bits.
+	/// last: so the low slots stay for what has to name its slot in few bits, which asks for low ones.
 	/// </summary>
 	sealed class SlotAllocator( int capacity, int stride, string kind, int first = 0, int split = int.MaxValue )
 	{
@@ -119,11 +119,31 @@ internal sealed unsafe class BindlessTable : IDisposable
 	}
 
 	/// <summary>
-	/// Raw buffer slots a shader can name in 10 bits (the GPU-driven ids name their instance records' frame chunk so):
-	/// buffers that can be read another way (<see cref="TryAddBuffer"/> with a reserve: skinned meshes' vertices) take
-	/// the slots past them first, and everything else these first.
+	/// Raw buffer slots a shader can name in 10 bits (the GPU-driven ids name their instance records' frame chunk so): a buffer
+	/// asked for as encodable (<see cref="TryAddBuffer"/>) takes these first, and every other buffer the slots past them
+	/// first, so they stay free for it.
 	/// </summary>
 	public const int EncodableBuffers = 1024;
+
+	/// <summary>
+	/// The largest raw buffer count from <paramref name="start"/> down to <paramref name="min"/> whose whole set
+	/// <paramref name="supported"/> says the device can make (searched between the largest it took and the smallest it
+	/// refused), or -1 when it refuses even <paramref name="min"/>.
+	/// </summary>
+	internal static int LargestSupported( int start, int min, Func<int, bool> supported )
+	{
+		if ( supported( start ) ) return start;
+		if ( start <= min || !supported( min ) ) return -1;
+		var (good, bad) = (min, start);
+		while ( bad - good > 1 )
+		{
+			var mid = good + (bad - good) / 2;
+			if ( supported( mid ) ) good = mid;
+			else bad = mid;
+		}
+
+		return good;
+	}
 
 	public BindlessTable( Device device, int textureCount, int samplerCount, int storageCount, int bufferCount, bool storageBufferUpdateAfterBind )
 	{
@@ -163,13 +183,17 @@ internal sealed unsafe class BindlessTable : IDisposable
 			pBindings = bindings,
 		};
 
-		// The whole set must fit the device, not only each binding its limit (maxPerSetDescriptors and the like): fewer raw
-		// buffers, halving down to the fewest, until the device says it does
-		while ( BufferCount > Device.MinRawBuffers && !Supported( &layoutInfo ) )
+		// The whole set must fit the device, not only each binding its limit (maxPerSetDescriptors and the like): the most raw
+		// buffers it says fit, down to the fewest; a device that can't make it with those isn't one Borealis.Gpu can draw on
+		var (bindingsAt, infoAt) = ((nint)bindings, (nint)(&layoutInfo));
+		var count = LargestSupported( BufferCount, Math.Min( BufferCount, Device.MinRawBuffers ), n =>
 		{
-			BufferCount = Math.Max( BufferCount / 2, Device.MinRawBuffers );
-			bindings[5].descriptorCount = (uint)BufferCount;
-		}
+			((VkDescriptorSetLayoutBinding*)bindingsAt)[5].descriptorCount = (uint)n;
+			return Supported( (VkDescriptorSetLayoutCreateInfo*)infoAt );
+		} );
+		if ( count < 0 ) throw new GpuException( $"The device can't make the bindless set: {textureCount} textures, {samplerCount} samplers, {storageCount} storage textures and {Math.Min( BufferCount, Device.MinRawBuffers )} raw buffers don't fit it (vkGetDescriptorSetLayoutSupport)" );
+		BufferCount = count;
+		bindings[5].descriptorCount = (uint)BufferCount;
 
 		buffers = new SlotAllocator( BufferCount, 1, "raw buffer", split: EncodableBuffers );
 
@@ -323,12 +347,12 @@ internal sealed unsafe class BindlessTable : IDisposable
 	public int AddBuffer( ulong buffer, ulong offset, ulong size ) => TryAddBuffer( buffer, offset, size, out var slot ) ? slot : throw new GpuException( $"The bindless table is out of raw buffer slots ({BufferCount})" );
 
 	/// <summary>
-	/// As <see cref="AddBuffer"/>, or false when no more than <paramref name="reserve"/> raw buffer slots are left. With a
-	/// reserve (a buffer that can be read another way), from the slots past <see cref="EncodableBuffers"/> first.
+	/// As <see cref="AddBuffer"/>, or false when no more than <paramref name="reserve"/> raw buffer slots are left: from the
+	/// slots under <see cref="EncodableBuffers"/> first when <paramref name="encodable"/>, else from those past them first.
 	/// </summary>
-	public bool TryAddBuffer( ulong buffer, ulong offset, ulong size, out int slot, int reserve = 0 )
+	public bool TryAddBuffer( ulong buffer, ulong offset, ulong size, out int slot, int reserve = 0, bool encodable = false )
 	{
-		if ( !buffers.TryAllocate( out slot, reserve, high: reserve > 0 ) ) return false;
+		if ( !buffers.TryAllocate( out slot, reserve, high: !encodable ) ) return false;
 		var info = new VkDescriptorBufferInfo { buffer = buffer, offset = offset, range = size == 0 ? Vulkan.Vk.WholeSize : size };
 		Write( ShaderAbi.BindlessBuffers, (uint)slot, VkDescriptorType.StorageBuffer, null, &info );
 		return true;

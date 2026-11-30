@@ -2101,7 +2101,8 @@ internal sealed class GpuDrivenTables : IDisposable
 				var size = Math.Max( ChunkBytes, aligned );
 				var buffer = gpu.CreateBuffer( new BufferInfo { Size = size, Usage = BufferUsage.Storage | BufferUsage.Indirect, Memory = memory, Name = memory == MemoryLocation.Upload ? "Borealis GPU-driven frame" : "Borealis GPU-driven cull regions" } );
 				lock ( pagesLock ) owned.Add( buffer );
-				found = new Chunk { Buffer = buffer, Slot = gpu.BindlessIndex( buffer ), Size = size };
+				// The ids name a frame chunk's instance records by its slot in 10 bits (BorealisGpuDrivenIds)
+				found = new Chunk { Buffer = buffer, Slot = gpu.EncodableBindlessIndex( buffer ), Size = size };
 				chunks.Add( found );
 				Take( found, aligned, out offset );
 			}

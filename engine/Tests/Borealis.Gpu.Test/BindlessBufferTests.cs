@@ -219,16 +219,17 @@ public class BindlessBufferTests
 	}
 
 	/// <summary>
-	/// With an array larger than the slots a GPU-driven id can name (10 bits), buffers that can be read another way (asked
-	/// for with a reserve: skinned meshes' vertices) take the slots past those first, so the frame's chunks of instance records,
-	/// which the ids name by slot, still get a low one: skinned models taking the low slots left frame chunks past 1,023, and
-	/// every id over them (object motion, the ids' normals) read as none.
+	/// With an array larger than the slots a GPU-driven id can name (10 bits), every buffer but an encodable one (a frame chunk,
+	/// whose instance records the ids name by slot) takes the slots past those first, so a frame chunk still gets one the ids
+	/// can name with the high range nearly full of pages: a chunk made after 1,024 ordinary buffers got slot 1,024 and every id
+	/// over it (object motion, the ids' normals) read as none.
 	/// </summary>
 	[TestMethod]
-	public void BuffersReadAnotherWayLeaveTheEncodableSlots()
+	public void FrameChunksGetSlotsTheIdsCanName()
 	{
 		using var device = Create( true, new List<DeviceMessage>() );
-		if ( device.RawBufferSlots <= BindlessTable.EncodableBuffers + 64 ) Assert.Inconclusive( $"the device's raw buffer array is {device.RawBufferSlots}" );
+		var high = device.RawBufferSlots - BindlessTable.EncodableBuffers;
+		if ( high <= 0 ) Assert.Inconclusive( $"the device's raw buffer array is {device.RawBufferSlots}: no slots past those the ids name" );
 
 		var buffers = new List<BufferHandle>();
 		BufferHandle Make()
@@ -240,20 +241,47 @@ public class BindlessBufferTests
 
 		try
 		{
-			// More skinned-like buffers than the low slots hold, then one the ids name
-			for ( int i = 0; i < BindlessTable.EncodableBuffers + 32; i++ )
+			// Ordinary buffers (pages and tables) and skinned-like ones: the high range, then 16 low slots once it's full
+			for ( int i = 0; i < high + 16; i++ )
 			{
-				Assert.IsTrue( device.TryBindlessIndex( Make(), out var slot, 128 ) );
-				if ( i < device.RawBufferSlots - BindlessTable.EncodableBuffers ) Assert.IsTrue( slot >= BindlessTable.EncodableBuffers, $"a buffer read another way takes a high slot first ({slot})" );
+				var slot = i % 2 == 0 ? device.BindlessIndex( Make() ) : device.TryBindlessIndex( Make(), out var reserved, 0 ) ? reserved : -1;
+				if ( i < high ) Assert.IsTrue( slot >= BindlessTable.EncodableBuffers, $"buffer {i} takes a slot past the encodable ones first ({slot})" );
+				else Assert.IsTrue( slot >= 0 && slot < BindlessTable.EncodableBuffers, $"and once those are taken, a low one ({slot})" );
 			}
 
-			var chunk = device.BindlessIndex( Make() );
-			Assert.IsTrue( chunk < BindlessTable.EncodableBuffers, $"and a buffer the ids name gets a slot they can name ({chunk})" );
+			var chunk = device.EncodableBindlessIndex( Make() );
+			Assert.IsTrue( chunk < BindlessTable.EncodableBuffers, $"a frame chunk gets a slot the ids can name ({chunk})" );
 		}
 		finally
 		{
 			foreach ( var buffer in buffers ) device.Destroy( buffer );
 		}
+	}
+
+	/// <summary>
+	/// The raw buffer count the bindless set is made with: the most the device says the whole set fits, found between what it
+	/// took and what it refused (not halved past a count that fits), and none when it refuses even the fewest, which the
+	/// table reports before asking Vulkan to make the set.
+	/// </summary>
+	[TestMethod]
+	public void RawBufferCountIsTheMostTheWholeSetFits()
+	{
+		int asked = 0;
+		bool Upto( int n, int limit )
+		{
+			asked++;
+			return n <= limit;
+		}
+
+		Assert.AreEqual( 16384, BindlessTable.LargestSupported( 16384, 1024, n => Upto( n, 20000 ) ), "fits as sized" );
+		Assert.AreEqual( 15000, BindlessTable.LargestSupported( 16384, 1024, n => Upto( n, 15000 ) ), "the most under a limit between" );
+		Assert.AreEqual( 1500, BindlessTable.LargestSupported( 16384, 1024, n => Upto( n, 1500 ) ) );
+		Assert.AreEqual( 1024, BindlessTable.LargestSupported( 16384, 1024, n => Upto( n, 1024 ) ), "the fewest" );
+		asked = 0;
+		Assert.AreEqual( -1, BindlessTable.LargestSupported( 16384, 1024, n => Upto( n, 1000 ) ), "none fits: refused" );
+		Assert.AreEqual( 2, asked, "the fewest asked about too, not assumed" );
+		Assert.AreEqual( -1, BindlessTable.LargestSupported( 1024, 1024, n => Upto( n, 1000 ) ), "a device sized at the fewest is asked as well" );
+		Assert.AreEqual( 1024, BindlessTable.LargestSupported( 1024, 1024, n => Upto( n, 1024 ) ) );
 	}
 
 	static Device Create( bool updateAfterBind, List<DeviceMessage> messages )

@@ -1812,6 +1812,13 @@ public sealed unsafe partial class Device
 	public int BindlessIndex( BufferHandle buffer ) => TryBindlessIndex( buffer, out var slot ) ? slot : throw new GpuException( $"The bindless table is out of raw buffer slots ({Bindless.BufferCount})" );
 
 	/// <summary>
+	/// <see cref="BindlessIndex(BufferHandle)"/> for a buffer whose slot a shader names in 10 bits (a GPU-driven frame chunk,
+	/// which the ids name): from the slots under <see cref="BindlessTable.EncodableBuffers"/> first, which other buffers take
+	/// last. Past them only when they're all taken.
+	/// </summary>
+	public int EncodableBindlessIndex( BufferHandle buffer ) => TryBindlessIndex( buffer, out var slot, 0, encodable: true ) ? slot : throw new GpuException( $"The bindless table is out of raw buffer slots ({Bindless.BufferCount})" );
+
+	/// <summary>
 	/// Bumped as a raw buffer slot is written on a device without update-after-bind for storage buffers: a list binds the
 	/// bindless set again before its next draw or dispatch once it moves (<see cref="CommandList"/>).
 	/// </summary>
@@ -1824,7 +1831,7 @@ public sealed unsafe partial class Device
 	/// As <see cref="BindlessIndex(BufferHandle)"/>, or false when no more than <paramref name="reserve"/> slots of the raw
 	/// buffer array are left: for buffers that can be read another way without one, leaving the rest to those that can't.
 	/// </summary>
-	public bool TryBindlessIndex( BufferHandle buffer, out int slot, int reserve = 0 )
+	public bool TryBindlessIndex( BufferHandle buffer, out int slot, int reserve = 0, bool encodable = false )
 	{
 		ref var record = ref Get( buffer );
 
@@ -1840,7 +1847,7 @@ public sealed unsafe partial class Device
 			{
 				slot = record.BindlessSlot - 1;
 				if ( slot >= 0 ) return true;
-				if ( !Bindless.TryAddBuffer( record.Buffer, 0, (ulong)record.Size, out slot, reserve ) ) return false;
+				if ( !Bindless.TryAddBuffer( record.Buffer, 0, (ulong)record.Size, out slot, reserve, encodable ) ) return false;
 
 				// Without update-after-bind a bound table's descriptors may be read as it's bound: lists bind it again
 				// before their next draw or dispatch, so what they record next sees the new slot. The epoch moves after the
