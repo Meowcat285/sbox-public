@@ -336,6 +336,10 @@ public class MemoryAllocatorTests : GpuTest
 	[TestMethod]
 	public void OverTheBudgetAllocationsGoToSystemMemory()
 	{
+		var properties = Device.Allocator.MemoryProperties;
+		if ( Enumerable.Range( 0, (int)properties.memoryTypeCount ).All( i => (properties.Type( i ).propertyFlags & Vk.MemoryDeviceLocal) != 0 ) )
+			Assert.Inconclusive( "Every memory type is device-local (Lavapipe): there's no system memory to fall back to" );
+
 		var warnings = new List<string>();
 		using var allocator = new MemoryAllocator( Device.Vk, Device.Allocator.MemoryProperties, false ) { QuietSeconds = 0, GrowBlocks = false, MakeBlocksAhead = false, Warn = warnings.Add };
 		var heapCount = (int)Device.Allocator.MemoryProperties.memoryHeapCount;

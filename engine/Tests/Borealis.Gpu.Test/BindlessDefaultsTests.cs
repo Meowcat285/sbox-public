@@ -11,21 +11,23 @@ namespace BorealisGpuTests;
 /// were never written and the second one whose image view is destroyed: any can read through a garbage address and lose
 /// the device. On RDNA4 validation's in-shader descriptor checks are off: their own lookups reset the GPU (driver 26.11,
 /// validation layer 1.4.309) however the slots are filled, so there only the descriptors read are checked afterwards and
-/// the pixel shows a freed slot reads the default, not the white the freed texture held.
+/// the pixel shows a freed slot reads the default, not the white the freed texture held. Lavapipe is checked the same way:
+/// with the in-shader checks its compiled shader reads through a bad address and the test host crashes (Mesa 25.0, validation
+/// layer 1.4.309), though without them the same dispatch reads the defaults with no error.
 /// </summary>
 [TestClass]
 public class BindlessDefaultsTests : GpuTest
 {
 	protected override bool GpuAssistedValidation => true;
-	protected override bool GpuAssistedDescriptorChecks => !Rdna4.Value;
+	protected override bool GpuAssistedDescriptorChecks => !NoInShaderChecks.Value;
 
-	// AMD Navi 4x (RX 9000 series): the GPU-AV in-shader descriptor checks reset it
-	static readonly Lazy<bool> Rdna4 = new( () =>
+	// AMD Navi 4x (RX 9000 series): the GPU-AV in-shader descriptor checks reset it; a software device (Lavapipe): they crash it
+	static readonly Lazy<bool> NoInShaderChecks = new( () =>
 	{
 		try
 		{
 			using var probe = Device.Create( new DeviceOptions { ApplicationName = "Borealis.Gpu.Test probe", Presentation = false } );
-			return probe.Adapter.VendorId == 0x1002 && probe.Adapter.DeviceId is >= 0x7550 and < 0x7600;
+			return probe.Adapter.Software || (probe.Adapter.VendorId == 0x1002 && probe.Adapter.DeviceId is >= 0x7550 and < 0x7600);
 		}
 		catch ( GpuException )
 		{

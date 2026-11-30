@@ -94,7 +94,7 @@ public class RecordTests
 	public void LightingRecordIsItsConstantBuffers()
 	{
 		var path = Path.Combine( Fixtures.CompiledShaderRoot ?? Core, "shaders", "surface_test_rock.shader_c" );
-		if ( !File.Exists( path ) ) Missing.Content( "surface_test_rock.shader isn't compiled" );
+		if ( !File.Exists( path ) || Fixtures.IsLfsPointer( path ) ) Missing.Content( "surface_test_rock.shader isn't compiled (or is a Git LFS pointer)" );
 		var shader = Borealis.Source2.Shaders.ShaderFile.Load( path );
 		var buffers = shader.Programs.Where( p => p is not null ).SelectMany( p => p.ConstantBuffers ).ToArray();
 		var record = Compiler().ReflectRecords().Record( "LightingRecord" );

@@ -34,11 +34,21 @@ static class Fixtures
 	public static ContentFiles WithCompiledShaders()
 	{
 		var root = CompiledShaderRoot;
-		if ( root is null || !File.Exists( Path.Combine( root, "shaders", "line.shader_c" ) ) ) Missing.Content( "The test shaders' compiled files aren't there (checked in under Content/shaders)" );
+		var line = root is null ? null : Path.Combine( root, "shaders", "line.shader_c" );
+		if ( line is null || !File.Exists( line ) ) Missing.Content( "The test shaders' compiled files aren't there (checked in under Content/shaders)" );
+		if ( IsLfsPointer( line ) ) Missing.Content( "The test shaders under Content/shaders are Git LFS pointers, not their files: run git lfs pull" );
 		var game = ContentFiles.FindGame();
 		var files = new ContentFiles( [root, .. game.Roots] );
 		foreach ( var fallback in game.Fallbacks ) files.AddFallback( fallback );
 		return files;
+	}
+
+	/// <summary>Whether <paramref name="path"/> is a Git LFS pointer, checked out without its content.</summary>
+	public static bool IsLfsPointer( string path )
+	{
+		Span<byte> head = stackalloc byte[24];
+		using var file = File.OpenRead( path );
+		return file.Read( head ) == head.Length && head.SequenceEqual( "version https://git-lfs."u8 );
 	}
 
 	/// <summary>
