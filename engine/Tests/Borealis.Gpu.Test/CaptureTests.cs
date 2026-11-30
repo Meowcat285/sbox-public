@@ -2,6 +2,7 @@ using Borealis;
 using Borealis.Backend;
 using Borealis.Gpu;
 using Sandbox;
+using System.IO;
 
 namespace BorealisGpuTests;
 
@@ -238,12 +239,24 @@ public class CaptureTests : RenderGpuTest
 	/// The view's clear at the middle of its viewport and the texture's own texel in a corner outside it, read back from a
 	/// texture rendered into over that viewport with <paramref name="samples"/> samples: one frame, of an empty world, by a
 	/// device of its own (none of its pipelines made yet), whose draws skip pipelines still being made when
-	/// <paramref name="skipDraws"/>, with the camera's attributes tinting by <paramref name="cameraTint"/> when given.
+	/// <paramref name="skipDraws"/>, with the camera's attributes tinting by <paramref name="cameraTint"/> when given. With
+	/// <paramref name="holdBuilders"/> the device's workers make no pipeline meanwhile, so one a draw skips for stays unmade;
+	/// with <paramref name="unseen"/> the frame is drawn unseen, its shaders' stages compiling in the background from an empty
+	/// cache, so a draw whose stages still compile is skipped.
 	/// </summary>
-	((float R, float G, float B) Inside, (float R, float G, float B) Outside) RenderClear( int samples, bool skipDraws, Color clear, Color sentinel, Vector4? cameraTint = null )
+	((float R, float G, float B) Inside, (float R, float G, float B) Outside) RenderClear( int samples, bool skipDraws, Color clear, Color sentinel, Vector4? cameraTint = null, bool holdBuilders = false, bool unseen = false )
 	{
 		const int size = 64;
 		using var backend = new BackendDevice( Device );
+		var cache = Path.Combine( Path.GetTempPath(), "borealis-clear-output-test-" + Guid.NewGuid().ToString( "N" ) );
+		if ( unseen )
+		{
+			// Its shaders' stages compiled from nothing, in the background: none is made before a draw asks for it
+			backend.Passes.CacheFolder = cache;
+			backend.Passes.UseOffline = false;
+			backend.Passes.CompileInBackground = true;
+		}
+
 		var previousHost = RenderHost.Current;
 		var previousSkip = Device.SkipDrawsUntilReady;
 		RenderHost.Current = new BackendRenderHost( backend );
@@ -266,7 +279,24 @@ public class CaptureTests : RenderGpuTest
 			backend.Clear( output, sentinel );
 			backend.BeginFrame();
 			RenderHost.Current.NextFrame();
-			system.Render( world, view, output, samples, null );
+			Device.HoldBuilders = holdBuilders;
+			try
+			{
+				if ( unseen )
+				{
+					using var drawnUnseen = backend.Passes.Unseen();
+					system.Render( world, view, output, samples, null );
+				}
+				else
+				{
+					system.Render( world, view, output, samples, null );
+				}
+			}
+			finally
+			{
+				Device.HoldBuilders = false;
+			}
+
 			backend.MakeReadable( output );
 			backend.Gpu.Flush();
 			Device.WaitIdle();
@@ -282,6 +312,7 @@ public class CaptureTests : RenderGpuTest
 			Device.WaitIdle();
 			Device.SkipDrawsUntilReady = previousSkip;
 			RenderHost.Current = previousHost;
+			if ( Directory.Exists( cache ) ) Directory.Delete( cache, true );
 		}
 	}
 
@@ -290,8 +321,9 @@ public class CaptureTests : RenderGpuTest
 
 	/// <summary>
 	/// A device's first 4x multisampled texture output, with draws skipping pipelines workers are still making as a game's
-	/// do: the copy the output's scratch is seeded with waits for its pipeline, so the viewport holds the frame's clear, not
-	/// what the scratch held before; the rest of the texture keeps its own texels.
+	/// do and the workers held, so none they'd make is made in time: the copy the output's scratch is seeded with makes its
+	/// pipeline itself, so the viewport holds the frame's clear, not what the scratch held before; the rest of the texture
+	/// keeps its own texels.
 	/// </summary>
 	[TestMethod]
 	public void FirstMultisampledTextureOutputHasTheFrameWithPipelinesStillBeingMade()
@@ -299,7 +331,23 @@ public class CaptureTests : RenderGpuTest
 		var clear = new Color( 0.2f, 0.4f, 0.6f, 1 );
 		var sentinel = new Color( 0.75f, 0.5f, 0.25f, 1 );
 		var cleared = RenderClear( 1, skipDraws: false, clear, sentinel ).Inside;
-		var (inside, outside) = RenderClear( 4, skipDraws: true, clear, sentinel );
+		var (inside, outside) = RenderClear( 4, skipDraws: true, clear, sentinel, holdBuilders: true );
+		AssertNear( cleared, inside, "the frame's clear in the viewport, as one sample has it" );
+		AssertNear( (sentinel.r, sentinel.g, sentinel.b), outside, "the texture's own texel outside it" );
+	}
+
+	/// <summary>
+	/// A device's first 4x multisampled texture output drawn unseen (a loading scene's view), where a draw whose shader stages
+	/// are still compiling is skipped: the copy the output's scratch is seeded with waits for its stages, so the viewport
+	/// holds the frame's clear, not what the scratch held before (the sentinel or nothing), and the rest keeps its own texels.
+	/// </summary>
+	[TestMethod]
+	public void FirstMultisampledTextureOutputDrawnUnseenHasTheFrame()
+	{
+		var clear = new Color( 0.2f, 0.4f, 0.6f, 1 );
+		var sentinel = new Color( 0.75f, 0.5f, 0.25f, 1 );
+		var cleared = RenderClear( 1, skipDraws: false, clear, sentinel ).Inside;
+		var (inside, outside) = RenderClear( 4, skipDraws: true, clear, sentinel, unseen: true );
 		AssertNear( cleared, inside, "the frame's clear in the viewport, as one sample has it" );
 		AssertNear( (sentinel.r, sentinel.g, sentinel.b), outside, "the texture's own texel outside it" );
 	}

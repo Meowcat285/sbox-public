@@ -274,7 +274,6 @@ internal sealed class RenderFrame
 			IsOutput = final,
 			Size = output.Size,
 			Viewport = View.Viewport,
-			BloomObjects = System.BloomObjects,
 			MinZ = DepthMin,
 			MaxZ = DepthMax,
 			ColorFormat = final && output.Texture is { } texture ? texture.Format : target.Color.Format,
@@ -319,7 +318,9 @@ internal sealed class RenderFrame
 		if ( Stages is not { } stages || !stages.RendersInsideFrame( stage ) ) return;
 
 		var start = Stopwatch.GetTimestamp();
-		var stageTarget = Target( rc, color, final );
+		// The camera's stages come after the bloom layer in the frame (StageLayer reads its objects); the early effects and
+		// the reflections' trace before it, so only these get them
+		var stageTarget = Target( rc, color, final ) with { BloomObjects = System.BloomObjects };
 		rc.Bind( stageTarget );
 		stages.Render( stage, stageTarget );
 		rc.Invalidate();

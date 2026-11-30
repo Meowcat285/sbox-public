@@ -144,6 +144,27 @@ public sealed partial class PassModules : IShaderModules
 		return new UnseenScope( this );
 	}
 
+	// Draws on this thread that must happen (WaitHere): their variants' stages are waited for, unseen or not
+	[System.ThreadStatic] static int waitingHere;
+
+	/// <summary>
+	/// Wait for the stages of the variants asked for on this thread until the scope is disposed, whether drawn unseen or
+	/// compiling in the background: for a draw that must happen (<c>GpuContext.DrawFullscreenWaiting</c>, the copy a
+	/// multisampled output is made from), which would otherwise be skipped while they compile.
+	/// </summary>
+	public static WaitScope WaitHere()
+	{
+		waitingHere++;
+		return default;
+	}
+
+	/// <summary>Ends <see cref="WaitHere"/>.</summary>
+	public readonly struct WaitScope : IDisposable
+	{
+		/// <summary>Ends the scope.</summary>
+		public void Dispose() => waitingHere--;
+	}
+
 	/// <summary>Ends <see cref="Unseen"/>.</summary>
 	public readonly struct UnseenScope( PassModules modules ) : IDisposable
 	{
@@ -770,7 +791,7 @@ public sealed partial class PassModules : IShaderModules
 			// Every stage it needs compiles at once, on the compile threads; then each is waited for in turn, or, in the
 			// background, none is: the shader's programs draw until they're done. Drawn unseen, nothing draws meanwhile
 			foreach ( var kind in Kinds ) Stage( kind, out _, start: true );
-			if ( waiting && !Borealis( module ) && (System.Threading.Volatile.Read( ref unseen ) > 0 || (CompileInBackground && !shader.ModuleOnly)) )
+			if ( waiting && !Borealis( module ) && waitingHere == 0 && (System.Threading.Volatile.Read( ref unseen ) > 0 || (CompileInBackground && !shader.ModuleOnly)) )
 			{
 				System.Threading.Interlocked.Increment( ref pendingAsks );
 				return ModuleProgram.Pending;

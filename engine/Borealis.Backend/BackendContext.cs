@@ -1745,6 +1745,7 @@ internal sealed partial class BackendContext : GpuContext
 	internal override bool DrawFullscreenWaiting( GpuMaterial material, ShaderParameters parameters, StringToken shaderMode )
 	{
 		waitsForPipelines = true;
+		using var stages = PassModules.WaitHere();
 		try
 		{
 			return Fullscreen( material, parameters, shaderMode ) && recording is not null && !recording.List.SkippingDraws;

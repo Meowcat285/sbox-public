@@ -326,17 +326,33 @@ public class LayerTests
 		Assert.IsNull( system.BloomObjects, "nothing glows" );
 	}
 
-	/// <summary>A camera noting the bloom objects each stage is given.</summary>
+	/// <summary>
+	/// A camera noting the bloom objects each stage is given, with ambient occlusion early on async compute and screen-space
+	/// reflections, whose trace runs before the bloom layer: noted by what they're given too.
+	/// </summary>
 	sealed class BloomStages : IRenderStages
 	{
 		public readonly Dictionary<RenderStage, GpuTexture> Bloom = new();
+		public readonly List<GpuTexture> Early = new();
+		public int EarlyRuns;
 		public void Render( RenderStage stage, in StageTarget target ) => Bloom[stage] = target.BloomObjects;
+		public bool HasEarlyPostProcess( RenderStage stage, StageQueue queue ) => stage == RenderStage.AfterDepthPrepass;
+		public void RenderEarlyPostProcess( RenderStage stage, StageQueue queue, in StageTarget target ) => Note( target );
+		public bool HasScreenSpaceReflections => true;
+		public void RenderScreenSpaceReflections( bool history, in StageTarget target ) => Note( target );
+
+		void Note( in StageTarget target )
+		{
+			EarlyRuns++;
+			if ( target.BloomObjects is { } bloom ) Early.Add( bloom );
+		}
 	}
 
 	/// <summary>
 	/// The stages drawn inside the frame after the bloom layer (AfterTransparent and AfterViewmodel, which a camera's bloom
 	/// effect may draw at) are given the bloom objects the frame drew, as the frame's block gives its stages; a frame that
-	/// drew none gives none.
+	/// drew none gives none. The effects run before the bloom layer (ambient occlusion early on async compute, the
+	/// reflections' trace) are given none: it hasn't drawn yet.
 	/// </summary>
 	[TestMethod]
 	public void StagesInsideTheFrameAreGivenItsBloomObjects()
@@ -346,6 +362,7 @@ public class LayerTests
 		world.Add( glow );
 		world.Add( new MeshObject( TestMesh( false ), new Transform( new Vector3( 40, 0, 0 ) ) ) );
 
+		using var async = HeadlessRenderHost.Headless.WithAsyncCompute( true );
 		using var system = new RenderSystem();
 		using var target = ViewTarget.Create( new Vector2Int( 64, 32 ), samples: 1 );
 		var stages = new BloomStages();
@@ -354,6 +371,8 @@ public class LayerTests
 		Assert.IsNotNull( system.BloomObjects, "the bloom layer drew" );
 		Assert.AreSame( system.BloomObjects, stages.Bloom[RenderStage.AfterTransparent] );
 		Assert.AreSame( system.BloomObjects, stages.Bloom[RenderStage.AfterViewmodel] );
+		Assert.IsTrue( stages.EarlyRuns >= 2, $"the early effects and the reflections ran ({stages.EarlyRuns})" );
+		Assert.AreEqual( 0, stages.Early.Count, "and were given no bloom objects" );
 
 		world.Remove( glow );
 		stages.Bloom.Clear();

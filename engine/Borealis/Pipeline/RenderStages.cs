@@ -104,7 +104,11 @@ internal readonly struct StageTarget
 
 	public Rect Viewport { get; init; }
 
-	/// <summary>The bloom objects the frame drew this frame (<see cref="RenderSystem.BloomObjects"/>), or null: what a stage's bloom reads.</summary>
+	/// <summary>
+	/// The bloom objects the frame drew this frame (<see cref="RenderSystem.BloomObjects"/>), or null: what a stage's bloom
+	/// reads. Given only to the camera's stages, which come after the bloom layer; null for the early effects and the
+	/// reflections' trace, which run before it.
+	/// </summary>
 	public GpuTexture BloomObjects { get; init; }
 
 	public float MinZ { get; init; }
