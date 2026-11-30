@@ -152,6 +152,22 @@ public class EnvmapSchedulerTests
 	}
 
 	/// <summary>
+	/// Looking for the shown camera of a scene without one allocates nothing: every scene is asked each frame, the game's
+	/// dozens of prefab caches included, and a boxed component enumerator was 64 bytes each (3.9 KB a frame in the sandbox game).
+	/// </summary>
+	[TestMethod]
+	[TestCategory( Allocations.Category )]
+	public void LookingForNoShownCameraAllocatesNothing()
+	{
+		var scene = new Scene();
+		using var sceneScope = scene.Push();
+		scene.CreateObject();
+
+		Assert.IsNull( BorealisGpuRenderBackend.ShownCamera( scene ) );
+		Allocations.AssertSettles( "looking for a scene's shown camera", () => BorealisGpuRenderBackend.ShownCamera( scene ) );
+	}
+
+	/// <summary>
 	/// A quick first capture (<see cref="SceneBridge.QuickCapture"/>) is refined by a full one once no probe waits for its first
 	/// and no seen probe for a refresh, nearest first, seen or not.
 	/// </summary>

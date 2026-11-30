@@ -46,6 +46,18 @@ public class AllocationTests : RenderGpuTest
 	}
 
 	/// <summary>
+	/// The surface programs' frame start (every device frame, from the frame services on the main thread) allocates nothing
+	/// with no program to retire: the closure of its rare release was made at every call.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( Allocations.Category )]
+	public void SurfaceProgramsFrameStartAllocatesNothing()
+	{
+		using var backend = new BackendDevice( Device );
+		Allocations.AssertSettles( "the surface programs' frame start", () => backend.Surfaces.BeginFrame() );
+	}
+
+	/// <summary>
 	/// Destroying a texture, a buffer and a view, and freeing them once the GPU is done, allocates nothing: their records wait
 	/// in the device's garbage by value, not in a callback each (texture streaming and memory relocation destroy them every
 	/// few frames).

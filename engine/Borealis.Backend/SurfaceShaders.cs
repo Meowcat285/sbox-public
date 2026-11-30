@@ -1027,7 +1027,12 @@ public sealed partial class SurfaceShaders : IDisposable
 			}
 		}
 
-		if ( going is null ) return;
+		if ( going is not null ) Release( going );
+	}
+
+	// On a worker, outside BeginFrame: a lambda there capturing its list made the closure at every call, every frame
+	void Release( List<SurfaceProgram> going )
+	{
 		var task = Task.Run( () =>
 		{
 			foreach ( var program in going ) program.Dispose();

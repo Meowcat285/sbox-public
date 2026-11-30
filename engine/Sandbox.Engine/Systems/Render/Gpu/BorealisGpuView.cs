@@ -205,9 +205,14 @@ internal sealed class BorealisGpuView : Graphics.IFrameView, IDisposable
 			return;
 		}
 
-		using var withColor = RenderTarget.From( Target.ColorTarget, target.DepthTarget );
+		// A depth target bound alone over the frame's colour (a post process's stencil target, each frame): the pair is kept
+		// while it's the same, so binding it allocates nothing
+		if ( withColor is null || withColor.ColorTarget != Target.ColorTarget || withColor.DepthTarget != target.DepthTarget )
+			withColor = RenderTarget.From( Target.ColorTarget, target.DepthTarget );
 		BindTarget( withColor );
 	}
+
+	RenderTarget withColor;
 
 	void BindTarget( RenderTarget target )
 	{

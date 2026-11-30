@@ -385,8 +385,10 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	internal static CameraComponent ShownCamera( Scene scene )
 	{
 		if ( scene.Camera is { IsValid: true, Active: true, RenderTarget: null, IsSceneEditorCamera: false } main ) return main;
+		// The index's own struct enumerator: called once a frame for every scene, prefab caches included (no camera), and a
+		// boxed GetAllComponents enumerator was 64 bytes each
 		CameraComponent best = null;
-		foreach ( var camera in scene.GetAllComponents<CameraComponent>() )
+		foreach ( var camera in scene.Query<CameraComponent>() )
 		{
 			if ( !camera.Active || camera.RenderTarget is not null || camera.IsSceneEditorCamera ) continue;
 			if ( best is null || (camera.IsMainCamera && !best.IsMainCamera) || (camera.IsMainCamera == best.IsMainCamera && camera.Priority > best.Priority) ) best = camera;
