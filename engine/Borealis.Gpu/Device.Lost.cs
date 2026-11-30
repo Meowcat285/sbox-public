@@ -42,9 +42,37 @@ public sealed partial class Device
 
 	/// <summary>
 	/// What the device said when it was lost, taken at that moment: the call that saw it, the driver's fault report and the
-	/// last lists submitted (<see cref="DescribeRecentSubmissions"/>). Null while it isn't lost.
+	/// last lists submitted (<see cref="DescribeRecentSubmissions"/>). Null while it isn't lost, and for a moment after
+	/// <see cref="IsLost"/> turns true, while the thread that saw the loss writes it (<see cref="WaitForLostReport"/>).
 	/// </summary>
-	public string LostReport { get; private set; }
+	public string LostReport => Volatile.Read( ref lostReport );
+
+	// Published last, after what the crash report reads of the loss (lostCall and the rest): seen, those are too
+	string lostReport;
+	long lostTicks;
+
+	/// <summary>How long after the loss <see cref="WaitForLostReport"/> waits for its report at most.</summary>
+	public const double LostReportWaitSeconds = 5;
+
+	/// <summary>
+	/// Once the device is lost, wait until the thread that saw it has written its report (<see cref="LostReport"/>), or
+	/// until <see cref="LostReportWaitSeconds"/> after the loss: one deadline for every caller. Whether the report is there.
+	/// </summary>
+	public bool WaitForLostReport()
+	{
+		if ( !IsLost ) return false;
+		while ( Volatile.Read( ref lostReport ) is null )
+		{
+			var ticks = Interlocked.Read( ref lostTicks );
+			if ( ticks != 0 && System.Diagnostics.Stopwatch.GetElapsedTime( ticks ).TotalSeconds >= LostReportWaitSeconds ) return false;
+			Thread.Sleep( 1 );
+		}
+
+		return true;
+	}
+
+	/// <summary>For the tests: run once the device is marked lost, before the report is written.</summary>
+	internal Action LostMarkedForTests { get; set; }
 
 	/// <summary>
 	/// How long a wait for the GPU may go without it reaching the value before the device is taken as lost. A Windows GPU
@@ -77,6 +105,8 @@ public sealed partial class Device
 	{
 		if ( byDriver ) driverLost = true;
 		if ( Interlocked.Exchange( ref lost, 1 ) != 0 ) return;
+		Interlocked.Exchange( ref lostTicks, System.Diagnostics.Stopwatch.GetTimestamp() );
+		LostMarkedForTests?.Invoke();
 		lostCall = call;
 		lostResult = result ?? (byDriver ? "VK_ERROR_DEVICE_LOST" : null);
 		lostQueue = queue;
@@ -86,7 +116,7 @@ public sealed partial class Device
 		try { report = DescribeRecentSubmissions(); }
 		catch ( Exception e ) { report = $"(couldn't describe the recent submissions: {e.Message})"; }
 
-		LostReport = $"{reason}\n{report}";
+		Volatile.Write( ref lostReport, $"{reason}\n{report}" );
 		message?.Invoke( new DeviceMessage( MessageSeverity.Error, "Borealis.Gpu.DeviceLost", $"Device lost: {reason}" ) );
 	}
 
