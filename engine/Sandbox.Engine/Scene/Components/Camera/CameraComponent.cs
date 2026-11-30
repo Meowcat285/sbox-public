@@ -617,6 +617,19 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 		if ( Scene is null )
 			return;
 
+		if ( !SkipsUnmadePipelines( camera ) )
+		{
+			RenderScreenPanels( timing );
+			return;
+		}
+
+		using ( Borealis.RedrawnEveryFrame.Begin() )
+			RenderScreenPanels( timing );
+	}
+
+	void RenderScreenPanels( ScreenPanel.RenderTiming timing )
+	{
+
 		// Runs on the render thread, so iterate the snapshot PreRender() took rather than
 		// the live object index - walking that while the main thread edits it blows up.
 		foreach ( var c in Scene.renderScreenPanels )

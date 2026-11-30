@@ -73,6 +73,12 @@ public sealed partial class SceneCamera : IDisposable, IManagedCamera, Rendering
 	internal object TakenCommandLists;
 
 	/// <summary>
+	/// Whether this camera is being drawn once (<see cref="RenderToBitmap"/>), not every frame: its command lists and stage
+	/// events wait for pipelines they ask for rather than skipping their draws while workers make them, as nothing draws them again.
+	/// </summary>
+	internal bool RendersOnce;
+
+	/// <summary>
 	/// Queries and runs the camera component's independent effects ahead of their normal stage.
 	/// </summary>
 	internal Func<Rendering.Stage, PostProcessQueue, bool> HasEarlyPostProcessHook;
@@ -1002,7 +1008,19 @@ public sealed partial class SceneCamera : IDisposable, IManagedCamera, Rendering
 	/// </summary>
 	static ISceneRenderer ChildRenderer => SceneRenderer.Current;
 
-	internal void RenderToBitmap( Bitmap bitmap, in ViewSetup config = default ) => SceneRenderer.Current.RenderToBitmap( this, bitmap, config );
+	internal void RenderToBitmap( Bitmap bitmap, in ViewSetup config = default )
+	{
+		var once = RendersOnce;
+		RendersOnce = true;
+		try
+		{
+			SceneRenderer.Current.RenderToBitmap( this, bitmap, config );
+		}
+		finally
+		{
+			RendersOnce = once;
+		}
+	}
 
 	/// <summary>
 	/// Renders the scene from the camera position to a cube texture, capturing all 6 directions.

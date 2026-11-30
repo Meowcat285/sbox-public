@@ -12,7 +12,13 @@ public static partial class Graphics
 	/// </summary>
 	internal static void RenderOverlay()
 	{
-		RenderUiOverlay();
+		// Drawn every frame: doesn't wait for pipelines (CameraComponent.SkipsUnmadePipelines)
+		if ( CameraComponent.DrawsWaitForPipelines ) RenderUiOverlay();
+		else
+		{
+			using ( Borealis.RedrawnEveryFrame.Begin() ) RenderUiOverlay();
+		}
+
 		DebugOverlay.Render();
 		ScreenCaptureUtility.CaptureFrame();
 		ScreenCaptureUtility.DrawRecordingBorder();

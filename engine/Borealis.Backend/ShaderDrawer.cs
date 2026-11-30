@@ -1412,12 +1412,16 @@ public sealed partial class ShaderDrawer : IDisposable
 				objectMemo[ObjectSlot( variant, layout, color, depth, samples )] = new ObjectMemo { Variant = variant, Layout = layout, Ids = ids, Redrawn = redrawn, Color = color, Depth = depth, Samples = samples, Topology = topology, Tools = tools, Stencil = stencil, Found = materialObject };
 			}
 
+			// A .shader's draw has no stand-in while its pipeline is made: said by name once it is
+			if ( redrawn ) gpu.NameSkippedDraws( materialObject.Pipeline );
 			SetViewport( list, viewport );
 			BindObject( list, materialObject, attributes, viewport );
 		}
 		else
 		{
-			list.SetPipeline( Pipeline( variant, color, depth, samples, layout, topology, null, tools, ids, redrawn, stencil ) );
+			var pipeline = Pipeline( variant, color, depth, samples, layout, topology, null, tools, ids, redrawn, stencil );
+			if ( redrawn ) gpu.NameSkippedDraws( pipeline );
+			list.SetPipeline( pipeline );
 			SetViewport( list, viewport );
 			Bind( list, variant, attributes, viewport );
 		}
@@ -1615,9 +1619,7 @@ public sealed partial class ShaderDrawer : IDisposable
 	/// </summary>
 	internal bool Dispatch( CommandList list, ShaderVariant variant, ShaderAttributes attributes, int x, int y, int z )
 	{
-		if ( variant?.Compute?.Bytecode is null ) return false;
-
-		BindForDispatch( list, variant, attributes );
+		if ( variant?.Compute?.Bytecode is null || !BindForDispatch( list, variant, attributes ) ) return false;
 		var (gx, gy, gz) = variant.Compute.Bytecode.ThreadGroupSize;
 		gx = Math.Max( gx, 1 );
 		gy = Math.Max( gy, 1 );
@@ -1642,14 +1644,13 @@ public sealed partial class ShaderDrawer : IDisposable
 	/// </summary>
 	internal bool DispatchIndirect( CommandList list, ShaderVariant variant, ShaderAttributes attributes, BufferHandle arguments, long offset )
 	{
-		if ( variant?.Compute?.Bytecode is null ) return false;
-
-		BindForDispatch( list, variant, attributes );
+		if ( variant?.Compute?.Bytecode is null || !BindForDispatch( list, variant, attributes ) ) return false;
 		list.DispatchIndirect( arguments, offset );
 		return true;
 	}
 
-	void BindForDispatch( CommandList list, ShaderVariant variant, ShaderAttributes attributes )
+	// Bind a dispatch's pipeline and resources; false, binding nothing, when it's skipped while a builder makes its pipeline
+	bool BindForDispatch( CommandList list, ShaderVariant variant, ShaderAttributes attributes )
 	{
 		if ( CheckBindings ) Checks.Check( variant, attributes );
 		if ( MaterialObjects )
@@ -1657,6 +1658,7 @@ public sealed partial class ShaderDrawer : IDisposable
 			// Found in the cache once a variant: an object with no material is never made again
 			if ( !computeObjects.TryGetValue( variant, out var materialObject ) )
 			{
+				if ( ComputeSkipped( variant, Cache.LayoutOf( variant, immediate: true ).Sets ) ) return false;
 				var key = new MaterialObjectCache.Key( null, variant, null, Format.Unknown, Format.Unknown, 0, false, false );
 				computeObjects[variant] = materialObject = Cache.Get( key, immediate: true, (Drawer: this, Variant: variant), static ( s, layout ) => s.Drawer.ComputePipeline( s.Variant, layout.Sets ), ownsPipeline: true );
 			}
@@ -1665,15 +1667,34 @@ public sealed partial class ShaderDrawer : IDisposable
 			if ( cache.PassSpace >= materialObject.Layout.ImmediateBytes )
 			{
 				BindObject( list, materialObject, attributes, default );
-				return;
+				return true;
 			}
 
 			Fallbacks++;
 		}
 
+		if ( !computePipelines.ContainsKey( variant ) && ComputeSkipped( variant, null ) ) return false;
 		list.SetPipeline( ComputePipeline( variant, null ) );
 		Bind( list, variant, attributes, default );
+		return true;
 	}
+
+	/// <summary>
+	/// Whether a dispatch redrawn every frame (<see cref="RedrawnEveryFrame"/>) of <paramref name="variant"/> with these sets
+	/// is skipped for now: its compute pipeline isn't made, and a builder is making it (<see cref="Device.ComputePipelineReady"/>)
+	/// rather than this thread. A compute shader has no stand-in, so its dispatches don't run until then; the caller sees
+	/// <see cref="VariantPending"/>, as for a variant still being made. A one-off dispatch makes its pipeline here.
+	/// </summary>
+	bool ComputeSkipped( ShaderVariant variant, BindingLayoutHandle[] sets )
+	{
+		if ( !RedrawnEveryFrame.Active || !gpu.SkipDrawsUntilReady || gpu.ComputePipelineReady( ComputeInfo( variant, sets ) ) ) return false;
+		pendingVariant = true;
+		ComputeDispatchesSkipped++;
+		return true;
+	}
+
+	/// <summary>Dispatches skipped while a builder made their compute pipeline (<see cref="ComputeSkipped"/>).</summary>
+	public long ComputeDispatchesSkipped { get; private set; }
 
 	// Each compute variant's material object (BindForDispatch)
 	readonly Dictionary<ShaderVariant, MaterialObject> computeObjects = new();

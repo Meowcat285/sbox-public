@@ -192,6 +192,7 @@ public sealed unsafe class CommandList
 
 	// The bound graphics pipeline isn't made yet: draws are skipped
 	bool skippingDraws;
+	PipelineHandle skippingPipeline;
 
 	/// <summary>Whether draws are being skipped: the bound pipeline is one workers are still making.</summary>
 	public bool SkippingDraws => skippingDraws;
@@ -1368,6 +1369,7 @@ public sealed unsafe class CommandList
 		{
 			if ( record.BindPoint == Vulkan.Vk.BindPointCompute ) throw new InvalidOperationException( "Compute pipelines are always made whole" );
 			skippingDraws = true;
+			skippingPipeline = pipeline;
 		}
 		else
 		{
@@ -1732,7 +1734,7 @@ public sealed unsafe class CommandList
 		if ( skippingDraws )
 		{
 			skippedDraws++;
-			device.CountSkippedDraw();
+			device.CountSkippedDraw( skippingPipeline );
 			return false;
 		}
 
