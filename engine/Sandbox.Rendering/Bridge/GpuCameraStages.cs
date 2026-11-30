@@ -49,7 +49,7 @@ internal sealed class GpuCameraStages : IRenderStages, IDisposable
 		};
 		try
 		{
-			Frame.RunStage( target, System.Frame.Constants, View, first, drawStage ??= DrawStage );
+			Frame.RunStage( target, System.Frame.Constants, View, first, drawStage ??= DrawStage, Camera.Attributes );
 		}
 		finally
 		{
@@ -105,7 +105,7 @@ internal sealed class GpuCameraStages : IRenderStages, IDisposable
 		View.LayerType = SceneLayerType.DepthPrepass;
 		try
 		{
-			Frame.RunStage( target, System.Frame.Constants, View, first: false, drawEarly ??= DrawEarly );
+			Frame.RunStage( target, System.Frame.Constants, View, first: false, drawEarly ??= DrawEarly, Camera.Attributes );
 		}
 		finally
 		{

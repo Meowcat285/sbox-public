@@ -407,13 +407,16 @@ internal sealed class BorealisGpuFrame : IDisposable
 	/// at both ends and the frame binds what it draws with again after. <paramref name="first"/> (the frame's first stage)
 	/// clears the frame's pipeline textures before the stage, so ambient occlusion's result is this frame's or none. The
 	/// opaque pass's normals and roughness (<see cref="StageTarget.Normals"/>), when the target has them, are the stage's
-	/// <c>NormalsGBuffer</c>, read by screen-space reflections' trace.
+	/// <c>NormalsGBuffer</c>, read by screen-space reflections' trace. <paramref name="cameraAttributes"/> (the camera's,
+	/// <c>SceneCamera.Attributes</c>, with what <c>Scene.RenderAttributes</c> set) are under what the stage draws, as native's
+	/// hook layers draw with their view's: RUN IT AGAIN's light clusters, dispatched at <c>AfterDepthPrepass</c>, write the
+	/// buffers it sets there.
 	/// </summary>
-	internal void RunStage( in StageTarget target, in GpuViewConstants viewConstants, BorealisGpuView view, bool first, Action draw )
+	internal void RunStage( in StageTarget target, in GpuViewConstants viewConstants, BorealisGpuView view, bool first, Action draw, RenderAttributes cameraAttributes = null )
 	{
 		if ( stageConstants.Length != System.Runtime.CompilerServices.Unsafe.SizeOf<GpuViewConstants>() ) stageConstants = new byte[System.Runtime.CompilerServices.Unsafe.SizeOf<GpuViewConstants>()];
 		System.Runtime.InteropServices.MemoryMarshal.Write( stageConstants, in viewConstants );
-		RunInFrame( target, stageConstants, view, first, draw );
+		RunInFrame( target, stageConstants, view, first, draw, cameraAttributes: cameraAttributes );
 	}
 
 	byte[] stageConstants = [];
