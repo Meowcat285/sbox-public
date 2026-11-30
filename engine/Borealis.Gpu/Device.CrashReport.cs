@@ -98,6 +98,10 @@ public sealed unsafe partial class Device
 	public GpuCrashReport ReportLoss( Func<string, string> shaderSource = null )
 	{
 		if ( !IsLost ) return null;
+
+		// The thread that saw the loss marks it first, then writes what it was doing: built before that, the report would
+		// say nothing of the failing call
+		WaitForLostReport();
 		lock ( lostLock )
 		{
 			lossReport ??= BuildCrashReport();

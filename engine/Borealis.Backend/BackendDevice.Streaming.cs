@@ -467,7 +467,7 @@ public sealed partial class BackendDevice
 		var wait = missingModels.TryGetValue( path, out var before ) ? Math.Min( before.Wait * 2, MissingModelMostSeconds ) : MissingModelSeconds;
 
 		// The content as it was when the read began: one mounted while it read, before this, is a change it hasn't seen
-		var content = readContent.TryGetValue( read, out var began ) ? began.Value : Content.Version;
+		var content = read.AsyncState is System.Runtime.CompilerServices.StrongBox<(int, long)> began ? began.Value : Content.Version;
 		missingModels[path] = (content, Stopwatch.GetTimestamp() + (long)(wait * Stopwatch.Frequency), wait, ++misses);
 	}
 
@@ -494,8 +494,6 @@ public sealed partial class BackendDevice
 	internal bool MissingModelDue( string path )
 		=> missingModels.Count > 0 && !string.IsNullOrEmpty( path ) && missingModels.TryGetValue( path, out var missing ) && (missing.Content != Content.Version || Stopwatch.GetTimestamp() >= missing.RetryAt);
 
-	// Each model read's content version as it began (StartRead)
-	readonly System.Runtime.CompilerServices.ConditionalWeakTable<Task<ModelFile>, System.Runtime.CompilerServices.StrongBox<(int, long)>> readContent = new();
 
 	/// <summary>
 	/// A model's file changed (a reload): forget what was made of it and its read, so the next ask reads and makes it again.
@@ -1037,8 +1035,9 @@ public sealed partial class BackendDevice
 		Interlocked.Increment( ref readsPending );
 		Interlocked.Increment( ref modelReadChanges );
 		QueueWorkItem();
+		// The content version as the read began, as the task's state: what Missing reads
 		var content = new System.Runtime.CompilerServices.StrongBox<(int, long)>( Content.Version );
-		var read = Read( () =>
+		return Read( _ =>
 		{
 			var admitted = false;
 			try
@@ -1052,9 +1051,7 @@ public sealed partial class BackendDevice
 				Interlocked.Decrement( ref readsPending );
 				EndWorkItem( admitted );
 			}
-		} );
-		readContent.AddOrUpdate( read, content );
-		return read;
+		}, content );
 	}
 
 	// On a worker: the model's file, and its materials' files and textures, read and decoded for the thread that makes them

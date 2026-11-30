@@ -112,6 +112,36 @@ public class CrashReportTests
 		} );
 	}
 
+	/// <summary>
+	/// A report asked for the moment the device is marked lost, while the thread that saw the loss is still writing what it
+	/// was doing, waits for that: it names the failing call and carries the device's own report, not an empty one.
+	/// </summary>
+	[TestMethod]
+	[Timeout( 60_000 )]
+	public void AReportAskedForAsTheLossIsMarkedWaitsForWhatItWasDoing()
+	{
+		WithDevice( ( device, reporter ) =>
+		{
+			using var marked = new System.Threading.ManualResetEventSlim( false );
+			device.LostMarkedForTests = () =>
+			{
+				marked.Set();
+				System.Threading.Thread.Sleep( 300 );
+			};
+
+			var writer = new System.Threading.Thread( () => device.MarkLost( "Lost on purpose, slowly", call: "vkQueueSubmit2", result: "VK_ERROR_DEVICE_LOST" ) );
+			writer.Start();
+			Assert.IsTrue( marked.Wait( TimeSpan.FromSeconds( 30 ) ) );
+			Assert.IsTrue( device.IsLost );
+
+			var report = device.ReportLoss();
+			Assert.AreEqual( "vkQueueSubmit2", report.Summary.FailingCall );
+			StringAssert.Contains( report.Diagnostics, "[borealis_gpu] Lost on purpose, slowly" );
+			Assert.IsNotNull( device.LostReport );
+			writer.Join();
+		} );
+	}
+
 	/// <summary>Video memory over the driver's budget when the device is lost groups as native's did: <c>gpu_crash</c>, <c>vram_over_budget</c>.</summary>
 	[TestMethod]
 	[Timeout( 60_000 )]

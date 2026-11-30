@@ -57,7 +57,14 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 	void RenderEarlyPostProcess( Stage stage, PostProcessQueue queue )
 	{
 		if ( !PostProcessSystem.EnablePostProcess || !Graphics.PostProcessEnabled ) return;
-		DrawnPostProcess.RenderEarlyPostProcess( stage, queue );
+		if ( !SkipsUnmadePipelines( sceneCamera ) )
+		{
+			DrawnPostProcess.RenderEarlyPostProcess( stage, queue );
+			return;
+		}
+
+		using ( Borealis.RedrawnEveryFrame.Begin() )
+			DrawnPostProcess.RenderEarlyPostProcess( stage, queue );
 	}
 
 	/// <summary>

@@ -191,14 +191,7 @@ public sealed unsafe class GpuCounters
 		int generation = 0;
 		var name = Gpa.GetDeviceName( context, &text ) == Gpa.Ok ? Gpa.Text( text ) : device.Adapter.Name;
 		Gpa.GetDeviceGeneration( context, &generation );
-		Hardware = (name, Gpa.Generation( generation ), Limit( Gpa.GetDeviceMaxWaveSlots ), Limit( Gpa.GetDeviceMaxVgprs ), Limit( Gpa.GetDeviceMaxLdsBytes ));
-
-		// Each limit on its own: 0 (unknown) when this GPUPerfAPI lacks the call or the call fails
-		int Limit( delegate* unmanaged[Cdecl]< nint, uint*, int > call )
-		{
-			uint value = 0;
-			return call is not null && call( context, &value ) == Gpa.Ok ? (int)value : 0;
-		}
+		Hardware = (name, Gpa.Generation( generation ), Gpa.Limit( Gpa.GetDeviceMaxWaveSlots, context ), Gpa.Limit( Gpa.GetDeviceMaxVgprs, context ), Gpa.Limit( Gpa.GetDeviceMaxLdsBytes, context ));
 
 		// GPA 4 lists counters per session: list them from one made for the purpose
 		nint session;

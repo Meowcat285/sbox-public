@@ -544,48 +544,68 @@ public sealed class GraphicsContext
 			return;
 		}
 
-		if ( info.Samples > 1 )
-		{
-			if ( !resolvedTarget.IsValid || gpu.InfoOf( resolvedTarget ) is var kept && (kept.Width != info.Width || kept.Height != info.Height || kept.Format != info.Format) )
-			{
-				if ( resolvedTarget.IsValid )
-				{
-					owned.Remove( resolvedTarget );
-					layouts.Remove( resolvedTarget );
-					gpu.Destroy( resolvedTarget );
-				}
-
-				resolvedTarget = gpu.CreateTexture( TextureInfo.RenderTarget( info.Width, info.Height, info.Format, name: "Resolved target" ) );
-				SetLayout( resolvedTarget, ImageLayout.Undefined );
-				owned.Add( resolvedTarget );
-			}
-
-			resolvedUsed = System.Diagnostics.Stopwatch.GetTimestamp();
-			resolvedFrame = gpu.FrameNumber;
-			TransitionForWrite( resolvedTarget, ImageLayout.CopyDestination );
-			List.ResolveTexture( Target, resolvedTarget );
-			Transition( resolvedTarget, ImageLayout.CopySource );
-			source = resolvedTarget;
-		}
+		if ( info.Samples > 1 ) source = ResolvedTarget( info );
 
 		// A destination already in CopyDestination (cleared, or copied into) still needs its last write finished first
 		TransitionForWrite( destination, ImageLayout.CopyDestination );
-		var (x, y, w, h) = ViewportInTarget( info );
+
+		// The viewport's texels that are on both images, each landing where it would unclipped: a viewport set for a window's
+		// new size (UI drawn for it) can come a frame ahead of a target still the old size, or start off its corner. Where the
+		// viewport's part of mip 0 isn't all covered, mip 0 is cleared first, so mips made from it read defined texels; other
+		// mips and layers are left alone
 		var to = gpu.InfoOf( destination );
-		(w, h) = (Math.Min( w, to.Width ), Math.Min( h, to.Height ));
-		if ( w > 0 && h > 0 ) List.Blit( source, (x, y, w, h), destination, (0, 0, w, h), Filter.Nearest );
-		else List.ClearTexture( destination, default );
+		var (fromX, toX, width) = CopySpan( Viewport.X, Viewport.Z, info.Width, to.Width );
+		var (fromY, toY, height) = CopySpan( Viewport.Y, Viewport.W, info.Height, to.Height );
+		if ( width < Footprint( Viewport.Z, to.Width ) || height < Footprint( Viewport.W, to.Height ) )
+		{
+			List.ClearTextureMip( destination, default, 0 );
+			if ( width == 0 || height == 0 ) return;
+			TransitionForWrite( destination, ImageLayout.CopyDestination );
+		}
+
+		if ( width > 0 && height > 0 ) List.Blit( source, (fromX, fromY, width, height), destination, (toX, toY, width, height), Filter.Nearest );
+	}
+
+	/// <summary>A multisampled target (<paramref name="info"/>) resolved into a texture of its size and format kept for it, ready to copy from.</summary>
+	TextureHandle ResolvedTarget( in TextureInfo info )
+	{
+		if ( !resolvedTarget.IsValid || gpu.InfoOf( resolvedTarget ) is var kept && (kept.Width != info.Width || kept.Height != info.Height || kept.Format != info.Format) )
+		{
+			if ( resolvedTarget.IsValid )
+			{
+				owned.Remove( resolvedTarget );
+				layouts.Remove( resolvedTarget );
+				gpu.Destroy( resolvedTarget );
+			}
+
+			resolvedTarget = gpu.CreateTexture( TextureInfo.RenderTarget( info.Width, info.Height, info.Format, name: "Resolved target" ) );
+			SetLayout( resolvedTarget, ImageLayout.Undefined );
+			owned.Add( resolvedTarget );
+		}
+
+		resolvedUsed = System.Diagnostics.Stopwatch.GetTimestamp();
+		resolvedFrame = gpu.FrameNumber;
+		TransitionForWrite( resolvedTarget, ImageLayout.CopyDestination );
+		List.ResolveTexture( Target, resolvedTarget );
+		Transition( resolvedTarget, ImageLayout.CopySource );
+		return resolvedTarget;
 	}
 
 	/// <summary>
-	/// The viewport's part of a target <paramref name="info"/> describes, cut to the target: a viewport set for a window's
-	/// new size (UI drawn for it) can come a frame ahead of a target still the old size.
+	/// One axis of a copy of the viewport's span [<paramref name="origin"/>, origin + size) of a source
+	/// <paramref name="source"/> texels long into a destination <paramref name="destination"/> long, the viewport's start at
+	/// the destination's 0: where the texels on both start in each, and how many, in wide arithmetic.
 	/// </summary>
-	(int X, int Y, int Width, int Height) ViewportInTarget( in TextureInfo info )
+	internal static (int From, int To, int Size) CopySpan( float origin, float size, int source, int destination )
 	{
-		var (x, y) = (Math.Clamp( (int)Viewport.X, 0, info.Width ), Math.Clamp( (int)Viewport.Y, 0, info.Height ));
-		return (x, y, Math.Min( (int)Viewport.Z, info.Width - x ), Math.Min( (int)Viewport.W, info.Height - y ));
+		long start = (long)origin, end = start + Math.Max( (long)size, 0 );
+		long from = Math.Clamp( start, 0, source ), until = Math.Clamp( end, 0, source );
+		long to = from - start, toEnd = Math.Min( until - start, destination );
+		return toEnd > to ? ((int)from, (int)to, (int)(toEnd - to)) : (0, 0, 0);
 	}
+
+	/// <summary>How much of a destination <paramref name="destination"/> long a viewport <paramref name="size"/> long covers from its corner.</summary>
+	static int Footprint( float size, int destination ) => (int)Math.Clamp( (long)size, 0, destination );
 
 	/// <summary>
 	/// Whether the viewport is the whole of a multisampled target (<paramref name="info"/>) and <paramref name="destination"/>'s
@@ -999,23 +1019,34 @@ public sealed class GraphicsContext
 	/// <summary>
 	/// Copy the target into a new texture with <paramref name="mips"/> mips and generate them with
 	/// <paramref name="downsample"/> (<c>downsample_cs.shader</c>, method <paramref name="method"/>), as
-	/// <c>Graphics.GrabFrameTexture</c> does. The copy is the viewport's size (cut to the target), read from its corner. It's left readable.
+	/// <c>Graphics.GrabFrameTexture</c> does. The copy is the viewport's part that's on the target, read from its corner (a
+	/// multisampled target resolved first); <paramref name="mips"/> is capped to the chain that size has. It's left readable.
 	/// </summary>
 	public TextureHandle GrabFrame( int mips, ShaderFile downsample, int method, string name = null )
 	{
+		// The viewport's part that's on the target (a viewport can come a frame ahead of a resize, or start off its corner),
+		// at least 1x1 (cleared, when none is), with no more mips than that size has
 		var info = gpu.InfoOf( Target );
-		var (x, y, width, height) = ViewportInTarget( info );
-		var grab = CreateTarget( Math.Max( width, 1 ), Math.Max( height, 1 ), info.Format, mips, name ?? "Frame grab" );
+		var (fromX, _, width) = CopySpan( Viewport.X, Viewport.Z, info.Width, int.MaxValue );
+		var (fromY, _, height) = CopySpan( Viewport.Y, Viewport.W, info.Height, int.MaxValue );
+		if ( width == 0 || height == 0 ) (width, height) = (0, 0);
+		var (grabWidth, grabHeight) = (Math.Max( width, 1 ), Math.Max( height, 1 ));
+		mips = Math.Clamp( mips, 1, MipChainLength( grabWidth, grabHeight ) );
+		var grab = CreateTarget( grabWidth, grabHeight, info.Format, mips, name ?? "Frame grab" );
 
 		EndScope();
 		Transition( Target, ImageLayout.CopySource );
+		var source = info.Samples > 1 ? ResolvedTarget( info ) : Target;
 		Transition( grab, ImageLayout.CopyDestination );
-		if ( width > 0 && height > 0 ) List.Blit( Target, (x, y, width, height), grab, (0, 0, width, height), Filter.Nearest );
+		if ( width > 0 && height > 0 ) List.Blit( source, (fromX, fromY, width, height), grab, (0, 0, width, height), Filter.Nearest );
 		else List.ClearTexture( grab, default );
 		if ( mips > 1 ) GenerateMips( grab, downsample, method );
 		Transition( grab, ImageLayout.ShaderRead );
 		return grab;
 	}
+
+	/// <summary>The mips a <paramref name="width"/> by <paramref name="height"/> texture can have: down to 1x1.</summary>
+	internal static int MipChainLength( int width, int height ) => System.Numerics.BitOperations.Log2( (uint)Math.Max( Math.Max( width, height ), 1 ) ) + 1;
 
 	// The attributes of this context's own passes (mips, the depth chain), emptied and reused for each: none overlaps another
 	ShaderAttributes passAttributes;

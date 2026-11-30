@@ -192,6 +192,7 @@ public sealed unsafe class CommandList
 
 	// The bound graphics pipeline isn't made yet: draws are skipped
 	bool skippingDraws;
+	PipelineHandle skippingPipeline;
 
 	/// <summary>Whether draws are being skipped: the bound pipeline is one workers are still making.</summary>
 	public bool SkippingDraws => skippingDraws;
@@ -1146,6 +1147,8 @@ public sealed unsafe class CommandList
 
 			if ( color.ResolveTarget.IsValid )
 			{
+				ref var resolve = ref device.Get( color.ResolveTarget );
+				(width, height) = (Math.Min( width, (uint)Math.Max( resolve.Info.Width, 1 ) ), Math.Min( height, (uint)Math.Max( resolve.Info.Height, 1 ) ));
 				attachments[i].resolveMode = IsIntegerFormat( record.Info.Format ) ? Vulkan.Vk.ResolveModeSampleZero : Vulkan.Vk.ResolveModeAverage;
 				attachments[i].resolveImageView = device.AttachmentView( color.ResolveTarget, 0, 0, color.Srgb );
 				attachments[i].resolveImageLayout = VkImageLayout.ColorAttachmentOptimal;
@@ -1160,8 +1163,8 @@ public sealed unsafe class CommandList
 			ref var record = ref device.Get( depth.Texture );
 			hasStencil = record.Info.Format.HasStencil();
 
-			// The render area is the smallest attachment's: a depth target left a size behind its colour target (a view being
-			// resized) mustn't be drawn past its end
+			// The render area is the smallest attachment's, resolve targets included: a depth target left a size behind its
+			// colour target (a view being resized) mustn't be drawn past its end
 			var (depthWidth, depthHeight) = ((uint)Math.Max( record.Info.Width >> depth.Mip, 1 ), (uint)Math.Max( record.Info.Height >> depth.Mip, 1 ));
 			(width, height) = colors.Length == 0 ? (depthWidth, depthHeight) : (Math.Min( width, depthWidth ), Math.Min( height, depthHeight ));
 
@@ -1189,6 +1192,8 @@ public sealed unsafe class CommandList
 			// Sample zero is the one mode every device resolves depth and stencil with
 			if ( depth.ResolveTarget.IsValid )
 			{
+				ref var resolve = ref device.Get( depth.ResolveTarget );
+				(width, height) = (Math.Min( width, (uint)Math.Max( resolve.Info.Width, 1 ) ), Math.Min( height, (uint)Math.Max( resolve.Info.Height, 1 ) ));
 				depthAttachment.resolveMode = Vulkan.Vk.ResolveModeSampleZero;
 				depthAttachment.resolveImageView = device.AttachmentView( depth.ResolveTarget, 0, 0, false );
 				depthAttachment.resolveImageLayout = VkImageLayout.DepthStencilAttachmentOptimal;
@@ -1269,10 +1274,16 @@ public sealed unsafe class CommandList
 	{
 		Recording();
 		if ( !rendering ) throw new InvalidOperationException( "Not rendering" );
+
+		// Kept inside the render area, which can be smaller than the target the caller sized the region from
+		var (left, clearWidth) = Clip( x, width, RenderSize.Width );
+		var (top, clearHeight) = Clip( y, height, RenderSize.Height );
+		if ( clearWidth == 0 || clearHeight == 0 ) return;
+
 		var depth = new VkClearAttachment { aspectMask = Vulkan.Vk.AspectDepth };
 		var rect = new VkClearRect
 		{
-			rect = new VkRect2D { offset = new VkOffset2D { x = x, y = y }, extent = new VkExtent2D { width = (uint)width, height = (uint)height } },
+			rect = new VkRect2D { offset = new VkOffset2D { x = left, y = top }, extent = new VkExtent2D { width = clearWidth, height = clearHeight } },
 			layerCount = 1,
 		};
 		vk.vkCmdClearAttachments( Handle, 1, &depth, 1, &rect );
@@ -1302,23 +1313,31 @@ public sealed unsafe class CommandList
 		fixed ( VkViewport* viewport = &lastViewport ) vk.vkCmdSetViewport( Handle, 0, 1, viewport );
 	}
 
-	/// <summary>Set the scissor rectangle. While rendering it's kept inside the render area, which can be smaller than the target a caller sized it from.</summary>
+	/// <summary>
+	/// Set the scissor rectangle: both its corners are kept inside the render area while rendering (which can be smaller
+	/// than the target a caller sized it from), and at or past zero always, so x = -10 with width 20 leaves 10 pixels.
+	/// </summary>
 	public void SetScissor( int x, int y, int width, int height )
 	{
-		(x, y) = (Math.Max( x, 0 ), Math.Max( y, 0 ));
-		if ( rendering )
-		{
-			(x, y) = (Math.Min( x, RenderSize.Width ), Math.Min( y, RenderSize.Height ));
-			(width, height) = (Math.Min( width, RenderSize.Width - x ), Math.Min( height, RenderSize.Height - y ));
-		}
-
-		var rect = new VkRect2D { offset = new VkOffset2D { x = x, y = y }, extent = new VkExtent2D { width = (uint)Math.Max( width, 0 ), height = (uint)Math.Max( height, 0 ) } };
+		var (left, clipWidth) = Clip( x, width, rendering ? RenderSize.Width : int.MaxValue );
+		var (top, clipHeight) = Clip( y, height, rendering ? RenderSize.Height : int.MaxValue );
+		var rect = new VkRect2D { offset = new VkOffset2D { x = left, y = top }, extent = new VkExtent2D { width = clipWidth, height = clipHeight } };
 		if ( scissorSet && lastScissor.offset.x == rect.offset.x && lastScissor.offset.y == rect.offset.y && lastScissor.extent.width == rect.extent.width && lastScissor.extent.height == rect.extent.height ) return;
 
 		lastScissor = rect;
 		scissorSet = true;
 		vk.vkCmdSetScissor( Handle, 0, 1, &rect );
 	}
+
+	/// <summary>The span [<paramref name="start"/>, start + size) cut to [0, <paramref name="limit"/>), in wide arithmetic: where it starts and what's left.</summary>
+	internal static (int Start, uint Size) Clip( int start, int size, int limit )
+	{
+		long from = Math.Clamp( (long)start, 0, limit ), to = Math.Clamp( (long)start + Math.Max( size, 0 ), 0, limit );
+		return ((int)from, (uint)Math.Max( to - from, 0 ));
+	}
+
+	/// <summary>The scissor last set, for the tests.</summary>
+	internal (int X, int Y, uint Width, uint Height) ScissorForTests => (lastScissor.offset.x, lastScissor.offset.y, lastScissor.extent.width, lastScissor.extent.height);
 
 	/// <summary>Set depth bias, for pipelines made with <see cref="GraphicsPipelineInfo.DepthBias"/>.</summary>
 	public void SetDepthBias( float constant, float slope, float clamp = 0 )
@@ -1350,6 +1369,7 @@ public sealed unsafe class CommandList
 		{
 			if ( record.BindPoint == Vulkan.Vk.BindPointCompute ) throw new InvalidOperationException( "Compute pipelines are always made whole" );
 			skippingDraws = true;
+			skippingPipeline = pipeline;
 		}
 		else
 		{
@@ -1714,7 +1734,7 @@ public sealed unsafe class CommandList
 		if ( skippingDraws )
 		{
 			skippedDraws++;
-			device.CountSkippedDraw();
+			device.CountSkippedDraw( skippingPipeline );
 			return false;
 		}
 
@@ -2211,11 +2231,18 @@ public sealed unsafe class CommandList
 	/// Clear a whole colour texture, or depth and stencil, in <see cref="ImageLayout.CopyDestination"/>.
 	/// </summary>
 	public void ClearTexture( TextureHandle texture, System.Numerics.Vector4 color = default, float depth = 0, byte stencil = 0 )
+		=> Clear( texture, color, depth, stencil, 0, Vulkan.Vk.RemainingMipLevels, 0, Vulkan.Vk.RemainingArrayLayers );
+
+	/// <summary>Clear one mip of one layer of a colour texture in <see cref="ImageLayout.CopyDestination"/>, leaving the rest.</summary>
+	public void ClearTextureMip( TextureHandle texture, System.Numerics.Vector4 color, int mip, int layer = 0 )
+		=> Clear( texture, color, 0, 0, (uint)mip, 1, (uint)layer, 1 );
+
+	void Clear( TextureHandle texture, System.Numerics.Vector4 color, float depth, byte stencil, uint baseMip, uint mips, uint baseLayer, uint layers )
 	{
 		OutsideRendering();
 		FlushBarriers();
 		ref var record = ref device.Get( texture );
-		var range = new VkImageSubresourceRange { aspectMask = record.Aspect, levelCount = Vulkan.Vk.RemainingMipLevels, layerCount = Vulkan.Vk.RemainingArrayLayers };
+		var range = new VkImageSubresourceRange { aspectMask = record.Aspect, baseMipLevel = baseMip, levelCount = mips, baseArrayLayer = baseLayer, layerCount = layers };
 		var value = new VkClearValue();
 
 		if ( record.Info.Format.IsDepth() )

@@ -325,8 +325,21 @@ internal sealed class LodStore : IDisposable
 	/// <summary>The vertex layouts of the ranges built, and how many of each: which texture coordinates were weighed.</summary>
 	public readonly ConcurrentDictionary<string, int> FieldsSeen = new();
 
-	// A vertex buffer's layout as FieldsSeen names it, made once per buffer rather than per range
-	static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Borealis.Source2.Models.VertexField[], string> layoutNames = new();
+	// A vertex buffer's layout as FieldsSeen names it, made once per run of ranges from the same buffer on a thread rather
+	// than per range (a table by buffer kept a weak entry per buffer, which the collector walks at every collection)
+	[ThreadStatic] static Borealis.Source2.Models.VertexField[] lastFields;
+	[ThreadStatic] static string lastLayoutName;
+
+	static string LayoutName( Borealis.Source2.Models.VertexField[] fields )
+	{
+		if ( !ReferenceEquals( fields, lastFields ) )
+		{
+			lastLayoutName = string.Join( " ", fields.Select( f => f.ToString() ) );
+			lastFields = fields;
+		}
+
+		return lastLayoutName;
+	}
 
 	/// <summary>Built ranges no GPU-driven colour pass has drawn, so not published, and their triangles.</summary>
 	public (int Ranges, long Triangles) WaitingForColor
@@ -574,7 +587,7 @@ internal sealed class LodStore : IDisposable
 					}
 
 					using var attributes = new Attributes( s.Vertices, s.Position, s.VertexBase, min, count == 0 ? 0 : (int)(max - min + 1), Scratch );
-					FieldsSeen.AddOrUpdate( layoutNames.GetValue( s.Vertices.Fields, static fields => string.Join( " ", fields.Select( f => f.ToString() ) ) ), 1, static ( _, n ) => n + 1 );
+					FieldsSeen.AddOrUpdate( LayoutName( s.Vertices.Fields ), 1, static ( _, n ) => n + 1 );
 					var key = CacheFolder is null ? null : Key( indices, attributes.Positions.AsSpan( 0, attributes.VertexCount ), attributes.Sets, attributes.Normals, attributes.Colors, attributes.VertexCount );
 					var empty = false;
 					var cached = key is null ? null : ReadCached( key, out empty );

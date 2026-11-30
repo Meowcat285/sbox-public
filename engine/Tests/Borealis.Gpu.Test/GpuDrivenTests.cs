@@ -4916,16 +4916,19 @@ public class GpuDrivenTests : RenderGpuTest
 			Assert.IsTrue( Same( roomy, exact ), $"the frame with room to spare ({Differences( roomy, exact )})" );
 			backend.MeshletCompactedLimit = int.MaxValue;
 
-			// One job less room than asked for, in rows of two: those past the room draw whole, the dispatch covers the jobs
-			// that fit and no more (the asked count passes the room)
-			backend.MeshletJobLimit = (int)asked.Asked - 1;
-			backend.MeshletCopyWidth = 2;
+			// One job less room than asked for, in rows of two (one when the room is odd, so the rows end with the room and a
+			// dispatch past it needs one more): those past the room draw whole, the dispatch covers the jobs that fit and no more
+			// (the asked count passes the room)
+			var room = (int)asked.Asked - 1;
+			var width = room % 2 == 0 ? 2 : 1;
+			backend.MeshletJobLimit = room;
+			backend.MeshletCopyWidth = width;
 			Frame();
 			ZeroCompacted();
 			var tight = Frame();
 			var held = Jobs();
 			Assert.AreEqual( asked.Asked, held.Asked, "every job asked for is counted, past the room" );
-			Assert.IsTrue( held.X <= 2 && held.Z == 1 && held.Y <= asked.Asked / 2, $"the copy dispatch stays within the room's rows ({held.X} x {held.Y} x {held.Z} for {held.Asked} asked)" );
+			Assert.IsTrue( held.X <= width && held.Z == 1 && held.Y <= room / width, $"the copy dispatch stays within the room's rows ({held.X} x {held.Y} x {held.Z} for {held.Asked} asked, rows of {width})" );
 			Assert.IsTrue( held.Y >= 1 && held.X >= 1, $"and copies the jobs that fit ({held.X} x {held.Y})" );
 			Assert.IsTrue( Same( roomy, tight ), $"the fragments without room drew whole, as they'd have drawn kept ({Differences( roomy, tight )})" );
 
