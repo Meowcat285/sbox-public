@@ -340,6 +340,58 @@ public class BorealisGpuTexturesTest
 	}
 
 	/// <summary>
+	/// A DXT3 texture is copied as BC2 at its own size, with its blocks as they were made, and reads back as exactly its
+	/// blocks: rows of them, a part block rounding up (5x6 texels are 2x2 blocks).
+	/// It was the transparent pixel a texture with nothing to read gets, so alpha testing threw every pixel away. Read back
+	/// as blocks: the engine's image converter has no DXT3 decoder.
+	/// </summary>
+	[TestMethod]
+	[DataRow( 4, 4 )]
+	[DataRow( 5, 6 )]
+	public void Dxt3TexturesKeepTheirBlocks( int width, int height )
+	{
+		RequireVulkan();
+		using var borealis = BorealisGpuRenderBackend.Create( validation: true );
+
+		// 4x4 blocks: 4 bits of alpha a texel, rows 15, 10, 5 and 0; then red as both colour endpoints, every index 0
+		var blocks = (width + 3) / 4 * ((height + 3) / 4);
+		var data = new byte[blocks * 16];
+		for ( int i = 0; i < blocks; i++ )
+		{
+			var block = data.AsSpan( i * 16, 16 );
+			block[0] = block[1] = 0xFF;
+			block[2] = block[3] = 0xAA;
+			block[4] = block[5] = 0x55;
+			BitConverter.TryWriteBytes( block[8..], (ushort)(0xF800 | i) );
+			BitConverter.TryWriteBytes( block[10..], (ushort)0xF800 );
+		}
+
+		using var texture = Texture.Create( width, height, ImageFormat.DXT3 ).WithData( data ).Finish();
+
+		var info = borealis.Device.InfoOf( borealis.TextureOf( texture ) );
+		Assert.AreEqual( Borealis.Gpu.Format.BC2Unorm, info.Format, "copied in its own format" );
+		Assert.AreEqual( (width, height), (info.Width, info.Height), "at its own size" );
+
+		byte[] read = null;
+		using ( Graphics.Scope.CreateOn( borealis ) )
+		{
+			borealis.ReadTextureAsync( texture, d => read = d.ToArray() );
+		}
+
+		for ( int i = 0; i < 200 && read is null; i++ )
+		{
+			borealis.WaitIdle();
+			borealis.PollReadbacks();
+			System.Threading.Thread.Sleep( 10 );
+		}
+
+		Assert.IsNotNull( read, "read back" );
+		Assert.AreEqual( data.Length, read.Length, "its blocks, no more" );
+		CollectionAssert.AreEqual( data, read, "its blocks, alpha and colour" );
+		Assert.AreEqual( 0, borealis.ValidationErrors );
+	}
+
+	/// <summary>
 	/// With the device the process's, reading a texture back - at once or asynchronously - reads the device's copy.
 	/// </summary>
 	[TestMethod]

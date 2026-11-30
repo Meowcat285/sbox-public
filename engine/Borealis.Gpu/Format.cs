@@ -90,6 +90,10 @@ public enum Format
 	BC7Unorm,
 	/// <summary>BC7, sRGB.</summary>
 	BC7Srgb,
+	/// <summary>BC2 (DXT3): explicit 4-bit alpha. After the rest, so the formats before it keep their values.</summary>
+	BC2Unorm,
+	/// <summary>BC2, sRGB.</summary>
+	BC2Srgb,
 }
 
 /// <summary>
@@ -108,7 +112,7 @@ public static class Formats
 
 	/// <summary>Whether it has an sRGB form, so textures in it get linear and sRGB views.</summary>
 	public static bool HasSrgb( this Format format ) => format is Format.RGBA8Unorm or Format.RGBA8Srgb or Format.BGRA8Unorm or Format.BGRA8Srgb
-		or Format.BC1Unorm or Format.BC1Srgb or Format.BC3Unorm or Format.BC3Srgb or Format.BC7Unorm or Format.BC7Srgb;
+		or Format.BC1Unorm or Format.BC1Srgb or Format.BC2Unorm or Format.BC2Srgb or Format.BC3Unorm or Format.BC3Srgb or Format.BC7Unorm or Format.BC7Srgb;
 
 	/// <summary>The linear form of an sRGB format, or the format itself.</summary>
 	public static Format Linear( this Format format ) => format switch
@@ -116,6 +120,7 @@ public static class Formats
 		Format.RGBA8Srgb => Format.RGBA8Unorm,
 		Format.BGRA8Srgb => Format.BGRA8Unorm,
 		Format.BC1Srgb => Format.BC1Unorm,
+		Format.BC2Srgb => Format.BC2Unorm,
 		Format.BC3Srgb => Format.BC3Unorm,
 		Format.BC7Srgb => Format.BC7Unorm,
 		_ => format,
@@ -127,6 +132,7 @@ public static class Formats
 		Format.RGBA8Unorm => Format.RGBA8Srgb,
 		Format.BGRA8Unorm => Format.BGRA8Srgb,
 		Format.BC1Unorm => Format.BC1Srgb,
+		Format.BC2Unorm => Format.BC2Srgb,
 		Format.BC3Unorm => Format.BC3Srgb,
 		Format.BC7Unorm => Format.BC7Srgb,
 		_ => format,
@@ -144,7 +150,7 @@ public static class Formats
 		Format.RGB32Float => 12,
 		Format.RGBA32Uint or Format.RGBA32Float => 16,
 		Format.BC1Unorm or Format.BC1Srgb or Format.BC4Unorm => 8,
-		Format.BC3Unorm or Format.BC3Srgb or Format.BC5Unorm or Format.BC6HUfloat or Format.BC7Unorm or Format.BC7Srgb => 16,
+		Format.BC2Unorm or Format.BC2Srgb or Format.BC3Unorm or Format.BC3Srgb or Format.BC5Unorm or Format.BC6HUfloat or Format.BC7Unorm or Format.BC7Srgb => 16,
 		_ => 0,
 	};
 
@@ -189,6 +195,8 @@ public static class Formats
 		Format.D32FloatS8Uint => VkFormat.D32SfloatS8Uint,
 		Format.BC1Unorm => VkFormat.Bc1RgbaUnorm,
 		Format.BC1Srgb => VkFormat.Bc1RgbaSrgb,
+		Format.BC2Unorm => VkFormat.Bc2Unorm,
+		Format.BC2Srgb => VkFormat.Bc2Srgb,
 		Format.BC3Unorm => VkFormat.Bc3Unorm,
 		Format.BC3Srgb => VkFormat.Bc3Srgb,
 		Format.BC4Unorm => VkFormat.Bc4Unorm,

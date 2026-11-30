@@ -165,6 +165,8 @@ internal enum VkFormat
 	D32SfloatS8Uint = 130,
 	Bc1RgbaUnorm = 133,
 	Bc1RgbaSrgb = 134,
+	Bc2Unorm = 135,
+	Bc2Srgb = 136,
 	Bc3Unorm = 137,
 	Bc3Srgb = 138,
 	Bc4Unorm = 139,

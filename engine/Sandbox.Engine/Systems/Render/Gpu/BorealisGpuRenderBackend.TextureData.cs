@@ -21,6 +21,9 @@ internal sealed partial class BorealisGpuRenderBackend
 		var format = UploadFormatOf( texture.ImageFormat );
 		if ( format == GpuFormat.Unknown ) return null;
 
+		// A device that can't sample a compressed format (no BC support) takes it as it took formats with no form here
+		if ( format.IsCompressed() && !gpu.Supports( format, TextureUsage.Sampled ) ) return null;
+
 		var desc = texture.Desc;
 		var volume = desc.m_nFlags.Contains( NativeEngine.RuntimeTextureSpecificationFlags.TSPEC_VOLUME_TEXTURE );
 		var info = new TextureInfo
@@ -157,6 +160,7 @@ internal sealed partial class BorealisGpuRenderBackend
 	static GpuFormat UploadFormatOf( ImageFormat format ) => format switch
 	{
 		ImageFormat.DXT1 or ImageFormat.DXT1_ONEBITALPHA => GpuFormat.BC1Unorm,
+		ImageFormat.DXT3 => GpuFormat.BC2Unorm,
 		ImageFormat.DXT5 => GpuFormat.BC3Unorm,
 		ImageFormat.ATI1N => GpuFormat.BC4Unorm,
 		ImageFormat.ATI2N => GpuFormat.BC5Unorm,

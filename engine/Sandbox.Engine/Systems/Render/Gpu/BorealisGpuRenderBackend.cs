@@ -3556,6 +3556,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		GpuFormat.RGB10A2Unorm => ImageFormat.RGBA1010102,
 		GpuFormat.RG11B10Float => ImageFormat.R11G11B10F,
 		GpuFormat.BC1Unorm => ImageFormat.DXT1,
+		GpuFormat.BC2Unorm => ImageFormat.DXT3,
 		GpuFormat.BC3Unorm => ImageFormat.DXT5,
 		GpuFormat.BC4Unorm => ImageFormat.ATI1N,
 		GpuFormat.BC5Unorm => ImageFormat.ATI2N,

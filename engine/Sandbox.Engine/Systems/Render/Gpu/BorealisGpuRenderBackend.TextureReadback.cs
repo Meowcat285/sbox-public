@@ -117,6 +117,13 @@ internal sealed partial class BorealisGpuRenderBackend
 	}
 
 	/// <summary>
+	/// Bytes a copy of mip 0 to a buffer writes (<see cref="Borealis.Gpu.CommandList.CopyTextureToBuffer"/>): rows tightly packed, of blocks
+	/// when compressed (a part block rounds up), every slice of a volume.
+	/// </summary>
+	internal static int ReadbackBytes( in TextureInfo info )
+		=> info.Format.RowPitch( info.Width ) * info.Format.Rows( info.Height ) * (info.Dimension == TextureDimension.Texture3D ? Math.Max( info.Depth, 1 ) : 1);
+
+	/// <summary>
 	/// Read mip 0 of <paramref name="texture"/> back without waiting: copied to a readback buffer at this point of the block
 	/// being recorded, and handed to <paramref name="callback"/> on a worker once the GPU has done it, as
 	/// <see cref="ReadBufferAsync"/> hands back buffers. Its bytes are the texture's format, rows tightly packed.
@@ -126,7 +133,7 @@ internal sealed partial class BorealisGpuRenderBackend
 		_ = Recording;
 		var handle = TextureOf( texture );
 		var info = gpu.InfoOf( handle );
-		var size = info.Width * info.Height * info.Format.BytesPerBlock();
+		var size = ReadbackBytes( info );
 
 		if ( size != textureReadSize )
 		{
