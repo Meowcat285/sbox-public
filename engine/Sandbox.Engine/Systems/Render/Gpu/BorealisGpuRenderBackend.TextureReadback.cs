@@ -29,17 +29,31 @@ internal sealed partial class BorealisGpuRenderBackend
 
 		var handle = TextureOf( texture );
 		var info = gpu.InfoOf( handle );
-		var volume = info.Dimension == TextureDimension.Texture3D;
-		var slices = volume ? Math.Max( info.Depth >> mip, 1 ) : ArrayLayersOf( info );
-		if ( mip < 0 || mip >= info.Mips || slice < 0 || slice >= slices || info.Samples > 1 ) return false;
-		if ( ReadFormatOf( info.Format ) is not { } read ) return false;
-
-		int width = Math.Max( info.Width >> mip, 1 ), height = Math.Max( info.Height >> mip, 1 );
-		if ( source.x < 0 || source.y < 0 || source.x + source.w > width || source.y + source.h > height ) return false;
+		if ( mip < 0 ) return false;
 
 		var pixel = NativeEngine.ImageLoader.GetMemRequired( 1, 1, 1, 1, format );
 		if ( pixel <= 0 ) return false;
 		stride = stride > 0 ? stride : destination.w * pixel;
+
+		// A material's texture streams: its image holds the mips drawn so far, the finest of them smaller than the texture.
+		// The texture's mip is the image's that many down; a finer one is read from the file, or scaled up from the image's
+		// finest where the file doesn't hold it (a web-streamed texture's prefix)
+		var missing = MipsShort( texture.Width, info.Width );
+		if ( mip < missing )
+		{
+			if ( info.Dimension != TextureDimension.Texture2D || info.Samples > 1 || slice < 0 || slice >= ArrayLayersOf( info ) ) return false;
+			return ReadStreamedFromFile( texture, source, slice, mip, destination, data, format, pixel, stride )
+				|| ReadScaledUp( handle, info, source, slice, mip - missing, destination, data, format, pixel, stride );
+		}
+
+		mip -= missing;
+		var volume = info.Dimension == TextureDimension.Texture3D;
+		var slices = volume ? Math.Max( info.Depth >> mip, 1 ) : ArrayLayersOf( info );
+		if ( mip >= info.Mips || slice < 0 || slice >= slices || info.Samples > 1 ) return false;
+		if ( ReadFormatOf( info.Format ) is not { } read ) return false;
+
+		int width = Math.Max( info.Width >> mip, 1 ), height = Math.Max( info.Height >> mip, 1 );
+		if ( source.x < 0 || source.y < 0 || source.x + source.w > width || source.y + source.h > height ) return false;
 
 		// The copy holds every slice of a volume: refused before anything's allocated or submitted when one buffer can't hold
 		// it (a 1024x1024x512 RGBA8 volume's 2 GiB), however small the slice read
@@ -55,6 +69,86 @@ internal sealed partial class BorealisGpuRenderBackend
 		}
 		finally
 		{
+			if ( !kept ) gpu.Destroy( readback );
+		}
+	}
+
+	/// <summary>
+	/// How many mips finer than its image's finest a texture has: a streamed material texture's image holds only the mips
+	/// drawn so far. 0 for an image the texture's size.
+	/// </summary>
+	internal static int MipsShort( int textureWidth, int imageWidth )
+	{
+		var shift = 0;
+		while ( shift < 16 && Math.Max( imageWidth << shift, 1 ) < textureWidth ) shift++;
+		return shift;
+	}
+
+	/// <summary>
+	/// A rectangle of a streamed material texture's mip its image doesn't hold, read from its compiled file: false when the
+	/// file doesn't hold that mip either (a web-streamed texture's prefix) or it isn't a streamed texture.
+	/// </summary>
+	unsafe bool ReadStreamedFromFile( Texture texture, NativeRect source, int slice, int mip, NativeRect destination, IntPtr data, ImageFormat format, int pixel, int stride )
+	{
+		if ( MaterialTextureOf( texture )?.Stream is not { Path: { } path } ) return false;
+
+		Borealis.Source2.Materials.TextureFile file = null;
+		try
+		{
+			file = Borealis.Backend.TextureStreamer.ReadMips( files, path, mip );
+			if ( file is null || mip >= file.Mips || mip < file.TopMip || slice >= file.Slices ) return false;
+			if ( ImageFormatOf( file.Format ) is not { } stored ) return false;
+
+			int width = Math.Max( file.Width >> mip, 1 ), height = Math.Max( file.Height >> mip, 1 );
+			var sliceBytes = file.Format.RowPitch( width ) * file.Format.Rows( height );
+			return CopyPixels( file.Mip( mip ).Slice( sliceBytes * slice, sliceBytes ), stored, file.Format.IsCompressed(), width, height, source, destination, data, format, pixel, stride );
+		}
+		catch ( Exception e ) when ( e is System.IO.IOException or System.IO.InvalidDataException )
+		{
+			return false;
+		}
+		finally
+		{
+			file?.Release();
+		}
+	}
+
+	/// <summary>
+	/// A rectangle of a mip finer than an image holds (<paramref name="below"/> mips finer than its finest, negative), each
+	/// texel the nearest of the image's finest mip: what's resident, at the size asked for.
+	/// </summary>
+	unsafe bool ReadScaledUp( TextureHandle handle, in TextureInfo info, NativeRect source, int slice, int below, NativeRect destination, IntPtr data, ImageFormat format, int pixel, int stride )
+	{
+		if ( ReadFormatOf( info.Format ) is not { } read || ReadbackBytes( info ) is not { } size ) return false;
+
+		var shift = -below;
+		var finest = new NativeRect { x = 0, y = 0, w = info.Width, h = info.Height };
+		var bytes = info.Width * info.Height * pixel;
+		var whole = System.Buffers.ArrayPool<byte>.Shared.Rent( bytes );
+		var readback = AcquirePixelReadback( size, out var kept );
+		try
+		{
+			fixed ( byte* into = whole )
+			{
+				if ( !CopyPixels( ReadTextureToBuffer( handle, readback, 0, slice ).Slice( 0, size ), read.Format, info.Format.IsCompressed(), info.Width, info.Height, finest, finest, (IntPtr)into, format, pixel, info.Width * pixel ) ) return false;
+			}
+
+			int width = info.Width << shift, height = info.Height << shift;
+			if ( source.x < 0 || source.y < 0 || source.x + source.w > width || source.y + source.h > height ) return false;
+
+			for ( int y = 0; y < source.h; y++ )
+			{
+				var row = new Span<byte>( (byte*)data + (long)(destination.y + y) * stride + (long)destination.x * pixel, source.w * pixel );
+				var from = ((source.y + y) >> shift) * info.Width;
+				for ( int x = 0; x < source.w; x++ )
+					whole.AsSpan( (from + ((source.x + x) >> shift)) * pixel, pixel ).CopyTo( row.Slice( x * pixel, pixel ) );
+			}
+
+			return true;
+		}
+		finally
+		{
+			System.Buffers.ArrayPool<byte>.Shared.Return( whole );
 			if ( !kept ) gpu.Destroy( readback );
 		}
 	}

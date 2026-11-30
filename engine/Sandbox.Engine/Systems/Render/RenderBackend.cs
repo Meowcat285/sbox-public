@@ -96,19 +96,31 @@ internal abstract class RenderBackend
 		if ( source.x < 0 || source.y < 0 || source.x + source.w > width || source.y + source.h > height ) return false;
 
 		int decodedWidth = compressed ? (width + 3) & ~3 : width;
-		byte[] converted = null;
+		byte[] converted = null, decoded = null;
 		try
 		{
 			if ( stored != format || compressed )
 			{
 				int decodedHeight = compressed ? (height + 3) & ~3 : height;
-				converted = ArrayPool<byte>.Shared.Rent( decodedWidth * decodedHeight * pixel );
-				fixed ( byte* src = bytes )
-				fixed ( byte* dst = converted )
+				// The image loader doesn't decode BC4 and BC5: decoded here to RGBA (red, and red and green), then converted
+				if ( stored is ImageFormat.ATI1N or ImageFormat.ATI2N )
 				{
-					if ( !ImageLoader.ConvertImageFormat( (IntPtr)src, stored, (IntPtr)dst, format, decodedWidth, decodedHeight, 0, decodedWidth * pixel ) ) return false;
+					decoded = ArrayPool<byte>.Shared.Rent( decodedWidth * decodedHeight * 4 );
+					DecodeRedGreenBlocks( bytes, stored == ImageFormat.ATI2N, decodedWidth, decodedHeight, decoded );
+					bytes = decoded;
+					stored = ImageFormat.RGBA8888;
 				}
-				bytes = converted;
+
+				if ( stored != format )
+				{
+					converted = ArrayPool<byte>.Shared.Rent( decodedWidth * decodedHeight * pixel );
+					fixed ( byte* src = bytes )
+					fixed ( byte* dst = converted )
+					{
+						if ( !ImageLoader.ConvertImageFormat( (IntPtr)src, stored, (IntPtr)dst, format, decodedWidth, decodedHeight, 0, decodedWidth * pixel ) ) return false;
+					}
+					bytes = converted;
+				}
 			}
 
 			var row = source.w * pixel;
@@ -123,6 +135,55 @@ internal abstract class RenderBackend
 		finally
 		{
 			if ( converted is not null ) ArrayPool<byte>.Shared.Return( converted );
+			if ( decoded is not null ) ArrayPool<byte>.Shared.Return( decoded );
+		}
+	}
+
+	/// <summary>
+	/// BC4 (one channel) or BC5 (two) blocks to RGBA8: red, and green for BC5, else 0, alpha 255. The size is the blocks'
+	/// (a multiple of 4).
+	/// </summary>
+	internal static void DecodeRedGreenBlocks( ReadOnlySpan<byte> blocks, bool twoChannels, int width, int height, Span<byte> rgba )
+	{
+		var blockBytes = twoChannels ? 16 : 8;
+		int across = width / 4, down = height / 4;
+		Span<byte> palette = stackalloc byte[8];
+		for ( int by = 0; by < down; by++ )
+		{
+			for ( int bx = 0; bx < across; bx++ )
+			{
+				var block = blocks.Slice( (by * across + bx) * blockBytes, blockBytes );
+				for ( int channel = 0; channel < (twoChannels ? 2 : 1); channel++ )
+				{
+					var part = block.Slice( channel * 8, 8 );
+					int a = part[0], b = part[1];
+					palette[0] = (byte)a;
+					palette[1] = (byte)b;
+					for ( int i = 1; i < 7; i++ )
+					{
+						if ( a > b ) palette[i + 1] = (byte)(((7 - i) * a + i * b + 3) / 7);
+						else if ( i < 5 ) palette[i + 1] = (byte)(((5 - i) * a + i * b + 2) / 5);
+					}
+					if ( a <= b )
+					{
+						palette[6] = 0;
+						palette[7] = 255;
+					}
+
+					ulong bits = 0;
+					for ( int i = 0; i < 6; i++ ) bits |= (ulong)part[2 + i] << (8 * i);
+					for ( int t = 0; t < 16; t++ )
+						rgba[(((by * 4 + t / 4) * width) + bx * 4 + t % 4) * 4 + channel] = palette[(int)(bits >> (3 * t)) & 7];
+				}
+
+				for ( int t = 0; t < 16; t++ )
+				{
+					var at = (((by * 4 + t / 4) * width) + bx * 4 + t % 4) * 4;
+					if ( !twoChannels ) rgba[at + 1] = 0;
+					rgba[at + 2] = 0;
+					rgba[at + 3] = 255;
+				}
+			}
 		}
 	}
 
