@@ -103,7 +103,7 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 		{
 			var field = layout.Fields[f];
 			if ( !field.IsTexture || !Fills( field, variable ) ) continue;
-			var own = File is { } file && Lookup( field, file.Textures ) is { } path && textureLoader?.Invoke( path ) is { } loaded && Takes( field, loaded ) ? loaded : null;
+			var own = File is { } file && Lookup( field, file.Textures, out _ ) is { } path && textureLoader?.Invoke( variable, path ) is { } loaded && Takes( field, loaded ) ? loaded : null;
 			SetTexture( field.Offset, own ?? (field.Kind == MaterialFieldKind.Texture2D ? unsetFill : null), field.Srgb );
 		}
 	}
@@ -120,8 +120,8 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 		return null;
 	}
 
-	/// <summary>What loads its file's textures (<see cref="Create"/>), for <see cref="ResetTexture"/>.</summary>
-	Func<string, GpuTexture> textureLoader;
+	/// <summary>What loads its file's textures, by variable and path (<see cref="Create(CompiledShader, MaterialFile, string, Func{string, string, GpuTexture})"/>), for <see cref="ResetTexture"/>.</summary>
+	Func<string, string, GpuTexture> textureLoader;
 
 	/// <summary>What its unset 2D texture fields took (<see cref="FillUnsetTextures"/>).</summary>
 	GpuTexture unsetFill;
@@ -354,6 +354,13 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 	}
 
 	public static ConvertedMaterial Create( CompiledShader compiled, MaterialFile file, string name, Func<string, GpuTexture> loadTexture )
+		=> Create( compiled, file, name, ( _, texture ) => loadTexture( texture ) );
+
+	/// <summary>
+	/// <see cref="Create(CompiledShader, MaterialFile, string, Func{string, GpuTexture})"/> with each texture by the shader
+	/// variable the file names it for as well as its path.
+	/// </summary>
+	internal static ConvertedMaterial Create( CompiledShader compiled, MaterialFile file, string name, Func<string, string, GpuTexture> loadTexture )
 	{
 		var material = new ConvertedMaterial( compiled.Path, compiled.Material ) { DisplayName = name, File = file, rules = RulesFor( compiled, file.Shader ), textureLoader = loadTexture };
 		material.Apply( file, loadTexture );
@@ -366,20 +373,24 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 	/// Values set in code are the file's again. Call between frames.
 	/// </summary>
 	public void Reload( CompiledShader compiled, MaterialFile file, Func<string, GpuTexture> loadTexture )
+		=> Reload( file, RulesFor( compiled, file.Shader ), loadTexture );
+
+	internal void Reload( MaterialFile file, FeatureRules rules, Func<string, GpuTexture> loadTexture )
 	{
 		File = file;
-		textureLoader = loadTexture;
-		rules = RulesFor( compiled, file.Shader );
+		this.rules = rules;
+		textureLoader = ( _, texture ) => loadTexture( texture );
 		Volatile.Write( ref moduleAttributes, null );
-		Apply( file, loadTexture, reload: true );
+		Apply( file, ( _, texture ) => loadTexture( texture ), reload: true );
 		if ( featuresSet is { } features ) SetFeatures( features );
 	}
 
 	/// <summary>
-	/// Write a compiled material's fields and textures into the record (<see cref="Create"/>, <see cref="Reload"/>). Reloading,
-	/// a field the file doesn't set is zero again, as a new material's record is.
+	/// Write a compiled material's fields and textures into the record (<see cref="Create(CompiledShader, MaterialFile, string, Func{string, GpuTexture})"/>, <see cref="Reload(MaterialFile, FeatureRules, Func{string, GpuTexture})"/>). Reloading,
+	/// a field the file doesn't set is zero again, as a new material's record is, and so is a texture field it no longer
+	/// names. Textures are loaded by variable and path for the fields that take them, and no others.
 	/// </summary>
-	void Apply( MaterialFile file, Func<string, GpuTexture> loadTexture, bool reload = false )
+	void Apply( MaterialFile file, Func<string, string, GpuTexture> loadTexture, bool reload = false )
 	{
 		// The material's features through the surface's rules, as native applies its shader's before drawing it
 		var features = rules.IsEmpty ? null : rules.Apply( file.Ints );
@@ -388,7 +399,8 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 		{
 			if ( field.IsTexture )
 			{
-				if ( Lookup( field, file.Textures ) is { } texture && loadTexture( texture ) is { } loaded && Takes( field, loaded ) ) SetTexture( field.Offset, loaded, field.Srgb );
+				if ( Lookup( field, file.Textures, out var variable ) is { } texture && loadTexture( variable, texture ) is { } loaded && Takes( field, loaded ) ) SetTexture( field.Offset, loaded, field.Srgb );
+				else if ( reload && GetTexture( field.Offset ) is not null ) SetTexture( field.Offset, null, field.Srgb );
 				continue;
 			}
 
@@ -515,20 +527,25 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 		return -1;
 	}
 
-	static string Lookup( MaterialField field, IReadOnlyDictionary<string, string> textures )
+	// The texture a field takes from a file's textures, with the variable that names it
+	static string Lookup( MaterialField field, IReadOnlyDictionary<string, string> textures, out string variable )
 	{
-		if ( field.Source is { } source ) return textures.TryGetValue( source, out var named ) ? named : null;
+		variable = field.Source;
+		if ( variable is not null ) return textures.TryGetValue( variable, out var named ) ? named : null;
 		foreach ( var name in Names( field ) )
 		{
+			variable = name;
 			if ( textures.TryGetValue( name, out var texture ) ) return texture;
 		}
 
 		// A numbered variant of it (g_tColor2), where the material's shader declared that one
-		foreach ( var (variable, texture) in textures )
+		foreach ( var (numbered, texture) in textures )
 		{
-			if ( Numbered( field, variable ) ) return texture;
+			variable = numbered;
+			if ( Numbered( field, numbered ) ) return texture;
 		}
 
+		variable = null;
 		return null;
 	}
 }

@@ -38,6 +38,7 @@ public sealed partial class BackendDevice
 		("shaders/depthaware_mask_cs.shader", []),
 		("shaders/framecopy_mask_cs.shader", [("D_COPY", 1)]),
 		("shaders/framecopy_mask_cs.shader", [("D_COPY", 2)]),
+		("shaders/framecopy_mask_cs.shader", [("D_COPY", 3)]),
 		("shaders/framecopy_mips_cs.shader", []),
 		("shaders/framecopy_tail_cs.shader", []),
 		("shaders/downsample_cs.shader", [("D_DOWNSAMPLE_METHOD", 1)]),

@@ -85,51 +85,136 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// Read a loaded material's compiled file (and its shader and textures) again, after it changed on disk; draws pick
 	/// the new one up. Values set in code stay. Call between frames. False when it isn't loaded.
 	/// </summary>
-	public bool ReloadMaterial( string path )
+	public bool ReloadMaterial( string path ) => ReloadMaterialFrom( path, Content.TryRead( path ) is { } data ? ReadMaterial( data ) : null );
+
+	/// <summary>
+	/// <see cref="ReloadMaterial(string)"/> with the file read (null when it isn't there or can't be read). The textures the
+	/// reload reads are held by the material and its two-sided copy each, and replace the ones they held once it took them.
+	/// </summary>
+	internal bool ReloadMaterialFrom( string path, MaterialFile file )
 	{
 		GpuMaterial loaded, twoSided;
+		ContentLife life;
 		lock ( sharedMaterials )
 		{
 			if ( !sharedMaterials.TryGetValue( path, out loaded ) ) return false;
 			twoSidedMaterials.TryGetValue( path, out twoSided );
+			life = LifeOf( path );
 		}
 
-		if ( loaded is ConvertedMaterial converted ) return ReloadConverted( path, converted );
-		if ( loaded is not BackendMaterial material ) return false;
-		var file = Content.TryRead( path ) is { } data ? MaterialFile.Read( data ) : null;
+		// Read outside the lock, each into its own set, so a reload that fails or a material released meanwhile lets go of
+		// what it read
+		var holds = new List<string>();
+		var twoSidedHolds = twoSided is null ? null : new List<string>();
+		var reloaded = ReloadFileMaterial( path, file, loaded, twoSided, holds, twoSidedHolds );
+		List<string> release = null;
+		lock ( sharedMaterials )
+		{
+			if ( reloaded != Reloaded.None && materialLives.GetValueOrDefault( path ) == life && sharedMaterials.GetValueOrDefault( path ) == loaded )
+			{
+				release = life.Textures;
+				life.Textures = holds;
+				holds = null;
+				Retire( life, (loaded as SurfaceMaterial)?.Fallback, ref release );
+				if ( reloaded == Reloaded.Both && twoSidedMaterials.GetValueOrDefault( path ) == twoSided )
+				{
+					Retire( life, twoSided, ref release );
+					Retire( life, (twoSided as SurfaceMaterial)?.Fallback, ref release );
+					(life.Holds ??= new())[twoSided] = twoSidedHolds;
+					twoSidedHolds = null;
+				}
+			}
+		}
+
+		ReleaseTextures( [.. release ?? [], .. holds ?? [], .. twoSidedHolds ?? []] );
+		return reloaded != Reloaded.None;
+	}
+
+	// Under sharedMaterials' lock: an owner's own holds, added to what's let go
+	static void Retire( ContentLife life, GpuMaterial owner, ref List<string> release )
+	{
+		if ( owner is null || life.Holds is null || !life.Holds.Remove( owner, out var held ) ) return;
+		(release ??= new()).AddRange( held );
+	}
+
+	enum Reloaded { None, One, Both }
+
+	/// <summary>
+	/// <paramref name="loaded"/> and its two-sided copy from <paramref name="file"/>: the textures each reads held in
+	/// <paramref name="holds"/> and <paramref name="twoSidedHolds"/>. Which of them took it.
+	/// </summary>
+	Reloaded ReloadFileMaterial( string path, MaterialFile file, GpuMaterial loaded, GpuMaterial twoSided, List<string> holds, List<string> twoSidedHolds )
+	{
+		if ( loaded is ConvertedMaterial converted ) return ReloadConverted( path, file, converted, twoSided as ConvertedMaterial, holds, twoSidedHolds );
+		if ( loaded is not BackendMaterial material ) return Reloaded.None;
 		var asked = file is null ? null : new AskedFor( path, file );
 		ShaderFile shader = null;
 		string why = file is null ? "isn't there or can't be read here, so it draws nothing" : null;
 		if ( file is not null ) file = WithShader( path, file, out shader, ref why );
-		material.Reload( shader, file, file is null ? null : Textures( file ) );
+		material.Reload( shader, file, file is null ? null : HeldTextures( file, holds ) );
 		material.FellBack = why;
 		lock ( tracked ) tracked.AddOrUpdate( material, asked );
 
 		// Its two-sided copy (LoadTwoSidedMaterial) with it, keeping the feature set in code
-		if ( twoSided is BackendMaterial copy )
-		{
-			copy.Reload( shader, file, file is null ? null : Textures( file ) );
-			copy.FellBack = why;
-			lock ( tracked ) tracked.AddOrUpdate( copy, asked );
-		}
-
-		return true;
+		if ( twoSided is not BackendMaterial copy ) return Reloaded.One;
+		copy.Reload( shader, file, file is null ? null : HeldTextures( file, twoSidedHolds ) );
+		copy.FellBack = why;
+		lock ( tracked ) tracked.AddOrUpdate( copy, asked );
+		return Reloaded.Both;
 	}
 
 	/// <summary>
-	/// <see cref="ReloadMaterial"/> of a material drawn as a surface: its fields and textures from the file again, in place,
-	/// and its <c>.shader</c> material for what the surface can't draw with it. False when the file can't be read or names a
-	/// shader drawn as another surface, or none: what holds it keeps drawing what it had.
+	/// <see cref="ReloadMaterial(string)"/> of a material drawn as a surface: its fields and textures from the file again, in place,
+	/// and its <c>.shader</c> material for what the surface can't draw with it; its two-sided copy with it, when that's drawn
+	/// as the same surface. Only the textures a field takes are read. None when the file can't be read or names a shader
+	/// drawn as another surface, or none: what holds it keeps drawing what it had.
 	/// </summary>
-	bool ReloadConverted( string path, ConvertedMaterial converted )
+	Reloaded ReloadConverted( string path, MaterialFile file, ConvertedMaterial converted, ConvertedMaterial twoSided, List<string> holds, List<string> twoSidedHolds )
 	{
-		if ( (Content.TryRead( path ) is { } data ? ReadMaterial( data ) : null) is not { } file ) return false;
+		if ( file is null ) return Reloaded.None;
 		var tier = Surfaces;
-		if ( tier.ConversionFor( file.Shader ) is not { } surface || tier.Layout( surface ) is not { } compiled || compiled.Path != converted.Shader ) return false;
+		if ( tier.ConversionFor( file.Shader ) is not { } surface || tier.Layout( surface ) is not { } compiled || compiled.Path != converted.Shader ) return Reloaded.None;
 
-		converted.Reload( compiled, WithFeatureRules( file ), MaterialTextureFile );
-		if ( converted.Fallback is { } fallback && Shaders.Load( file.Shader ) is { } shader ) fallback.Reload( shader, file, Textures( file ) );
-		return true;
+		var ruled = WithFeatureRules( file );
+		var rules = ConvertedMaterial.RulesFor( compiled, ruled.Shader );
+		var shader = converted.Fallback is not null || twoSided?.Fallback is not null ? Shaders.Load( file.Shader ) : null;
+		Apply( converted, holds );
+		if ( twoSided?.Shader != compiled.Path ) return Reloaded.One;
+		Apply( twoSided, twoSidedHolds );
+		return Reloaded.Both;
+
+		void Apply( ConvertedMaterial material, List<string> held )
+		{
+			var outer = collectingTextures;
+			collectingTextures = held;
+			try
+			{
+				material.Reload( ruled, rules, MaterialTextureFile );
+			}
+			finally
+			{
+				collectingTextures = outer;
+			}
+
+			if ( material.Fallback is not { } fallback ) return;
+			fallback.Reload( shader, file, shader is null ? null : HeldTextures( file, held ) );
+			lock ( tracked ) tracked.AddOrUpdate( fallback, new AskedFor( path, file ) );
+		}
+	}
+
+	// A file's textures, each held in holds (pinned when it's null)
+	Dictionary<string, BackendTexture> HeldTextures( MaterialFile file, List<string> holds )
+	{
+		var outer = collectingTextures;
+		collectingTextures = holds;
+		try
+		{
+			return Textures( file );
+		}
+		finally
+		{
+			collectingTextures = outer;
+		}
 	}
 
 	/// <summary>
@@ -169,10 +254,48 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		{
 			var file = WithShader( asked.Path, asked.File, out var loaded );
 			if ( ReferenceEquals( file, asked.File ) ) MaterialFallbacks.TryRemove( asked.Path, out _ );
-			material.Reload( loaded, file, Textures( file ) );
+
+			// A material a path's draws hold (it, its two-sided copy or their .shader materials) holds the textures it reads
+			// now in place of the ones it read before; any other pins them, as it did when it was made
+			var life = HeldBy( asked.Path, material );
+			var holds = life is null ? null : new List<string>();
+			material.Reload( loaded, file, HeldTextures( file, holds ) );
+			if ( holds is null ) continue;
+			List<string> release = holds;
+			lock ( sharedMaterials )
+			{
+				if ( HeldBy( asked.Path, material ) == life )
+				{
+					// The path's own .shader material's are the ones it was made with; any other's are its own
+					if ( ReferenceEquals( sharedMaterials.GetValueOrDefault( asked.Path ), material ) ) (release, life.Textures) = (life.Textures, holds);
+					else
+					{
+						release = null;
+						Retire( life, material, ref release );
+						(life.Holds ??= new())[material] = holds;
+					}
+				}
+			}
+
+			if ( release is not null ) ReleaseTextures( release );
 		}
 
 		return (reload?.Count ?? 0) + (remake?.Count ?? 0);
+	}
+
+	// What a material made from the file at path holds its textures with: the path's when its draws hold the material, its
+	// two-sided copy, or their .shader materials; null for any other
+	ContentLife HeldBy( string path, BackendMaterial material )
+	{
+		if ( string.IsNullOrEmpty( path ) ) return null;
+		lock ( sharedMaterials )
+		{
+			var owner = sharedMaterials.GetValueOrDefault( path );
+			var twoSided = twoSidedMaterials.GetValueOrDefault( path );
+			var held = ReferenceEquals( owner, material ) || ReferenceEquals( (owner as SurfaceMaterial)?.Fallback, material )
+				|| ReferenceEquals( twoSided, material ) || ReferenceEquals( (twoSided as SurfaceMaterial)?.Fallback, material );
+			return held ? materialLives.GetValueOrDefault( path ) : null;
+		}
 	}
 
 	// Every material Track saw, so a recompiled shader reaches materials set in code as well as shared ones, with the file
@@ -1285,9 +1408,8 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// </summary>
 	internal GpuTexture MaterialTextureFile( string path )
 	{
-		var texture = LoadOnce( path, streamed: StreamTextures, hold: collectingTextures is not null );
-		collectingTextures?.Add( path );
-		return texture;
+		if ( !string.IsNullOrEmpty( path ) ) collectingTextures?.Add( path );
+		return LoadOnce( path, streamed: StreamTextures, hold: collectingTextures is not null );
 	}
 
 	GpuTexture LoadOnce( string path, bool streamed, bool hold = false )
@@ -1816,13 +1938,13 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// </summary>
 	GpuTexture FileTexture( string path, GpuMaterial material, string variable )
 	{
-		if ( material is not ConvertedMaterial { File: { } file } || !file.Textures.TryGetValue( variable, out var texturePath ) || string.IsNullOrEmpty( texturePath ) ) return null;
 		lock ( sharedMaterials )
 		{
+			if ( material is not ConvertedMaterial { File: { } file } || !file.Textures.TryGetValue( variable, out var texturePath ) || string.IsNullOrEmpty( texturePath ) ) return null;
 			var life = LifeOf( path );
-			life.Textures ??= new List<string>();
-			var held = life.Textures.Contains( texturePath, StringComparer.OrdinalIgnoreCase );
-			if ( !held ) life.Textures.Add( texturePath );
+			life.Read ??= new List<string>();
+			var held = life.Read.Contains( texturePath, StringComparer.OrdinalIgnoreCase );
+			if ( !held ) life.Read.Add( texturePath );
 			var texture = held ? HeldTexture( texturePath ) : LoadOnce( texturePath, streamed: false, hold: true );
 			if ( texture is BackendTexture { Stream: { } stream } ) stream.Pinned = true;
 			return texture;
@@ -1899,7 +2021,29 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	{
 		public int Holders;
 		public bool Pinned;
+
+		// A material's: the textures it and its .shader material read, as made or last reloaded from the file
 		public List<string> Textures;
+
+		// A material's: what its two-sided copy and their .shader materials read since they were reloaded, each its own
+		public Dictionary<GpuMaterial, List<string>> Holds;
+
+		// A material's: the textures it names that were read outside its draws (FileTexture), once each
+		public List<string> Read;
+
+		public IEnumerable<string> AllTextures()
+		{
+			foreach ( var texture in Textures ?? [] ) yield return texture;
+			if ( Holds is not null )
+			{
+				foreach ( var held in Holds.Values )
+				{
+					foreach ( var texture in held ) yield return texture;
+				}
+			}
+
+			foreach ( var texture in Read ?? [] ) yield return texture;
+		}
 	}
 
 	readonly Dictionary<string, ContentLife> materialLives = new( StringComparer.OrdinalIgnoreCase );
@@ -1966,6 +2110,21 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// <summary>A texture by path (as <see cref="LoadTexture"/> loads it), held by the caller until <see cref="ReleaseTexture"/> rather than pinned.</summary>
 	public GpuTexture HoldTexture( string path ) => LoadOnce( path, streamed: false, hold: true );
 
+	/// <summary>How many hold the texture at <paramref name="path"/>, and whether it's pinned, for tests.</summary>
+	internal (int Holders, bool Pinned) TextureLife( string path )
+	{
+		lock ( loadedTextures ) return textureLives.TryGetValue( path, out var life ) ? (life.Holders, life.Pinned) : default;
+	}
+
+	/// <summary>The texture holds the material at <paramref name="path"/> keeps, every copy and reload of it together, for tests.</summary>
+	internal int MaterialHolds( string path )
+	{
+		lock ( sharedMaterials ) return materialLives.TryGetValue( path, out var life ) ? life.AllTextures().Count() : 0;
+	}
+
+	/// <summary>A material file in hand read ahead for <paramref name="path"/> (as a model's load reads one), which its next load takes, for tests.</summary>
+	internal void ReadAhead( string path, MaterialFile file ) => readMaterials[path] = (file, Stopwatch.GetTimestamp());
+
 	/// <summary>A texture a holder already holds (<see cref="HoldTexture"/>), found again without counting it twice.</summary>
 	public GpuTexture HeldTexture( string path )
 	{
@@ -2005,7 +2164,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	public void ReleaseModelMaterial( string path )
 	{
 		if ( string.IsNullOrEmpty( path ) ) return;
-		List<string> textures;
+		ContentLife textures;
 		IStreamDependent released;
 		lock ( sharedMaterials )
 		{
@@ -2017,11 +2176,11 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 #pragma warning disable CA2000
 			if ( sharedMaterials.Remove( path, out var gone ) && gone is not null ) lock ( freedMaterials ) freedMaterials.Add( gone );
 #pragma warning restore CA2000
-			textures = life.Textures;
+			textures = life;
 			MaterialsFreed++;
 		}
 
-		if ( textures is not null ) ReleaseTextures( textures );
+		ReleaseTextures( textures.AllTextures() );
 
 		// Anything still drawing with it binds its textures again, as defaults where they've gone, rather than their
 		// destroyed images through the binding sets kept for it
@@ -2054,7 +2213,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// <paramref name="file"/> as the surface standing in for its shader, with its <c>.shader</c> material for draws the
 	/// surface can't make if <paramref name="classicFallback"/> is set; null when it has no surface or it doesn't compile.
 	/// </summary>
-	ConvertedMaterial Converted( string path, MaterialFile file, bool classicFallback = false )
+	ConvertedMaterial Converted( string path, MaterialFile file, bool classicFallback = false, Func<string, string, GpuTexture> loadTexture = null )
 	{
 		var tier = Surfaces;
 		if ( tier.ConversionFor( file.Shader ) is not { } surface || tier.Layout( surface ) is not { } compiled ) return null;
@@ -2063,7 +2222,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		var shader = Shaders.Load( file.Shader );
 		if ( (shader is not null && !ConvertedMaterial.Accepts( compiled, file, shader )) || tier.ConvertMaterial?.Invoke( path ) == false ) return null;
 		tier.CountConverted( path );
-		var converted = ConvertedMaterial.Create( compiled, WithFeatureRules( file ), path, MaterialTextureFile );
+		var converted = loadTexture is null ? ConvertedMaterial.Create( compiled, WithFeatureRules( file ), path, MaterialTextureFile ) : ConvertedMaterial.Create( compiled, WithFeatureRules( file ), path, loadTexture );
 
 		if ( shader is not null && classicFallback )
 			converted.SetFallback( Track( new BackendMaterial( path, shader, file, Textures( file ) ), new AskedFor( path, file ) ) );
@@ -2140,33 +2299,56 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 
 	internal void CountCompilingStandIn() => Interlocked.Increment( ref compilingStandInDraws );
 
-	readonly System.Runtime.CompilerServices.ConditionalWeakTable<BackendMaterial, StrongBox<SurfaceMaterial>> compilingStandIns = new();
+	// What a material's stand-in was made from: its layout's version, and while its pixel state was still compiling (no
+	// stand-in yet), the stages compiled by then, so it's looked at again once more have
+	internal sealed record CompilingStandIn( int LayoutVersion, int Undecided, SurfaceMaterial Material )
+	{
+		public bool Current( int layoutVersion, int compiled ) => LayoutVersion == layoutVersion && (Undecided < 0 || Undecided == compiled);
+	}
+
+	readonly ConditionalWeakTable<BackendMaterial, CompilingStandIn> compilingStandIns = new();
 
 	/// <summary>
 	/// What draws <paramref name="material"/> while its shader's module compiles: its own material file on the standard
 	/// surface (<see cref="CompilingStandInShader"/>), the same textures, values and features by name, as the material would be had it
 	/// been made with the standard shader. Only for a package shader's module that's a model surface in the engine's standard
 	/// layout (<see cref="IShaderModules.CoveredByStandardSurface"/>) with an opaque pixel stage; null otherwise (it draws nothing meanwhile, as
-	/// before), and for materials made in code (no file). Made once per material, on the first draw that needs it.
+	/// before), and for materials made in code (no file). Made once per material layout, on the first draw that needs it; while
+	/// the pixel state can't be told yet, asked again as stages finish compiling.
 	/// </summary>
 	internal SurfaceMaterial CompilingStandInFor( BackendMaterial material )
 	{
 		if ( !CompilingStandIns ) return null;
-		if ( compilingStandIns.TryGetValue( material, out var known ) ) return known.Value;
+		var version = material.LayoutVersion;
+		var compiled = (Shaders.Modules as PassModules)?.StagesCompiled ?? 0;
+		if ( compilingStandIns.TryGetValue( material, out var known ) && known.Current( version, compiled ) ) return known.Material;
 		lock ( compilingStandIns )
 		{
-			if ( compilingStandIns.TryGetValue( material, out known ) ) return known.Value;
+			if ( compilingStandIns.TryGetValue( material, out known ) && known.Current( version, compiled ) ) return known.Material;
 			SurfaceMaterial made = null;
-			if ( material.File is { } file && material.Shader is { Outdated: not null, Modes.Count: > 0 } shader && Shaders.Modules is { } modules && modules.CoveredByStandardSurface( shader ) && Surfaces.HasConversions
-				&& Shaders.PixelState( shader, shader.Modes[0].Name, material.Features ) is { Translucent: false } )
+			var undecided = -1;
+			if ( material.File is { } file && material.Shader is { Outdated: not null, Modes.Count: > 0 } shader && Shaders.Modules is { } modules && modules.CoveredByStandardSurface( shader ) && Surfaces.HasConversions )
 			{
-				var standard = new MaterialFile { Name = file.Name, Shader = CompilingStandInShader, Ints = file.Ints, Floats = file.Floats, Vectors = file.Vectors, Textures = file.Textures, IntAttributes = file.IntAttributes, ShaderVersion = file.ShaderVersion };
-				made = Converted( $"{material.Name} (stand-in)", standard );
+				var state = Shaders.PixelState( shader, shader.Modes[0].Name, material.Features );
+				if ( state is null ) undecided = compiled;
+				else if ( !state.Translucent ) made = StandInSurface( material, file );
 			}
 
-			compilingStandIns.Add( material, new StrongBox<SurfaceMaterial>( made ) );
+			compilingStandIns.AddOrUpdate( material, new CompilingStandIn( version, undecided, made ) );
 			return made;
 		}
+	}
+
+	/// <summary>
+	/// <paramref name="material"/>'s file drawn as the standard surface (<see cref="CompilingStandInFor"/>), each texture the
+	/// one the material binds for the shader variable the file names it for: what the material draws with, set in code or
+	/// not, rather than the file's path read again.
+	/// </summary>
+	internal SurfaceMaterial StandInSurface( BackendMaterial material, MaterialFile file )
+	{
+		var standard = new MaterialFile { Name = file.Name, Shader = CompilingStandInShader, Ints = file.Ints, Floats = file.Floats, Vectors = file.Vectors, Textures = file.Textures, IntAttributes = file.IntAttributes, ShaderVersion = file.ShaderVersion };
+		var textures = material.Textures;
+		return Converted( $"{material.Name} (stand-in)", standard, loadTexture: ( variable, _ ) => variable is not null && textures.TryGetValue( variable, out var bound ) && bound is { IsValid: true } ? bound : null );
 	}
 
 	/// <summary>A material file of a shader that sets nothing: the shader's (the surface's) defaults.</summary>

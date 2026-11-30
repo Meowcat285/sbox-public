@@ -25,7 +25,7 @@ public sealed class GraphicsContext
 	readonly Dictionary<TextureHandle, ImageLayout> layouts = new();
 	readonly Dictionary<(TextureHandle Texture, int Mip), TextureViewHandle> mipViews = new();
 
-	// Bumped when a texture enters a layout other than ShaderRead; with readableSets (attributes BeginScope found fully readable, no targets among them) lets it skip rechecking
+	// Changes to attachment bindings or to non-readable layouts invalidate the readable sets.
 	int layoutEpoch;
 	const int ReadableKept = 4;
 	readonly ShaderAttributes[] readableSets = new ShaderAttributes[ReadableKept];
@@ -65,6 +65,10 @@ public sealed class GraphicsContext
 	enum DepthUse { None, ReadOnly, Write }
 	DepthUse scopeDepth;
 
+	// The mips of the open scope's attachments its draws sample (none of them mip 0, which is drawn to): in ShaderRead while
+	// it's open, back in the attachment's layout when it ends
+	ulong scopeTargetMips, scopeDepthMips;
+
 	/// <summary>Where draws land in the target, and what shaders read as <c>Source( Viewport )</c>: x, y, width, height.</summary>
 	public Num.Vector4 Viewport { get; set; }
 
@@ -90,6 +94,7 @@ public sealed class GraphicsContext
 	{
 		List = list;
 		rendering = false;
+		scopeTargetMips = scopeDepthMips = 0;
 		Target = default;
 		Depth = default;
 		DepthSlice = 0;
@@ -221,6 +226,7 @@ public sealed class GraphicsContext
 		srgb = srgb && texture.IsValid && gpu.InfoOf( texture ).Format.HasSrgb();
 		if ( Target == texture && Depth == depth && SrgbWrite == srgb && DepthSlice == depthSlice ) return;
 		EndScope();
+		if ( Target != texture || Depth != depth ) layoutEpoch++;
 		Target = texture;
 		Depth = depth;
 		DepthSlice = depthSlice;
@@ -560,9 +566,10 @@ public sealed class GraphicsContext
 	// A multisampled target's colour resolved for CopyTarget
 	TextureHandle resolvedTarget;
 
-	// The target's colour as it was before a draw that samples it (BeginScope), and the attributes it stands in for there
+	// The target's colour as it was before a draw that samples it (BeginScope), and the attributes it stands in for there,
+	// each with the mip 0 view it replaced (default where the attribute named the target itself)
 	TextureHandle targetCopy;
-	readonly List<string> sampledTargets = new();
+	readonly List<(string Name, TextureViewHandle View)> sampledTargets = new();
 
 	/// <summary>The target copied (resolved, if it's multisampled) into a texture of its size and format kept for it, readable.</summary>
 	TextureHandle TargetCopy()
@@ -597,7 +604,12 @@ public sealed class GraphicsContext
 	bool Drawn( ShaderAttributes attributes, bool drawn )
 	{
 		if ( sampledTargets.Count == 0 ) return drawn;
-		foreach ( var name in sampledTargets ) attributes.Set( name, Target );
+		foreach ( var (name, view) in sampledTargets )
+		{
+			if ( view.IsValid ) attributes.Set( name, view );
+			else attributes.Set( name, Target );
+		}
+
 		sampledTargets.Clear();
 		return drawn;
 	}
@@ -1416,9 +1428,9 @@ public sealed class GraphicsContext
 	public bool LastDrawUsesDepth { get; private set; }
 
 	/// <summary>
-	/// Make every texture a draw samples readable, then open a scope on the target - with the bound depth when the shader
-	/// tests or writes depth, read-only when it only tests; always with it when it's bound alone. Returns the depth format the
-	/// draw's pipeline needs.
+	/// Make every texture a draw samples readable, then open a scope on the target - with the bound depth/stencil when the
+	/// shader tests or writes it (writable when it writes depth or stencil), read-only when it only tests; always with it when
+	/// it's bound alone. Returns the depth format the draw's pipeline needs.
 	/// </summary>
 	Format BeginScope( ShaderFile shader, ShaderAttributes attributes, string mode )
 	{
@@ -1426,11 +1438,20 @@ public sealed class GraphicsContext
 		sampledTargets.Clear();
 
 		var variant = Depth.IsValid || NotesDepthUse ? drawer.Variant( shader, attributes, mode ) : null;
-		var uses = variant?.State is { } state && (state.DepthTest || state.DepthWrite);
+		var uses = variant?.State is { } used && (used.DepthTest || used.DepthWrite);
 		LastDrawUsesDepth = uses;
-		var depth = Depth.IsValid && uses ? (variant.State.DepthWrite ? DepthUse.Write : DepthUse.ReadOnly) : DepthUse.None;
+		var depth = DepthUse.None;
+		if ( Depth.IsValid && variant?.State is { } state )
+		{
+			var stencil = depthFormat.HasStencil() && state.StencilTest;
+			var writesStencil = stencil && state.StencilWriteMask != 0 && (WritesStencil( state.StencilFront ) || WritesStencil( state.StencilBack ));
+			if ( state.DepthWrite || writesStencil ) depth = DepthUse.Write;
+			else if ( state.DepthTest || stencil ) depth = DepthUse.ReadOnly;
+		}
 		return BeginScope( depth, attributes, shader, mode, Depth.IsValid ? variant : null );
 	}
+
+	static bool WritesStencil( in StencilFace face ) => face.Fail != StencilOp.Keep || face.Pass != StencilOp.Keep || face.DepthFail != StencilOp.Keep;
 
 	/// <summary>
 	/// <see cref="BeginScope(ShaderFile, ShaderAttributes, string)"/> for a surface's draw: depth as its render state uses it
@@ -1446,16 +1467,22 @@ public sealed class GraphicsContext
 		return BeginScope( depth, attributes, null, null, null );
 	}
 
-	// The scope for a draw using depth as given; a target among the attributes is an error where the shader reads it (a
-	// surface, with no shader, reads none)
+	// A draw samples a copy of its colour target; it can sample the depth attachment directly when it's read-only.
 	Format BeginScope( DepthUse depth, ShaderAttributes attributes, ShaderFile shader, string mode, ShaderVariant variant )
 	{
 		if ( deferredChain.Chain.IsValid ) BuildDeferredChainFor( attributes, shader, variant, mode );
-		if ( depth == DepthUse.None && !Target.IsValid ) depth = DepthUse.ReadOnly;
-		if ( drawer.OverlayStencil == OverlayStencil.Write && Depth.IsValid && depthFormat.HasStencil() ) depth = DepthUse.Write;
+		if ( !Depth.IsValid ) depth = DepthUse.None;
+		else if ( depth == DepthUse.None && !Target.IsValid ) depth = DepthUse.ReadOnly;
+		if ( Depth.IsValid && depthFormat.HasStencil() )
+		{
+			if ( drawer.OverlayStencil == OverlayStencil.Write ) depth = DepthUse.Write;
+			else if ( drawer.OverlayStencil == OverlayStencil.Test && depth == DepthUse.None ) depth = DepthUse.ReadOnly;
+		}
 
 		if ( dispatched.Count > 0 ) ReadableAfterDispatches( attributes );
 
+		var samplesDepth = false;
+		ulong targetMips = 0, depthMips = 0;
 		var known = false;
 		for ( int i = 0; i < ReadableKept && !known; i++ ) known = ReferenceEquals( readableSets[i], attributes ) && readableRevisions[i] == attributes.Revision && readableEpochs[i] == layoutEpoch;
 		if ( !known )
@@ -1463,23 +1490,44 @@ public sealed class GraphicsContext
 			var targets = false;
 			foreach ( var (name, value) in attributes.Values )
 			{
-				if ( value is not TextureHandle texture || Layout( texture ) == ImageLayout.ShaderRead ) continue;
+				// A texture, or a mip view of one (whose layout is the caller's unless it's of an attachment)
+				TextureHandle texture;
+				TextureViewHandle view = default;
+				var mip = 0;
+				if ( value is TextureHandle handle ) texture = handle;
+				else if ( value is TextureViewHandle mipView && viewMips.TryGetValue( mipView, out var of ) ) (texture, mip, view) = (of.Texture, of.Mip, mipView);
+				else continue;
 
 				if ( texture == Target || texture == Depth )
 				{
 					targets = true;
 					if ( shader is null || !Reads( variant ?? drawer.Variant( shader, attributes, mode ), name ) ) continue;
 
-					// A draw sampling its own target (feedback effect) reads a copy of it from before the draw
-					if ( texture == Target )
+					// Another mip than the one drawn to is sampled in place, in ShaderRead while the scope is open
+					if ( mip > 0 && mip < 64 && (texture == Target || depth != DepthUse.None) )
 					{
-						sampledTargets.Add( name );
+						if ( texture == Target ) targetMips |= 1UL << mip;
+						else depthMips |= 1UL << mip;
 						continue;
 					}
 
-					if ( depth != DepthUse.None ) throw new InvalidOperationException( $"{name} samples a target being drawn to." );
+					// A draw sampling its own target (feedback effect) reads a copy of it from before the draw, of the mip
+					// it samples
+					if ( texture == Target )
+					{
+						sampledTargets.Add( (name, view) );
+						continue;
+					}
+
+					if ( depth == DepthUse.Write ) throw new InvalidOperationException( $"{name} samples a target being drawn to." );
+					if ( depth == DepthUse.ReadOnly )
+					{
+						samplesDepth = true;
+						continue;
+					}
 				}
 
+				if ( Layout( texture ) == ImageLayout.ShaderRead ) continue;
 				EndScope();
 				Transition( texture, ImageLayout.ShaderRead );
 			}
@@ -1495,23 +1543,30 @@ public sealed class GraphicsContext
 		if ( sampledTargets.Count > 0 )
 		{
 			var copy = TargetCopy();
-			foreach ( var name in sampledTargets ) attributes.Set( name, copy );
+			foreach ( var (name, _) in sampledTargets ) attributes.Set( name, copy );
 		}
 
-		// A depth-writing scope also takes depth-test-only draws, else opaque then blended draws would end the scope each time
-		if ( rendering && (scopeDepth == depth || scopeDepth == DepthUse.Write && depth == DepthUse.ReadOnly) ) return depth == DepthUse.None ? Format.Unknown : depthFormat;
+		// A depth-writing scope also takes depth-test-only draws unless they sample the attachment; a scope takes draws
+		// sampling only the attachments' mips it has readable
+		var mipsReadable = (targetMips & ~scopeTargetMips) == 0 && (depthMips & ~scopeDepthMips) == 0;
+		if ( rendering && mipsReadable && (scopeDepth == depth || scopeDepth == DepthUse.Write && depth == DepthUse.ReadOnly && !samplesDepth) ) return depth == DepthUse.None ? Format.Unknown : depthFormat;
 		EndScope();
 
 		var depthTarget = default( DepthTarget );
 		if ( depth != DepthUse.None )
 		{
-			Transition( Depth, depth == DepthUse.Write ? ImageLayout.DepthTarget : ImageLayout.DepthReadOnly );
-			depthTarget = new DepthTarget { Texture = Depth, Layer = DepthSlice, Load = LoadOp.Load, Store = StoreOp.Store, ReadOnly = depth == DepthUse.ReadOnly };
+			var layout = depth == DepthUse.Write ? ImageLayout.DepthTarget : ImageLayout.DepthReadOnly;
+			Transition( Depth, layout );
+			MaskBarriers( Depth, depthMips, layout, ImageLayout.ShaderRead );
+			depthTarget = new DepthTarget { Texture = Depth, Layer = DepthSlice, Load = LoadOp.Load, Store = depth == DepthUse.ReadOnly ? StoreOp.None : StoreOp.Store, ReadOnly = depth == DepthUse.ReadOnly };
 		}
 
+		scopeDepthMips = depthMips;
+		scopeTargetMips = targetMips;
 		if ( Target.IsValid )
 		{
 			Transition( Target, ImageLayout.ColorTarget );
+			MaskBarriers( Target, targetMips, ImageLayout.ColorTarget, ImageLayout.ShaderRead );
 			List.BeginRendering( [new ColorTarget { Texture = Target, Load = LoadOp.Load, Store = StoreOp.Store, Srgb = SrgbWrite }], depthTarget );
 		}
 		else List.BeginRendering( [], depthTarget );
@@ -1562,6 +1617,11 @@ public sealed class GraphicsContext
 		if ( !rendering ) return;
 		List.EndRendering();
 		rendering = false;
+
+		// The attachments' mips sampled in place go back to their textures' tracked layouts
+		if ( scopeTargetMips != 0 ) MaskBarriers( Target, scopeTargetMips, ImageLayout.ShaderRead, ImageLayout.ColorTarget );
+		if ( scopeDepthMips != 0 ) MaskBarriers( Depth, scopeDepthMips, ImageLayout.ShaderRead, scopeDepth == DepthUse.Write ? ImageLayout.DepthTarget : ImageLayout.DepthReadOnly );
+		scopeTargetMips = scopeDepthMips = 0;
 	}
 
 	ImageLayout Layout( TextureHandle texture ) => layouts.TryGetValue( texture, out var layout ) ? layout : ImageLayout.ShaderRead;

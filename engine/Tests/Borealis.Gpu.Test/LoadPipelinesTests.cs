@@ -103,7 +103,7 @@ public class LoadPipelinesTests : GpuTest
 			Assert.IsTrue( device.WaitForPendingPipelines( TimeSpan.FromSeconds( 120 ) ) );
 			Assert.IsFalse( backend.LoadPipelinesPending );
 			var before = device.ComputePipelineCreation.Made;
-			if ( queue ) Assert.IsTrue( before >= 7, $"the filter's three variants and the line's and masks' four were made ahead ({before})" );
+			if ( queue ) Assert.IsTrue( before >= 8, $"the filter's three variants and the line's and masks' five were made ahead ({before})" );
 
 			// As CubeCapture.Filter and the resident cull ask for them: by reflection, through drawers of their own
 			using var drawer = new ShaderDrawer( backend ) { MaterialObjects = false };
@@ -132,6 +132,7 @@ public class LoadPipelinesTests : GpuTest
 				("shaders/depthaware_mask_cs.shader", []),
 				("shaders/framecopy_mask_cs.shader", [("D_COPY", 1)]),
 				("shaders/framecopy_mask_cs.shader", [("D_COPY", 2)]),
+				("shaders/framecopy_mask_cs.shader", [("D_COPY", 3)]),
 				("shaders/framecopy_mips_cs.shader", []),
 				("shaders/framecopy_tail_cs.shader", []),
 				("shaders/downsample_cs.shader", [("D_DOWNSAMPLE_METHOD", 1)]),

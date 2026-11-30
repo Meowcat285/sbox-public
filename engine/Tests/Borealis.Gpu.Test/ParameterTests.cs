@@ -171,4 +171,91 @@ public class ParameterTests
 		child.Parent = a;
 		Saw( "back to the first parent" );
 	}
+
+	/// <summary>
+	/// What a merge copies into another set is its own: the source written again after the merge (its next value written into
+	/// the box it held before, or, pooled, into the box it holds) leaves what was merged as it was merged.
+	/// </summary>
+	[TestMethod]
+	[DataRow( false )]
+	[DataRow( true )]
+	public void MergedValuesStayAsMergedWhenTheSourceIsWritten( bool pooled )
+	{
+		var (number, vector, bytes) = (new StringToken( 3000u ), new StringToken( 3001u ), new StringToken( 3002u ));
+		var source = new BackendParameters();
+		if ( pooled ) source.Recycle();
+		source.Set( number, 1000 );
+		source.Set( vector, new Vector4( 1, 2, 3, 4 ) );
+		source.SetData( bytes, new System.Numerics.Vector4( 5, 6, 7, 8 ) );
+
+		var into = new BackendParameters();
+		source.MergeTo( into );
+		for ( int i = 1; i <= 3; i++ )
+		{
+			source.Set( number, 1000 + i );
+			source.Set( vector, new Vector4( i, i, i, i ) );
+			source.SetData( bytes, new System.Numerics.Vector4( i, i, i, i ) );
+		}
+
+		Assert.AreEqual( 1000, into.Get( number ) );
+		Assert.AreEqual( new Vector4( 1, 2, 3, 4 ), into.Get( vector ) );
+		CollectionAssert.AreEqual( new float[] { 5, 6, 7, 8 }, System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>( (byte[])into.Get( bytes ) ).ToArray() );
+		Assert.AreEqual( 1003, source.Get( number ) );
+	}
+
+	/// <summary>
+	/// A pooled set merged from and then recycled, its names set again for its next user (into the boxes and bytes it kept),
+	/// leaves what was merged from it as it was merged.
+	/// </summary>
+	[TestMethod]
+	public void MergedValuesStayAsMergedWhenTheSourceIsRecycled()
+	{
+		var (number, matrix, bytes) = (new StringToken( 3100u ), new StringToken( 3101u ), new StringToken( 3102u ));
+		var source = new BackendParameters();
+		source.Recycle();
+		source.Set( number, 0.5f );
+		source.Set( matrix, Matrix.CreateTranslation( new Vector3( 1, 2, 3 ) ) );
+		source.SetData( bytes, new System.Numerics.Vector4( 5, 6, 7, 8 ) );
+
+		var into = new BackendParameters();
+		source.MergeTo( into );
+		for ( int i = 1; i <= 3; i++ )
+		{
+			source.Recycle();
+			source.Set( number, 0.5f + i );
+			source.Set( matrix, Matrix.CreateTranslation( new Vector3( i, i, i ) ) );
+			source.SetData( bytes, new System.Numerics.Vector4( i, i, i, i ) );
+		}
+
+		Assert.AreEqual( 0.5f, into.Get( number ) );
+		Assert.AreEqual( Matrix.CreateTranslation( new Vector3( 1, 2, 3 ) ), into.Get( matrix ) );
+		CollectionAssert.AreEqual( new float[] { 5, 6, 7, 8 }, System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>( (byte[])into.Get( bytes ) ).ToArray() );
+	}
+
+	/// <summary>
+	/// Two sets merged into each other at once, over and over on two threads (each merge holding both sets' locks), finish:
+	/// the locks are taken in the same order whichever way a merge goes. Each ends with values from the other.
+	/// </summary>
+	[TestMethod]
+	public void MergesBothWaysAtOnceFinish()
+	{
+		var (ofA, ofB) = (new StringToken( 3200u ), new StringToken( 3201u ));
+		var a = new BackendParameters();
+		var b = new BackendParameters();
+		a.Set( ofA, 1000 );
+		b.Set( ofB, new Vector4( 1, 2, 3, 4 ) );
+
+		using var start = new Barrier( 2 );
+		void Merge( BackendParameters from, BackendParameters into )
+		{
+			start.SignalAndWait();
+			for ( int i = 0; i < 20000; i++ ) from.MergeTo( into );
+		}
+
+		var ab = Task.Run( () => Merge( a, b ) );
+		var ba = Task.Run( () => Merge( b, a ) );
+		Assert.IsTrue( Task.WaitAll( [ab, ba], TimeSpan.FromSeconds( 60 ) ), "both merges finished" );
+		Assert.AreEqual( 1000, b.Get( ofA ) );
+		Assert.AreEqual( new Vector4( 1, 2, 3, 4 ), a.Get( ofB ) );
+	}
 }

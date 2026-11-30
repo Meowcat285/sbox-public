@@ -136,6 +136,49 @@ public class StandaloneModuleTests : GpuTest
 	}
 
 	/// <summary>
+	/// A material's GPU-driven variant asked for while its module's GPU-driven form compiles has nothing to draw and says so,
+	/// and isn't kept: asked again once the form has compiled, with nothing else changed, it's the form. This is the retry a
+	/// resident plan's pending draws rely on (<c>BackendMaterial.GpuDrivenVariant</c>).
+	/// </summary>
+	[TestMethod]
+	public void APendingGpuDrivenVariantIsAskedForAgain()
+	{
+		using var backend = new BackendDevice( Device );
+		var modules = new CompilingModules( backend.Passes );
+		backend.Shaders.Modules = modules;
+		if ( backend.MaterialFromShader( DepthOnly ) is not BackendMaterial { Shader: { ModuleOnly: true } } material ) throw new AssertFailedException( "depth_only loads from its module" );
+
+		modules.Compiling = true;
+		Assert.IsNull( material.GpuDrivenVariant( backend.Shaders, "Depth", "pending test", _ => null, null, out var pending ), "nothing draws while the form compiles" );
+		Assert.IsTrue( pending, "the variant says it's pending" );
+
+		modules.Compiling = false;
+		ShaderVariant ready = null;
+		Assert.IsTrue( System.Threading.SpinWait.SpinUntil( () => (ready = material.GpuDrivenVariant( backend.Shaders, "Depth", "pending test", _ => null, null, out pending )) is not null || !pending, TimeSpan.FromSeconds( 120 ) ) );
+		Assert.IsNotNull( ready, "the compiled form, asked for again" );
+		Assert.IsTrue( ready.Vertex.GpuDriven );
+		Assert.AreSame( ready, material.GpuDrivenVariant( backend.Shaders, "Depth", "pending test", _ => null, null, out pending ), "kept once compiled" );
+		Assert.IsFalse( pending );
+	}
+
+	/// <summary>A backend's modules, their GPU-driven forms still compiling while <see cref="Compiling"/>.</summary>
+	sealed class CompilingModules( IShaderModules modules ) : IShaderModules
+	{
+		public volatile bool Compiling;
+		public bool Has( ShaderFile shader ) => modules.Has( shader );
+		public ModuleProgram Compile( ShaderFile shader, ShaderMode mode, ReadOnlySpan<int> features, Func<string, int?> dynamicCombos, Func<string, int?> attributes ) => modules.Compile( shader, mode, features, dynamicCombos, attributes );
+		public IReadOnlyList<(int State, ShaderVariable Variable)> PixelRenderStates( ShaderFile shader, ShaderMode mode, ReadOnlySpan<int> features ) => modules.PixelRenderStates( shader, mode, features );
+		public ShaderFile Describe( string compiledPath ) => modules.Describe( compiledPath );
+		public ShaderFile DescribeStandalone( string compiledPath ) => modules.DescribeStandalone( compiledPath );
+		public bool Skips( string compiledPath ) => modules.Skips( compiledPath );
+		public bool HasGpuDriven( ShaderFile shader ) => modules.HasGpuDriven( shader );
+		public ModuleProgram CompileGpuDriven( ShaderFile shader, ShaderMode mode, ReadOnlySpan<int> features, Func<string, int?> dynamicCombos, Func<string, int?> attributes ) =>
+			Compiling ? ModuleProgram.Pending : modules.CompileGpuDriven( shader, mode, features, dynamicCombos, attributes );
+		public IReadOnlyCollection<string> BindingNames( ShaderFile shader ) => modules.BindingNames( shader );
+		public bool CoveredByStandardSurface( ShaderFile shader ) => modules.CoveredByStandardSurface( shader );
+	}
+
+	/// <summary>
 	/// The converter makes a converted module standalone: each <c>// MODES:</c> line a <c>Mode</c> declaration after the include
 	/// that defines it, trailing comments dropped, and nothing else changed.
 	/// </summary>

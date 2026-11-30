@@ -432,6 +432,9 @@ public enum StoreOp
 
 	/// <summary>Discard it (it was only needed during rendering, or was resolved).</summary>
 	DontCare,
+
+	/// <summary>Do not perform a store; a read-only attachment's contents are unchanged.</summary>
+	None = 1000301000,
 }
 
 /// <summary>

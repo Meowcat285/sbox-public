@@ -156,6 +156,8 @@ internal sealed class BackendParameters : ShaderParameters
 	readonly object gate = new();
 	readonly AttributeMap values;
 	readonly AttributeMap combos;
+	static long mergeOrders;
+	readonly long mergeOrder = Interlocked.Increment( ref mergeOrders );
 
 	// Every parameter set's Version is a stamp from this one counter, so no two states, of one set or of two, share one
 	static int stamps;
@@ -556,47 +558,52 @@ internal sealed class BackendParameters : ShaderParameters
 		var into = (BackendParameters)target;
 		if ( ReferenceEquals( into, this ) ) return;
 
-		// Taken under this set's lock, then set under the other's, so the two are never held at once
-		var copiedValues = mergeValues ??= new();
-		var copiedCombos = mergeCombos ??= new();
-		lock ( gate )
+		var first = mergeOrder < into.mergeOrder ? this : into;
+		var second = first == this ? into : this;
+		lock ( first.gate )
 		{
-			Entries( values, copiedValues );
-			Entries( combos, copiedCombos );
-		}
-
-		lock ( into.gate )
-		{
-			foreach ( var (key, value) in copiedValues )
+			lock ( second.gate )
 			{
-				// Bytes are copied into the other set's own, as it writes its bytes in place
-				if ( value is byte[] bytes )
+				for ( int i = 0; i < values.Slots; i++ )
 				{
-					var copy = into.TakeBytes( key, bytes.Length );
-					bytes.CopyTo( copy, 0 );
-					into.Replace( key, copy );
+					if ( !values.At( i, out var key, out var value ) ) continue;
+					switch ( value )
+					{
+						case byte[] bytes:
+							var copy = into.TakeBytes( key, bytes.Length );
+							bytes.CopyTo( copy, 0 );
+							into.Replace( key, copy );
+							break;
+						case int n when !IsShared( value ): into.CopyBox( key, n ); break;
+						case uint n: into.CopyBox( key, n ); break;
+						case float n: into.CopyBox( key, n ); break;
+						case Vector2 v: into.CopyBox( key, v ); break;
+						case Vector3 v: into.CopyBox( key, v ); break;
+						case Vector4 v: into.CopyBox( key, v ); break;
+						case Vector2Int v: into.CopyBox( key, v ); break;
+						case Matrix m: into.CopyBox( key, m ); break;
+						default: into.Replace( key, value ); break;
+					}
 				}
-				else into.Replace( key, value );
+
+				for ( int i = 0; i < combos.Slots; i++ )
+				{
+					if ( combos.At( i, out var key, out var value ) ) into.combos.Set( key, value );
+				}
+				into.Changed();
 			}
-
-			foreach ( var (key, value) in copiedCombos ) into.combos.Set( key, value );
-			into.Changed();
 		}
-
-		copiedValues.Clear();
-		copiedCombos.Clear();
 	}
 
-	[ThreadStatic] static List<(uint Key, object Value)> mergeValues, mergeCombos;
-
-	/// <summary>A map's entries into <paramref name="into"/>, cleared first. Hold the gate.</summary>
-	static void Entries( AttributeMap map, List<(uint Key, object Value)> into )
+	void CopyBox<T>( uint key, T value ) where T : struct
 	{
-		into.Clear();
-		for ( int i = 0; i < map.Slots; i++ )
+		if ( values.TryGet( key, out var old ) && old is T same && EqualityComparer<T>.Default.Equals( same, value ) ) return;
+		if ( TakeBox<T>( key ) is { } spare )
 		{
-			if ( map.At( i, out var key, out var value ) ) into.Add( (key, value) );
+			System.Runtime.CompilerServices.Unsafe.Unbox<T>( spare ) = value;
+			Replace( key, spare );
 		}
+		else Replace( key, value );
 	}
 
 	// Boxed numbers by name that no value holds now (replaced, cleared or recycled), to hold the same names' next values: two
@@ -1046,7 +1053,11 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 
 	/// <summary>A variant for a mode and dynamic combo values, made once.</summary>
 	public ShaderVariant Variant( ShaderLibrary library, string mode, string key, Func<string, int?> combos, Func<string, int?> attributes )
+		=> Variant( library, mode, key, combos, attributes, out _ );
+
+	internal ShaderVariant Variant( ShaderLibrary library, string mode, string key, Func<string, int?> combos, Func<string, int?> attributes, out bool pending )
 	{
+		pending = false;
 		if ( Volatile.Read( ref variants ).TryGetValue( key, out var known ) ) return known;
 
 		ShaderFile shader;
@@ -1060,7 +1071,6 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 		// Not kept while its module compiles: its programs draw until then. A two-sided material's is two-sided whatever its
 		// shader's state says
 		ShaderVariant variant;
-		bool pending;
 		var asked = new AskedAttributes( inputs, attributes );
 		using ( Zones.VariantLoad.Start() ) variant = library.Variant( shader, mode, features, combos, attributes is null ? null : asked.Lookup, false, out pending );
 		if ( twoSided ) variant = variant?.TwoSided;
@@ -1125,7 +1135,7 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 	[ThreadStatic] static bool compilingOnThisThread;
 
 	/// <summary>
-	/// Whether a <see cref="Variant"/> asked for on this thread since the last call had nothing to draw because its shader's
+	/// Whether a variant asked for on this thread since the last call had nothing to draw because its shader's
 	/// module was still compiling (a package shader's, made from its embedded source); cleared by the call. A draw that drew
 	/// nothing asks, to draw the stand-in instead (<see cref="BackendDevice.CompilingStandInFor"/>).
 	/// </summary>
@@ -1155,7 +1165,11 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 	/// there's none or it lacks the combo.
 	/// </summary>
 	public ShaderVariant GpuDrivenVariant( ShaderLibrary library, string mode, string key, Func<string, int?> combos, Func<string, int?> attributes )
+		=> GpuDrivenVariant( library, mode, key, combos, attributes, out _ );
+
+	internal ShaderVariant GpuDrivenVariant( ShaderLibrary library, string mode, string key, Func<string, int?> combos, Func<string, int?> attributes, out bool pending )
 	{
+		pending = false;
 		if ( Volatile.Read( ref gpuDrivenVariants ).TryGetValue( key, out var known ) ) return known;
 
 		ShaderFile shader;
@@ -1170,11 +1184,13 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 		var asked = new AskedAttributes( inputs, attributes );
 		try
 		{
-			variant = library.Variant( shader, mode, features, combos, attributes is null ? null : asked.Lookup, gpuDriven: true );
+			variant = library.Variant( shader, mode, features, combos, attributes is null ? null : asked.Lookup, gpuDriven: true, out pending );
 			if ( twoSided ) variant = variant?.TwoSided;
+			if ( pending ) return variant;
 		}
 		catch ( System.IO.InvalidDataException )
 		{
+			pending = false;
 			variant = null;
 		}
 
