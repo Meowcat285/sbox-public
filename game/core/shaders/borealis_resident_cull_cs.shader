@@ -278,9 +278,10 @@ void Squeeze( uint nGroup, uint nThread )
 			bKeep = vCommand.y != 0;
 		}
 
-		// Every command of the block is read before any moves: a command only moves down, at most onto one read here
+		// Every command of the block is read before any moves: a command only moves down, at most onto one read here. The
+		// barrier orders those buffer reads before other threads' writes over them, as well as the group-shared flags
 		g_nSqueezeKeep[nThread] = bKeep ? 1 : 0;
-		GroupMemoryBarrierWithGroupSync();
+		AllMemoryBarrierWithGroupSync();
 		uint nBefore = 0;
 		uint nTotal = 0;
 		// Kept a loop: unrolled, all 64 words are loaded into registers at once
@@ -300,6 +301,7 @@ void Squeeze( uint nGroup, uint nThread )
 			g_Frame.Store( nAt + 16, nFirstInstance );
 		}
 
+		// Only the flags are reused: a block writes below the next one's first command, which is where that block reads
 		nKept += nTotal;
 		GroupMemoryBarrierWithGroupSync();
 	}
