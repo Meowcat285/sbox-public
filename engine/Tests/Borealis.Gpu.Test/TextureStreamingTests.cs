@@ -1265,7 +1265,9 @@ public class TextureStreamingTests : GpuTest
 			for ( int frame = 0; frame < 400 && stream.ResidentTop != 2; frame++ ) { Frame(); Thread.Sleep( 5 ); }
 			for ( int frame = 0; frame < 400 && stream.Building is not null; frame++ ) { Frame(); Thread.Sleep( 5 ); }
 			Assert.AreEqual( 2, stream.ResidentTop, $"partly {partly}" );
-			var width = Device.InfoOf( texture.Handle ).Width;
+			var width = Math.Max( texture.Width >> 2, 1 );
+			SettleImage( backend, texture, width );
+			Assert.AreEqual( width, Device.InfoOf( texture.Handle ).Width, $"partly {partly}: the live image is mip 2's before the cap lifts" );
 
 			// The cap lifted: a build of every mip starts, and the cap comes back during its read, or after its first upload
 			var armed = 0;
@@ -1304,6 +1306,109 @@ public class TextureStreamingTests : GpuTest
 			}
 
 			Device.WaitIdle();
+		}
+	}
+
+	/// <summary>
+	/// Two textures growing under one texture budget: the first (the larger shortfall) takes every mip, and what that takes
+	/// from the budget leaves the second the finest mip the rest affords, short of the one the whole budget would have.
+	/// </summary>
+	[TestMethod]
+	public void ASecondTextureGrowsWithinWhatTheFirstLeft()
+	{
+		var paths = StreamingTextures( 16 );
+		using var backend = new BackendDevice( Device ) { StreamTextures = true };
+		var textures = paths.Select( p => (BackendTexture)backend.MaterialTextureFile( p ) ).Where( t => t.Stream is { TailTop: >= 2 } ).ToList();
+		var first = textures.FirstOrDefault();
+		var second = textures.FirstOrDefault( t => first is not null && t.Stream.TailTop < first.Stream.TailTop );
+		if ( second is null )
+		{
+			second = textures.FirstOrDefault( t => first is not null && t.Stream.TailTop > first.Stream.TailTop );
+			(first, second) = (second, first);
+		}
+
+		if ( first is null || second is null ) Assert.Inconclusive( "No two streaming textures with different numbers of mips above their tails." );
+		var (a, b) = (first.Stream, second.Stream);
+
+		// Room for all of the first and the second's mips from 1 on, not its mip 0 (the budget keeps a tenth back); the whole
+		// budget, uncharged for the first, would afford the second's mip 0
+		var budget = (long)((a.BytesFrom( 0 ) + b.BytesFrom( 1 ) + b.MipBytes[0] / 2) / 0.9);
+		if ( a.BytesFrom( 0 ) - a.ResidentBytes < b.MipBytes[0] / 2 ) Assert.Inconclusive( "The first texture grows too little to decide the second's mip." );
+		backend.TextureBudgetBytes = budget;
+		using var material = new BackendMaterial( "streamed", null, null, new( StringComparer.OrdinalIgnoreCase ) { ["g_tColor"] = first, ["g_tNormal"] = second } );
+
+		for ( int frame = 0; frame < 600 && (a.ResidentTop != 0 || b.ResidentTop != 1 || a.Building is not null || b.Building is not null); frame++ )
+		{
+			backend.AskTextures( material, TextureSizes.All );
+			backend.BeginFrame();
+			Assert.IsFalse( b.Building is { Top: 0 }, $"frame {frame}: the second never built from mip 0" );
+			Thread.Sleep( 5 );
+		}
+
+		Assert.AreEqual( 0, a.ResidentTop, "the first takes every mip" );
+		Assert.AreEqual( 1, b.ResidentTop, "the second the finest the rest affords" );
+		Assert.IsTrue( backend.Streamer.ResidentBytes <= budget, "within the budget" );
+		Device.WaitIdle();
+	}
+
+	/// <summary>
+	/// A finer image swapped in but still waiting for a device frame to take it (<see cref="Device.Replace"/>)
+	/// when the cap falls below it is taken back: the live image stays the one it had, and so do its mips and the resident bytes.
+	/// </summary>
+	[TestMethod]
+	public void AReplacementWaitingAboveANewCapIsTakenBack()
+	{
+		var path = StreamingTextures( 1 )[0];
+		var after = Device.ReplaceAfterFrames;
+		try
+		{
+			using var backend = new BackendDevice( Device ) { StreamTextures = true };
+			var texture = (BackendTexture)backend.MaterialTextureFile( path );
+			var stream = texture.Stream;
+			using var material = new BackendMaterial( "streamed", null, null, new( StringComparer.OrdinalIgnoreCase ) { ["g_tColor"] = texture } );
+			if ( stream.TailTop < 2 ) Assert.Inconclusive( "The texture has too few mips above its tail." );
+			var capped = stream.MaxSide >> 2;
+
+			void Frame()
+			{
+				backend.AskTextures( material, TextureSizes.All );
+				backend.BeginFrame();
+				Thread.Sleep( 5 );
+			}
+
+			// Capped, it holds mip 2 on, in its live image
+			backend.TextureMaxSide = capped;
+			for ( int frame = 0; frame < 400 && (stream.ResidentTop != 2 || stream.Building is not null); frame++ ) Frame();
+			var width = Math.Max( texture.Width >> 2, 1 );
+			SettleImage( backend, texture, width );
+			Assert.AreEqual( width, Device.InfoOf( texture.Handle ).Width, "the live image is mip 2's" );
+
+			// The cap lifted: every mip built and swapped in, waiting for its device frame
+			Device.ReplaceAfterFrames = 100000;
+			backend.TextureMaxSide = 0;
+			for ( int frame = 0; frame < 400 && !Device.IsReplacing( texture.Handle ); frame++ ) Frame();
+			Assert.IsTrue( Device.IsReplacing( texture.Handle ), "the finer image waits to be swapped in" );
+			Assert.AreEqual( 0, stream.ResidentTop );
+
+			// The cap back before it's swapped in, and the swap made due at once
+			backend.TextureMaxSide = capped;
+			Device.ReplaceSoon();
+			Frame();
+			Device.ReplaceSoon();
+			Frame();
+			Assert.IsFalse( Device.IsReplacing( texture.Handle ), "taken back" );
+			Assert.AreEqual( width, Device.InfoOf( texture.Handle ).Width, "the live image is still mip 2's" );
+			Assert.AreEqual( 2, stream.ResidentTop, "and its mips" );
+			Assert.AreEqual( stream.BytesFrom( 2 ), stream.ResidentBytes );
+			Assert.AreEqual( stream.ResidentBytes, backend.Streamer.ResidentBytes, "the resident bytes as they were" );
+			Assert.IsTrue( backend.Streamer.CappedWithdrawn > 0 );
+			for ( int frame = 0; frame < 20; frame++ ) Frame();
+			Assert.AreEqual( width, Device.InfoOf( texture.Handle ).Width, "nothing finer later" );
+			Device.WaitIdle();
+		}
+		finally
+		{
+			Device.ReplaceAfterFrames = after;
 		}
 	}
 

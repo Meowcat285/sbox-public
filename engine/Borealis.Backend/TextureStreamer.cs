@@ -468,6 +468,7 @@ internal sealed class TextureStreamer
 		Volatile.Write( ref frame, now + 1 );
 
 		Forget();
+		if ( capping || now % IdleCheckFrames == 0 ) WithdrawCapped( capping );
 		Upload();
 		RecheckUnreadable( now );
 		Measure();
@@ -510,6 +511,46 @@ internal sealed class TextureStreamer
 			StartBuild( texture, texture.TailTop, texture.BytesFrom( texture.TailTop ) );
 			IdleGivenBack++;
 		}
+	}
+
+	// Textures whose new images wait to be swapped in (Device.Replace), with the mips, bytes and hash they held before
+	readonly Dictionary<StreamedTexture, (int Top, long Bytes, long Hash)> unpublished = new();
+	readonly List<StreamedTexture> published = new();
+
+	/// <summary>Replacements finer than a new cap taken back before they were swapped in (<see cref="WithdrawCapped"/>), for tests.</summary>
+	public int CappedWithdrawn { get; private set; }
+
+	/// <summary>
+	/// Whether a texture's new image of mips from <paramref name="top"/> may still be swapped in: asked by the device on the
+	/// thread that begins frames, so only what's safe to read there (its pin, the cap, its fixed sizes).
+	/// </summary>
+	Func<bool> PublishFor( StreamedTexture texture, int top ) => () => texture.Pinned || top >= texture.CoarsestFor( MaxSide );
+
+	// The new images waiting to be swapped in that are finer than the cap now allows are taken back, the texture keeping the
+	// image and residency it had; those swapped in since are forgotten
+	void WithdrawCapped( bool capped )
+	{
+		if ( unpublished.Count == 0 ) return;
+		var gpu = device.Gpu;
+		foreach ( var (texture, before) in unpublished )
+		{
+			var handle = texture.Texture.Handle;
+			if ( !texture.Texture.IsValid || !gpu.IsReplacing( handle ) )
+			{
+				published.Add( texture );
+				continue;
+			}
+
+			if ( !capped || texture.Pinned || texture.ResidentTop >= texture.Coarsest || !gpu.Withdraw( handle ) ) continue;
+			ResidentBytes += before.Bytes - texture.ResidentBytes;
+			(texture.ResidentTop, texture.ResidentBytes, texture.ResidentHash) = before;
+			touched.Add( texture );
+			published.Add( texture );
+			CappedWithdrawn++;
+		}
+
+		foreach ( var texture in published ) unpublished.Remove( texture );
+		published.Clear();
 	}
 
 	// After MaxSide shrank: textures holding mips finer than it allows go to its size, a few builds at a time, until none do
@@ -945,9 +986,13 @@ internal sealed class TextureStreamer
 			// Every mip written with the frame's next submission, ahead of anything that samples it; the writes copied them
 			file.Release();
 			DecodedBytes += file.DecodedBytes;
+			// Swapped in with a coming device frame: what it holds until then is kept, to go back to if the cap falls below it
+			// first (WithdrawCapped), and the device holds it back meanwhile unless it's pinned
+			if ( !gpu.IsReplacing( texture.Texture.Handle ) || !unpublished.ContainsKey( texture ) )
+				unpublished[texture] = (texture.ResidentTop, texture.ResidentBytes, texture.ResidentHash);
 			ResidentBytes += build.Bytes - texture.ResidentBytes;
 			build.LetGo();
-			texture.Texture.Swap( build.Image );
+			texture.Texture.Swap( build.Image, PublishFor( texture, build.Top ) );
 			if ( build.Top < texture.ResidentTop ) texture.LastNeededTime = System.Diagnostics.Stopwatch.GetTimestamp();
 			texture.ResidentTop = build.Top;
 			texture.ResidentBytes = build.Bytes;

@@ -58,8 +58,8 @@ public class UploadBudgetTests : GpuTest
 	/// <summary>
 	/// Short of room for the finest mip it can reach, a texture grows to the finest mip that fits, finer than what it holds:
 	/// its whole new image within video memory's room, what that adds to the resident bytes within the texture budget's,
-	/// each checked on its own, either alone the limit. Each growth started takes its image from the one and what it adds from
-	/// the other.
+	/// each checked on its own, either alone the limit. What growths started take from each is seen through the streamer
+	/// itself (TextureStreamingTests.ASecondTextureGrowsWithinWhatTheFirstLeft).
 	/// </summary>
 	[TestMethod]
 	public void GrowthTakesTheFinestMipBothRoomsAfford()
@@ -78,19 +78,8 @@ public class UploadBudgetTests : GpuTest
 		Assert.AreEqual( 5 * MiB, bytes, "what it adds within the budget" );
 
 		// Mip 1's image fits video memory's room, but what it adds doesn't fit the budget's
-		long videoGrow = 22 * MiB, budgetGrow = 19 * MiB;
-		Assert.AreEqual( 2, TextureStreamer.FinestAffordable( mips, 0, 3, MiB, videoGrow, budgetGrow, out bytes ), "both checked" );
-		videoGrow -= bytes;
-		budgetGrow -= bytes - MiB;
-		Assert.AreEqual( 17 * MiB, videoGrow, "video memory charged its whole image" );
-		Assert.AreEqual( 15 * MiB, budgetGrow, "the budget what it adds" );
-
-		// Another texture like it, after
-		Assert.AreEqual( 2, TextureStreamer.FinestAffordable( mips, 0, 3, MiB, videoGrow, budgetGrow, out bytes ) );
-		videoGrow -= bytes;
-		budgetGrow -= bytes - MiB;
-		Assert.AreEqual( 12 * MiB, videoGrow );
-		Assert.AreEqual( 11 * MiB, budgetGrow );
+		Assert.AreEqual( 2, TextureStreamer.FinestAffordable( mips, 0, 3, MiB, 22 * MiB, 19 * MiB, out bytes ), "both checked" );
+		Assert.AreEqual( 5 * MiB, bytes );
 
 		Assert.AreEqual( -1, TextureStreamer.FinestAffordable( mips, 0, 3, MiB, MiB, Unlimited, out _ ), "nothing finer fits" );
 		Assert.AreEqual( -1, TextureStreamer.FinestAffordable( mips, 3, 3, MiB, Unlimited, Unlimited, out _ ), "nothing finer wanted" );

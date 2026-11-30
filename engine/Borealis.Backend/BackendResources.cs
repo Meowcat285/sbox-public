@@ -45,7 +45,8 @@ internal sealed class BackendTexture : GpuTexture
 	/// bindless index and what binds it stay, so nothing that names this texture is made again. Its draws sample the new image
 	/// once <see cref="Device.Replace"/> swaps it in, and the old one is destroyed once the GPU is done with it. Between frames only.
 	/// </summary>
-	public void Swap( TextureHandle image )
+	/// <remarks>With <paramref name="publish"/>, swapped in only while it says so when the swap is due (<see cref="Device.ReplaceWhile"/>).</remarks>
+	public void Swap( TextureHandle image, Func<bool> publish = null )
 	{
 		if ( disposed )
 		{
@@ -56,7 +57,7 @@ internal sealed class BackendTexture : GpuTexture
 		Layout = ImageLayout.ShaderRead;
 		FrameBufferMipShader = null;
 		BackendContext.ForgetMipViews( this, device.Gpu );
-		device.Gpu.Replace( Handle, image );
+		device.Gpu.ReplaceWhile( Handle, image, publish );
 	}
 
 	/// <summary>The layout the last recorded use left it in.</summary>

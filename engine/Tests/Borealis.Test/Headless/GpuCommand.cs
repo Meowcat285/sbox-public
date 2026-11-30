@@ -85,6 +85,12 @@ internal sealed record GpuCommand( GpuOp Op, string Scope )
 	/// <summary>A barrier's, upload's or read's buffer. Null for the vertex cache.</summary>
 	public GpuBuffer Buffer { get; init; }
 
+	/// <summary>A skinning dispatch's base slots, and whether it applies morphs.</summary>
+	public int[] Slots { get; init; }
+
+	/// <inheritdoc cref="Slots"/>
+	public bool Morph { get; init; }
+
 	/// <summary>A dispatch's or fullscreen draw's own parameters.</summary>
 	public ShaderParameters Parameters { get; init; }
 

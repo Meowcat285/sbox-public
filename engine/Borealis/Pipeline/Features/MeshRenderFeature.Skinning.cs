@@ -165,13 +165,11 @@ internal sealed partial class MeshRenderFeature
 		}
 
 		if ( roomless ) skinJobs.RemoveAll( job => job.Slot < 0 );
-		UnplacedMorphs = 0;
 		if ( !morphs ) return;
 
 		// Composite before submission, then store atlas subrects.
 		jobs = CollectionsMarshal.AsSpan( skinJobs );
 		context.GenerateMorphs();
-		var unplaced = 0;
 		for ( int i = 0; i < jobs.Length; i++ )
 		{
 			ref var job = ref jobs[i];
@@ -179,19 +177,10 @@ internal sealed partial class MeshRenderFeature
 
 			// Morphs the atlas had no room for: drawn unmorphed, rather than reading another mesh's rectangle
 			var subrect = GpuContext.MorphSubrect( job.Morph );
-			if ( subrect.y <= 0 || subrect.w <= 0 )
-			{
-				job.Morph = -1;
-				unplaced++;
-			}
+			if ( subrect.y <= 0 || subrect.w <= 0 ) job.Morph = -1;
 			else transforms.SetMorphSubrect( job.Slot, subrect );
 		}
-
-		UnplacedMorphs = unplaced;
 	}
-
-	/// <summary>Meshes the last frame's morphs found no room for in the atlas, drawn unmorphed, for tests.</summary>
-	internal int UnplacedMorphs { get; private set; }
 
 	// This frame's first vertex-cache offset per mesh skinned (BeforeUpload), for the jobs that found no room
 	readonly Dictionary<(RenderMesh Mesh, int ModelMesh), int> skinnedRoom = new();

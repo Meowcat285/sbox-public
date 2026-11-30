@@ -245,7 +245,7 @@ internal sealed class HeadlessContext : GpuContext
 		GpuBuffer volumes = null, ReadOnlySpan<int> volumeOffsets = default, ReadOnlySpan<int> volumeCounts = default, GpuBuffer anchors = null, ReadOnlySpan<int> anchorOffsets = default, bool morph = false )
 	{
 		if ( skinningShader is null || mesh.Geometry is null ) return false;
-		Record( Command( GpuOp.DispatchSkinning ) with { Material = skinningShader, Mesh = mesh, Count = slots.Length, Buffer = transforms } );
+		Record( Command( GpuOp.DispatchSkinning ) with { Material = skinningShader, Mesh = mesh, Count = slots.Length, Buffer = transforms, Slots = slots.ToArray(), Morph = morph } );
 		return true;
 	}
 

@@ -1,5 +1,7 @@
 using Borealis;
 using Borealis.Features;
+using BorealisTests.Headless;
+using System.Collections.Generic;
 using System.Linq;
 using static BorealisTests.TestScenes;
 
@@ -94,17 +96,21 @@ public class SkinningTests
 	}
 
 	/// <summary>
-	/// A morphing mesh the atlas found no room for draws unmorphed, rigid or skinned, while one placed beside it in the same
-	/// frame takes its rectangle: its morph entry isn't written with an empty rectangle another mesh's texels would be read
-	/// through.
+	/// A morphing mesh the atlas found no room for is skinned unmorphed, rigid or skinned, while one placed beside it in the
+	/// same frame is skinned with its morphs and takes its rectangle: its morph entry isn't written with an empty rectangle
+	/// another mesh's texels would be read through.
 	/// </summary>
 	[TestMethod]
 	public void MorphsTheAtlasHadNoRoomForDrawUnmorphed()
 	{
-		var rigid = TestMesh( false );
+		var draw = new RenderMesh.Draw( 0, 0, 0, 36, 24, 0, null );
+		var rigid = new RenderMesh( new HeadlessMesh( "rigid" ), UnitBox, [[draw]] );
 		rigid.SetSkinning( [new RenderMesh.MeshSkin { BlendWeightCount = 1, VertexCount = 24, InverseBindPoses = [], MasterBones = [], Morphs = true }], [] );
-		var skinned = TestSkinnedMesh( 1 );
-		skinned.SkinFor( 0 ).Morphs = true;
+		var bones = TestSkinnedMesh( 1 );
+		var skin = bones.SkinFor( 0 );
+		skin.Morphs = true;
+		var skinned = new RenderMesh( new HeadlessMesh( "skinned" ), UnitBox, [[draw]] );
+		skinned.SetSkinning( [skin], bones.BindPose );
 
 		// Handles 0 and 2 placed, 1 and 3 not
 		var world = new RenderWorld();
@@ -119,16 +125,26 @@ public class SkinningTests
 			using var target = ViewTarget.Create( new Vector2Int( 64, 64 ) );
 			using var system = new RenderSystem();
 			Borealis.Shadows.ShadowMapper.ResetCache();
+			using var frame = device.Capture();
 			RenderHost.Current.NextFrame();
 			system.Render( world, LookingDownX(), target );
 
-			var feature = system.GetFeature<MeshRenderFeature>();
-			Assert.AreEqual( 2, feature.UnplacedMorphs, "the rigid and the skinned mesh without a place draw unmorphed" );
+			// Each object's dispatch, by its base slot
+			var morphed = new Dictionary<int, bool>();
+			foreach ( var command in frame.Submissions.SelectMany( x => x.Commands ).Where( x => x.Op == GpuOp.DispatchSkinning ) )
+			{
+				foreach ( var slot in command.Slots ) morphed[slot] = command.Morph;
+			}
+
 			for ( int i = 0; i < 4; i++ )
 			{
-				var morph = system.Transforms[objects[i].SkinSlots[0] + 1];
+				var kind = i < 2 ? "rigid" : "skinned";
+				var slot = objects[i].SkinSlots[0];
+				Assert.IsTrue( morphed.TryGetValue( slot, out var withMorphs ), $"{kind} mesh {i}: skinned" );
+				Assert.AreEqual( i % 2 == 0, withMorphs, $"{kind} mesh {i}: {(i % 2 == 0 ? "with its morphs" : "unmorphed, its morphs unplaced")}" );
+				var morph = system.Transforms[slot + 1];
 				var subrect = new Vector4( morph.Row0.z, morph.Row0.w, morph.Row1.w, morph.Row2.w );
-				Assert.AreEqual( i % 2 == 0 ? Placed( i ) : default, subrect, $"{(i < 2 ? "rigid" : "skinned")} mesh {i}: its morph entry" );
+				Assert.AreEqual( i % 2 == 0 ? Placed( i ) : default, subrect, $"{kind} mesh {i}: its morph entry" );
 			}
 		}
 		finally
