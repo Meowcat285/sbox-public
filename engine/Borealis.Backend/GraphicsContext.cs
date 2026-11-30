@@ -530,8 +530,6 @@ public sealed class GraphicsContext
 	/// </summary>
 	public void CopyTarget( TextureHandle destination )
 	{
-		var width = (int)Viewport.Z;
-		var height = (int)Viewport.W;
 		EndScope();
 		Transition( Target, ImageLayout.CopySource );
 
@@ -572,7 +570,21 @@ public sealed class GraphicsContext
 
 		// A destination already in CopyDestination (cleared, or copied into) still needs its last write finished first
 		TransitionForWrite( destination, ImageLayout.CopyDestination );
-		List.Blit( source, ((int)Viewport.X, (int)Viewport.Y, width, height), destination, (0, 0, width, height), Filter.Nearest );
+		var (x, y, w, h) = ViewportInTarget( info );
+		var to = gpu.InfoOf( destination );
+		(w, h) = (Math.Min( w, to.Width ), Math.Min( h, to.Height ));
+		if ( w > 0 && h > 0 ) List.Blit( source, (x, y, w, h), destination, (0, 0, w, h), Filter.Nearest );
+		else List.ClearTexture( destination, default );
+	}
+
+	/// <summary>
+	/// The viewport's part of a target <paramref name="info"/> describes, cut to the target: a viewport set for a window's
+	/// new size (UI drawn for it) can come a frame ahead of a target still the old size.
+	/// </summary>
+	(int X, int Y, int Width, int Height) ViewportInTarget( in TextureInfo info )
+	{
+		var (x, y) = (Math.Clamp( (int)Viewport.X, 0, info.Width ), Math.Clamp( (int)Viewport.Y, 0, info.Height ));
+		return (x, y, Math.Min( (int)Viewport.Z, info.Width - x ), Math.Min( (int)Viewport.W, info.Height - y ));
 	}
 
 	/// <summary>
@@ -987,19 +999,19 @@ public sealed class GraphicsContext
 	/// <summary>
 	/// Copy the target into a new texture with <paramref name="mips"/> mips and generate them with
 	/// <paramref name="downsample"/> (<c>downsample_cs.shader</c>, method <paramref name="method"/>), as
-	/// <c>Graphics.GrabFrameTexture</c> does. The copy is the viewport's size, read from its corner. It's left readable.
+	/// <c>Graphics.GrabFrameTexture</c> does. The copy is the viewport's size (cut to the target), read from its corner. It's left readable.
 	/// </summary>
 	public TextureHandle GrabFrame( int mips, ShaderFile downsample, int method, string name = null )
 	{
 		var info = gpu.InfoOf( Target );
-		var width = (int)Viewport.Z;
-		var height = (int)Viewport.W;
-		var grab = CreateTarget( width, height, info.Format, mips, name ?? "Frame grab" );
+		var (x, y, width, height) = ViewportInTarget( info );
+		var grab = CreateTarget( Math.Max( width, 1 ), Math.Max( height, 1 ), info.Format, mips, name ?? "Frame grab" );
 
 		EndScope();
 		Transition( Target, ImageLayout.CopySource );
 		Transition( grab, ImageLayout.CopyDestination );
-		List.Blit( Target, ((int)Viewport.X, (int)Viewport.Y, width, height), grab, (0, 0, width, height), Filter.Nearest );
+		if ( width > 0 && height > 0 ) List.Blit( Target, (x, y, width, height), grab, (0, 0, width, height), Filter.Nearest );
+		else List.ClearTexture( grab, default );
 		if ( mips > 1 ) GenerateMips( grab, downsample, method );
 		Transition( grab, ImageLayout.ShaderRead );
 		return grab;
