@@ -4230,6 +4230,13 @@ PixelInput FinalizeVertex(PixelInput i){...}
 #include "sbox/view.slangh"
 #include "sbox/encoding.slangh"
 #ifdef SURFACE_GPU_DRIVEN
+#define SBOX_TANGENT_FRAME_PER_DRAW
+#elif defined( BOREALIS_GPU_DRIVEN )
+#if BOREALIS_GPU_DRIVEN
+#define SBOX_TANGENT_FRAME_PER_DRAW
+#endif
+#endif
+#ifdef SBOX_TANGENT_FRAME_PER_DRAW
 static bool g_bUncompressedTangentFrame=false;
 #else
 bool g_bUncompressedTangentFrame<Attribute("UncompressedTangentFrame");
