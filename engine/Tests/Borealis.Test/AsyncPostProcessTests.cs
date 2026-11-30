@@ -138,6 +138,38 @@ public class AsyncPostProcessTests
 	/// keeps their history, and does both again once something draws. On a device that draws aggregates GPU-driven too, whose
 	/// opaque pass has no GPU-driven run with nothing in it.
 	/// </summary>
+	sealed class DrawingStages( params RenderStage[] drawsAt ) : IRenderStages
+	{
+		public void Render( RenderStage stage, in StageTarget target ) { }
+		public bool MayDrawAt( RenderStage stage ) => drawsAt.Contains( stage );
+	}
+
+	/// <summary>
+	/// The depth chain is built after the depth prepass for what reads it: a frame whose camera stages may draw somewhere
+	/// builds it, one whose stages draw nowhere (an editor's empty scene) doesn't, and leaves no chain for what draws after it.
+	/// </summary>
+	[TestMethod]
+	public void TheDepthChainIsBuiltOnlyForStagesThatMayDraw()
+	{
+		using var target = ViewTarget.Create( new Vector2Int( 64, 32 ), samples: 1 );
+		using var recorder = new FrameRecorder();
+
+		bool Builds( IRenderStages stages )
+		{
+			using var system = new RenderSystem { DepthPrepass = true };
+			CollectAndPrepare( system, new RenderWorld(), LookingDownX() );
+			var frame = system.Frame;
+			frame.Output = RenderOutput.ForTarget( target );
+			frame.Stages = stages;
+			recorder.Plan( frame, parallel: false, asyncCompute: false );
+			return recorder.Planned.Any( p => p.Layer is DepthChainLayer );
+		}
+
+		Assert.IsFalse( Builds( new DrawingStages() ), "no stage draws, no chain" );
+		Assert.IsTrue( Builds( new DrawingStages( RenderStage.AfterOpaque ) ), "a stage after the prepass may read it" );
+		Assert.IsTrue( Builds( new DrawingStages( RenderStage.AfterDepthPrepass ) ), "the prepass's own stage may read it" );
+	}
+
 	[TestMethod]
 	[DataRow( false )]
 	[DataRow( true )]
