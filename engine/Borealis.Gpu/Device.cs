@@ -233,6 +233,9 @@ public sealed unsafe partial class Device : IDisposable
 			ulong deviceLocal = 0;
 			for ( int i = 0; i < memory.memoryHeapCount; i++ )
 				if ( (memory.Heap( i ).flags & Vulkan.Vk.HeapDeviceLocal) != 0 ) deviceLocal += memory.Heap( i ).size;
+			var hostHidden = false;
+			for ( int i = 0; i < memory.memoryTypeCount; i++ )
+				hostHidden |= (memory.Type( i ).propertyFlags & (Vulkan.Vk.MemoryDeviceLocal | Vulkan.Vk.MemoryHostVisible)) == Vulkan.Vk.MemoryDeviceLocal;
 			Adapter = new AdapterInfo
 			{
 				Name = Utf8( properties.deviceName, 256 ),
@@ -244,6 +247,7 @@ public sealed unsafe partial class Device : IDisposable
 				ApiVersion = $"{Vulkan.Vk.ApiMajor( properties.apiVersion )}.{Vulkan.Vk.ApiMinor( properties.apiVersion )}.{Vulkan.Vk.ApiPatch( properties.apiVersion )}",
 				DriverVersion = AdapterInfo.DecodeDriverVersion( properties.vendorID, properties.driverVersion ),
 				DeviceLocalBytes = deviceLocal,
+				HostHiddenMemory = hostHidden,
 			};
 
 			if ( Limits.maxBoundDescriptorSets < ShaderAbi.SetCount )

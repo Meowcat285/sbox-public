@@ -264,6 +264,12 @@ public sealed class AdapterInfo
 	public ulong DeviceLocalBytes { get; init; }
 
 	/// <summary>
+	/// Whether it has device-local memory the host can't map (a memory type that's device-local and not host-visible). Every
+	/// GPU does; a software rasteriser's memory (Lavapipe's) is all host-visible.
+	/// </summary>
+	public bool HostHiddenMemory { get; init; }
+
+	/// <summary>
 	/// A Vulkan driver version as Source 2 writes it: NVIDIA packs 10.8.8.6 bits, everyone else 10.10.12.
 	/// </summary>
 	public static string DecodeDriverVersion( uint vendorId, uint driverVersion ) => vendorId == 0x10DE

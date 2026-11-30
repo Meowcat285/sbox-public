@@ -20,8 +20,35 @@ public class TemporalUpscalerTests : GpuTest
 	{
 		if ( !TemporalUpscaler.Available ) Missing.Content( "borealis_upscalers isn't built" );
 
-		using var upscaler = TemporalUpscaler.Create( Device, TemporalUpscalerKind.Fsr3, (RenderSize, RenderSize), (DisplaySize, DisplaySize) );
-		Assert.IsNotNull( upscaler, "FSR3 runs on every Vulkan 1.3 GPU" );
+		// FidelityFX's Vulkan backend puts its images only in device-local memory the host can't map: without any it failed
+		// part way through making the context and left what it had made on the device. Refused before anything is made, so
+		// the device is left clean (checked as it's destroyed)
+		if ( !Device.Adapter.HostHiddenMemory )
+		{
+			using var refused = TemporalUpscaler.Create( Device, TemporalUpscalerKind.Fsr3, (RenderSize, RenderSize), (DisplaySize, DisplaySize) );
+			Assert.IsNull( refused );
+			Assert.Inconclusive( "The device has no device-local memory the host can't map (Lavapipe's is all host-visible), which FidelityFX's Vulkan backend needs" );
+		}
+
+		// What the library says as it makes the context, so a refusal says why
+		var messages = new List<string>();
+		var told = TemporalUpscaler.Message;
+		TemporalUpscaler.Message = ( _, text ) =>
+		{
+			lock ( messages ) messages.Add( text );
+		};
+		TemporalUpscaler upscaler;
+		try
+		{
+			upscaler = TemporalUpscaler.Create( Device, TemporalUpscalerKind.Fsr3, (RenderSize, RenderSize), (DisplaySize, DisplaySize) );
+		}
+		finally
+		{
+			TemporalUpscaler.Message = told;
+		}
+
+		using var made = upscaler;
+		Assert.IsNotNull( upscaler, "FSR3 runs on every Vulkan 1.3 GPU: " + string.Join( "; ", messages ) );
 		Assert.AreEqual( 8 * 4, upscaler.JitterPhaseCount, "FidelityFX's 8 * (display / render)^2" );
 
 		var list = Device.BeginCommandList( QueueType.Graphics, "FSR3" );
@@ -79,7 +106,7 @@ public class TemporalUpscalerTests : GpuTest
 		if ( Device.Adapter.VendorId == 0x10DE ) Assert.Inconclusive( "An NVIDIA GPU: DLSS may run here" );
 
 		Assert.IsFalse( TemporalUpscaler.Supports( Device, TemporalUpscalerKind.Dlss ), "what the settings offer" );
-		Assert.IsTrue( TemporalUpscaler.Supports( Device, TemporalUpscalerKind.Fsr3 ) );
+		Assert.AreEqual( Device.Adapter.HostHiddenMemory, TemporalUpscaler.Supports( Device, TemporalUpscalerKind.Fsr3 ), "FSR3 wherever the device has memory the host can't map" );
 		using var dlss = TemporalUpscaler.Create( Device, TemporalUpscalerKind.Dlss, (RenderSize, RenderSize), (DisplaySize, DisplaySize) );
 		Assert.IsNull( dlss );
 		Assert.AreEqual( 0, TemporalUpscaler.DlssDeviceExtensions( Device.Native.Instance, Device.Native.PhysicalDevice ).Count );

@@ -189,15 +189,17 @@ public sealed unsafe class TemporalUpscaler : IDisposable
 	}
 
 	/// <summary>
-	/// Whether an upscaler of <paramref name="kind"/> can run on <paramref name="gpu"/>: the library is there, and for DLSS
-	/// the GPU is NVIDIA's. <see cref="Create"/> can still fail where the library refuses (it says why).
+	/// Whether an upscaler of <paramref name="kind"/> can run on <paramref name="gpu"/>: the library is there; for DLSS the GPU
+	/// is NVIDIA's; for FSR3 the device has device-local memory the host can't map (<see cref="AdapterInfo.HostHiddenMemory"/>),
+	/// the only kind FidelityFX's Vulkan backend puts its images in (Lavapipe has none, so its context can't be made).
+	/// <see cref="Create"/> can still fail where the library refuses (it says why).
 	/// </summary>
-	public static bool Supports( Device gpu, TemporalUpscalerKind kind ) => Load() && (kind != TemporalUpscalerKind.Dlss || gpu.Adapter.VendorId == 0x10DE);
+	public static bool Supports( Device gpu, TemporalUpscalerKind kind ) => Load() && (kind == TemporalUpscalerKind.Dlss ? gpu.Adapter.VendorId == 0x10DE : gpu.Adapter.HostHiddenMemory);
 
 	/// <summary>
 	/// An upscaler of <paramref name="kind"/> on <paramref name="gpu"/>, from <paramref name="render"/> to
-	/// <paramref name="display"/>. Null where it can't run: no library, DLSS on a GPU that isn't NVIDIA's, or the library
-	/// refused (it says why through <see cref="Message"/>).
+	/// <paramref name="display"/>. Null where it can't run (<see cref="Supports"/>), or the library refused (it says why through
+	/// <see cref="Message"/>).
 	/// </summary>
 	public static TemporalUpscaler Create( Device gpu, TemporalUpscalerKind kind, (int Width, int Height) render, (int Width, int Height) display )
 	{
