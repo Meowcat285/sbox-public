@@ -20,6 +20,7 @@ internal sealed unsafe class SlangRequest : IDisposable
 	readonly Func<string, string> load;
 	readonly int thread = Environment.CurrentManagedThreadId;
 	int unit = -1;
+	bool disposed;
 
 	/// <summary>Annotations of every global the included files declared, by name.</summary>
 	public Dictionary<string, Annotations> Annotations { get; } = new( StringComparer.Ordinal );
@@ -115,6 +116,7 @@ internal sealed unsafe class SlangRequest : IDisposable
 	/// <summary>Compile <paramref name="source"/> as the translation unit, reported as <paramref name="path"/>.</summary>
 	public void AddSource( string path, string source )
 	{
+		OnItsThread();
 		var name = Encoding.UTF8.GetBytes( Path.GetFileNameWithoutExtension( path ) + "\0" );
 		var pathBytes = Encoding.UTF8.GetBytes( path + "\0" );
 		var sourceBytes = Encoding.UTF8.GetBytes( source + "\0" );
@@ -126,18 +128,30 @@ internal sealed unsafe class SlangRequest : IDisposable
 	}
 
 	/// <summary>Check and reflect only: no code (a module alone has nothing to emit).</summary>
-	public void SkipCodegen() => SlangApi.SetCompileFlags( handle, SlangApi.CompileFlagNoCodegen );
+	public void SkipCodegen()
+	{
+		OnItsThread();
+		SlangApi.SetCompileFlags( handle, SlangApi.CompileFlagNoCodegen );
+	}
 
 	/// <summary>Add an entry point of the translation unit; its index.</summary>
 	public int AddEntryPoint( string name, StageKind stage )
 	{
+		OnItsThread();
 		var bytes = Encoding.UTF8.GetBytes( name + "\0" );
 		var kind = stage switch { StageKind.Vertex => SlangApi.StageVertex, StageKind.Compute => SlangApi.StageCompute, StageKind.Task => SlangApi.StageAmplification, StageKind.Mesh => SlangApi.StageMesh, _ => SlangApi.StagePixel };
 		fixed ( byte* n = bytes ) return SlangApi.AddEntryPoint( handle, unit, n, kind );
 	}
 
 	/// <summary>Slang's diagnostics so far.</summary>
-	public string Diagnostics => SlangApi.String( SlangApi.GetDiagnosticOutput( handle ) ) ?? "";
+	public string Diagnostics
+	{
+		get
+		{
+			OnItsThread();
+			return SlangApi.String( SlangApi.GetDiagnosticOutput( handle ) ) ?? "";
+		}
+	}
 
 	/// <summary>Told a successful compile's diagnostics when there are any (its warnings), with the translation unit's path.</summary>
 	public Action<string, string> Warned { get; set; }
@@ -173,7 +187,10 @@ internal sealed unsafe class SlangRequest : IDisposable
 		return bytes is null ? null : Encoding.UTF8.GetString( bytes );
 	}
 
-	/// <summary>The program's reflection handle, for <see cref="MaterialReflection"/>.</summary>
+	/// <summary>
+	/// The program's reflection handle, for <see cref="MaterialReflection"/> and <see cref="RecordReflection"/>, which take the
+	/// request and read it within one call: what it points to goes with the request (<see cref="Dispose"/>).
+	/// </summary>
 	public IntPtr Reflection
 	{
 		get
@@ -184,16 +201,25 @@ internal sealed unsafe class SlangRequest : IDisposable
 	}
 
 	/// <summary>
-	/// A request is compiled and read only on the thread that rented its session (<see cref="SlangApi.Rent"/>): Slang resolves
-	/// what it reflects through that thread's AST builder, and anywhere else reads another session's, or none.
+	/// A request is made, compiled, read and destroyed only on the thread that rented its session (<see cref="SlangApi.Rent"/>),
+	/// and not after it's destroyed: Slang resolves what it reflects through that thread's AST builder, and anywhere else reads
+	/// another session's, or none; after <see cref="Dispose"/> its code, reflection and diagnostics are freed.
 	/// </summary>
 	void OnItsThread()
 	{
+		ObjectDisposedException.ThrowIf( disposed, this );
 		if ( Environment.CurrentManagedThreadId != thread ) throw new InvalidOperationException( "A Slang request is used only on the compile thread that made it" );
 	}
 
+	/// <summary>
+	/// Destroy the request and give its session back, once (a second session given back would let <see cref="SlangApi.DestroyOwn"/>
+	/// tear a session down while another compiles).
+	/// </summary>
 	public void Dispose()
 	{
+		if ( disposed ) return;
+		OnItsThread();
+		disposed = true;
 		SlangApi.DestroyCompileRequest( handle );
 		files.Dispose();
 		SlangApi.Return( session );

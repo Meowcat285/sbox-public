@@ -262,8 +262,9 @@ internal static partial class MaterialSource
 /// <summary>A <c>[Material]</c> struct's fields from Slang's reflection, laid out as a record.</summary>
 internal static unsafe class MaterialReflection
 {
-	public static MaterialLayout Read( IntPtr reflection, string type, string path )
+	public static MaterialLayout Read( SlangRequest request, string type, string path )
 	{
+		var reflection = request.Reflection;
 		var name = System.Text.Encoding.UTF8.GetBytes( type + "\0" );
 		IntPtr structType;
 		fixed ( byte* n = name ) structType = SlangApi.FindTypeByName( reflection, n );
@@ -408,8 +409,9 @@ internal static unsafe class MaterialReflection
 	/// The float scalar and vector fields of the struct <paramref name="type"/> (an IVertexStageSurface's Varyings), whose
 	/// derivatives the passes take.
 	/// </summary>
-	public static List<string> FloatFields( IntPtr reflection, string type, string path )
+	public static List<string> FloatFields( SlangRequest request, string type, string path )
 	{
+		var reflection = request.Reflection;
 		var name = System.Text.Encoding.UTF8.GetBytes( type + "\0" );
 		IntPtr structType;
 		fixed ( byte* n = name ) structType = SlangApi.FindTypeByName( reflection, n );

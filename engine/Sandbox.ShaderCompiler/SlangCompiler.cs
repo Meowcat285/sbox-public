@@ -838,8 +838,8 @@ public sealed partial class SlangCompiler
 		request.AddSource( path, source );
 		request.SkipCodegen();
 		request.Compile( path );
-		if ( varyingsType is not null ) varyingFields?.AddRange( MaterialReflection.FloatFields( request.Reflection, varyingsType, path ) );
-		return MaterialReflection.Read( request.Reflection, type, path );
+		if ( varyingsType is not null ) varyingFields?.AddRange( MaterialReflection.FloatFields( request, varyingsType, path ) );
+		return MaterialReflection.Read( request, type, path );
 	}
 
 	/// <summary>Alpha-tested passes compile with today's alpha test (S_ALPHA_TEST): Shade runs alpha to coverage.</summary>

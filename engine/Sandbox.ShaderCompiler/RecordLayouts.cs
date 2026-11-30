@@ -91,8 +91,9 @@ internal static unsafe partial class RecordReflection
 	/// Fields are <c>float</c>, <c>int</c>, <c>uint</c>, <c>float2</c> to <c>float4</c>, a record declared before, or fixed
 	/// arrays of those.
 	/// </summary>
-	public static List<RecordLayout> Read( IntPtr reflection, string text, string path )
+	public static List<RecordLayout> Read( SlangRequest request, string text, string path )
 	{
+		var reflection = request.Reflection;
 		var records = new List<RecordLayout>();
 		foreach ( Match match in Struct().Matches( text ) )
 		{
@@ -224,7 +225,7 @@ public sealed partial class SlangCompiler
 			request.AddSource( unit, text );
 			request.SkipCodegen();
 			request.Compile( unit );
-			return new RecordDefinitions( RecordReflection.Read( request.Reflection, text, path ), RecordDefinitions.HashOf( text ) );
+			return new RecordDefinitions( RecordReflection.Read( request, text, path ), RecordDefinitions.HashOf( text ) );
 		}, null ).GetAwaiter().GetResult();
 	}
 }
