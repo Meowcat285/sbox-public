@@ -54,7 +54,9 @@ public static partial class Graphics
 			// with -borealisgpu-passmarkers. Not with synchronization validation: markers write their words unordered on purpose
 			// (only read after a loss), and the layer reports every one
 			var markers = !Sandbox.Utility.CommandLine.HasSwitch( "-borealisgpu-nomarkers" ) && !syncValidation;
-			var passMarkers = markers && Sandbox.Utility.CommandLine.HasSwitch( "-borealisgpu-passmarkers" );
+			// Native's -gpu_diagnostics: markers at each pass too, and Aftermath's instrumentation on NVIDIA
+			var gpuDiagnostics = Sandbox.Utility.CommandLine.HasSwitch( "-gpu_diagnostics" );
+			var passMarkers = markers && (gpuDiagnostics || Sandbox.Utility.CommandLine.HasSwitch( "-borealisgpu-passmarkers" ));
 			// The device's pipeline cache in game/.source2/borealispipelines, unless -borealisgpu-nopipelinecache.
 			// A project's editor keeps its own: the driver holds the whole loaded cache in memory, and one shared by every project
 			// opened grew to a GiB, the prewarmed draws of the others' with it
@@ -65,7 +67,7 @@ public static partial class Graphics
 			// Slang surfaces compile on workers while their materials draw as their .shader, and the engine's start warming at
 			// once, unless -wait-for-shaders (draws wait for each, as tests and captures do)
 			Borealis.Backend.SurfaceShaders.CompileInBackgroundByDefault = !Sandbox.Utility.CommandLine.HasSwitch( "-wait-for-shaders" );
-			_borealisGpu = BorealisGpuRenderBackend.Create( validation, m => Log.Info( $"Borealis.Gpu: {m.Severity} {m.Text}" ), presentation: true, frames: true, markers: markers, pipelineCacheFolder: pipelineCache, gpuAssisted: gpuAssisted, syncValidation: syncValidation, gpuAssistedDescriptors: gpuAssistedDescriptors, passMarkers: passMarkers );
+			_borealisGpu = BorealisGpuStartup.Create( () => BorealisGpuRenderBackend.Create( validation, m => Log.Info( $"Borealis.Gpu: {m.Severity} {m.Text}" ), presentation: true, frames: true, markers: markers, pipelineCacheFolder: pipelineCache, gpuAssisted: gpuAssisted, syncValidation: syncValidation, gpuAssistedDescriptors: gpuAssistedDescriptors, passMarkers: passMarkers, gpuDiagnostics: gpuDiagnostics, crashDumpFolder: EngineFileSystem.Root.GetFullPath( "/" ) ) );
 
 			// Models load in the background, as Source 2 streams them, unless -borealisgpu-syncload
 			_borealisGpu.Services.AsyncModels = !Sandbox.Utility.CommandLine.HasSwitch( "-borealisgpu-syncload" );
@@ -87,6 +89,9 @@ public static partial class Graphics
 			RenderBackend.SetDefault( _borealisGpu );
 			var adapter = _borealisGpu.Device.Adapter;
 			SystemInfo.SetBorealisGpu( adapter.Name, adapter.DriverVersion, adapter.DeviceLocalBytes, adapter.Integrated );
+
+			// The GPU in every native crash report, as native's renderer put it there once its device was made
+			BorealisGpuCrashReports.Instance.UpdateGpu( adapter );
 			Log.Info( $"Rendering on Borealis.Gpu ({_borealisGpu.Device.Adapter.Name}){(gpuAssisted ? ", GPU-assisted validation on" : validation ? ", validation on" : "")}; memory: {_borealisGpu.Device.DescribeMemory()}" );
 		}
 

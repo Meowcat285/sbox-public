@@ -1577,6 +1577,31 @@ internal unsafe struct VkDeviceFaultVendorInfoEXT
 }
 
 [StructLayout( LayoutKind.Sequential )]
+internal unsafe struct VkCheckpointDataNV
+{
+	public VkStructureType sType;
+	public void* pNext;
+	public uint stage;
+	public void* pCheckpointMarker;
+}
+
+[StructLayout( LayoutKind.Sequential )]
+internal unsafe struct VkPhysicalDeviceDiagnosticsConfigFeaturesNV
+{
+	public VkStructureType sType;
+	public void* pNext;
+	public uint diagnosticsConfig;
+}
+
+[StructLayout( LayoutKind.Sequential )]
+internal unsafe struct VkDeviceDiagnosticsConfigCreateInfoNV
+{
+	public VkStructureType sType;
+	public void* pNext;
+	public uint flags;
+}
+
+[StructLayout( LayoutKind.Sequential )]
 internal unsafe struct VkDeviceFaultInfoEXT
 {
 	public VkStructureType sType;

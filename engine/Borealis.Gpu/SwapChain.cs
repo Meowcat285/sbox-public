@@ -277,7 +277,7 @@ public sealed unsafe class SwapChain : IDisposable
 		};
 
 		ulong created;
-		vk.vkCreateSwapchainKHR( vk.Device, &create, null, &created ).Check( "vkCreateSwapchainKHR" );
+		using ( device.InCall( "vkCreateSwapchainKHR"u8 ) ) vk.vkCreateSwapchainKHR( vk.Device, &create, null, &created ).Check( "vkCreateSwapchainKHR" );
 		swapchain = created;
 		if ( old != 0 ) vk.vkDestroySwapchainKHR( vk.Device, old, null );
 
@@ -635,7 +635,7 @@ public sealed unsafe class SwapChain : IDisposable
 		using ( device.Enter( "vkQueuePresentKHR" ) )
 		{
 			var presentStart = System.Diagnostics.Stopwatch.GetTimestamp();
-			lock ( queue.HandleLock ) result = vk.vkQueuePresentKHR( queue.Handle, &present );
+			using ( device.InCall( "vkQueuePresentKHR"u8 ) ) lock ( queue.HandleLock ) result = vk.vkQueuePresentKHR( queue.Handle, &present );
 			var presentEnd = System.Diagnostics.Stopwatch.GetTimestamp();
 			if ( Memory.AllocationTrace.Enabled ) Memory.AllocationTrace.Note( false, 0, -1, Memory.AllocationTrace.Present, 0, presentStart, presentEnd - presentStart );
 
@@ -667,13 +667,14 @@ public sealed unsafe class SwapChain : IDisposable
 		using var _ = device.Enter( "vkAcquireNextImageKHR" );
 		while ( true )
 		{
-			var result = vk.vkAcquireNextImageKHR( vk.Device, swapchain, 500_000_000, acquireSemaphores[acquireSlot].Handle, acquireSemaphores[acquireSlot].Fence, index );
+			VkResult result;
+			using ( device.InCall( "vkAcquireNextImageKHR"u8 ) ) result = vk.vkAcquireNextImageKHR( vk.Device, swapchain, 500_000_000, acquireSemaphores[acquireSlot].Handle, acquireSemaphores[acquireSlot].Fence, index );
 			if ( result is not (VkResult.Timeout or VkResult.NotReady) ) return result;
 
 			var waited = System.Diagnostics.Stopwatch.GetElapsedTime( start ).TotalSeconds;
 			if ( waited >= device.HangSeconds )
 			{
-				device.MarkLost( $"No swap chain image came back in {waited:F0} s" );
+				device.MarkLost( $"No swap chain image came back in {waited:F0} s", call: "host_timeout", result: $"no image in {waited:F0} s (vkAcquireNextImageKHR)" );
 				return VkResult.ErrorDeviceLost;
 			}
 		}

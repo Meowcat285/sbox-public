@@ -18,7 +18,7 @@ public sealed unsafe partial class Device
 	BufferHandle markerBuffer;
 	uint* markerWords;
 	ulong markerVkBuffer;
-	int nextMarkerSlot;
+	long nextMarkerSlot;
 	readonly MarkerTrail[] markerTrails = new MarkerTrail[MarkerSlots];
 
 	// Names a slot keeps of its markers: the first this many, in a window of one array made with the slots (lists of names
@@ -34,12 +34,27 @@ public sealed unsafe partial class Device
 	{
 		public string List;
 		public int Count;
+
+		// Which list began in the slot (the slots' count when it took it: ids rise with every list), the frame it began in,
+		// and the queue it was submitted to once it was (set as it's submitted, read by a loss report)
+		public long Id;
+		public ulong Frame;
+		public QueueType Queue;
+		public bool Submitted;
 	}
 
 	string MarkerName( int slot, uint n ) => n > NamedMarkers ? "(unnamed)" : markerNames[slot * NamedMarkers + (int)n - 1];
 
-	/// <summary>Whether lists write progress markers.</summary>
-	internal bool ProgressMarkers => bufferMarkers && markerWords != null;
+	/// <summary>Whether lists write progress markers: into host memory (VK_AMD_buffer_marker), as NVIDIA checkpoints, or both.</summary>
+	internal bool ProgressMarkers => markerNames != null;
+
+	/// <summary>Whether markers are written into host memory (VK_AMD_buffer_marker), which says how far the GPU got in each list.</summary>
+	internal bool MarkerWords => markerWords != null;
+
+	/// <summary>Whether markers are NVIDIA checkpoints too (VK_NV_device_diagnostic_checkpoints): the last each GPU stage reached.</summary>
+	internal bool Checkpoints => checkpoints && markerNames != null;
+
+	bool checkpoints;
 
 	bool passMarkers;
 
@@ -48,24 +63,52 @@ public sealed unsafe partial class Device
 
 	void CreateMarkers()
 	{
-		if ( !bufferMarkers || Vk.vkCmdWriteBufferMarkerAMD == null ) return;
-		markerBuffer = CreateBuffer( new BufferInfo { Size = MarkerSlots * 8, Memory = MemoryLocation.Readback, Name = "Progress markers" } );
-		markerWords = (uint*)Unsafe.AsPointer( ref Map( markerBuffer )[0] );
-		markerVkBuffer = Get( markerBuffer ).Buffer;
-		new Span<uint>( markerWords, MarkerSlots * 2 ).Clear();
+		var words = bufferMarkers && Vk.vkCmdWriteBufferMarkerAMD != null;
+		if ( !words && !checkpoints ) return;
+		if ( words )
+		{
+			markerBuffer = CreateBuffer( new BufferInfo { Size = MarkerSlots * 8, Memory = MemoryLocation.Readback, Name = "Progress markers" } );
+			markerWords = (uint*)Unsafe.AsPointer( ref Map( markerBuffer )[0] );
+			markerVkBuffer = Get( markerBuffer ).Buffer;
+			new Span<uint>( markerWords, MarkerSlots * 2 ).Clear();
+		}
+
 		for ( int i = 0; i < MarkerSlots; i++ ) markerTrails[i] = new MarkerTrail();
 		markerNames = new string[MarkerSlots * NamedMarkers];
+	}
+
+	/// <summary>Lists that took a marker slot so far, and those of them submitted.</summary>
+	internal long MarkerLists => Volatile.Read( ref nextMarkerSlot );
+
+	long markerListsSubmitted;
+
+	/// <summary>A list with a marker slot was submitted to <paramref name="queue"/>: the loss report tells it from one never handed to the GPU.</summary>
+	internal void MarkerListSubmitted( int slot, QueueType queue )
+	{
+		if ( slot < 0 ) return;
+		var trail = markerTrails[slot];
+		trail.Queue = queue;
+		Volatile.Write( ref trail.Submitted, true );
+		Interlocked.Increment( ref markerListsSubmitted );
 	}
 
 	/// <summary>The next slot for a list beginning, cleared.</summary>
 	internal int TakeMarkerSlot( string list )
 	{
-		var slot = (int)((uint)Interlocked.Increment( ref nextMarkerSlot ) % MarkerSlots);
-		Volatile.Write( ref markerWords[slot * 2], 0 );
-		Volatile.Write( ref markerWords[slot * 2 + 1], 0 );
+		var id = Interlocked.Increment( ref nextMarkerSlot );
+		var slot = (int)(id % MarkerSlots);
+		if ( markerWords != null )
+		{
+			Volatile.Write( ref markerWords[slot * 2], 0 );
+			Volatile.Write( ref markerWords[slot * 2 + 1], 0 );
+		}
+
 		var trail = markerTrails[slot];
 		trail.List = list;
+		trail.Frame = FrameNumber;
+		trail.Submitted = false;
 		Volatile.Write( ref trail.Count, 0 );
+		Volatile.Write( ref trail.Id, id );
 
 		return slot;
 	}
@@ -79,13 +122,20 @@ public sealed unsafe partial class Device
 		Volatile.Write( ref trail.Count, (int)number );
 
 		// VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT as the front end reaches it, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT once the work before it is done
-		Vk.vkCmdWriteBufferMarkerAMD( list, 0x1, markerVkBuffer, (ulong)slot * 8, number );
-		Vk.vkCmdWriteBufferMarkerAMD( list, 0x2000, markerVkBuffer, (ulong)slot * 8 + 4, number );
+		if ( markerWords != null )
+		{
+			Vk.vkCmdWriteBufferMarkerAMD( list, 0x1, markerVkBuffer, (ulong)slot * 8, number );
+			Vk.vkCmdWriteBufferMarkerAMD( list, 0x2000, markerVkBuffer, (ulong)slot * 8 + 4, number );
+		}
+
+		// The checkpoint's data is the slot and the marker's number, never a pointer: nothing has to outlive the list
+		if ( checkpoints ) Vk.vkCmdSetCheckpointNV( list, (void*)(((ulong)(uint)slot << 32) | number) );
 	}
 
 	/// <summary>Set a slot's words as a GPU that stopped in its list leaves them (tests).</summary>
 	internal void SetMarkerProgress( int slot, uint reached, uint done )
 	{
+		if ( markerWords == null ) return;
 		Volatile.Write( ref markerWords[slot * 2], reached );
 		Volatile.Write( ref markerWords[slot * 2 + 1], done );
 	}
@@ -93,7 +143,7 @@ public sealed unsafe partial class Device
 	/// <summary>Whether the GPU started a slot's list but didn't finish it: past its first marker, short of its last.</summary>
 	internal bool MarkersPartway( int slot )
 	{
-		if ( !ProgressMarkers || slot < 0 ) return false;
+		if ( !MarkerWords || slot < 0 ) return false;
 		var done = Volatile.Read( ref markerWords[slot * 2 + 1] );
 		var reached = Volatile.Read( ref markerWords[slot * 2] );
 		return reached > 0 && done < Volatile.Read( ref markerTrails[slot].Count );
@@ -102,7 +152,7 @@ public sealed unsafe partial class Device
 	/// <summary>How far the GPU got in a slot's list: "reached 12/40, done 11/40 (after 'Opaque Forward', in 'Static World Overlays')".</summary>
 	internal string DescribeMarkers( int slot )
 	{
-		if ( !ProgressMarkers || slot < 0 ) return "";
+		if ( !MarkerWords || slot < 0 ) return "";
 		var reached = Volatile.Read( ref markerWords[slot * 2] );
 		var done = Volatile.Read( ref markerWords[slot * 2 + 1] );
 		var count = Volatile.Read( ref markerTrails[slot].Count );

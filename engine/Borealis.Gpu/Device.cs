@@ -86,12 +86,15 @@ public sealed unsafe partial class Device : IDisposable
 	{
 		VkGlobal.Load();
 		message = options.Message;
+		crashReporter = options.CrashReporter;
+		crashDumpFolder = options.CrashDumpFolder;
+		WatchStaleHandles();
 		FramesInFlight = Math.Clamp( options.FramesInFlight, 1, 4 );
 		self = GCHandle.Alloc( this, GCHandleType.Weak );
 
 		uint loaderVersion = Vulkan.Vk.ApiVersion13;
 		if ( VkGlobal.vkEnumerateInstanceVersion != null ) VkGlobal.vkEnumerateInstanceVersion( &loaderVersion );
-		if ( loaderVersion < Vulkan.Vk.ApiVersion13 ) throw new GpuException( $"The Vulkan loader is {Vulkan.Vk.ApiMajor( loaderVersion )}.{Vulkan.Vk.ApiMinor( loaderVersion )}; Borealis.Gpu needs 1.3" );
+		if ( loaderVersion < Vulkan.Vk.ApiVersion13 ) throw new GpuException( $"The Vulkan loader is {Vulkan.Vk.ApiMajor( loaderVersion )}.{Vulkan.Vk.ApiMinor( loaderVersion )}; Borealis.Gpu needs 1.3" ) { Stage = "loader" };
 
 		// Hardware counters: GPUPerfAPI initialises before the instance, and needs its extensions
 		var counterSelection = options.GpuCounters;
@@ -207,7 +210,8 @@ public sealed unsafe partial class Device : IDisposable
 		};
 
 		nint instance;
-		VkGlobal.vkCreateInstance( &instanceInfo, null, &instance ).Check( "vkCreateInstance" );
+		var created = VkGlobal.vkCreateInstance( &instanceInfo, null, &instance );
+		if ( created != VkResult.Success ) throw new GpuException( "vkCreateInstance", created ) { Stage = "instance" };
 		Instance = new VkInstanceApi( instance );
 
 		if ( debugUtils && Instance.vkCreateDebugUtilsMessengerEXT != null )
@@ -220,6 +224,7 @@ public sealed unsafe partial class Device : IDisposable
 
 		try
 		{
+			rejectAdapters = options.RejectAdaptersForTests;
 			PhysicalDevice = ChooseAdapter( options.PreferredAdapter, out var properties );
 			Limits = properties.limits;
 			maxGroups = (properties.limits.maxComputeWorkGroupCount[0], properties.limits.maxComputeWorkGroupCount[1], properties.limits.maxComputeWorkGroupCount[2]);
@@ -242,9 +247,23 @@ public sealed unsafe partial class Device : IDisposable
 			};
 
 			if ( Limits.maxBoundDescriptorSets < ShaderAbi.SetCount )
-				throw new GpuException( $"{Adapter.Name} binds {Limits.maxBoundDescriptorSets} descriptor sets; s&box's shaders use {ShaderAbi.SetCount}" );
+				throw new GpuException( $"{Adapter.Name} binds {Limits.maxBoundDescriptorSets} descriptor sets; s&box's shaders use {ShaderAbi.SetCount}" )
+				{
+					Stage = "adapter",
+					Adapters = [new GpuAdapterProblem( Adapter.Name, Adapter.VendorId, Adapter.DeviceId, Adapter.DriverVersion, Adapter.ApiVersion, $"maxBoundDescriptorSets {Limits.maxBoundDescriptorSets} < {ShaderAbi.SetCount}" )],
+				};
 
 			deviceExtensions = DeviceExtensions( PhysicalDevice );
+			ReportAdapter();
+
+			// Aftermath watches the device from its creation, so it's turned on before it: for the process's device (the one with
+			// a crash reporter), on NVIDIA GPUs
+			if ( crashReporter is not null )
+			{
+				aftermath = Aftermath.ForProcess( Adapter.VendorId, crashDumpFolder, options.ApplicationName, options.GpuDiagnostics, out var noAftermath );
+				if ( aftermath is null && Adapter.VendorId == 0x10DE ) message?.Invoke( new DeviceMessage( MessageSeverity.Info, "Borealis.Gpu.Aftermath", $"Aftermath GPU crash dumps are off: {noAftermath}" ) );
+			}
+
 			Vk = CreateLogicalDevice( options, out var features, out var computeFamily );
 			StageAll = Vulkan.Vk.StageVertex | Vulkan.Vk.StageFragment | Vulkan.Vk.StageCompute | (features.meshShaders ? Vulkan.Vk.StageTask | Vulkan.Vk.StageMesh : 0);
 			ComputePushStages = pipelineLibraries ? StageAll : Vulkan.Vk.StageCompute;
@@ -313,8 +332,15 @@ public sealed unsafe partial class Device : IDisposable
 			if ( options.HangWatch ) StartWatch();
 			if ( countersPrepared ) OpenCounters( counterSelection );
 		}
-		catch
+		catch ( Exception e )
 		{
+			// Made on the chosen GPU or not at all: say which, for the startup failure's report
+			if ( e is GpuException { Stage: null } failed && Adapter is { } chosen )
+			{
+				failed.Stage = Vk is null ? "device" : "setup";
+				failed.Adapters = [new GpuAdapterProblem( chosen.Name, chosen.VendorId, chosen.DeviceId, chosen.DriverVersion, chosen.ApiVersion, e.Message )];
+			}
+
 			if ( Vk is not null )
 			{
 				Vk.vkDeviceWaitIdle( Vk.Device );
@@ -406,6 +432,8 @@ public sealed unsafe partial class Device : IDisposable
 		return names;
 	}
 
+	bool rejectAdapters;
+
 	nint ChooseAdapter( string preferred, out VkPhysicalDeviceProperties chosen )
 	{
 		uint count;
@@ -417,6 +445,7 @@ public sealed unsafe partial class Device : IDisposable
 		var bestScore = int.MinValue;
 		chosen = default;
 		var rejected = new StringBuilder();
+		var problems = new List<GpuAdapterProblem>();
 
 		foreach ( var device in devices )
 		{
@@ -424,9 +453,22 @@ public sealed unsafe partial class Device : IDisposable
 			Instance.vkGetPhysicalDeviceProperties( device, &properties );
 			var name = Utf8( properties.deviceName, 256 );
 
-			if ( properties.apiVersion < Vulkan.Vk.ApiVersion13 || !HasRequiredFeatures( device ) )
+			var (vendor, deviceId, driverVersion, apiVersion) = (properties.vendorID, properties.deviceID, properties.driverVersion, properties.apiVersion);
+			GpuAdapterProblem Problem( string missing ) => new( name, vendor, deviceId, AdapterInfo.DecodeDriverVersion( vendor, driverVersion ),
+				$"{Vulkan.Vk.ApiMajor( apiVersion )}.{Vulkan.Vk.ApiMinor( apiVersion )}.{Vulkan.Vk.ApiPatch( apiVersion )}", missing );
+
+			if ( rejectAdapters )
 			{
-				rejected.Append( $" {name}: no Vulkan 1.3 with dynamic rendering, synchronization2, timeline semaphores and descriptor indexing." );
+				rejected.Append( $" {name}: rejected for a test." );
+				problems.Add( Problem( "rejected for a test" ) );
+				continue;
+			}
+
+			if ( properties.apiVersion < Vulkan.Vk.ApiVersion13 || MissingFeatures( device ) is { Length: > 0 } )
+			{
+				var missing = properties.apiVersion < Vulkan.Vk.ApiVersion13 ? "Vulkan 1.3" : MissingFeatures( device );
+				rejected.Append( $" {name}: no Vulkan 1.3 with dynamic rendering, synchronization2, timeline semaphores and descriptor indexing (missing {missing})." );
+				problems.Add( Problem( missing ) );
 				continue;
 			}
 
@@ -436,6 +478,7 @@ public sealed unsafe partial class Device : IDisposable
 			if ( BindlessLimitProblem( indexing ) is { } limit )
 			{
 				rejected.Append( $" {name}: {limit}." );
+				problems.Add( Problem( limit ) );
 				continue;
 			}
 
@@ -449,7 +492,7 @@ public sealed unsafe partial class Device : IDisposable
 			}
 		}
 
-		if ( best == 0 ) throw new GpuException( $"No GPU supports what Borealis.Gpu needs.{rejected}" );
+		if ( best == 0 ) throw new GpuException( devices.Length == 0 ? "No GPU has a Vulkan driver" : $"No GPU supports what Borealis.Gpu needs.{rejected}" ) { Stage = "adapter", Adapters = problems };
 		return best;
 	}
 
@@ -487,21 +530,24 @@ public sealed unsafe partial class Device : IDisposable
 	/// <summary>Storage buffers a pipeline layout may hold on this device, the fixed sets' included.</summary>
 	internal uint StorageBuffersPerLayout { get; private set; } = uint.MaxValue;
 
-	bool HasRequiredFeatures( nint device )
+	/// <summary>The features Borealis.Gpu needs that a GPU lacks, by name, comma separated: empty when it has them all.</summary>
+	string MissingFeatures( nint device )
 	{
 		var v13 = new VkPhysicalDeviceVulkan13Features { sType = VkStructureType.PhysicalDeviceVulkan13Features };
 		var v12 = new VkPhysicalDeviceVulkan12Features { sType = VkStructureType.PhysicalDeviceVulkan12Features, pNext = &v13 };
 		var features = new VkPhysicalDeviceFeatures2 { sType = VkStructureType.PhysicalDeviceFeatures2, pNext = &v12 };
 		Instance.vkGetPhysicalDeviceFeatures2( device, &features );
 
-		return v13.values[VkPhysicalDeviceVulkan13Features.DynamicRendering] != 0
-			&& v13.values[VkPhysicalDeviceVulkan13Features.Synchronization2] != 0
-			&& v12.values[VkPhysicalDeviceVulkan12Features.TimelineSemaphore] != 0
-			&& v12.values[VkPhysicalDeviceVulkan12Features.RuntimeDescriptorArray] != 0
-			&& v12.values[VkPhysicalDeviceVulkan12Features.DescriptorBindingPartiallyBound] != 0
-			&& v12.values[VkPhysicalDeviceVulkan12Features.DescriptorBindingSampledImageUpdateAfterBind] != 0
-			&& v12.values[VkPhysicalDeviceVulkan12Features.DescriptorBindingStorageImageUpdateAfterBind] != 0
-			&& v12.values[VkPhysicalDeviceVulkan12Features.DescriptorBindingUpdateUnusedWhilePending] != 0;
+		var missing = new List<string>();
+		if ( v13.values[VkPhysicalDeviceVulkan13Features.DynamicRendering] == 0 ) missing.Add( "dynamicRendering" );
+		if ( v13.values[VkPhysicalDeviceVulkan13Features.Synchronization2] == 0 ) missing.Add( "synchronization2" );
+		if ( v12.values[VkPhysicalDeviceVulkan12Features.TimelineSemaphore] == 0 ) missing.Add( "timelineSemaphore" );
+		if ( v12.values[VkPhysicalDeviceVulkan12Features.RuntimeDescriptorArray] == 0 ) missing.Add( "runtimeDescriptorArray" );
+		if ( v12.values[VkPhysicalDeviceVulkan12Features.DescriptorBindingPartiallyBound] == 0 ) missing.Add( "descriptorBindingPartiallyBound" );
+		if ( v12.values[VkPhysicalDeviceVulkan12Features.DescriptorBindingSampledImageUpdateAfterBind] == 0 ) missing.Add( "descriptorBindingSampledImageUpdateAfterBind" );
+		if ( v12.values[VkPhysicalDeviceVulkan12Features.DescriptorBindingStorageImageUpdateAfterBind] == 0 ) missing.Add( "descriptorBindingStorageImageUpdateAfterBind" );
+		if ( v12.values[VkPhysicalDeviceVulkan12Features.DescriptorBindingUpdateUnusedWhilePending] == 0 ) missing.Add( "descriptorBindingUpdateUnusedWhilePending" );
+		return string.Join( ", ", missing );
 	}
 
 	VkDeviceApi CreateLogicalDevice( DeviceOptions options, out Features enabled, out bool asyncCompute )
@@ -615,6 +661,9 @@ public sealed unsafe partial class Device : IDisposable
 			{
 				extensions.Add( "VK_EXT_device_fault" );
 				fault.deviceFault = 1;
+
+				// The vendor's own fault data, written beside the report for the vendor to decode (as native kept it)
+				fault.deviceFaultVendorBinary = supportedFault.deviceFaultVendorBinary;
 				e13.pNext = &fault;
 			}
 		}
@@ -637,6 +686,28 @@ public sealed unsafe partial class Device : IDisposable
 
 		// Progress markers, for how far the GPU got when the device is lost
 		if ( options.ProgressMarkers && deviceExtensions.Contains( "VK_AMD_buffer_marker" ) ) extensions.Add( "VK_AMD_buffer_marker" );
+
+		// NVIDIA's checkpoints where the markers are: the last each stage of the GPU started and finished, read after a loss
+		if ( options.ProgressMarkers && deviceExtensions.Contains( "VK_NV_device_diagnostic_checkpoints" ) ) extensions.Add( "VK_NV_device_diagnostic_checkpoints" );
+
+		// Aftermath's instrumentation as native's -gpu_diagnostics had it: shader debug information, resource tracking and the
+		// driver's own checkpoints at every draw, dispatch and copy
+		var diagnosticsFeatures = new VkPhysicalDeviceDiagnosticsConfigFeaturesNV { sType = VkStructureType.PhysicalDeviceDiagnosticsConfigFeaturesNv };
+		var diagnosticsConfig = new VkDeviceDiagnosticsConfigCreateInfoNV { sType = VkStructureType.DeviceDiagnosticsConfigCreateInfoNv, flags = 0x1 | 0x2 | 0x4 };
+		if ( options.GpuDiagnostics && aftermath is not null && deviceExtensions.Contains( "VK_NV_device_diagnostics_config" ) )
+		{
+			var supportedDiagnostics = new VkPhysicalDeviceDiagnosticsConfigFeaturesNV { sType = VkStructureType.PhysicalDeviceDiagnosticsConfigFeaturesNv };
+			var query = new VkPhysicalDeviceFeatures2 { sType = VkStructureType.PhysicalDeviceFeatures2, pNext = &supportedDiagnostics };
+			Instance.vkGetPhysicalDeviceFeatures2( PhysicalDevice, &query );
+			if ( supportedDiagnostics.diagnosticsConfig != 0 )
+			{
+				extensions.Add( "VK_NV_device_diagnostics_config" );
+				diagnosticsFeatures.diagnosticsConfig = 1;
+				diagnosticsFeatures.pNext = &diagnosticsConfig;
+				diagnosticsConfig.pNext = e13.pNext;
+				e13.pNext = &diagnosticsFeatures;
+			}
+		}
 
 		// Presenting the newest image ready at each vertical blank, dropping older ones (PresentMode.FifoLatestReady)
 		var latestReady = new VkPhysicalDevicePresentModeFifoLatestReadyFeaturesEXT { sType = VkStructureType.PhysicalDevicePresentModeFifoLatestReadyFeaturesExt };
@@ -720,7 +791,7 @@ public sealed unsafe partial class Device : IDisposable
 		};
 
 		nint device;
-		Instance.vkCreateDevice( PhysicalDevice, &info, null, &device ).Check( "vkCreateDevice" );
+		using ( InCall( "vkCreateDevice"u8 ) ) Instance.vkCreateDevice( PhysicalDevice, &info, null, &device ).Check( "vkCreateDevice" );
 
 		VkDeviceApi vk;
 		try
@@ -740,6 +811,9 @@ public sealed unsafe partial class Device : IDisposable
 		BufferAddresses = e12.values[VkPhysicalDeviceVulkan12Features.BufferDeviceAddress] != 0 && vk.vkGetBufferDeviceAddress != null;
 		memoryBudget = extensions.Contains( "VK_EXT_memory_budget" );
 		bufferMarkers = extensions.Contains( "VK_AMD_buffer_marker" );
+		checkpoints = extensions.Contains( "VK_NV_device_diagnostic_checkpoints" ) && vk.vkCmdSetCheckpointNV != null && vk.vkGetQueueCheckpointDataNV != null;
+		faultVendorBinary = fault.deviceFaultVendorBinary != 0;
+		diagnosticsConfigured = extensions.Contains( "VK_NV_device_diagnostics_config" );
 		passMarkers = options.PassProgressMarkers;
 		shaderStatistics = extensions.Contains( "VK_KHR_pipeline_executable_properties" );
 		pipelineLibraries = extensions.Contains( "VK_EXT_graphics_pipeline_library" );
@@ -756,6 +830,15 @@ public sealed unsafe partial class Device : IDisposable
 
 	/// <summary>Whether the device was made with VK_EXT_device_fault.</summary>
 	bool faultReports;
+
+	/// <summary>Whether the driver's fault report includes the vendor's binary (VK_EXT_device_fault's deviceFaultVendorBinary).</summary>
+	bool faultVendorBinary;
+
+	/// <summary>Whether the device was made with Aftermath's instrumentation (VK_NV_device_diagnostics_config, <see cref="DeviceOptions.GpuDiagnostics"/>).</summary>
+	bool diagnosticsConfigured;
+
+	/// <summary>NVIDIA Aftermath's crash dumps for the process's device, or null.</summary>
+	Aftermath aftermath;
 
 	/// <summary>Whether the device was made with VK_EXT_memory_budget.</summary>
 	bool memoryBudget;

@@ -96,7 +96,7 @@ public class MarkerTests
 				Missing.Gpu( e.Message );
 			}
 
-			if ( !device.ProgressMarkers ) Assert.Inconclusive( "The device has no VK_AMD_buffer_marker" );
+			if ( !device.MarkerWords ) Assert.Inconclusive( "The device has no VK_AMD_buffer_marker" );
 			test( device );
 		}
 		finally

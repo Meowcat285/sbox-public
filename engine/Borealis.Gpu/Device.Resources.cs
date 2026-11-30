@@ -293,10 +293,11 @@ public sealed unsafe partial class Device
 				using ( BindingMemory( VkObjectType.Buffer, info.Name, memory ) ) Vk.vkBindBufferMemory( Vk.Device, buffer, memory.Memory, memory.Offset ).Check( "vkBindBufferMemory" );
 				if ( bufferAddresses ) NoteBufferAddress( buffer, info.Name, info.Size, memory );
 			}
-			catch
+			catch ( Exception e )
 			{
 				Vk.vkDestroyBuffer( Vk.Device, buffer, null );
 				FreeMemory( memory );
+				if ( e is GpuException ) ReportAllocationFailure( info.Name, requirements, image: false, target: false, info.Usage, info.Memory );
 				throw;
 			}
 
@@ -399,10 +400,11 @@ public sealed unsafe partial class Device
 				memory = Allocator.Allocate( requirements, MemoryLocation.Device, image: true, target, desc.Content );
 				using ( BindingMemory( VkObjectType.Image, desc.Name, memory ) ) Vk.vkBindImageMemory( Vk.Device, image, memory.Memory, memory.Offset ).Check( "vkBindImageMemory" );
 			}
-			catch
+			catch ( Exception e )
 			{
 				Vk.vkDestroyImage( Vk.Device, image, null );
 				FreeMemory( memory );
+				if ( e is GpuException ) ReportAllocationFailure( desc.Name, requirements, image: true, (desc.Usage & (TextureUsage.ColorTarget | TextureUsage.DepthTarget | TextureUsage.Storage)) != 0, BufferUsage.None, MemoryLocation.Device );
 				throw;
 			}
 		}
@@ -997,6 +999,7 @@ public sealed unsafe partial class Device
 			ulong module;
 			using ( Zone( ZoneShaderModule ) ) Vk.vkCreateShaderModule( Vk.Device, &info, null, &module ).Check( $"vkCreateShaderModule ({name})" );
 			SetName( VkObjectType.ShaderModule, module, name );
+			aftermath?.AddShader( spirv, name );
 
 			var hash = pipelineLibraries ? SpirvHash( spirv ) : 0;
 			var (index, generation) = Shaders.Add( new ShaderRecord { Module = module, Hash = hash, Discards = LinksDiscardsOptimised && Discards( spirv ) } );
@@ -1099,7 +1102,7 @@ public sealed unsafe partial class Device
 			};
 
 			ulong layout;
-			Vk.vkCreatePipelineLayout( Vk.Device, &info, null, &layout ).Check( "vkCreatePipelineLayout" );
+			using ( MakingLayout() ) Vk.vkCreatePipelineLayout( Vk.Device, &info, null, &layout ).Check( "vkCreatePipelineLayout" );
 			pipelineLayouts[key] = layout;
 			pipelineLayoutSets[layout] = metadata;
 			pipelineLayoutHashes[layout] = hash;
@@ -1169,7 +1172,7 @@ public sealed unsafe partial class Device
 		};
 
 		ulong pipeline;
-		using ( Enter( "vkCreateComputePipelines" ) ) Vk.vkCreateComputePipelines( Vk.Device, pipelineCache, 1, &create, null, &pipeline ).Check( $"vkCreateComputePipelines ({info.Name})" );
+		using ( Enter( "vkCreateComputePipelines" ) ) using ( InCall( "vkCreateComputePipelines"u8, info.Name ) ) Vk.vkCreateComputePipelines( Vk.Device, pipelineCache, 1, &create, null, &pipeline ).Check( $"vkCreateComputePipelines ({info.Name})" );
 		return pipeline;
 	}
 

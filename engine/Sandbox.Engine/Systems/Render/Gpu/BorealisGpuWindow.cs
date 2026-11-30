@@ -76,6 +76,7 @@ internal sealed partial class BorealisGpuWindow : IDisposable
 		{
 			unpresentable = e.Message;
 			retryAt = Environment.TickCount64 + 2000;
+			BorealisGpuStartup.SwapChainFailed( backend.Device, e );
 		}
 	}
 

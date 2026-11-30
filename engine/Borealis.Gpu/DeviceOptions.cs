@@ -60,6 +60,29 @@ public sealed class DeviceOptions
 	public bool PassProgressMarkers { get; init; }
 
 	/// <summary>
+	/// Where the device's crash diagnostics go: tags and breadcrumbs for the next report as things fail (an allocation, the
+	/// device lost), and a report sent when the device is lost (<see cref="Device.ReportLoss"/>) or can't be made. Null
+	/// sends nothing.
+	/// </summary>
+	public ICrashReporter CrashReporter { get; init; }
+
+	/// <summary>For tests: every GPU is turned down, as one without what Borealis.Gpu needs would be.</summary>
+	internal bool RejectAdaptersForTests { get; init; }
+
+	/// <summary>
+	/// Extra GPU crash instrumentation, as native's <c>-gpu_diagnostics</c>: NVIDIA Aftermath's shader debug information,
+	/// resource tracking and automatic checkpoints (VK_NV_device_diagnostics_config), which cost CPU time as lists are
+	/// recorded and pipelines made. Aftermath's crash dumps and the progress markers don't need it.
+	/// </summary>
+	public bool GpuDiagnostics { get; init; }
+
+	/// <summary>
+	/// The folder crash dumps are written under, as native wrote them under the game folder: the driver's fault data in
+	/// <c>gpu_crash_dumps</c>, Aftermath's dumps in <c>aftermath_dumps</c>. Null writes none.
+	/// </summary>
+	public string CrashDumpFolder { get; init; }
+
+	/// <summary>
 	/// Watch the frames from a thread of the device's own: one that goes on over a second is noted (where the frame thread
 	/// was in the device, how far each queue had got) among a loss report's events and in a warning when it ends, so a GPU
 	/// timeout that comes while the frame thread waits on the driver says where it waited.

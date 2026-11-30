@@ -20,4 +20,17 @@ public sealed class GpuException : Exception
 	public GpuException( string message ) : base( message )
 	{
 	}
+
+	/// <summary>
+	/// For a device that couldn't be made, how far it got: <c>loader</c> (no Vulkan 1.3 loader), <c>instance</c>,
+	/// <c>adapter</c> (no GPU has what Borealis.Gpu needs), <c>device</c> (the chosen GPU's device couldn't be made); null
+	/// for a failure once it was.
+	/// </summary>
+	public string Stage { get; internal set; }
+
+	/// <summary>For a device that couldn't be made: each GPU it looked at and what that one lacked (null for the chosen one at <c>device</c>).</summary>
+	public IReadOnlyList<GpuAdapterProblem> Adapters { get; internal set; } = [];
 }
+
+/// <summary>A GPU a device couldn't be made on, and what it lacked: features, limits or a Vulkan version, or the call that failed.</summary>
+public sealed record GpuAdapterProblem( string Name, uint VendorId, uint DeviceId, string DriverVersion, string ApiVersion, string Missing );

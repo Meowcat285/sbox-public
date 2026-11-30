@@ -354,6 +354,10 @@ internal sealed unsafe class VkDeviceApi
 	/// <summary>VK_AMD_buffer_marker, when the device was made with it; null otherwise.</summary>
 	public delegate* unmanaged< nint, uint, ulong, ulong, uint, void > vkCmdWriteBufferMarkerAMD;
 
+	/// <summary>VK_NV_device_diagnostic_checkpoints, when the device was made with it; null otherwise.</summary>
+	public delegate* unmanaged< nint, void*, void > vkCmdSetCheckpointNV;
+	public delegate* unmanaged< nint, uint*, VkCheckpointDataNV*, void > vkGetQueueCheckpointDataNV;
+
 	/// <summary>VK_EXT_mesh_shader, when the device was made with it; null otherwise.</summary>
 	public delegate* unmanaged< nint, ulong, ulong, uint, uint, void > vkCmdDrawMeshTasksIndirectEXT;
 	public delegate* unmanaged< nint, ulong, ulong, ulong, ulong, uint, uint, void > vkCmdDrawMeshTasksIndirectCountEXT;
@@ -505,6 +509,8 @@ internal sealed unsafe class VkDeviceApi
 		vkCmdBeginQuery = (delegate* unmanaged< nint, ulong, uint, uint, void >)Need( "vkCmdBeginQuery" );
 		vkCmdEndQuery = (delegate* unmanaged< nint, ulong, uint, void >)Need( "vkCmdEndQuery" );
 		vkCmdWriteBufferMarkerAMD = (delegate* unmanaged< nint, uint, ulong, ulong, uint, void >)Get( "vkCmdWriteBufferMarkerAMD" );
+		vkCmdSetCheckpointNV = (delegate* unmanaged< nint, void*, void >)Get( "vkCmdSetCheckpointNV" );
+		vkGetQueueCheckpointDataNV = (delegate* unmanaged< nint, uint*, VkCheckpointDataNV*, void >)Get( "vkGetQueueCheckpointDataNV" );
 		vkCmdDrawMeshTasksIndirectEXT = (delegate* unmanaged< nint, ulong, ulong, uint, uint, void >)Get( "vkCmdDrawMeshTasksIndirectEXT" );
 		vkCmdDrawMeshTasksIndirectCountEXT = (delegate* unmanaged< nint, ulong, ulong, ulong, ulong, uint, uint, void >)Get( "vkCmdDrawMeshTasksIndirectCountEXT" );
 		vkGetDeviceFaultInfoEXT = (delegate* unmanaged< nint, VkDeviceFaultCountsEXT*, VkDeviceFaultInfoEXT*, VkResult >)Get( "vkGetDeviceFaultInfoEXT" );

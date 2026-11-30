@@ -373,19 +373,55 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	/// </summary>
 	public Allocation Allocate( in VkMemoryRequirements requirements, MemoryLocation location, bool image, bool target = false, bool content = false )
 	{
+		VkResult? deviceResult = null;
 		try
 		{
-			if ( RefuseDeviceLocal && location == MemoryLocation.Device ) throw new GpuException( "vkAllocateMemory (refused for a test)", VkResult.ErrorOutOfDeviceMemory );
-			var refusable = location == MemoryLocation.Device && SystemFallback && FallbackType( requirements.memoryTypeBits ) is not null;
-			return Allocate( requirements, image, target, FindType( requirements.memoryTypeBits, location ), content, refusable, fallback: false );
+			try
+			{
+				if ( RefuseDeviceLocal && location == MemoryLocation.Device ) throw new GpuException( "vkAllocateMemory (refused for a test)", VkResult.ErrorOutOfDeviceMemory );
+				if ( RefuseAllForTests )
+				{
+					ownAllocation = OwnsAllocation( requirements.size, image, target, content );
+					throw new GpuException( "vkAllocateMemory (refused for a test)", location == MemoryLocation.Device ? VkResult.ErrorOutOfDeviceMemory : VkResult.ErrorOutOfHostMemory );
+				}
+
+				var refusable = location == MemoryLocation.Device && SystemFallback && FallbackType( requirements.memoryTypeBits ) is not null;
+				return Allocate( requirements, image, target, FindType( requirements.memoryTypeBits, location ), content, refusable, fallback: false );
+			}
+			catch ( GpuException e ) when ( e.Result == (int)VkResult.ErrorOutOfDeviceMemory && location == MemoryLocation.Device && SystemFallback && FallbackType( requirements.memoryTypeBits ) is { } fallback )
+			{
+				deviceResult = (VkResult)e.Result;
+				if ( RefuseAllForTests ) throw new GpuException( "vkAllocateMemory (refused for a test)", VkResult.ErrorOutOfHostMemory );
+				var allocation = Allocate( requirements, image, target, fallback, content, refusable: false, fallback: true );
+				lock ( allocationLock ) SystemFallbackBytes += (long)allocation.Size;
+				return allocation;
+			}
 		}
-		catch ( GpuException e ) when ( e.Result == (int)VkResult.ErrorOutOfDeviceMemory && location == MemoryLocation.Device && SystemFallback && FallbackType( requirements.memoryTypeBits ) is { } fallback )
+		catch ( GpuException failed ) when ( failed.Result is (int)VkResult.ErrorOutOfDeviceMemory or (int)VkResult.ErrorOutOfHostMemory )
 		{
-			var allocation = Allocate( requirements, image, target, fallback, content, refusable: false, fallback: true );
-			lock ( allocationLock ) SystemFallbackBytes += (long)allocation.Size;
-			return allocation;
+			// Out of memory for good: the caller reports it with what it was for (Device.ReportAllocationFailure)
+			LastFailure = new AllocationFailure( deviceResult ?? (VkResult)failed.Result, deviceResult is null ? null : (VkResult)failed.Result, ownAllocation );
+			throw;
 		}
 	}
+
+	/// <summary>Why the calling thread's last allocation failed for good (out of memory), for its report.</summary>
+	[ThreadStatic] internal static AllocationFailure? LastFailure;
+
+	/// <summary>An allocation out of memory: what video memory (or the memory asked for) said, what the system memory retry said (null when none was tried), and whether it would have been its own allocation.</summary>
+	internal readonly record struct AllocationFailure( VkResult DeviceResult, VkResult? FallbackResult, bool Dedicated );
+
+	/// <summary>For tests: every allocation fails as out of memory, the system memory retry too.</summary>
+	internal bool RefuseAllForTests { get; set; }
+
+	// Whether the calling thread's last allocation was to be an allocation of its own rather than room in a shared block
+	[ThreadStatic] static bool ownAllocation;
+
+	// Allocations over this size get a block of their own
+	ulong OwnAbove( bool target, bool content ) => (ShareLargeBlocks && !target && !(content && OwnBigContentImages) ? LargeBlockSize : blockSize) / 4;
+
+	/// <summary>Whether an allocation is made as one of its own (a block of its own) rather than room in a shared block.</summary>
+	bool OwnsAllocation( ulong size, bool image, bool target, bool content ) => (!image && (OwnAllocation || OwnsBuffer( size, content ))) || size > OwnAbove( target, content );
 
 	/// <summary>A memory type among <paramref name="typeBits"/> that isn't video memory, for when video memory is full.</summary>
 	int? FallbackType( uint typeBits )
@@ -487,8 +523,9 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	{
 		var size = requirements.size;
 		var alignment = Math.Max( requirements.alignment, 1 );
-		var ownAbove = (ShareLargeBlocks && !target && !(content && OwnBigContentImages) ? LargeBlockSize : blockSize) / 4;
+		var ownAbove = OwnAbove( target, content );
 		if ( ExistingBlocksOnly && (fallback || (!image && OwnsBuffer( size, content )) || size > ownAbove) ) throw NoRoom();
+		ownAllocation = OwnsAllocation( size, image, target, content );
 
 		// A buffer over a quarter of a small block is its own (a map's vertex and index pages, views' visibility buffers,
 		// tables that grow): one still used after what was made beside it has gone doesn't hold a large block

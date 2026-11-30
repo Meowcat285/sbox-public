@@ -1,6 +1,7 @@
 using NativeEngine;
 using System.Threading;
 using GpuDevice = Borealis.Gpu.Device;
+using GpuCrashReport = Borealis.Gpu.GpuCrashReport;
 
 namespace Sandbox;
 
@@ -28,7 +29,19 @@ internal static class BorealisGpuDeviceLost
 	{
 		if ( device is null || !device.IsLost || Interlocked.Exchange( ref handled, 1 ) != 0 ) return;
 
-		Log.Error( $"Borealis.Gpu device lost. {device.LostReport}" );
+		// Native's report (BuildGpuCrashReport): the verdict first, because everything below it is evidence for it, then the
+		// whole report a line at a time so a long one isn't cut. The crash reporter gets it as one breadcrumb with native's
+		// tags and fingerprint, and a report is sent and flushed before the exit below
+		GpuCrashReport report = null;
+		try { report = device.ReportLoss( BorealisGpuCrashReports.ShaderSource ); }
+		catch ( Exception e ) { Log.Error( e, "Couldn't build the GPU crash report" ); }
+
+		if ( report is not null )
+		{
+			foreach ( var line in report.Conclusion.Split( '\n', StringSplitOptions.RemoveEmptyEntries ) ) Log.Error( line );
+			foreach ( var line in report.Diagnostics.Split( '\n', StringSplitOptions.RemoveEmptyEntries ) ) Log.Error( line );
+		}
+		else Log.Error( $"Borealis.Gpu device lost. {device.LostReport}" );
 
 		// Before the box: what's unsaved goes to copies (nothing in them needs the GPU)
 		List<string> saved = null;

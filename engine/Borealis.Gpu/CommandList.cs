@@ -505,7 +505,15 @@ public sealed unsafe class CommandList
 
 	void Recording()
 	{
-		if ( !recording ) throw new InvalidOperationException( "This command list isn't recording" );
+		if ( !recording ) NotRecording();
+	}
+
+	// Used after it was submitted or discarded (back in the pool, or recording for someone else): in the crash reports as
+	// native's command buffer canary was
+	void NotRecording()
+	{
+		device.CommandListMisused( Name, Submitted.Value != 0 ? "submitted" : "freed" );
+		throw new InvalidOperationException( "This command list isn't recording" );
 	}
 
 	void OutsideRendering( [CallerMemberName] string call = null )
@@ -2004,6 +2012,11 @@ public sealed unsafe class CommandList
 		};
 
 		vk.vkCmdCopyBufferToImage( Handle, device.Get( source ).Buffer, record.Image, VkImageLayout.TransferDstOptimal, 1, &region );
+
+		// NVIDIA's copy engine faults come at the copy, so the loss report names the last textures written
+		var depth = (int)region.imageExtent.depth;
+		device.RecordTextureUpload( record.Info.Name, record.Image, record.Memory.Block is not null, record.Memory.Block is { Dedicated: true }, record.Info.Mips, record.ArrayLayers,
+			width, height, depth, 1, 1, mip, record.Info.Format, (long)record.Info.Format.RowPitch( width ) * (record.Info.Format.IsCompressed() ? (height + 3) / 4 : height) * depth );
 	}
 
 	/// <summary>A mip's depth: its slices for a volume, else 1.</summary>

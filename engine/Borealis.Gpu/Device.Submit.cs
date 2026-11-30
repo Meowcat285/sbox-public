@@ -87,7 +87,7 @@ internal sealed unsafe class DeviceQueue : IDisposable
 			// returned VK_ERROR_DEVICE_LOST. Nothing may be submitted after it (a signal below the timeline's value is invalid)
 			if ( value > Submitted )
 			{
-				device.MarkLost( $"The {Type} timeline jumped to {value} past the {Submitted} submitted", byDriver: true );
+				device.MarkLost( $"The {Type} timeline jumped to {value} past the {Submitted} submitted", byDriver: true, call: "vkGetSemaphoreCounterValue", result: "the timeline signalled past what was submitted", queue: Type );
 				return Submitted;
 			}
 
@@ -1092,7 +1092,7 @@ public sealed unsafe partial class Device
 				}
 
 				submits[submitCount++] = submit;
-				using ( Enter( "vkQueueSubmit2" ) ) Check( QueueSubmit( queue, submitCount, submits ), "vkQueueSubmit2" );
+				using ( Enter( "vkQueueSubmit2" ) ) using ( InCall( "vkQueueSubmit2"u8 ) ) Check( QueueSubmit( queue, submitCount, submits ), "vkQueueSubmit2" );
 				accepted = true;
 
 				// Vulkan has it: the list says so at once, so a failure after this (a profiler's zone, say) is never taken
@@ -1265,7 +1265,7 @@ public sealed unsafe partial class Device
 		using ( Enter( "vkQueueSubmit2 (held lists)" ) )
 		{
 			VkResult result;
-			lock ( queue.HandleLock ) result = Vk.vkQueueSubmit2( queue.Handle, 1, &submit, 0 );
+			using ( InCall( "vkQueueSubmit2"u8 ) ) lock ( queue.HandleLock ) result = Vk.vkQueueSubmit2( queue.Handle, 1, &submit, 0 );
 			Check( result, "vkQueueSubmit2" );
 		}
 		Interlocked.Increment( ref submissions );
@@ -1298,6 +1298,7 @@ public sealed unsafe partial class Device
 		lock ( recentSubmissions )
 		{
 			recentSubmissions[recentNext] = (queue.Type, value, list.Name, heldBefore, Stopwatch.GetTimestamp(), list.MarkerSlot);
+			MarkerListSubmitted( list.MarkerSlot, queue.Type );
 			recentNext = (recentNext + 1) % recentSubmissions.Length;
 			list.SubmitOrder = ++submitOrder;
 			Tally( list );
@@ -1428,61 +1429,31 @@ public sealed unsafe partial class Device
 			return;
 		}
 
-		// The driver only has a report once a call has returned VK_ERROR_DEVICE_LOST. One that signalled everything pending
-		// has lost the device without saying so yet: waiting for the device then returns at once and says it
-		var waited = VkResult.Success;
-		if ( driverLost && !lostReturned && (waited = Vk.vkDeviceWaitIdle( Vk.Device )) == VkResult.ErrorDeviceLost ) lostReturned = true;
-		if ( !lostReturned )
+		if ( ReadFault() is not { } fault )
 		{
-			text.Append( $"no device fault report (the driver hasn't said the device is lost; waiting for it returned {waited}); " );
+			text.Append( "no device fault report (the driver hasn't said the device is lost); " );
 			return;
 		}
 
-		var counts = new VkDeviceFaultCountsEXT { sType = VkStructureType.DeviceFaultCountsExt };
-		var result = Vk.vkGetDeviceFaultInfoEXT( Vk.Device, &counts, null );
-		if ( result < 0 )
+		if ( fault.Problem is not null )
 		{
-			text.Append( $"device fault counts failed ({result}); " );
-			return;
-		}
-
-		var addresses = new VkDeviceFaultAddressInfoEXT[Math.Max( counts.addressInfoCount, 1u )];
-		var vendors = new VkDeviceFaultVendorInfoEXT[Math.Max( counts.vendorInfoCount, 1u )];
-		counts.vendorBinarySize = 0;
-		var info = new VkDeviceFaultInfoEXT { sType = VkStructureType.DeviceFaultInfoExt };
-		fixed ( VkDeviceFaultAddressInfoEXT* a = addresses )
-		fixed ( VkDeviceFaultVendorInfoEXT* v = vendors )
-		{
-			info.pAddressInfos = a;
-			info.pVendorInfos = v;
-			result = Vk.vkGetDeviceFaultInfoEXT( Vk.Device, &counts, &info );
-		}
-
-		if ( result < 0 )
-		{
-			text.Append( $"device fault info failed ({result}); " );
+			text.Append( $"{fault.Problem}; " );
 			return;
 		}
 
 		ReadOnlySpan<string> kinds = ["none", "read invalid", "write invalid", "execute invalid", "ip unknown frame", "ip invalid frame", "ip fault frame"];
-		text.Append( $"device fault: \"{Marshal.PtrToStringUTF8( (nint)info.description )}\", {counts.addressInfoCount} addresses, {counts.vendorInfoCount} vendor records" );
-		for ( int i = 0; i < counts.addressInfoCount; i++ )
+		text.Append( $"device fault: \"{fault.Description}\", {fault.Addresses.Length} addresses, {fault.Vendors.Length} vendor records" );
+		foreach ( var (type, address, precisionReported) in fault.Addresses )
 		{
-			var address = addresses[i];
-			var kind = address.addressType >= 0 && address.addressType < kinds.Length ? kinds[address.addressType] : address.addressType.ToString();
-			text.Append( $"\n  fault address {kind} 0x{address.reportedAddress:X} (precision 0x{address.addressPrecision:X})" );
+			var kind = type >= 0 && type < kinds.Length ? kinds[type] : type.ToString();
+			text.Append( $"\n  fault address {kind} 0x{address:X} (precision 0x{precisionReported:X})" );
 
 			// The address is anywhere in its precision's power-of-two block
-			var precision = Math.Max( address.addressPrecision, 1UL );
-			text.Append( $": {DescribeAddress( address.reportedAddress & ~(precision - 1), precision )}" );
+			var precision = Math.Max( precisionReported, 1UL );
+			text.Append( $": {DescribeAddress( address & ~(precision - 1), precision )}" );
 		}
 
-		for ( int i = 0; i < counts.vendorInfoCount; i++ )
-		{
-			fixed ( VkDeviceFaultVendorInfoEXT* v = &vendors[i] )
-				text.Append( $"\n  vendor \"{Marshal.PtrToStringUTF8( (nint)v->description )}\" code 0x{v->vendorFaultCode:X} data 0x{v->vendorFaultData:X}" );
-		}
-
+		foreach ( var (description, code, data) in fault.Vendors ) text.Append( $"\n  vendor \"{description}\" code 0x{code:X} data 0x{data:X}" );
 		text.Append( "\n" );
 	}
 
@@ -1555,7 +1526,7 @@ public sealed unsafe partial class Device
 		if ( result == VkResult.ErrorDeviceLost )
 		{
 			lostReturned = true;
-			MarkLost( "vkWaitSemaphores returned VK_ERROR_DEVICE_LOST", byDriver: true );
+			MarkLost( "vkWaitSemaphores returned VK_ERROR_DEVICE_LOST", byDriver: true, call: "vkWaitSemaphores" );
 			return true;
 		}
 

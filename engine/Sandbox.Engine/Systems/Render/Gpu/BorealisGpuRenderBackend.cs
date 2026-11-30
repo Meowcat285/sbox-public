@@ -119,9 +119,12 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	/// (<see cref="DeviceOptions.ProgressMarkers"/>), and <paramref name="passMarkers"/> at each pass's too
 	/// (<see cref="DeviceOptions.PassProgressMarkers"/>). <paramref name="pipelineCacheFolder"/> keeps the device's pipeline
 	/// cache there (<see cref="DeviceOptions.PipelineCacheFolder"/>); with <paramref name="frames"/>, it's saved in the
-	/// background every <see cref="PipelineCacheSaveFrames"/> frames when pipelines were made.
+	/// background every <see cref="PipelineCacheSaveFrames"/> frames when pipelines were made. With <paramref name="frames"/>
+	/// its crash diagnostics go to the process's crash reporter (<see cref="BorealisGpuCrashReports"/>), crash dumps under
+	/// <paramref name="crashDumpFolder"/>; <paramref name="gpuDiagnostics"/> adds Aftermath's instrumentation
+	/// (<see cref="DeviceOptions.GpuDiagnostics"/>).
 	/// </summary>
-	public static BorealisGpuRenderBackend Create( bool validation = false, Action<DeviceMessage> message = null, bool source2Names = true, bool presentation = false, bool frames = false, bool markers = false, string pipelineCacheFolder = null, bool gpuAssisted = false, bool syncValidation = false, bool gpuAssistedDescriptors = false, bool passMarkers = false )
+	public static BorealisGpuRenderBackend Create( bool validation = false, Action<DeviceMessage> message = null, bool source2Names = true, bool presentation = false, bool frames = false, bool markers = false, string pipelineCacheFolder = null, bool gpuAssisted = false, bool syncValidation = false, bool gpuAssistedDescriptors = false, bool passMarkers = false, bool gpuDiagnostics = false, string crashDumpFolder = null )
 	{
 		var gpu = GpuDevice.Create( new DeviceOptions
 		{
@@ -141,6 +144,12 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 			HangWatch = frames && Environment.GetEnvironmentVariable( "BOREALIS_HANGWATCH" ) != "0",
 			PipelineCacheFolder = pipelineCacheFolder,
 			Message = message,
+
+			// The process's device reports its crashes where native's renderer did, Aftermath's dumps and the driver's fault
+			// data under the game folder; -gpu_diagnostics adds Aftermath's instrumentation, as it did native's
+			CrashReporter = frames ? BorealisGpuCrashReports.Instance : null,
+			GpuDiagnostics = gpuDiagnostics,
+			CrashDumpFolder = crashDumpFolder,
 
 			// The process's device takes what DLSS asks for, where the GPU has it (NVIDIA's), as Source 2's device does
 			OptionalInstanceExtensions = frames ? Borealis.Backend.Upscalers.TemporalUpscaler.DlssInstanceExtensions() : null,
@@ -430,6 +439,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		// A lost device is said and handled whatever was recording when it went
 		BorealisGpuDeviceLost.Check( gpu );
 		if ( !followsFrames ) return;
+		if ( ForceFaultFrame > 0 && !forcedFault && (ulong)Application.FrameCount >= ForceFaultFrame ) ForceFault();
 		if ( lendNext is not null && !Overlapping ) return;
 
 		// Started ahead on the frame thread (HandOverFrame): joined, and finished here; that may be before this engine frame
@@ -450,6 +460,23 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		services.BeginFrame();
 		TimeFrame();
 		if ( frame % PipelineCacheSaveFrames == 0 ) SavePipelineCacheInBackground();
+	}
+
+	/// <summary>
+	/// <c>-borealisgpu-forcefault &lt;frame&gt;</c>: lose the device on purpose at that engine frame with a real GPU page
+	/// fault (<see cref="GpuDevice.ForceGpuFault"/>, which needs <c>-borealisgpu-bufferaddresses</c>), to check what a real
+	/// loss's crash report holds (at the first frame from it: frames' numbers can skip). 0 (the default) never does.
+	/// </summary>
+	static readonly ulong ForceFaultFrame = (ulong)Math.Max( Sandbox.Utility.CommandLine.GetSwitchInt( "-borealisgpu-forcefault", 0 ), 0 );
+
+	bool forcedFault;
+
+	void ForceFault()
+	{
+		forcedFault = true;
+		Log.Warning( $"Borealis.Gpu: losing the device on purpose at frame {Application.FrameCount} (-borealisgpu-forcefault)" );
+		try { gpu.ForceGpuFault(); }
+		catch ( Exception e ) { Log.Warning( $"Borealis.Gpu: no forced fault: {e.Message}" ); }
 	}
 
 	[ConVar( "r_borealis_forward_wave32", Help = "Use 32-lane subgroups for opaque Borealis surface shaders on supported AMD GPUs." )]

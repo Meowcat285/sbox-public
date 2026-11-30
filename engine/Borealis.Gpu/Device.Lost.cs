@@ -36,7 +36,7 @@ public sealed partial class Device
 	{
 		if ( result != VkResult.ErrorDeviceLost ) return false;
 		lostReturned = true;
-		MarkLost( $"{call} returned VK_ERROR_DEVICE_LOST", byDriver: true );
+		MarkLost( $"{call} returned VK_ERROR_DEVICE_LOST", byDriver: true, call: call );
 		return true;
 	}
 
@@ -58,12 +58,18 @@ public sealed partial class Device
 
 	/// <summary>
 	/// Take the device as lost (once): note what it was doing, tell the message callback, and from now on stop waiting for
-	/// the GPU.
+	/// the GPU. <paramref name="call"/> is the call that saw it (the report's failing call and <c>gpu_crash_call</c> tag),
+	/// <paramref name="result"/> what it returned (VK_ERROR_DEVICE_LOST by default), and <paramref name="queue"/> the queue
+	/// it was about.
 	/// </summary>
-	internal void MarkLost( string reason, bool byDriver = false )
+	internal void MarkLost( string reason, bool byDriver = false, string call = null, string result = null, QueueType queue = QueueType.Graphics )
 	{
 		if ( byDriver ) driverLost = true;
 		if ( Interlocked.Exchange( ref lost, 1 ) != 0 ) return;
+		lostCall = call;
+		lostResult = result ?? (byDriver ? "VK_ERROR_DEVICE_LOST" : null);
+		lostQueue = queue;
+		lostFrame = FrameNumber;
 
 		string report;
 		try { report = DescribeRecentSubmissions(); }
@@ -82,7 +88,7 @@ public sealed partial class Device
 		if ( result == VkResult.ErrorDeviceLost )
 		{
 			lostReturned = true;
-			MarkLost( $"{call} returned VK_ERROR_DEVICE_LOST", byDriver: true );
+			MarkLost( $"{call} returned VK_ERROR_DEVICE_LOST", byDriver: true, call: call );
 		}
 
 		result.Check( call );
@@ -120,7 +126,7 @@ public sealed partial class Device
 			var waited = Stopwatch.GetElapsedTime( start ).TotalSeconds;
 			if ( waited >= HangSeconds )
 			{
-				MarkLost( $"The GPU didn't reach {queue.Type} {value} in {waited:F0} s (completed {queue.CompletedSeen})" );
+				MarkLost( $"The GPU didn't reach {queue.Type} {value} in {waited:F0} s (completed {queue.CompletedSeen})", call: "host_timeout", result: $"no progress in {waited:F0} s (vkWaitSemaphores)", queue: queue.Type );
 				return;
 			}
 

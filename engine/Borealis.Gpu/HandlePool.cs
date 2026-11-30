@@ -72,11 +72,25 @@ internal sealed class HandlePool<T> where T : struct
 		var page = (int)(index >> PageBits);
 		var slot = (int)(index & (PageSize - 1));
 		if ( generation == 0 || page >= MaxPages || generations[page] is not { } gens || gens[slot] != generation )
-			throw new ArgumentException( generation == 0 ? $"No {kind} (a default handle)"
-				: (generation & ~CountMask) != tag ? $"{kind} {index} belongs to another device"
-				: $"{kind} {index} was destroyed or never existed" );
+			throw Invalid( index, generation );
 
 		return ref pages[page][slot];
+	}
+
+	/// <summary>
+	/// Told of a handle of this pool's that names a destroyed record (a stale resource used), with the pool's kind and what
+	/// was wrong, before it throws: the device puts it in the crash reports (<c>render_resource_stale</c>).
+	/// </summary>
+	public Action<string, string> Stale { get; set; }
+
+	Exception Invalid( uint index, uint generation )
+	{
+		var foreign = (generation & ~CountMask) != tag;
+		var text = generation == 0 ? $"No {kind} (a default handle)"
+			: foreign ? $"{kind} {index} belongs to another device"
+			: $"{kind} {index} was destroyed or never existed";
+		if ( generation != 0 && !foreign ) Stale?.Invoke( kind, $"{text} (generation {generation & CountMask}, now {(index >> PageBits < MaxPages && generations[index >> PageBits] is { } gens ? gens[index & (PageSize - 1)] & CountMask : 0)})" );
+		return new ArgumentException( text );
 	}
 
 	/// <summary>Whether a handle names a live record.</summary>

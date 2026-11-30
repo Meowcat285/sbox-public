@@ -169,7 +169,14 @@ internal sealed unsafe class BindlessTable : IDisposable
 	/// </summary>
 	public int AddTexture( ulong linear, ulong srgb )
 	{
-		var slot = textures.Allocate();
+		int slot;
+		try { slot = textures.Allocate(); }
+		catch ( GpuException e )
+		{
+			device.TexturesOutOfSpace( e.Message );
+			throw;
+		}
+
 		var info = new VkDescriptorImageInfo { imageView = linear, imageLayout = VkImageLayout.ReadOnlyOptimal };
 		Write( ShaderAbi.BindlessTextures, (uint)slot, VkDescriptorType.SampledImage, &info, null );
 		info.imageView = srgb;
