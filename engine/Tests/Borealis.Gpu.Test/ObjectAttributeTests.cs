@@ -127,6 +127,99 @@ public class ObjectAttributeTests : RenderGpuTest
 	}
 
 	/// <summary>
+	/// Static meshes with object attributes of their own (here a probe's, two sets) draw GPU-driven, each set in buckets of
+	/// its own under the boxes' lighting: nothing of the boxes draws the classic way in the prepass or the opaque pass, the
+	/// attributes still change their boxes, and the frame is the classic path's.
+	/// </summary>
+	[TestMethod]
+	public void ObjectAttributesDrawGpuDriven()
+	{
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = false, GpuDrivenMeshes = true };
+		GpuDrivenTests.RequireGpuDrivenDepth( backend );
+		var previousHost = RenderHost.Current;
+		RenderHost.Current = new BackendRenderHost( backend );
+		try
+		{
+			using var system = new RenderSystem { ParallelRecording = false };
+			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "GPU-driven object attribute test" );
+			var material = backend.CreateMaterial( "Attributed boxes", new Color( 0.8f, 0.8f, 0.8f ) );
+			var box = BoxMesh( backend, material );
+			var green = ProbeAttributes( backend, Centres[2], new Color( 0, 4, 0 ) );
+			var blue = ProbeAttributes( backend, Centres[3], new Color( 0, 0, 4 ) );
+
+			RenderWorld World( bool attributed )
+			{
+				var world = new RenderWorld();
+				world.Lighting.SunDirection = new Vector3( 0.5f, 0.35f, -0.8f ).Normal;
+				world.Lighting.SunColor = new Color( 1.0f, 0.9f, 0.8f );
+				world.Lighting.AmbientColor = new Color( 0.1f, 0.1f, 0.1f, 1 );
+				world.Lighting.SunShadowCascades = 0;
+				for ( int b = 0; b < Boxes; b++ )
+				{
+					var obj = new MeshObject( box, new Transform( Centres[b] ) );
+					if ( attributed && b == 2 ) obj.Attributes = green;
+					if ( attributed && b == 3 ) obj.Attributes = blue;
+					world.Add( obj );
+				}
+
+				return world;
+			}
+
+			var view = new RenderView { Name = "GPU-driven object attributes", FieldOfView = 60, ZNear = 4, ZFar = 4000, ClearColor = new Color( 0.3f, 0.4f, 0.5f ), Viewport = new Rect( 0, 0, Width, Height ) };
+			view.Position = new Vector3( 0, -700, 150 );
+			view.Rotation = Rotation.LookAt( -view.Position.WithZ( view.Position.z - 20 ) );
+
+			byte[] Frame( RenderWorld world, bool gpuDriven, DrawCensus census = null )
+			{
+				backend.GpuDriven = gpuDriven;
+				backend.BeginFrame();
+				RenderHost.Current.NextFrame();
+				backend.Census = census;
+				try
+				{
+					system.Render( world, view, target );
+				}
+				finally
+				{
+					backend.Census = null;
+				}
+
+				Device.WaitIdle();
+				var (texture, layout) = BackendDevice.Unwrap( target.Color );
+				var pixels = ReadBack( texture, layout );
+				BackendDevice.SetLayout( target.Color, ImageLayout.CopySource );
+				return pixels;
+			}
+
+			// Each compared frame follows one that made its pipelines and a wait for their optimised links
+			byte[] Optimised( RenderWorld world, bool gpuDriven, DrawCensus census = null )
+			{
+				Frame( world, gpuDriven, census is null ? null : new DrawCensus() );
+				Assert.IsTrue( Device.WaitForOptimisedPipelines( TimeSpan.FromSeconds( 60 ) ), "the optimised links are made" );
+				return Frame( world, gpuDriven, census );
+			}
+
+			var attributed = World( true );
+			var plain = Optimised( World( false ), true );
+			var classic = Optimised( attributed, false );
+			var census = new DrawCensus();
+			var driven = Optimised( attributed, true, census );
+
+			Assert.AreEqual( 0, Device.ValidationErrors, "no validation errors" );
+			Assert.IsTrue( Count( Mask( plain, classic ), Mask( plain, classic ) ) > 0, "the attributes change their boxes" );
+			Assert.AreEqual( 0, Different( classic, driven ), "the classic pixels" );
+			string Classic() => string.Join( ", ", census.Draws.Where( d => d.Path == DrawCensus.Path.Classic ).Select( d => $"{d.Pass} {d.Material} {d.Kind}" ) );
+			Assert.IsFalse( census.Draws.Any( d => d.Path == DrawCensus.Path.Classic && d.Kind is not null && d.Kind.StartsWith( "static mesh", StringComparison.Ordinal ) ), $"no box draws the classic way, its depth included: {Classic()}" );
+			Assert.IsTrue( census.Draws.Count( d => d.Path == DrawCensus.Path.Bucket && d.Pass.EndsWith( "Opaque Forward", StringComparison.Ordinal ) ) >= 3, "the plain boxes and each set of attributes in buckets of their own" );
+		}
+		finally
+		{
+			Device.WaitIdle();
+			RenderHost.Current = previousHost;
+		}
+	}
+
+	/// <summary>
 	/// A box whose draw is lit from lightmaps, with lightmap attributes as native's <c>SetSceneObjectLightmapAttributes</c>
 	/// sets them, draws with the lightmap variant (<c>D_BAKED_LIGHTING_FROM_LIGHTMAP</c>) in colour and the usual one in
 	/// the prepass: it changes, the box beside it doesn't, and material objects draw what reflection draws.

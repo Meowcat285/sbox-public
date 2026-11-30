@@ -662,7 +662,7 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 
 	/// <summary>
 	/// Move the opaque list's draws the GPU-driven path can take into <see cref="RunLists.GpuDriven"/>: static meshes'
-	/// instances with nothing per object but their lighting (no attributes, callbacks, skinning or culled arguments),
+	/// instances with nothing per object but their lighting and attributes (no callbacks, skinning or culled arguments),
 	/// which the aggregates' feature hands the device with its own batches. Frame-buffer readers too: colour layers take
 	/// the frame copy before the call that draws them (<see cref="RunLists.ReadersTaken"/>). With <paramref name="skinned"/>,
 	/// skinned meshes' runs too, morphed and deformed ones included: their instances are their members' base entries. In a
@@ -694,10 +694,10 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 	internal static readonly bool NoGpuDrivenReaders = Array.Exists( Environment.GetCommandLineArgs(), a => a.Equals( "-no-gpudriven-readers", StringComparison.OrdinalIgnoreCase ) );
 
 	/// <summary>
-	/// Whether <see cref="TakeGpuDriven"/> takes a run: nothing per object but its lighting. With <paramref name="skinned"/>,
+	/// Whether <see cref="TakeGpuDriven"/> takes a run: rigid ones, with their object attributes, which go under their lighting
+	/// and split buckets by set (<see cref="GpuContext.GpuDrivenBatch.OwnAttributes"/>). With <paramref name="skinned"/>,
 	/// skinned runs too, deformed and morphed ones included, which draw from the vertex cache or skin in the vertex shader there
-	/// as here, with their object attributes (a dresser gives every citizen's renderers some, mostly shared sets): those
-	/// split buckets.
+	/// as here, with theirs (a dresser gives every citizen's renderers some, mostly shared sets).
 	/// </summary>
 	static bool TakesGpuDriven( in Run run, bool skinned, bool shadow ) => run.Callbacks is null && DrawsGpuDriven( run, skinned, shadow );
 
@@ -706,7 +706,7 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 	/// between its object's before- and after-work when it has callbacks (<see cref="DrawCallbackStretch"/>).
 	/// </summary>
 	static bool DrawsGpuDriven( in Run run, bool skinned, bool shadow ) => run.Custom is null && run.CullDraw < 0 && !(shadow && run.ShadowTwoSided)
-		&& (skinned && run.Skinned || !run.Skinned && !run.Deformed && !run.Morphable && run.Attributes is null);
+		&& (skinned && run.Skinned || !run.Skinned && !run.Deformed && !run.Morphable);
 
 	/// <summary>Whether a draw <see cref="TakeGpuDriven"/> took reads the frame buffer.</summary>
 	internal bool ReadsFrameBuffer( ViewPass view, DrawItem item ) => CollectionsMarshal.AsSpan( view.State<RunLists>( this ).Opaque )[item.Run].ReadsFrameBuffer;
@@ -748,7 +748,7 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 			vertexCache = UsesVertexCache( run, draw );
 		}
 
-		batch = new GpuContext.GpuDrivenBatch( material, run.Mesh, draw, lighting, strip, -1, run.Count, first, (long)(draw.IndexCount / 3) * run.Count, null, Instances: true, TextureSize: textureSize, Skinned: run.Skinned, VertexCache: vertexCache, OwnAttributes: run.Skinned ? run.Attributes : null );
+		batch = new GpuContext.GpuDrivenBatch( material, run.Mesh, draw, lighting, strip, -1, run.Count, first, (long)(draw.IndexCount / 3) * run.Count, null, Instances: true, TextureSize: textureSize, Skinned: run.Skinned, VertexCache: vertexCache, OwnAttributes: run.Attributes );
 		return true;
 	}
 
@@ -788,7 +788,6 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 			: run.Morphable ? "morphs"
 			: run.ReadsFrameBuffer ? "reads the frame buffer"
 			: run.CullDraw >= 0 ? "occlusion culled"
-			: run.Attributes is not null ? "object attributes"
 			: RenderHost.Current?.Device is { DrawsMeshesGpuDriven: true } device ? (list == MeshRuns.Faded && !device.DrawsFadedGpuDriven ? "GPU-driven faded off" : list is (MeshRuns.Translucent or MeshRuns.Refraction) && !device.DrawsTranslucentGpuDriven ? "GPU-driven translucent off" : "occlusion culling on") : "GPU-driven meshes off";
 		return list == MeshRuns.Faded ? $"{kind}, faded: {why}" : list == MeshRuns.Translucent ? $"{kind}, translucent: {why}" : $"{kind}: {why}";
 	}
