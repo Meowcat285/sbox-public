@@ -60,6 +60,34 @@ internal static class MirrorContent
 
 	static readonly ConditionalWeakTable<Model, RuntimeModel> runtimeMeshes = new();
 	static readonly ConditionalWeakTable<Model, System.Threading.Tasks.Task<ModelFile>> runtimeReads = new();
+
+	// Run-time reads in the order they started, to drop one nothing has made a mesh of (DropUntakenReads)
+	static readonly Queue<(WeakReference<Model> Model, System.Threading.Tasks.Task<ModelFile> Read, long Started)> readOrder = new();
+
+	/// <summary>How long a finished run-time read is kept for an object to make its mesh before it's let go.</summary>
+	const double UntakenReadSeconds = 10;
+
+	/// <summary>
+	/// Let go of run-time reads that finished a while ago with nothing making a mesh of them: the object that asked was
+	/// removed or hidden first, and the read's copy of the model's buffers would stay with the model (S&amp;Miner's mine
+	/// chunks kept 9,000 of them). Asked again, the model is read again. Cheap when there's nothing to drop.
+	/// </summary>
+	internal static void DropUntakenReads()
+	{
+		lock ( readOrder )
+		{
+			var now = System.Diagnostics.Stopwatch.GetTimestamp();
+			while ( readOrder.TryPeek( out var oldest ) && System.Diagnostics.Stopwatch.GetElapsedTime( oldest.Started, now ).TotalSeconds > UntakenReadSeconds )
+			{
+				readOrder.Dequeue();
+				if ( !oldest.Model.TryGetTarget( out var model ) || !runtimeReads.TryGetValue( model, out var read ) || !ReferenceEquals( read, oldest.Read ) ) continue;
+
+				// Still reading: looked at again later
+				if ( !read.IsCompleted ) readOrder.Enqueue( (oldest.Model, read, now) );
+				else runtimeReads.Remove( model );
+			}
+		}
+	}
 	static readonly System.Collections.Concurrent.ConcurrentQueue<BackendModel> freedModels = new();
 
 	/// <summary>
@@ -95,8 +123,10 @@ internal static class MirrorContent
 			var read = runtimeReads.GetValue( model, m =>
 			{
 				var weak = new WeakReference<Model>( m );
-				return gpu.ReadModelAsync( external => weak.TryGetTarget( out var alive ) && !alive.native.IsNull ? alive.ReadRenderModel( external ) : null,
+				var started = gpu.ReadModelAsync( external => weak.TryGetTarget( out var alive ) && !alive.native.IsNull ? alive.ReadRenderModel( external ) : null,
 					SceneObject.ModelDraws.For( m ).Draws, static ( draws, mesh, draw ) => RuntimeDrawSource( draws, mesh, draw ) is not null );
+				lock ( readOrder ) readOrder.Enqueue( (weak, started, System.Diagnostics.Stopwatch.GetTimestamp()) );
+				return started;
 			} );
 			mesh = gpu.MakeModel( read, model, CreateRuntimeMesh, out pending );
 			if ( pending ) return null;

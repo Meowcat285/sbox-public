@@ -444,6 +444,7 @@ internal sealed partial class WorldRender
 	void CheckLoaded()
 	{
 		if ( MirrorContent.Gpu is not { } gpu ) return;
+		MirrorContent.DropUntakenReads();
 
 		// Texture decode can finish before its GPU upload has budget; rewriting re-registers pending paths.
 		foreach ( var (path, _) in textureWaits )
