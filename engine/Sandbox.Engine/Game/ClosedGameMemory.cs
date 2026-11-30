@@ -55,6 +55,7 @@ internal static class ClosedGameMemory
 			lastLive = live;
 			BorealisGpuRenderBackend.Breadcrumb( "background collection after a close, live MiB:", live >> 20 );
 			GC.Collect( GC.MaxGeneration, GCCollectionMode.Forced, blocking: false );
+			NativeHeap.TrimLater();
 			await Task.Delay( TimeSpan.FromSeconds( StepSeconds ) );
 		}
 	}
@@ -100,6 +101,7 @@ internal static class ClosedGameMemory
 
 		if ( CompactsAfterLoad( Application.IsEditor ) ) Return( "a scene's load" );
 		else GC.Collect( GC.MaxGeneration, GCCollectionMode.Forced, blocking: false );
+		NativeHeap.TrimLater();
 		_ = SettleAfterLoad( load, scene );
 	}
 
@@ -126,6 +128,7 @@ internal static class ClosedGameMemory
 		if ( load != loads || !scene.IsValid ) return;
 
 		GC.Collect( GC.MaxGeneration, GCCollectionMode.Forced, blocking: false );
+		NativeHeap.TrimLater();
 		if ( !SettleCompacts ) return;
 
 		await Task.Delay( TimeSpan.FromSeconds( StepSeconds ) );
