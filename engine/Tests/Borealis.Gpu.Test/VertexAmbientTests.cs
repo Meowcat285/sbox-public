@@ -116,10 +116,11 @@ public class VertexAmbientTests : RenderGpuTest
 			world.Lighting.SunShadowCascades = 0;
 			world.Lighting.AmbientColor = new Color( 0, 0, 0, 0 );
 
-			// Two probes side by side along x, a floor across both: its -x corners in the red one, its +x corners in the green
+			// Two probes side by side along x, a floor across both: its -x corners in the red one, its +x corners in the green.
+			// Every corner in view (x = +-250 of the +-300 it sees), so no vertex's cluster is found from off the screen
 			world.Add( new EnvMapObject( red, new BBox( new Vector3( -400, -400, -200 ), new Vector3( 0, 400, 200 ) ), new Transform( Vector3.Zero ) ) { Feathering = 1 } );
 			world.Add( new EnvMapObject( green, new BBox( new Vector3( 0, -400, -200 ), new Vector3( 400, 400, 200 ) ), new Transform( Vector3.Zero ) ) { Feathering = 1 } );
-			world.Add( new MeshObject( ObjectAttributeTests.BoxMesh( backend, material ), new Transform( new Vector3( 0, 0, -50 ), Rotation.Identity, new Vector3( 7, 4, 1 ) ) ) );
+			world.Add( new MeshObject( ObjectAttributeTests.BoxMesh( backend, material ), new Transform( new Vector3( 0, 0, -50 ), Rotation.Identity, new Vector3( 5, 4, 1 ) ) ) );
 
 			var view = new RenderView { Name = "Vertex ambient test", FieldOfView = 90, ZNear = 4, ZFar = 4000, ClearColor = Color.Black, Viewport = new Rect( 0, 0, Width, Height ) };
 			view.Position = new Vector3( 0, 0, 300 );
@@ -141,15 +142,16 @@ public class VertexAmbientTests : RenderGpuTest
 			for ( int i = 0; i < pixels.Length; i++ ) pixels[i] = (float)BitConverter.ToHalf( halfs, i * 2 );
 			Assert.AreEqual( 0, errors.Count, string.Join( "\n", errors ) );
 
-			// Across the floor's middle row, the reddest and the greenest pixels: both probes' colours, each nearly pure
+			// A band just inside each end of the floor's middle row: +x is right on the screen (looking down, +y up), so its -x
+			// end is the left one, which takes the red probe's ambient, and its +x end the green one's
 			var row = Height / 2;
-			var colours = Enumerable.Range( 0, Width ).Select( x => (R: pixels[(row * Width + x) * 4], G: pixels[(row * Width + x) * 4 + 1]) ).Where( c => c.R + c.G > 0.1f ).ToArray();
-			Assert.IsTrue( colours.Length > Width / 2, $"the floor fills the row ({colours.Length} pixels)" );
-			var reddest = colours.MaxBy( c => c.R - c.G );
-			var greenest = colours.MaxBy( c => c.G - c.R );
-			TestContext.WriteLine( $"vertex waves {vertexWaves}: reddest {reddest}, greenest {greenest}" );
-			Assert.IsTrue( reddest.R > 0.8f && reddest.G < 0.2f, $"one side takes the red probe's ambient ({reddest})" );
-			Assert.IsTrue( greenest.G > 0.8f && greenest.R < 0.2f, $"the other the green one's ({greenest})" );
+			var edge = (int)(Width / 2 * (1 - 250f / 300f));
+			(float R, float G) Band( int from ) => (Enumerable.Range( from, 6 ).Average( x => pixels[(row * Width + x) * 4] ), Enumerable.Range( from, 6 ).Average( x => pixels[(row * Width + x) * 4 + 1] ));
+			var left = Band( edge + 2 );
+			var right = Band( Width - edge - 8 );
+			TestContext.WriteLine( $"vertex waves {vertexWaves}: -x end {left}, +x end {right}" );
+			Assert.IsTrue( left.R > 0.8f && left.G < 0.2f, $"the -x end takes the red probe's ambient ({left})" );
+			Assert.IsTrue( right.G > 0.8f && right.R < 0.2f, $"the +x end the green one's ({right})" );
 			Assert.AreEqual( 0, Device.ValidationErrors, "no validation errors" );
 		}
 		finally

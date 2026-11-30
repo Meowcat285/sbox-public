@@ -158,6 +158,41 @@ public class FrameLogTests
 	}
 
 	/// <summary>
+	/// Vertex shaders read the cluster lists and the lights and probes they index (a vertex-lit draw's ambient walks them):
+	/// the culling's barriers cover that stage on both sides of its dispatch (waiting for last frame's vertex reads before it
+	/// writes, and making its writes visible to them after), and the light and probe uploads are made visible to it too.
+	/// </summary>
+	[TestMethod]
+	public void LightCullingBarriersCoverVertexShaders()
+	{
+		using var material = new HeadlessMaterial( "box", "complex" );
+		var world = Boxes( material, 3 );
+		world.Add( new LightObject( LightObject.LightKind.Point, new Transform( new Vector3( 40, 0, 0 ) ) ) { Radius = 50, CastShadows = false } );
+		using var target = ViewTarget.Create( new Vector2Int( 640, 480 ) );
+		using var system = new RenderSystem();
+
+		var commands = Render( system, world, target ).Commands.ToList();
+		var culling = Device.MaterialFromShader( "shaders/clustered_light_culling_cs.shader" );
+		var dispatch = commands.FindIndex( c => c.Op == GpuOp.Dispatch && c.Material == culling );
+		Assert.IsTrue( dispatch >= 0, "the light culling ran" );
+
+		var set = (HeadlessParameters)commands.Single( c => c.Op == GpuOp.WriteViewSet ).Parameters;
+		List<GpuCommand> Barriers( string name ) => commands.Where( c => c.Op == GpuOp.BufferBarrier && c.Buffer is not null && ReferenceEquals( c.Buffer, set.Get( name ) ) ).ToList();
+		foreach ( var name in new[] { "ClusterItemCounts", "ClusterItemIndices" } )
+		{
+			var barriers = Barriers( name );
+			Assert.IsTrue( barriers.Any( b => commands.IndexOf( b ) < dispatch && b.SrcStage.HasFlag( GpuStage.PreRasterizationShaders ) ), $"{name}: last frame's vertex reads waited for before the culling writes ({string.Join( "; ", barriers )})" );
+			Assert.IsTrue( barriers.Any( b => commands.IndexOf( b ) > dispatch && b.DstStage.HasFlag( GpuStage.PreRasterizationShaders ) && b.DstAccess.HasFlag( GpuAccess.ShaderRead ) ), $"{name}: the culling's writes visible to vertex shaders ({string.Join( "; ", barriers )})" );
+		}
+
+		foreach ( var name in new[] { "BinnedLightBufferV2", "BinnedEnvMapBuffer" } )
+		{
+			var barriers = Barriers( name );
+			Assert.IsTrue( barriers.Any( b => b.DstStage.HasFlag( GpuStage.PreRasterizationShaders ) && b.DstAccess.HasFlag( GpuAccess.ShaderRead ) ), $"{name}: its upload visible to vertex shaders ({string.Join( "; ", barriers )})" );
+		}
+	}
+
+	/// <summary>
 	/// The cluster index list holds as many slots per cluster as the view's lights, envmaps and decals need, rounded up to a
 	/// power of two, rather than every type's maximum: an empty view binds next to nothing, and it grows with the lights.
 	/// </summary>

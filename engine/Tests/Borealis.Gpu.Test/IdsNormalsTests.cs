@@ -480,13 +480,14 @@ public class IdsNormalsTests : RenderGpuTest
 		var core = ContentFiles.FindGame().Roots.FirstOrDefault();
 		if ( core is not null ) Borealis.Backend.Meshlets.MeshOptimizer.Directory = EngineFolders.NativeIn( Path.GetDirectoryName( core ) );
 
-		var ahead = BackendDevice.MakeVisibilityAhead;
-		BackendDevice.MakeVisibilityAhead = false;
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, Meshlets = true, IdsNormals = normals };
 		GpuDrivenTests.RequireGpuDrivenDepth( backend );
 		GpuDrivenTests.RequireCountedDraws( backend );
 		if ( backend.IdsNormalsShader is null ) Assert.Inconclusive( "borealis_ids_normals_cs isn't built, or pass modules are off" );
 
+		// Process-wide: set only once nothing can leave the test before the finally that puts it back
+		var ahead = BackendDevice.MakeVisibilityAhead;
+		BackendDevice.MakeVisibilityAhead = false;
 		var previousHost = RenderHost.Current;
 		RenderHost.Current = new BackendRenderHost( backend );
 		try
