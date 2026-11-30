@@ -102,6 +102,83 @@ public class SlangWorkerTests
 		}
 	}
 
+	/// <summary>
+	/// A cold content compile's shape: many threads at once each wait for the <c>[Material]</c> layouts of the core and
+	/// package surface shaders (<see cref="SlangCompiler.ReflectLayout"/>, uncached), in rounds with the compile threads going
+	/// idle between them, so sessions are destroyed and made again while others reflect. Slang resolves reflected types
+	/// through the AST builder of the session the calling thread made (thread-local): a session compiled or reflected on by
+	/// any other thread resolves through another session's builder, or none, and the process crashed in
+	/// <c>MaterialReflection.Read</c>. Rounds and threads: <c>BOREALIS_SLANG_STRESS_ROUNDS</c>, <c>_THREADS</c>.
+	/// </summary>
+	[TestMethod]
+	public void ManyThreadsReflectMaterialsWhileSessionsAreRecycled()
+	{
+		var core = ContentFiles.FindGame().Roots.FirstOrDefault( r => File.Exists( Path.Combine( r, "shaders", "standard.shader" ) ) );
+		if ( core is null ) Missing.Content( "No core shaders" );
+		var game = Path.GetDirectoryName( core );
+		var native = EngineFolders.NativeIn( game );
+		if ( !File.Exists( Path.Combine( native, EngineFolders.Library( "slang" ) ) ) ) Missing.Content( "The engine's Slang isn't built" );
+
+		var coreShaders = Path.Combine( core, "shaders" );
+		var addons = Path.Combine( game, "addons" );
+		var files = Directory.EnumerateFiles( coreShaders, "*.shader" )
+			.Concat( Directory.Exists( addons ) ? Directory.EnumerateFiles( addons, "*.shader", SearchOption.AllDirectories ) : [] )
+			.Where( ShaderFormat.IsSlangSourceFile )
+			.Select( f => (Path: f, Declaration: ShaderDeclaration.Parse( File.ReadAllText( f ) )) )
+			.Where( f => f.Declaration.Material is not null && f.Declaration.Kind is ShaderModuleKind.Surface or ShaderModuleKind.Raw )
+			.Select( f => (f.Path, f.Declaration, Compiler: new SlangCompiler( native, [.. new[] { Path.GetDirectoryName( f.Path ), coreShaders }.Distinct()] )) )
+			.ToArray();
+		if ( files.Length < 4 ) Missing.Content( $"Only {files.Length} surface shaders with a [Material] struct" );
+
+		// Each shader's layout as one thread first reflects it: every later reflection has the same fields
+		var expected = files.ToDictionary( f => f.Path, f => Fields( f.Compiler.ReflectLayout( f.Path, f.Declaration ) ) );
+
+		var rounds = int.TryParse( Environment.GetEnvironmentVariable( "BOREALIS_SLANG_STRESS_ROUNDS" ), out var r ) ? r : 6;
+		var callers = int.TryParse( Environment.GetEnvironmentVariable( "BOREALIS_SLANG_STRESS_THREADS" ), out var t ) ? t : 24;
+		var timeout = SlangWorkers.IdleTimeout;
+		var max = SlangApi.MaxSessions;
+		try
+		{
+			SlangWorkers.IdleTimeout = TimeSpan.FromMilliseconds( 20 );
+			SlangApi.MaxSessions = 8;
+			for ( int round = 0; round < rounds; round++ )
+			{
+				var clock = System.Diagnostics.Stopwatch.StartNew();
+				var failures = new System.Collections.Concurrent.ConcurrentBag<string>();
+				var threads = Enumerable.Range( 0, callers ).Select( c => new Thread( () =>
+				{
+					var random = new Random( round * 1000 + c );
+					foreach ( var f in files.OrderBy( _ => random.Next() ) )
+					{
+						try
+						{
+							var got = Fields( f.Compiler.ReflectLayout( f.Path, f.Declaration ) );
+							if ( got != expected[f.Path] ) failures.Add( $"{f.Path}: {got} rather than {expected[f.Path]}" );
+						}
+						catch ( Exception e )
+						{
+							failures.Add( $"{f.Path}: {e.Message}" );
+						}
+					}
+				} ) ).ToList();
+				threads.ForEach( x => x.Start() );
+				threads.ForEach( x => x.Join() );
+				Console.WriteLine( $"round {round}: {callers} threads x {files.Length} shaders in {clock.Elapsed.TotalSeconds:F1} s, {SlangApi.Sessions} sessions" );
+				Assert.IsTrue( failures.IsEmpty, string.Join( "\n", failures.Take( 10 ) ) );
+
+				// Idle: the threads end and destroy their sessions, down to one; the next round makes them again
+				Assert.IsTrue( Wait( () => SlangWorkers.Threads == 1 && SlangApi.Sessions == 1 ), $"round {round}: down to one thread and session ({SlangWorkers.Threads} threads, {SlangApi.Sessions} sessions)" );
+			}
+		}
+		finally
+		{
+			SlangWorkers.IdleTimeout = timeout;
+			SlangApi.MaxSessions = max;
+		}
+
+		static string Fields( Sandbox.ShaderCompiler.MaterialLayout layout ) => layout is null ? "none" : string.Join( ",", layout.Fields.Select( f => $"{f.Name}:{f.Kind}" ) );
+	}
+
 	static bool Wait( Func<bool> done )
 	{
 		var until = DateTime.UtcNow + TimeSpan.FromSeconds( 20 );

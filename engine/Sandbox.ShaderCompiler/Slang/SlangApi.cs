@@ -27,7 +27,8 @@ internal static unsafe class SlangApi
 	/// The session this thread made. Slang makes a new global session the current one of the thread that made it (its
 	/// thread-local AST builder, which reflection reads) and clears that only when the same thread destroys it, so each
 	/// session is used and destroyed only by the thread that made it: one destroyed by another thread would leave its maker
-	/// reflecting through freed memory.
+	/// reflecting through freed memory, and one compiled on by another thread is resolved through that thread's builder (another
+	/// session's, or none) by <c>Val::resolve</c> as reflection reads it, racing the other session's own thread on its caches.
 	/// </summary>
 	[ThreadStatic] static IntPtr own;
 
@@ -88,6 +89,9 @@ internal static unsafe class SlangApi
 	/// </summary>
 	public static IntPtr Rent( string directory )
 	{
+		// Any other thread would keep its session for good, and a session it handed on would be reflected through the wrong
+		// thread's AST builder (see own)
+		if ( !SlangWorkers.OnCompileThread ) throw new InvalidOperationException( "Slang compiles run on the compile threads (SlangWorkers.Run)" );
 		Load( directory );
 		lock ( sessionLock )
 		{

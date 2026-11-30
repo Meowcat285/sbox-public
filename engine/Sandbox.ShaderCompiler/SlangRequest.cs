@@ -18,6 +18,7 @@ internal sealed unsafe class SlangRequest : IDisposable
 	readonly IntPtr handle;
 	readonly SlangFileSystem files;
 	readonly Func<string, string> load;
+	readonly int thread = Environment.CurrentManagedThreadId;
 	int unit = -1;
 
 	/// <summary>Annotations of every global the included files declared, by name.</summary>
@@ -143,6 +144,7 @@ internal sealed unsafe class SlangRequest : IDisposable
 	public void Compile( string path )
 	{
 		using var zone = SlangCompiler.Zone( CompilePhase.Slang );
+		OnItsThread();
 		if ( SlangApi.Compile( handle ) < 0 ) throw new ShaderCompileException( path, Diagnostics );
 		if ( Warned is not null && Diagnostics is { Length: > 0 } diagnostics ) Warned( path, diagnostics );
 	}
@@ -153,6 +155,7 @@ internal sealed unsafe class SlangRequest : IDisposable
 	/// </summary>
 	public byte[] Code()
 	{
+		OnItsThread();
 		var blob = IntPtr.Zero;
 		if ( SlangApi.GetTargetCodeBlob( handle, 0, &blob ) < 0 ) return null;
 		return SlangApi.ReadBlob( blob );
@@ -161,6 +164,7 @@ internal sealed unsafe class SlangRequest : IDisposable
 	/// <summary>The program's reflection, as Slang's JSON.</summary>
 	public string ReflectionJson()
 	{
+		OnItsThread();
 		IntPtr blob;
 		if ( SlangApi.ReflectionToJson( SlangApi.GetReflection( handle ), handle, &blob ) < 0 ) return null;
 		var bytes = SlangApi.ReadBlob( blob );
@@ -168,7 +172,23 @@ internal sealed unsafe class SlangRequest : IDisposable
 	}
 
 	/// <summary>The program's reflection handle, for <see cref="MaterialReflection"/>.</summary>
-	public IntPtr Reflection => SlangApi.GetReflection( handle );
+	public IntPtr Reflection
+	{
+		get
+		{
+			OnItsThread();
+			return SlangApi.GetReflection( handle );
+		}
+	}
+
+	/// <summary>
+	/// A request is compiled and read only on the thread that rented its session (<see cref="SlangApi.Rent"/>): Slang resolves
+	/// what it reflects through that thread's AST builder, and anywhere else reads another session's, or none.
+	/// </summary>
+	void OnItsThread()
+	{
+		if ( Environment.CurrentManagedThreadId != thread ) throw new InvalidOperationException( "A Slang request is used only on the compile thread that made it" );
+	}
 
 	public void Dispose()
 	{

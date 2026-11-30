@@ -16,6 +16,12 @@ internal static class SlangWorkers
 	static readonly List<(Action Job, CompilePriority Priority)> queue = new();
 	static int threads, waiting;
 
+	/// <summary>Whether this is a compile thread: only these make, use and destroy Slang sessions (<see cref="SlangApi.Rent"/>).</summary>
+	[ThreadStatic] static bool compileThread;
+
+	/// <summary>Whether the calling thread is a compile thread.</summary>
+	internal static bool OnCompileThread => compileThread;
+
 	/// <summary>How long a compile thread waits for a job before it ends (all but the last).</summary>
 	internal static TimeSpan IdleTimeout { get; set; } = TimeSpan.FromSeconds( 30 );
 
@@ -67,6 +73,7 @@ internal static class SlangWorkers
 
 	static void Work()
 	{
+		compileThread = true;
 		LowerPriorityOnLinux();
 
 		while ( true )
