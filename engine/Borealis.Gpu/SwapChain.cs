@@ -60,7 +60,12 @@ public sealed unsafe class SwapChain : IDisposable
 		public bool Armed;
 		public long AcquiredTicks;
 		public uint Image;
+
+		// Which acquire used it last, in order: the oldest is waited for at the cap (timeline values of different queues
+		// aren't comparable)
+		public long Acquire;
 	}
+	long acquires;
 	bool outOfDate;
 	bool disposed;
 
@@ -102,6 +107,12 @@ public sealed unsafe class SwapChain : IDisposable
 	public int RepeatedSubmits { get; internal set; }
 	internal ulong AcquireSemaphoreHandle => acquireSemaphores[acquireSlot].Handle;
 
+	/// <summary>For the tests: count submissions that finished as still running, so acquires reach the cap.</summary>
+	internal bool BacklogForTests { get; set; }
+
+	/// <summary>For the tests: run after an acquire waited for the oldest submission at the cap.</summary>
+	internal Action CapWaitedForTests { get; set; }
+
 	/// <summary>Acquire semaphores made so far, for the tests: one more each time every one was still in use, up to one per frame in flight and image.</summary>
 	internal int AcquireSemaphoreCount => acquireSemaphores.Count;
 
@@ -127,13 +138,14 @@ public sealed unsafe class SwapChain : IDisposable
 		{
 			var semaphore = acquireSemaphores[i];
 			if ( semaphore.Pending ) continue;
-			if ( !semaphore.WaitedBy.IsValid || device.IsComplete( semaphore.WaitedBy ) ) return i;
-			if ( oldest < 0 || semaphore.WaitedBy.Value < acquireSemaphores[oldest].WaitedBy.Value ) oldest = i;
+			if ( !semaphore.WaitedBy.IsValid || (!BacklogForTests && device.IsComplete( semaphore.WaitedBy )) ) return i;
+			if ( oldest < 0 || semaphore.Acquire < acquireSemaphores[oldest].Acquire ) oldest = i;
 		}
 
 		if ( oldest >= 0 && acquireSemaphores.Count >= device.FramesInFlight + images.Length )
 		{
 			device.WaitFor( acquireSemaphores[oldest].WaitedBy, QueueWaitReason.Present );
+			CapWaitedForTests?.Invoke();
 			return oldest;
 		}
 
@@ -429,6 +441,10 @@ public sealed unsafe class SwapChain : IDisposable
 
 			device.ThrowIfLost( "vkAcquireNextImageKHR" );
 			acquireSlot = FreeAcquireSemaphore();
+
+			// The wait for the oldest submission at the cap can time out and take the device as lost: no waiting on its
+			// image's fence, or resetting it, after that
+			device.ThrowIfLost( "vkAcquireNextImageKHR" );
 			var slot = acquireSemaphores[acquireSlot];
 			if ( slot.Armed )
 			{
@@ -455,6 +471,7 @@ public sealed unsafe class SwapChain : IDisposable
 			slot.Armed = true;
 			slot.Image = index;
 			slot.AcquiredTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+			slot.Acquire = ++acquires;
 			imageIndex = index;
 			Current = image = images[index];
 			SubmitsForImage = 0;

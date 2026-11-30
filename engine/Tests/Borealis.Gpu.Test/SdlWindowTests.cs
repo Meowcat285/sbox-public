@@ -351,6 +351,48 @@ public class SdlWindowTests
 		Assert.AreEqual( 0, errors.Count, "Validation errors:\n" + string.Join( "\n", errors.Take( 10 ) ) );
 	}
 
+	/// <summary>
+	/// A backlog of presents in one device frame stops making acquire semaphores at one per frame in flight and image and
+	/// waits for the oldest instead; if that wait takes the device as lost, the acquire throws rather than going on to wait
+	/// for and reset its image's fence.
+	/// </summary>
+	[TestMethod]
+	public void ABacklogOfPresentsWaitsAtTheCapAndALossInTheWaitThrows()
+	{
+		if ( !SdlLibrary.IsAvailable ) Missing.Display( "No SDL3 library" );
+		if ( !Device.IsSupported ) Missing.Gpu( "No Vulkan loader is installed" );
+		if ( !Sdl.TryInit( out var error ) ) Missing.Display( error );
+
+		var errors = new List<string>();
+		try
+		{
+			using var window = new SdlWindow( new SdlWindowOptions { Title = "Borealis.Sdl test", Width = 320, Height = 240, Hidden = true } );
+			using var device = CreateDevice( Sdl.VulkanInstanceExtensions, errors );
+			using ( var swapChain = device.CreateSwapChain( new SwapChainInfo { Surface = SurfaceSource.Custom( window.CreateVulkanSurface ), Width = 320, Height = 240, PresentMode = PresentMode.Immediate } ) )
+			{
+				swapChain.BacklogForTests = true;
+				var cap = device.FramesInFlight + swapChain.ImageCount;
+				var waits = 0;
+				swapChain.CapWaitedForTests = () => waits++;
+				device.BeginFrame();
+				for ( int i = 0; i < cap + 3; i++ ) PresentInThisFrame( device, swapChain, new Vector4( 0, 0, 1, 1 ) );
+				Assert.AreEqual( cap, swapChain.AcquireSemaphoreCount, $"acquire semaphores for {device.FramesInFlight} frames in flight and {swapChain.ImageCount} images" );
+				Assert.IsTrue( waits >= 3, $"{waits} waits at the cap" );
+
+				// The wait at the cap timing out: the device is taken as lost in it
+				swapChain.CapWaitedForTests = () => device.MarkLost( "the test's wait at the acquire cap timed out" );
+				Assert.ThrowsException<GpuException>( () => swapChain.Acquire( out _ ) );
+				Assert.AreEqual( cap, swapChain.AcquireSemaphoreCount );
+			}
+
+			Assert.IsTrue( device.IsLost );
+		}
+		finally
+		{
+			Sdl.Quit();
+		}
+	}
+
 	/// <summary>A presenting device with SDL's instance extensions and validation on; inconclusive without one.</summary>
 	static Device CreateDevice( IReadOnlyList<string> extensions, List<string> errors )
 	{
