@@ -111,31 +111,50 @@ internal static unsafe class Gpa
 		if ( library != 0 ) return null;
 		if ( !OperatingSystem.IsWindows() ) return "GPUPerfAPI is loaded on Windows only";
 
-		string rejected = null;
+		var (chosen, rejected) = Choose( Loaded() );
+		if ( chosen is not { } found ) return rejected ?? $"{LibraryName} wasn't found (set BOREALIS_GPA_PATH to its folder; RenderDoc ships one in plugins/amd/counters)";
+
+		Bind( found.Export );
+		LoadedFrom = found.Name;
+		Volatile.Write( ref library, found.Handle );
+		return null;
+	}
+
+	/// <summary>A library a candidate place gave: where it's from, its handle, its exports (0 for one it lacks) and how to let it go.</summary>
+	internal readonly record struct Candidate( string Name, nint Handle, Func<string, nint> Export, Action Release );
+
+	// Each candidate place's library, loaded only when the one before it was turned away
+	static IEnumerable<Candidate> Loaded()
+	{
 		foreach ( var path in Candidates() )
 		{
 			if ( !File.Exists( path ) || !NativeLibrary.TryLoad( path, out var handle ) ) continue;
-			if ( Check( handle ) is { } why )
-			{
-				NativeLibrary.Free( handle );
-				rejected ??= $"{path}: {why}";
-				continue;
-			}
+			yield return new Candidate( path, handle, name => NativeLibrary.TryGetExport( handle, name, out var address ) ? address : 0, () => NativeLibrary.Free( handle ) );
+		}
+	}
 
-			Bind( handle );
-			LoadedFrom = path;
-			Volatile.Write( ref library, handle );
-			return null;
+	/// <summary>
+	/// The first candidate <see cref="Check"/> passes, each before it released (later ones aren't asked for); null if none
+	/// passes. With it, the first rejection's reason.
+	/// </summary>
+	internal static (Candidate? Chosen, string Rejected) Choose( IEnumerable<Candidate> candidates )
+	{
+		string rejected = null;
+		foreach ( var candidate in candidates )
+		{
+			if ( Check( candidate.Export ) is not { } why ) return (candidate, rejected);
+			candidate.Release();
+			rejected ??= $"{candidate.Name}: {why}";
 		}
 
-		return rejected ?? $"{LibraryName} wasn't found (set BOREALIS_GPA_PATH to its folder; RenderDoc ships one in plugins/amd/counters)";
+		return (null, rejected);
 	}
 
 	/// <summary>The major version this binding is written against; 3.x and older have a different counter-query contract.</summary>
 	public const uint SupportedMajor = 4;
 
 	/// <summary>The calls <see cref="GpuCounters"/> can't work without.</summary>
-	static readonly string[] RequiredExports =
+	internal static readonly string[] RequiredExports =
 	[
 		"GpaInitialize",
 		"GpaDestroy",
@@ -172,63 +191,73 @@ internal static unsafe class Gpa
 	];
 
 	/// <summary>
-	/// Whether a loaded library is a GPUPerfAPI this binding can use: 4.x by <c>GpaGetVersion</c>, with every required call.
-	/// The reason it isn't, or null. Reads exports only; binds and publishes nothing.
+	/// Whether a loaded library (its exports, 0 for one it lacks) is a GPUPerfAPI this binding can use: 4.x by
+	/// <c>GpaGetVersion</c>, with every required call. The reason it isn't, or null. Reads exports only; binds and
+	/// publishes nothing. The hardware limit calls are optional (<see cref="Bind"/>).
 	/// </summary>
-	internal static string Check( nint handle )
+	internal static string Check( Func<string, nint> export )
 	{
-		if ( !NativeLibrary.TryGetExport( handle, "GpaGetVersion", out var getVersion ) )
-			return "no GpaGetVersion, so not GPUPerfAPI 4.x";
+		var getVersion = export( "GpaGetVersion" );
+		if ( getVersion == 0 ) return "no GpaGetVersion, so not GPUPerfAPI 4.x";
 		uint major = 0, minor = 0, build = 0, update = 0;
 		var status = ((delegate* unmanaged[Cdecl]< uint*, uint*, uint*, uint*, int >)getVersion)( &major, &minor, &build, &update );
 		if ( status != Ok ) return $"GpaGetVersion failed ({status})";
 		if ( major != SupportedMajor ) return $"GPUPerfAPI {major}.{minor}.{build}.{update} isn't the supported {SupportedMajor}.x";
 
-		var missing = RequiredExports.Where( name => !NativeLibrary.TryGetExport( handle, name, out _ ) ).ToArray();
+		var missing = RequiredExports.Where( name => export( name ) == 0 ).ToArray();
 		return missing.Length == 0 ? null : $"GPUPerfAPI {major}.{minor}.{build}.{update} lacks {string.Join( ", ", missing )}";
 	}
 
-	/// <summary>Bind the calls of a library <see cref="Check"/> passed.</summary>
-	static void Bind( nint handle )
+	/// <summary>
+	/// A hardware limit from one of the optional limit calls: 0 (unknown) when this GPUPerfAPI lacks the call or the call
+	/// fails, each on its own.
+	/// </summary>
+	internal static int Limit( delegate* unmanaged[Cdecl]< nint, uint*, int > call, nint context )
 	{
-		// GPA 4.4 added these; older 4.x copies (RenderDoc's before 1.47) lack them, and those limits are reported unknown
-		nint Optional( string name ) => NativeLibrary.TryGetExport( handle, name, out var address ) ? address : 0;
-		nint Get( string name ) => NativeLibrary.GetExport( handle, name );
-		Initialize = (delegate* unmanaged[Cdecl]< uint, int >)Get( "GpaInitialize" );
-		Destroy = (delegate* unmanaged[Cdecl]< int >)Get( "GpaDestroy" );
-		OpenContext = (delegate* unmanaged[Cdecl]< void*, uint, nint*, int >)Get( "GpaOpenContext" );
-		CloseContext = (delegate* unmanaged[Cdecl]< nint, int >)Get( "GpaCloseContext" );
-		GetDeviceName = (delegate* unmanaged[Cdecl]< nint, byte**, int >)Get( "GpaGetDeviceName" );
-		GetDeviceGeneration = (delegate* unmanaged[Cdecl]< nint, int*, int >)Get( "GpaGetDeviceGeneration" );
-		GetDeviceMaxWaveSlots = (delegate* unmanaged[Cdecl]< nint, uint*, int >)Optional( "GpaGetDeviceMaxWaveSlots" );
-		GetDeviceMaxVgprs = (delegate* unmanaged[Cdecl]< nint, uint*, int >)Optional( "GpaGetDeviceMaxVgprs" );
-		GetDeviceMaxLdsBytes = (delegate* unmanaged[Cdecl]< nint, uint*, int >)Optional( "GpaGetDeviceMaxLdsBytes" );
-		GetNumCounters = (delegate* unmanaged[Cdecl]< nint, uint*, int >)Get( "GpaGetNumCounters" );
-		GetCounterName = (delegate* unmanaged[Cdecl]< nint, uint, byte**, int >)Get( "GpaGetCounterName" );
-		GetCounterGroup = (delegate* unmanaged[Cdecl]< nint, uint, byte**, int >)Get( "GpaGetCounterGroup" );
-		GetCounterDescription = (delegate* unmanaged[Cdecl]< nint, uint, byte**, int >)Get( "GpaGetCounterDescription" );
-		GetCounterDataType = (delegate* unmanaged[Cdecl]< nint, uint, int*, int >)Get( "GpaGetCounterDataType" );
-		GetCounterUsageType = (delegate* unmanaged[Cdecl]< nint, uint, int*, int >)Get( "GpaGetCounterUsageType" );
-		GetCounterSampleType = (delegate* unmanaged[Cdecl]< nint, uint, int*, int >)Get( "GpaGetCounterSampleType" );
-		CreateSession = (delegate* unmanaged[Cdecl]< nint, int, nint*, int >)Get( "GpaCreateSession" );
-		DeleteSession = (delegate* unmanaged[Cdecl]< nint, int >)Get( "GpaDeleteSession" );
-		BeginSession = (delegate* unmanaged[Cdecl]< nint, int >)Get( "GpaBeginSession" );
-		EndSession = (delegate* unmanaged[Cdecl]< nint, int >)Get( "GpaEndSession" );
-		AbortSession = (delegate* unmanaged[Cdecl]< nint, int >)Get( "GpaAbortSession" );
-		EnableCounter = (delegate* unmanaged[Cdecl]< nint, uint, int >)Get( "GpaEnableCounter" );
-		GetPassCount = (delegate* unmanaged[Cdecl]< nint, uint*, int >)Get( "GpaGetPassCount" );
-		GetNumEnabledCounters = (delegate* unmanaged[Cdecl]< nint, uint*, int >)Get( "GpaGetNumEnabledCounters" );
-		GetEnabledIndex = (delegate* unmanaged[Cdecl]< nint, uint, uint*, int >)Get( "GpaGetEnabledIndex" );
-		BeginCommandList = (delegate* unmanaged[Cdecl]< nint, uint, nint, int, nint*, int >)Get( "GpaBeginCommandList" );
-		EndCommandList = (delegate* unmanaged[Cdecl]< nint, int >)Get( "GpaEndCommandList" );
-		BeginSample = (delegate* unmanaged[Cdecl]< uint, nint, int >)Get( "GpaBeginSample" );
-		EndSample = (delegate* unmanaged[Cdecl]< nint, int >)Get( "GpaEndSample" );
-		GetSampleCount = (delegate* unmanaged[Cdecl]< nint, uint*, int >)Get( "GpaGetSampleCount" );
-		GetSampleId = (delegate* unmanaged[Cdecl]< nint, uint, uint*, int >)Get( "GpaGetSampleId" );
-		IsSessionComplete = (delegate* unmanaged[Cdecl]< nint, int >)Get( "GpaIsSessionComplete" );
-		GetSampleResultSize = (delegate* unmanaged[Cdecl]< nint, uint, nuint*, int >)Get( "GpaGetSampleResultSize" );
-		GetSampleResult = (delegate* unmanaged[Cdecl]< nint, uint, nuint, void*, int >)Get( "GpaGetSampleResult" );
-		GetStatusAsStr = (delegate* unmanaged[Cdecl]< int, byte* >)Get( "GpaGetStatusAsStr" );
+		uint value = 0;
+		return call is not null && call( context, &value ) == Ok ? (int)value : 0;
+	}
+
+	/// <summary>Bind the calls of a library <see cref="Check"/> passed.</summary>
+	static void Bind( Func<string, nint> export )
+	{
+		// The limit calls came one release at a time (wave slots in 4.1, VGPRs in 4.2, LDS in 4.3): a copy without one
+		// reports that limit unknown
+		Initialize = (delegate* unmanaged[Cdecl]< uint, int >)export( "GpaInitialize" );
+		Destroy = (delegate* unmanaged[Cdecl]< int >)export( "GpaDestroy" );
+		OpenContext = (delegate* unmanaged[Cdecl]< void*, uint, nint*, int >)export( "GpaOpenContext" );
+		CloseContext = (delegate* unmanaged[Cdecl]< nint, int >)export( "GpaCloseContext" );
+		GetDeviceName = (delegate* unmanaged[Cdecl]< nint, byte**, int >)export( "GpaGetDeviceName" );
+		GetDeviceGeneration = (delegate* unmanaged[Cdecl]< nint, int*, int >)export( "GpaGetDeviceGeneration" );
+		GetDeviceMaxWaveSlots = (delegate* unmanaged[Cdecl]< nint, uint*, int >)export( "GpaGetDeviceMaxWaveSlots" );
+		GetDeviceMaxVgprs = (delegate* unmanaged[Cdecl]< nint, uint*, int >)export( "GpaGetDeviceMaxVgprs" );
+		GetDeviceMaxLdsBytes = (delegate* unmanaged[Cdecl]< nint, uint*, int >)export( "GpaGetDeviceMaxLdsBytes" );
+		GetNumCounters = (delegate* unmanaged[Cdecl]< nint, uint*, int >)export( "GpaGetNumCounters" );
+		GetCounterName = (delegate* unmanaged[Cdecl]< nint, uint, byte**, int >)export( "GpaGetCounterName" );
+		GetCounterGroup = (delegate* unmanaged[Cdecl]< nint, uint, byte**, int >)export( "GpaGetCounterGroup" );
+		GetCounterDescription = (delegate* unmanaged[Cdecl]< nint, uint, byte**, int >)export( "GpaGetCounterDescription" );
+		GetCounterDataType = (delegate* unmanaged[Cdecl]< nint, uint, int*, int >)export( "GpaGetCounterDataType" );
+		GetCounterUsageType = (delegate* unmanaged[Cdecl]< nint, uint, int*, int >)export( "GpaGetCounterUsageType" );
+		GetCounterSampleType = (delegate* unmanaged[Cdecl]< nint, uint, int*, int >)export( "GpaGetCounterSampleType" );
+		CreateSession = (delegate* unmanaged[Cdecl]< nint, int, nint*, int >)export( "GpaCreateSession" );
+		DeleteSession = (delegate* unmanaged[Cdecl]< nint, int >)export( "GpaDeleteSession" );
+		BeginSession = (delegate* unmanaged[Cdecl]< nint, int >)export( "GpaBeginSession" );
+		EndSession = (delegate* unmanaged[Cdecl]< nint, int >)export( "GpaEndSession" );
+		AbortSession = (delegate* unmanaged[Cdecl]< nint, int >)export( "GpaAbortSession" );
+		EnableCounter = (delegate* unmanaged[Cdecl]< nint, uint, int >)export( "GpaEnableCounter" );
+		GetPassCount = (delegate* unmanaged[Cdecl]< nint, uint*, int >)export( "GpaGetPassCount" );
+		GetNumEnabledCounters = (delegate* unmanaged[Cdecl]< nint, uint*, int >)export( "GpaGetNumEnabledCounters" );
+		GetEnabledIndex = (delegate* unmanaged[Cdecl]< nint, uint, uint*, int >)export( "GpaGetEnabledIndex" );
+		BeginCommandList = (delegate* unmanaged[Cdecl]< nint, uint, nint, int, nint*, int >)export( "GpaBeginCommandList" );
+		EndCommandList = (delegate* unmanaged[Cdecl]< nint, int >)export( "GpaEndCommandList" );
+		BeginSample = (delegate* unmanaged[Cdecl]< uint, nint, int >)export( "GpaBeginSample" );
+		EndSample = (delegate* unmanaged[Cdecl]< nint, int >)export( "GpaEndSample" );
+		GetSampleCount = (delegate* unmanaged[Cdecl]< nint, uint*, int >)export( "GpaGetSampleCount" );
+		GetSampleId = (delegate* unmanaged[Cdecl]< nint, uint, uint*, int >)export( "GpaGetSampleId" );
+		IsSessionComplete = (delegate* unmanaged[Cdecl]< nint, int >)export( "GpaIsSessionComplete" );
+		GetSampleResultSize = (delegate* unmanaged[Cdecl]< nint, uint, nuint*, int >)export( "GpaGetSampleResultSize" );
+		GetSampleResult = (delegate* unmanaged[Cdecl]< nint, uint, nuint, void*, int >)export( "GpaGetSampleResult" );
+		GetStatusAsStr = (delegate* unmanaged[Cdecl]< int, byte* >)export( "GpaGetStatusAsStr" );
 	}
 
 	public static string Text( byte* text ) => text is null ? "" : Marshal.PtrToStringUTF8( (nint)text ) ?? "";

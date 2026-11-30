@@ -197,7 +197,7 @@ public class GpuCounterTests : GpuTest
 		Assert.IsTrue( System.Runtime.InteropServices.NativeLibrary.TryLoad( other, out var handle ), other );
 		try
 		{
-			StringAssert.Contains( Gpa.Check( handle ), "GpaGetVersion" );
+			StringAssert.Contains( Gpa.Check( name => System.Runtime.InteropServices.NativeLibrary.TryGetExport( handle, name, out var address ) ? address : 0 ), "GpaGetVersion" );
 		}
 		finally
 		{
@@ -212,6 +212,103 @@ public class GpuCounterTests : GpuTest
 		}
 
 		Assert.AreEqual( first, GpuCounters.Prepare(), "a failed start released its claim" );
+	}
+
+	/// <summary>
+	/// GPUPerfAPI copies by their exports, without one on the machine: a 4.2 copy without the LDS call (it came in 4.3) is
+	/// taken, with its LDS limit unknown and the other two read; a 4.x copy missing a required call, or a 3.x one, is
+	/// turned away and released, and the valid copy after it taken; a limit call that fails reads unknown, on its own.
+	/// </summary>
+	[TestMethod]
+	public unsafe void OlderGpuPerfApiCopiesAreTakenOrTurnedAwayByTheirExports()
+	{
+		var released = new List<string>();
+		Gpa.Candidate Copy( string name, delegate* unmanaged[Cdecl]< uint*, uint*, uint*, uint*, int > version, params string[] without )
+		{
+			var exports = new Dictionary<string, nint> { ["GpaGetVersion"] = (nint)version };
+			foreach ( var required in Gpa.RequiredExports ) exports[required] = (nint)(delegate* unmanaged[Cdecl]< int >)&FakeGpa.Nothing;
+			exports["GpaGetDeviceMaxWaveSlots"] = (nint)(delegate* unmanaged[Cdecl]< nint, uint*, int >)&FakeGpa.WaveSlots;
+			exports["GpaGetDeviceMaxVgprs"] = (nint)(delegate* unmanaged[Cdecl]< nint, uint*, int >)&FakeGpa.Vgprs;
+			exports["GpaGetDeviceMaxLdsBytes"] = (nint)(delegate* unmanaged[Cdecl]< nint, uint*, int >)&FakeGpa.Fails;
+			foreach ( var gone in without ) exports.Remove( gone );
+			return new Gpa.Candidate( name, 0, export => exports.GetValueOrDefault( export ), () => released.Add( name ) );
+		}
+
+		// 4.2: no LDS call, taken
+		var v42 = Copy( "4.2", &FakeGpa.Version42, "GpaGetDeviceMaxLdsBytes" );
+		var (chosen, rejected) = Gpa.Choose( [v42] );
+		Assert.AreEqual( "4.2", chosen?.Name, rejected );
+		Assert.IsNull( rejected );
+		Assert.AreEqual( 0, chosen.Value.Export( "GpaGetDeviceMaxLdsBytes" ), "the 4.2 copy has no LDS call" );
+		var context = (nint)1;
+		var limits = (Gpa.Limit( (delegate* unmanaged[Cdecl]< nint, uint*, int >)chosen.Value.Export( "GpaGetDeviceMaxWaveSlots" ), context ),
+			Gpa.Limit( (delegate* unmanaged[Cdecl]< nint, uint*, int >)chosen.Value.Export( "GpaGetDeviceMaxVgprs" ), context ),
+			Gpa.Limit( (delegate* unmanaged[Cdecl]< nint, uint*, int >)chosen.Value.Export( "GpaGetDeviceMaxLdsBytes" ), context ));
+		Assert.AreEqual( (40, 1536, 0), limits );
+		Assert.AreEqual( "40 wave slots, 1536 VGPRs, LDS unknown", GpuCounters.DescribeLimits( limits.Item1, limits.Item2, limits.Item3 ) );
+
+		// A call that's there but fails reads unknown too, the others still read
+		Assert.AreEqual( 0, Gpa.Limit( &FakeGpa.Fails, context ) );
+
+		// Missing a required call, then 3.x: each turned away and released, the valid copy after them taken
+		var missing = Copy( "missing", &FakeGpa.Version42, "GpaCreateSession" );
+		var old = Copy( "3.x", &FakeGpa.Version31 );
+		var good = Copy( "4.4", &FakeGpa.Version44 );
+		(chosen, rejected) = Gpa.Choose( [missing, old, good] );
+		Assert.AreEqual( "4.4", chosen?.Name );
+		CollectionAssert.AreEqual( new[] { "missing", "3.x" }, released );
+		StringAssert.Contains( rejected, "missing: GPUPerfAPI 4.2.0.0 lacks GpaCreateSession" );
+
+		// Nothing usable: none taken, every one released, the first reason given
+		released.Clear();
+		(chosen, rejected) = Gpa.Choose( [Copy( "3.x", &FakeGpa.Version31 ), Copy( "no version", &FakeGpa.Version44, "GpaGetVersion" )] );
+		Assert.IsNull( chosen );
+		Assert.AreEqual( 2, released.Count );
+		StringAssert.Contains( rejected, "isn't the supported 4.x" );
+	}
+
+	// Entry points standing in for a GPUPerfAPI copy's
+	static unsafe class FakeGpa
+	{
+		static int Version( uint* major, uint* minor, uint* build, uint* update, uint a, uint b )
+		{
+			(*major, *minor, *build, *update) = (a, b, 0u, 0u);
+			return Gpa.Ok;
+		}
+
+		[System.Runtime.InteropServices.UnmanagedCallersOnly( CallConvs = [typeof( System.Runtime.CompilerServices.CallConvCdecl )] )]
+		public static int Version31( uint* major, uint* minor, uint* build, uint* update ) => Version( major, minor, build, update, 3, 1 );
+
+		[System.Runtime.InteropServices.UnmanagedCallersOnly( CallConvs = [typeof( System.Runtime.CompilerServices.CallConvCdecl )] )]
+		public static int Version42( uint* major, uint* minor, uint* build, uint* update ) => Version( major, minor, build, update, 4, 2 );
+
+		[System.Runtime.InteropServices.UnmanagedCallersOnly( CallConvs = [typeof( System.Runtime.CompilerServices.CallConvCdecl )] )]
+		public static int Version44( uint* major, uint* minor, uint* build, uint* update ) => Version( major, minor, build, update, 4, 4 );
+
+		[System.Runtime.InteropServices.UnmanagedCallersOnly( CallConvs = [typeof( System.Runtime.CompilerServices.CallConvCdecl )] )]
+		public static int Nothing() => Gpa.Ok;
+
+		[System.Runtime.InteropServices.UnmanagedCallersOnly( CallConvs = [typeof( System.Runtime.CompilerServices.CallConvCdecl )] )]
+		public static int WaveSlots( nint context, uint* value )
+		{
+			*value = 40;
+			return Gpa.Ok;
+		}
+
+		[System.Runtime.InteropServices.UnmanagedCallersOnly( CallConvs = [typeof( System.Runtime.CompilerServices.CallConvCdecl )] )]
+		public static int Vgprs( nint context, uint* value )
+		{
+			*value = 1536;
+			return Gpa.Ok;
+		}
+
+		// As a failing call: writes a value the caller mustn't take
+		[System.Runtime.InteropServices.UnmanagedCallersOnly( CallConvs = [typeof( System.Runtime.CompilerServices.CallConvCdecl )] )]
+		public static int Fails( nint context, uint* value )
+		{
+			*value = 12345;
+			return -1;
+		}
 	}
 
 	static string GpuCountersAvailable() => Gpa.Candidates().Any( System.IO.File.Exists ) ? null : "GPUPerfAPIVK-x64.dll isn't here";
