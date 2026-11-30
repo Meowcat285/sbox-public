@@ -150,7 +150,12 @@ internal sealed class BorealisGpuFrameThread : IDisposable
 		{
 			go.Wait();
 			go.Reset();
-			if ( stopping ) return;
+			if ( stopping )
+			{
+				// A stop may wait for work handed over that won't run now
+				done.Set();
+				return;
+			}
 
 			try
 			{
@@ -197,7 +202,7 @@ internal sealed class BorealisGpuFrameThread : IDisposable
 	public long IdleFailures { get; private set; }
 
 	/// <summary>
-	/// Stop the thread, waiting at most <see cref="StopTimeout"/> for the work it's doing, without the caller's synchronization
+	/// Stop the thread, waiting at most <see cref="StopTimeout"/> in all for the work it's doing, without the caller's synchronization
 	/// context (as <see cref="WaitWithoutSyncContext"/>).
 	/// </summary>
 	public void Dispose()
@@ -207,14 +212,19 @@ internal sealed class BorealisGpuFrameThread : IDisposable
 		try
 		{
 			SynchronizationContext.SetSynchronizationContext( null );
+
+			// Told first, so a thread still busy when the wait runs out stops once its work ends. One wait in all: a thread
+			// busy past the timeout won't stop in a second wait either
+			go.Set();
+			var clock = System.Diagnostics.Stopwatch.StartNew();
 			if ( Pending )
 			{
 				Pending = false;
-				done.Wait( StopTimeout );
+				if ( !done.Wait( StopTimeout ) ) return;
 			}
 
-			go.Set();
-			thread.Join( StopTimeout );
+			var left = StopTimeout - clock.Elapsed;
+			if ( left > TimeSpan.Zero ) thread.Join( left );
 		}
 		finally
 		{

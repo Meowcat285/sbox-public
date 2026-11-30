@@ -32,6 +32,13 @@ public class ContentFilesOrderTests
 		return full;
 	}
 
+	// The folders are kept as full paths, so on Windows what's found has backslashes where the test's paths have forward ones
+	static void AssertSameFile( string expected, string found )
+	{
+		Assert.IsNotNull( found, $"{expected} wasn't found" );
+		Assert.AreEqual( Path.GetFullPath( expected ), Path.GetFullPath( found ) );
+	}
+
 	ContentFiles Files()
 	{
 		var files = new ContentFiles( Path.Combine( folder, "core" ) );
@@ -45,14 +52,14 @@ public class ContentFilesOrderTests
 	{
 		var engine = Write( "transients/materials/grass.vmat_c" );
 		Write( "mounted/materials/grass.vmat_c" );
-		Assert.AreEqual( engine, Files().Find( "materials/grass.vmat" ) );
+		AssertSameFile( engine, Files().Find( "materials/grass.vmat" ) );
 	}
 
 	[TestMethod]
 	public void AGamesMountHasWhatTheEngineDoesnt()
 	{
 		var game = Write( "mounted/materials/rock.vmat_c" );
-		Assert.AreEqual( game, Files().Find( "materials/rock.vmat" ) );
+		AssertSameFile( game, Files().Find( "materials/rock.vmat" ) );
 	}
 
 	[TestMethod]
@@ -61,7 +68,7 @@ public class ContentFilesOrderTests
 		var core = Write( "core/materials/grass.vmat_c" );
 		Write( "transients/materials/grass.vmat_c" );
 		Write( "mounted/materials/grass.vmat_c" );
-		Assert.AreEqual( core, Files().Find( "materials/grass.vmat" ) );
+		AssertSameFile( core, Files().Find( "materials/grass.vmat" ) );
 	}
 
 	[TestMethod]
@@ -69,7 +76,7 @@ public class ContentFilesOrderTests
 	{
 		Write( "transients/shaders/water.shader_c" );
 		var game = Write( "mounted/shaders/water.shader_c" );
-		Assert.AreEqual( game, Files().Find( "shaders/water.shader", out var fromRoot ) );
+		AssertSameFile( game, Files().Find( "shaders/water.shader", out var fromRoot ) );
 		Assert.IsFalse( fromRoot );
 	}
 }
