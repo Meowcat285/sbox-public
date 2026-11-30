@@ -267,6 +267,7 @@ internal sealed class RenderFrame
 			IsOutput = final,
 			Size = output.Size,
 			Viewport = View.Viewport,
+			BloomObjects = System.BloomObjects,
 			MinZ = DepthMin,
 			MaxZ = DepthMax,
 			ColorFormat = final && output.Texture is { } texture ? texture.Format : target.Color.Format,

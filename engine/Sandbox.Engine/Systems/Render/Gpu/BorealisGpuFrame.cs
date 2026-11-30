@@ -349,7 +349,7 @@ internal sealed class BorealisGpuFrame : IDisposable
 
 	// A stage's targets inside the frame (RunStage): engine textures kept from frame to frame, one per Borealis texture and
 	// slot, so borrowing one for a stage leaves the others' backings as they are instead of remaking a backing each stage
-	enum StageSlot { Color, Depth, Chain, Normals, Fog, FogCube, IdsNormals, ObjectMotion }
+	enum StageSlot { Color, Depth, Chain, Normals, Fog, FogCube, IdsNormals, ObjectMotion, Bloom }
 
 	readonly Dictionary<(StageSlot Slot, BackendTexture Texture), Texture> stageTextures = new();
 
@@ -465,6 +465,10 @@ internal sealed class BorealisGpuFrame : IDisposable
 		var idsNormals = frameAttributes.Get( IdsNormalsOnName ) is 1 ? Borrow( StageSlot.IdsNormals, frameAttributes.Get( IdsNormalsName ) as GpuTexture, ImageFormat.RGBA16161616F, depth: false, Borealis.Gpu.ImageLayout.ShaderRead ) : default;
 		var motion = frameAttributes.Get( ObjectMotionOnName ) is 1 ? Borrow( StageSlot.ObjectMotion, frameAttributes.Get( ObjectMotionName ) as GpuTexture, ImageFormat.RGBA16161616F, depth: false, Borealis.Gpu.ImageLayout.ShaderRead ) : default;
 
+		// The bloom objects the frame drew before this stage, which the camera's bloom reads (QuarterResEffectsBloomInputTexture),
+		// as the frame's block gives its stages
+		var bloom = Borrow( StageSlot.Bloom, target.BloomObjects, ImageFormat.RGBA1010102, depth: false, Borealis.Gpu.ImageLayout.ShaderRead );
+
 		view.Target = color.Engine is null ? null : StageTarget( color.Engine, depth.Engine );
 		view.DepthSlice = 0;
 
@@ -504,7 +508,7 @@ internal sealed class BorealisGpuFrame : IDisposable
 			SetObjectMotion( attributes, motion.Engine );
 
 			SetViewTextures( attributes );
-			attributes.Set( BloomInputName, Texture.Black );
+			attributes.Set( BloomInputName, bloom.Engine ?? Texture.Black );
 			using ( InFrameDrawTiming.Scope() )
 				draw();
 		}
@@ -515,7 +519,7 @@ internal sealed class BorealisGpuFrame : IDisposable
 
 			// Back to the frame, where the block left them, and no longer the engine's to track; the engine textures keep their
 			// backings for the next block on these textures
-			foreach ( var (engine, gpu) in (ReadOnlySpan<(Texture, BackendTexture)>)[color, depth, chain, normals, fog, fogCube, idsNormals, motion] )
+			foreach ( var (engine, gpu) in (ReadOnlySpan<(Texture, BackendTexture)>)[color, depth, chain, normals, fog, fogCube, idsNormals, motion, bloom] )
 			{
 				if ( engine is null ) continue;
 				context.SetLayout( gpu, backend.LayoutOf( engine ) );

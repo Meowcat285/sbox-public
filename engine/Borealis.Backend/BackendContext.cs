@@ -1186,7 +1186,7 @@ internal sealed partial class BackendContext : GpuContext
 		var noColor = stripPixelShader || r.Color is null;
 		var depthOnly = StripsPixelShader( m, variant, noColor, stripPixelShader, LookupCombo( OpaqueFadeCombo ) is > 0 );
 		var geometry = DepthGeometry( GeometryFor( source, draw ), variant, depthOnly );
-		var pipeline = device.Pipeline( variant, geometry.Layout, noColor ? Format.Unknown : color, depth, (r.Color ?? r.Depth).Samples, depthOnly, normals: !noColor && r.Normals is not null, tools: noColor ? ToolsPass.None : ToolsPass, stencil: OverlayStencil );
+		var pipeline = device.Pipeline( variant, geometry.Layout, noColor ? Format.Unknown : color, depth, (r.Color ?? r.Depth).Samples, depthOnly, normals: !noColor && r.Normals is not null, tools: noColor ? ToolsPass.None : ToolsPass, stencil: OverlayStencil, waits: waitsForPipelines );
 
 		if ( r.Pipeline != pipeline )
 		{
@@ -1741,6 +1741,22 @@ internal sealed partial class BackendContext : GpuContext
 
 	public override bool DrawFullscreenNow( GpuMaterial material, ShaderParameters parameters, StringToken shaderMode )
 		=> Fullscreen( material, parameters, shaderMode ) && recording is not null && !recording.List.SkippingDraws;
+
+	internal override bool DrawFullscreenWaiting( GpuMaterial material, ShaderParameters parameters, StringToken shaderMode )
+	{
+		waitsForPipelines = true;
+		try
+		{
+			return Fullscreen( material, parameters, shaderMode ) && recording is not null && !recording.List.SkippingDraws;
+		}
+		finally
+		{
+			waitsForPipelines = false;
+		}
+	}
+
+	// Set while a draw that must happen records (DrawFullscreenWaiting): its pipeline is made before it draws
+	bool waitsForPipelines;
 
 	internal override bool DrawFullscreenInstances( GpuMaterial material, ShaderParameters parameters, StringToken shaderMode, int instances )
 		=> Fullscreen( material, parameters, shaderMode, instances ) && recording is not null && !recording.List.SkippingDraws;

@@ -103,6 +103,10 @@ internal readonly struct StageTarget
 	public Vector2 Size { get; init; }
 
 	public Rect Viewport { get; init; }
+
+	/// <summary>The bloom objects the frame drew this frame (<see cref="RenderSystem.BloomObjects"/>), or null: what a stage's bloom reads.</summary>
+	public GpuTexture BloomObjects { get; init; }
+
 	public float MinZ { get; init; }
 	public float MaxZ { get; init; }
 

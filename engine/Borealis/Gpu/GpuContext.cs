@@ -715,6 +715,12 @@ internal abstract class GpuContext : IDisposable
 	}
 
 	/// <summary>
+	/// <see cref="DrawFullscreenNow"/> for a draw that must happen (the copy a multisampled output's scratch is seeded with,
+	/// which its resolve publishes): its pipeline is made before it draws, rather than skipped while workers make it.
+	/// </summary>
+	internal virtual bool DrawFullscreenWaiting( GpuMaterial material, ShaderParameters parameters, StringToken shaderMode ) => DrawFullscreenNow( material, parameters, shaderMode );
+
+	/// <summary>
 	/// <see cref="DrawFullscreenNow"/> drawn <paramref name="instances"/> times, the vertex shader telling them apart by
 	/// <c>SV_InstanceID</c> (and placing each where it wants). False where it couldn't draw, or can't draw instances at all.
 	/// </summary>

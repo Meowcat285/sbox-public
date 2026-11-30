@@ -1,6 +1,7 @@
 using Borealis;
 using Borealis.Features;
 using BorealisTests.Headless;
+using System.Collections.Generic;
 using System.Linq;
 using static BorealisTests.TestScenes;
 
@@ -323,6 +324,42 @@ public class LayerTests
 		RenderHost.Current.NextFrame();
 		system.Render( world, LookingDownX(), target, stages );
 		Assert.IsNull( system.BloomObjects, "nothing glows" );
+	}
+
+	/// <summary>A camera noting the bloom objects each stage is given.</summary>
+	sealed class BloomStages : IRenderStages
+	{
+		public readonly Dictionary<RenderStage, GpuTexture> Bloom = new();
+		public void Render( RenderStage stage, in StageTarget target ) => Bloom[stage] = target.BloomObjects;
+	}
+
+	/// <summary>
+	/// The stages drawn inside the frame after the bloom layer (AfterTransparent and AfterViewmodel, which a camera's bloom
+	/// effect may draw at) are given the bloom objects the frame drew, as the frame's block gives its stages; a frame that
+	/// drew none gives none.
+	/// </summary>
+	[TestMethod]
+	public void StagesInsideTheFrameAreGivenItsBloomObjects()
+	{
+		var world = new RenderWorld();
+		var glow = new MeshObject( TestMesh( false ), new Transform( new Vector3( 20, 0, 0 ) ) ) { GameLayers = false, Bloom = true };
+		world.Add( glow );
+		world.Add( new MeshObject( TestMesh( false ), new Transform( new Vector3( 40, 0, 0 ) ) ) );
+
+		using var system = new RenderSystem();
+		using var target = ViewTarget.Create( new Vector2Int( 64, 32 ), samples: 1 );
+		var stages = new BloomStages();
+		RenderHost.Current.NextFrame();
+		system.Render( world, LookingDownX(), target, stages );
+		Assert.IsNotNull( system.BloomObjects, "the bloom layer drew" );
+		Assert.AreSame( system.BloomObjects, stages.Bloom[RenderStage.AfterTransparent] );
+		Assert.AreSame( system.BloomObjects, stages.Bloom[RenderStage.AfterViewmodel] );
+
+		world.Remove( glow );
+		stages.Bloom.Clear();
+		RenderHost.Current.NextFrame();
+		system.Render( world, LookingDownX(), target, stages );
+		Assert.IsNull( stages.Bloom[RenderStage.AfterTransparent], "nothing glows" );
 	}
 
 	/// <summary>

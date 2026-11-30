@@ -158,6 +158,7 @@ internal sealed class OutputFlipLayer : RenderLayer
 	static readonly StringToken SrgbTransferCombo = new( "D_SRGB_TRANSFER" );
 	static readonly StringToken OverCombo = new( "D_OVER" );
 	static readonly StringToken SourceUvScaleBiasName = new( "SourceUvScaleBias" );
+	static readonly StringToken ColorTintName = new( "ColorTint" );
 
 	public OutputFlipLayer() : base( "Output Flip" ) { }
 
@@ -228,11 +229,17 @@ internal sealed class OutputFlipLayer : RenderLayer
 		parameters.Set( FlipXName, false );
 		parameters.Set( FlipYName, false );
 		parameters.Set( SourceUvScaleBiasName, scaleBias );
+
+		// Untinted whatever the camera's attributes say: the shader multiplies what it reads by ColorTint
+		parameters.Set( ColorTintName, Vector4.One );
 		parameters.SetCombo( MsaaCombo, 0 );
 		parameters.SetCombo( MsaaColorCombo, 0 );
 		parameters.SetCombo( OverCombo, 0 );
 		parameters.SetCombo( VolumeCombo, 0 );
 		parameters.SetCombo( SrgbTransferCombo, 0 );
-		rc.DrawFullscreen( RenderHost.Current.Device.PassMaterial( GpuPassMaterial.OutputFlip ), parameters, ForwardMode );
+
+		// The output is made from what this writes, so it doesn't wait on workers making its pipeline: a skipped draw left
+		// whatever the target held before
+		rc.DrawFullscreenWaiting( RenderHost.Current.Device.PassMaterial( GpuPassMaterial.OutputFlip ), parameters, ForwardMode );
 	}
 }

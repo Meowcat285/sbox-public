@@ -438,7 +438,8 @@ public class FrameLogTests
 
 	/// <summary>
 	/// A camera's AfterTransparent and AfterViewmodel stages draw once each, inside the scene's frame, after the world's
-	/// translucency and the opaque viewmodels and before the translucent viewmodels (<c>AddLayersToView</c>'s order).
+	/// translucency and the opaque viewmodels and before the translucent viewmodels (<c>AddLayersToView</c>'s order). Each
+	/// layer compared draws, so none passes by being missing.
 	/// </summary>
 	[TestMethod]
 	public void TransparentAndViewmodelStagesDrawBeforeTranslucentViewmodels()
@@ -451,6 +452,7 @@ public class FrameLogTests
 		var world = new RenderWorld();
 		world.Add( new MeshObject( Mesh( opaque, false ), new Transform( new Vector3( 20, 0, 0 ) ) ) { Overlay = true } );
 		world.Add( new MeshObject( Mesh( glass, true ), new Transform( new Vector3( 30, 0, 0 ) ) ) { Overlay = true } );
+		world.Add( new MeshObject( Mesh( glass, true ), new Transform( new Vector3( 40, 5, 0 ) ) ) );
 		using var target = ViewTarget.Create( new Vector2Int( 64, 64 ) );
 		using var system = new RenderSystem();
 
@@ -464,10 +466,20 @@ public class FrameLogTests
 
 		var transparent = Stage( "Managed: AfterTransparent" );
 		var viewmodel = Stage( "Managed: AfterViewModel" );
-		int First( string scope ) => commands.FindIndex( c => c.IsDraw && c.In( scope ) );
-		int Last( string scope ) => commands.FindLastIndex( c => c.IsDraw && c.In( scope ) );
+		int First( string scope )
+		{
+			var index = commands.FindIndex( c => c.IsDraw && c.In( scope ) );
+			Assert.IsTrue( index >= 0, $"{scope} draws" );
+			return index;
+		}
 
-		Assert.IsTrue( First( "GameOverlay Translucent" ) >= 0, "the translucent viewmodel draws" );
+		int Last( string scope )
+		{
+			var index = commands.FindLastIndex( c => c.IsDraw && c.In( scope ) );
+			Assert.IsTrue( index >= 0, $"{scope} draws" );
+			return index;
+		}
+
 		Assert.IsTrue( Last( "Translucent Forward" ) < transparent, "after the world's translucency" );
 		Assert.IsTrue( Last( "GameOverlay" ) < transparent, "after the opaque viewmodel" );
 		Assert.IsTrue( transparent < viewmodel );

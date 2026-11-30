@@ -2934,9 +2934,10 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// input layouts do for streams a mesh doesn't have. A vertex-cache layout reads vertex ids from streams 2 and 3 and
 	/// the default stream from 4. With <paramref name="normals"/>, the opaque pass's normals target follows colour, unwritten
 	/// (<see cref="AddNormalsTarget"/>). In a tools pass (<paramref name="tools"/>) a colour pipeline draws with the engine's
-	/// pixel stage (<see cref="ToolsViewStage"/>).
+	/// pixel stage (<see cref="ToolsViewStage"/>). A draw that must happen (<paramref name="waits"/>: a copy the frame's output
+	/// is made from) has its pipeline made now, apart from the one other draws skip until workers have made.
 	/// </summary>
-	internal PipelineHandle Pipeline( ShaderVariant variant, VertexLayout layout, Format color, Format depth, int samples, bool depthOnly, BindingLayoutHandle[] sets = null, bool materialPerDraw = false, bool ids = false, ShaderVariant stateFrom = null, bool normals = false, ToolsPass tools = ToolsPass.None, OverlayStencil stencil = OverlayStencil.None )
+	internal PipelineHandle Pipeline( ShaderVariant variant, VertexLayout layout, Format color, Format depth, int samples, bool depthOnly, BindingLayoutHandle[] sets = null, bool materialPerDraw = false, bool ids = false, ShaderVariant stateFrom = null, bool normals = false, ToolsPass tools = ToolsPass.None, OverlayStencil stencil = OverlayStencil.None, bool waits = false )
 	{
 		normals &= color != Format.Unknown && !ids;
 		tools = ids || color == Format.Unknown ? ToolsPass.None : ToolsViewStage.ReadyPass( Shaders, tools );
@@ -2945,7 +2946,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		// An ids pipeline's colour is the ids target's format it was asked for (the frame's IdsFormat), so pipelines for either
 		// format live side by side and one made on a worker after the format changed is still the one asked for
 		if ( ids && !IsIdsFormat( color ) ) color = Format.R32Uint;
-		var key = new PipelineKey( variant, layout, color, depth, samples, depthOnly, sets, materialPerDraw, stateFrom, normals, tools, stencil );
+		var key = new PipelineKey( variant, layout, color, depth, samples, depthOnly, sets, materialPerDraw, stateFrom, normals, tools, stencil, waits );
 		lock ( pipelines )
 		{
 			if ( pipelines.TryGetValue( key, out var pipeline ) ) return pipeline;
@@ -3008,8 +3009,8 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 
 			FitOutputs( ref info, variant.Pixel );
 
-			// A draw never waits for it: skipped until workers have made it
-			info.SkipUntilReady = true;
+			// A draw never waits for it, skipped until workers have made it, unless it must draw
+			info.SkipUntilReady = !waits;
 			using ( Zones.PipelineCreate.Start() ) pipeline = Gpu.CreateGraphicsPipeline( info );
 			pipelines[key] = pipeline;
 			if ( DumpPixelShaders is { } dump && info.FragmentShader.IsValid ) DumpPixelShader( dump, variant, info.FragmentConstants, materialPerDraw );
@@ -3096,7 +3097,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// </summary>
 	internal static readonly string DumpSurfaceShaders = Environment.GetEnvironmentVariable( "BOREALIS_DUMP_SURFACE_SHADERS" );
 
-	internal readonly record struct PipelineKey( ShaderVariant Variant, VertexLayout Layout, Format Color, Format Depth, int Samples, bool DepthOnly, BindingLayoutHandle[] Sets = null, bool MaterialPerDraw = false, ShaderVariant StateFrom = null, bool Normals = false, ToolsPass Tools = ToolsPass.None, OverlayStencil Stencil = OverlayStencil.None );
+	internal readonly record struct PipelineKey( ShaderVariant Variant, VertexLayout Layout, Format Color, Format Depth, int Samples, bool DepthOnly, BindingLayoutHandle[] Sets = null, bool MaterialPerDraw = false, ShaderVariant StateFrom = null, bool Normals = false, ToolsPass Tools = ToolsPass.None, OverlayStencil Stencil = OverlayStencil.None, bool Waits = false );
 
 	/// <summary>
 	/// <c>kForwardNormalsOutput</c> in sbox/forward_normals.slangh: a pixel stage that has it writes the opaque pass's normals

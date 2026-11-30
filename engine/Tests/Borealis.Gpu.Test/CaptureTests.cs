@@ -233,4 +233,91 @@ public class CaptureTests : RenderGpuTest
 			RenderHost.Current = previousHost;
 		}
 	}
+
+	/// <summary>
+	/// The view's clear at the middle of its viewport and the texture's own texel in a corner outside it, read back from a
+	/// texture rendered into over that viewport with <paramref name="samples"/> samples: one frame, of an empty world, by a
+	/// device of its own (none of its pipelines made yet), whose draws skip pipelines still being made when
+	/// <paramref name="skipDraws"/>, with the camera's attributes tinting by <paramref name="cameraTint"/> when given.
+	/// </summary>
+	((float R, float G, float B) Inside, (float R, float G, float B) Outside) RenderClear( int samples, bool skipDraws, Color clear, Color sentinel, Vector4? cameraTint = null )
+	{
+		const int size = 64;
+		using var backend = new BackendDevice( Device );
+		var previousHost = RenderHost.Current;
+		var previousSkip = Device.SkipDrawsUntilReady;
+		RenderHost.Current = new BackendRenderHost( backend );
+		Device.SkipDrawsUntilReady = skipDraws;
+		try
+		{
+			using var system = new RenderSystem { ParallelRecording = false, DrawSky = false };
+			using var output = backend.CreateTexture( TextureDesc.Target( size, size, TextureFormat.RGBA16161616F ), "Clear output test" );
+			var world = new RenderWorld();
+			world.Lighting.SunShadowCascades = 0;
+			var view = new RenderView { Name = "Clear output test", FieldOfView = 60, ZNear = 4, ZFar = 4000, ClearColor = clear, Viewport = new Rect( 16, 16, 32, 32 ) };
+			if ( cameraTint is { } tint )
+			{
+				view.CameraAttributes = backend.CreateParameters();
+				view.CameraAttributes.Set( new StringToken( "ColorTint" ), tint );
+			}
+
+			view.Rotation = Rotation.LookAt( Vector3.Forward );
+
+			backend.Clear( output, sentinel );
+			backend.BeginFrame();
+			RenderHost.Current.NextFrame();
+			system.Render( world, view, output, samples, null );
+			backend.MakeReadable( output );
+			backend.Gpu.Flush();
+			Device.WaitIdle();
+
+			var (handle, layout) = BackendDevice.Unwrap( output );
+			var texels = ReadBack( handle, layout );
+			BackendDevice.SetLayout( output, ImageLayout.CopySource );
+			float Channel( int x, int y, int c ) => (float)BitConverter.ToHalf( texels, ((y * size + x) * 4 + c) * 2 );
+			return ((Channel( 32, 32, 0 ), Channel( 32, 32, 1 ), Channel( 32, 32, 2 )), (Channel( 2, 2, 0 ), Channel( 2, 2, 1 ), Channel( 2, 2, 2 )));
+		}
+		finally
+		{
+			Device.WaitIdle();
+			Device.SkipDrawsUntilReady = previousSkip;
+			RenderHost.Current = previousHost;
+		}
+	}
+
+	static void AssertNear( (float R, float G, float B) expected, (float R, float G, float B) actual, string message )
+		=> Assert.IsTrue( MathF.Abs( expected.R - actual.R ) < 0.01f && MathF.Abs( expected.G - actual.G ) < 0.01f && MathF.Abs( expected.B - actual.B ) < 0.01f, $"{message}: {actual} against {expected}" );
+
+	/// <summary>
+	/// A device's first 4x multisampled texture output, with draws skipping pipelines workers are still making as a game's
+	/// do: the copy the output's scratch is seeded with waits for its pipeline, so the viewport holds the frame's clear, not
+	/// what the scratch held before; the rest of the texture keeps its own texels.
+	/// </summary>
+	[TestMethod]
+	public void FirstMultisampledTextureOutputHasTheFrameWithPipelinesStillBeingMade()
+	{
+		var clear = new Color( 0.2f, 0.4f, 0.6f, 1 );
+		var sentinel = new Color( 0.75f, 0.5f, 0.25f, 1 );
+		var cleared = RenderClear( 1, skipDraws: false, clear, sentinel ).Inside;
+		var (inside, outside) = RenderClear( 4, skipDraws: true, clear, sentinel );
+		AssertNear( cleared, inside, "the frame's clear in the viewport, as one sample has it" );
+		AssertNear( (sentinel.r, sentinel.g, sentinel.b), outside, "the texture's own texel outside it" );
+	}
+
+	/// <summary>
+	/// A camera's ColorTint (its attributes, which every draw of its frame reads) doesn't tint the copy into its texture
+	/// output: one sample and four give the frame's clear, untinted.
+	/// </summary>
+	[TestMethod]
+	public void ACamerasTintDoesntTintItsOutputCopy()
+	{
+		var clear = new Color( 0.2f, 0.4f, 0.6f, 1 );
+		var sentinel = new Color( 0.75f, 0.5f, 0.25f, 1 );
+		var tinted = new Vector4( 0.25f, 1, 0.5f, 1 );
+		var cleared = RenderClear( 1, skipDraws: false, clear, sentinel ).Inside;
+		var single = RenderClear( 1, skipDraws: false, clear, sentinel, tinted ).Inside;
+		var multisampled = RenderClear( 4, skipDraws: false, clear, sentinel, tinted ).Inside;
+		AssertNear( cleared, single, "one sample" );
+		AssertNear( cleared, multisampled, "four samples" );
+	}
 }
