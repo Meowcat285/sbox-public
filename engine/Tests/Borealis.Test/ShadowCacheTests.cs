@@ -1348,13 +1348,15 @@ public class ShadowCacheTests
 	} );
 
 	/// <summary>
-	/// A cube capture leaves out casters hidden in captures, which a camera's view of the same light keeps: a capture rendered
-	/// inside the camera's frame (the camera's maps drawn but not submitted yet) keeps maps of its own, not the camera's, and
-	/// a caster's flag turned on and off again draws the capture's maps again each time, without and then with it, while the
-	/// camera's keeps the caster throughout.
+	/// A cube capture leaves out casters hidden in captures, which a camera's view of the same light keeps. Rendered after the
+	/// camera's frame is submitted, or inside it (the camera's maps drawn but not submitted yet), the capture keeps maps of
+	/// its own, not the ones the camera holds then, and a caster's flag turned on and off again draws the capture's maps
+	/// again each time, without and then with it, while the camera's keeps the caster throughout.
 	/// </summary>
 	[TestMethod]
-	public void ACaptureKeepsItsOwnMapAsACastersCaptureFlagChanges() => WithoutUpdates( () =>
+	[DataRow( false )]
+	[DataRow( true )]
+	public void ACaptureKeepsItsOwnMapAsACastersCaptureFlagChanges( bool nested ) => WithoutUpdates( () =>
 	{
 		var world = new RenderWorld();
 		world.Lighting.SunColor = Color.Black;
@@ -1370,20 +1372,23 @@ public class ShadowCacheTests
 		var mesh = cameraSystem.GetFeature<MeshRenderFeature>();
 		static int[] Drawn( RenderSystem system, MeshRenderFeature mesh ) => system.ShadowMaps.Passes.ToArray().SelectMany( p => p.Visible( mesh ) ).ToArray();
 		static HashSet<object> Maps( RenderSystem system ) => system.ShadowMaps.Passes.ToArray().Select( p => (object)p.TargetMap ).ToHashSet( ReferenceEqualityComparer.Instance );
+
+		// The maps the camera holds: those it last drew into
 		var cameraMaps = new HashSet<object>( ReferenceEqualityComparer.Instance );
 
 		void Frame( bool hidden, bool redrawn )
 		{
 			RenderHost.Current.NextFrame();
-
-			// The camera's maps drawn and not submitted, then the capture nested in its frame
 			var stats = new RenderStats();
 			cameraSystem.Collect( world, camera, ref stats );
 			cameraSystem.Prepare( world, camera );
-			cameraMaps.UnionWith( Maps( cameraSystem ) );
+			if ( cameraSystem.ShadowMaps.Passes.Length > 0 ) cameraMaps = Maps( cameraSystem );
+
+			// After the camera's frame is submitted, or nested in it before
+			if ( !nested ) cameraSystem.ShadowMaps.Submitted();
 			Prepare( captureSystem, world, capture );
 			var captureMaps = Maps( captureSystem );
-			cameraSystem.ShadowMaps.Submitted();
+			if ( nested ) cameraSystem.ShadowMaps.Submitted();
 
 			Assert.IsFalse( captureMaps.Overlaps( cameraMaps ), $"the capture draws into maps of its own, not the camera's (hidden {hidden})" );
 			if ( !redrawn )

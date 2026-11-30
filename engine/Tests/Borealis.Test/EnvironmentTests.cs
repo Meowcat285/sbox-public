@@ -357,6 +357,7 @@ public class EnvironmentTests
 			cleared.Clear();
 			Assert.IsTrue( clears.Contains( (fog.Volume, Color.Black) ), $"{when}: the integrated fog cleared to opaque black" );
 			Assert.AreEqual( 4, clears.Count, $"{when}: each of its volumes cleared once" );
+			Assert.AreEqual( 4, clears.Select( c => c.Texture ).Distinct( ReferenceEqualityComparer.Instance ).Count(), $"{when}: four volumes, none cleared twice in another's place" );
 			Assert.AreEqual( 3, clears.Count( c => c.Color == Color.Transparent ), $"{when}: lighting and history to nothing" );
 		}
 
