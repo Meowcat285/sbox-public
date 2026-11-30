@@ -19,13 +19,44 @@ internal sealed class ConsoleLines
 
 	public LogEvent this[int index] => events[index];
 
+	/// <summary>
+	/// The last line's latest repeat while its text doesn't show it yet (<see cref="TakeRepeat"/>). Kept apart from the line
+	/// shown: a link in the shown text is the shown event's (its arguments), until the line is written again with this one.
+	/// </summary>
+	LogEvent? pending;
+
 	/// <summary>Whether the last line has repeats its text doesn't show yet (<see cref="TakeRepeat"/>).</summary>
-	public bool RepeatPending { get; private set; }
+	public bool RepeatPending => pending is not null;
+
+	/// <summary>Whether <paramref name="e"/> repeats <paramref name="line"/>: the same message, logger and stack.</summary>
+	public static bool SameLine( LogEvent line, LogEvent e ) => line.Message == e.Message && line.Logger == e.Logger && line.Stack == e.Stack;
+
+	/// <summary>
+	/// Events as the lines they show as: each run of repeats (<see cref="SameLine"/>, as a live line counts them) one line
+	/// with its count, the latest of them. What a filter's rebuild shows.
+	/// </summary>
+	public static List<LogEvent> Coalesce( IEnumerable<LogEvent> events )
+	{
+		var lines = new List<LogEvent>();
+		foreach ( var ev in events )
+		{
+			var line = ev;
+			if ( lines.Count > 0 && SameLine( lines[^1], ev ) )
+			{
+				line.Repeats = lines[^1].Repeats + 1;
+				lines.RemoveAt( lines.Count - 1 );
+			}
+
+			lines.Add( line );
+		}
+
+		return lines;
+	}
 
 	public void Clear()
 	{
 		events.Clear();
-		RepeatPending = false;
+		pending = null;
 	}
 
 	/// <summary>Add a line, dropping the oldest past the most shown (as the text drops its first block).</summary>
@@ -36,33 +67,33 @@ internal sealed class ConsoleLines
 	}
 
 	/// <summary>
-	/// Count <paramref name="e"/> against the last line when it repeats it (same message, logger and stack): true when it
-	/// did, and the line's text is then behind its count (<see cref="RepeatPending"/>).
+	/// Count <paramref name="e"/> against the last line when it repeats it (<see cref="SameLine"/>): true when it did, and
+	/// the line's text is then behind its count (<see cref="RepeatPending"/>). The line shown keeps its own event meanwhile.
 	/// </summary>
 	public bool Repeat( LogEvent e )
 	{
 		if ( events.Count == 0 ) return false;
-		var last = events[^1];
-		if ( last.Message != e.Message || last.Logger != e.Logger || last.Stack != e.Stack ) return false;
+		var last = pending ?? events[^1];
+		if ( !SameLine( last, e ) ) return false;
 
 		e.Repeats = last.Repeats + 1;
-		events[^1] = e;
-		RepeatPending = true;
+		pending = e;
 		return true;
 	}
 
 	/// <summary>
 	/// Take off the last line to write again with its count, when its text is behind it: the caller removes its block (the
-	/// one at <see cref="Count"/> after this) and adds the line back. False when nothing is pending or there are no lines.
+	/// one at <see cref="Count"/> after this) and adds the latest repeat, which <paramref name="e"/> is, in its place. False
+	/// when nothing is pending or there are no lines.
 	/// </summary>
 	public bool TakeRepeat( out LogEvent e )
 	{
 		e = default;
-		if ( !RepeatPending ) return false;
-		RepeatPending = false;
+		if ( pending is not { } latest ) return false;
+		pending = null;
 		if ( events.Count == 0 ) return false;
 
-		e = events[^1];
+		e = latest;
 		events.RemoveAt( events.Count - 1 );
 		return true;
 	}

@@ -675,21 +675,8 @@ internal class ConsoleWidget : Widget
 
 			Clear();
 
-			// Do an early sort of repeats, otherwise it's just laggy shit
-			List<LogEvent> events = new();
-			foreach ( var ev in allEvents )
-			{
-				LogEvent logEvent = ev;
-
-				var lastEvent = events.LastOrDefault();
-				if ( lastEvent.Message == ev.Message )
-				{
-					logEvent.Repeats = lastEvent.Repeats + 1;
-					events.RemoveAt( events.Count() - 1 );
-				}
-
-				events.Add( logEvent );
-			}
+			// Repeats counted first, otherwise it's just laggy shit
+			var events = ConsoleLines.Coalesce( allEvents );
 
 			// Only add as many as we can display
 			foreach ( var ev in events.TakeLast( MaxDisplayedLines ) )

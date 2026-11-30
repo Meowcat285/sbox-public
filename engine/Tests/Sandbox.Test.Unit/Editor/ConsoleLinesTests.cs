@@ -1,4 +1,5 @@
 using Editor;
+using System;
 
 namespace EditorTests;
 
@@ -10,7 +11,7 @@ namespace EditorTests;
 [TestClass]
 public class ConsoleLinesTests
 {
-	static LogEvent Line( string message ) => new() { Message = message, Logger = "test", Level = LogLevel.Info };
+	static LogEvent Line( string message, string logger = "test" ) => new() { Message = message, Logger = logger, Level = LogLevel.Info };
 
 	[TestMethod]
 	public void RepeatsCountUntilTheLineIsWrittenAgain()
@@ -23,7 +24,7 @@ public class ConsoleLinesTests
 		Assert.IsTrue( lines.Repeat( Line( "a" ) ) );
 		Assert.IsTrue( lines.RepeatPending );
 		Assert.AreEqual( 1, lines.Count );
-		Assert.AreEqual( 2, lines[0].Repeats );
+		Assert.AreEqual( 0, lines[0].Repeats, "the line shown is as it was written until it's written again" );
 
 		Assert.IsFalse( lines.Repeat( Line( "b" ) ), "a different line isn't a repeat" );
 
@@ -32,6 +33,60 @@ public class ConsoleLinesTests
 		Assert.AreEqual( 2, taken.Repeats );
 		Assert.AreEqual( 0, lines.Count, "taken off to be written again" );
 		Assert.IsFalse( lines.TakeRepeat( out _ ), "once" );
+	}
+
+	/// <summary>
+	/// A repeat waiting to be shown doesn't take the shown line's place: a link in the shown text (an argument) still finds
+	/// the event that text was written from, until the line is written again with the latest.
+	/// </summary>
+	[TestMethod]
+	public void APendingRepeatLeavesTheShownLinesEvent()
+	{
+		var lines = new ConsoleLines( 10 );
+		var first = Line( "a" ) with { Exception = new InvalidOperationException( "first" ) };
+		var second = Line( "a" ) with { Exception = new InvalidOperationException( "second" ) };
+		lines.Add( first );
+		Assert.IsTrue( lines.Repeat( second ) );
+
+		Assert.AreSame( first.Exception, lines[0].Exception, "the shown line's event" );
+		Assert.IsTrue( lines.TakeRepeat( out var taken ) );
+		Assert.AreSame( second.Exception, taken.Exception, "written again with the latest" );
+		Assert.AreEqual( 1, taken.Repeats );
+	}
+
+	/// <summary>
+	/// A filter's rebuild counts repeats as live lines do: one message from two loggers stays two lines (each with its own
+	/// stack), a logger's run of one message is one line with its count.
+	/// </summary>
+	[TestMethod]
+	public void RebuildingCountsRepeatsAsLiveLinesDo()
+	{
+		var shown = ConsoleLines.Coalesce( [Line( "ready", "one" ), Line( "ready", "two" ), Line( "ready", "two" ), Line( "ready", "two" )] );
+		Assert.AreEqual( 2, shown.Count, "two loggers' lines stay apart" );
+		Assert.AreEqual( "one", shown[0].Logger );
+		Assert.AreEqual( 0, shown[0].Repeats );
+		Assert.AreEqual( "two", shown[1].Logger );
+		Assert.AreEqual( 2, shown[1].Repeats );
+
+		// And live, the same
+		var lines = new ConsoleLines( 10 );
+		lines.Add( Line( "ready", "one" ) );
+		Assert.IsFalse( lines.Repeat( Line( "ready", "two" ) ) );
+	}
+
+	/// <summary>
+	/// The console's output keeps its lines per instance (a second console, or one cleared, has its own): its lines field
+	/// isn't static. The output itself is a Qt widget, which can't be made here.
+	/// </summary>
+	[TestMethod]
+	public void TheConsoleOutputsLinesAreItsOwn()
+	{
+		var output = typeof( ConsoleWidget ).GetNestedType( "ConsoleOutput", System.Reflection.BindingFlags.NonPublic );
+		Assert.IsNotNull( output );
+		var field = output.GetField( "Events", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static );
+		Assert.IsNotNull( field, "its lines" );
+		Assert.IsFalse( field.IsStatic, "per output, not shared" );
+		Assert.AreEqual( typeof( ConsoleLines ), field.FieldType );
 	}
 
 	[TestMethod]
