@@ -180,7 +180,7 @@ internal class BorealisRenderTests( string[] presets, bool update, bool pullRequ
 	/// <summary>
 	/// LAVAPIPE_ICD, else the pinned release in src/thirdparty, downloaded the first time. Returns the ICD manifest.
 	/// </summary>
-	static string FindLavapipe( string root )
+	internal static string FindLavapipe( string root )
 	{
 		var env = Environment.GetEnvironmentVariable( "LAVAPIPE_ICD" );
 		if ( !string.IsNullOrEmpty( env ) )

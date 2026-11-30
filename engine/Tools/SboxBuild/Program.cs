@@ -150,12 +150,16 @@ internal class Program
 		var filterOption = new Option<string>( "--filter",
 			description: "dotnet test filter expression, e.g. TestCategory!=LiveBackend",
 			getDefaultValue: () => null );
+		var lavapipeOption = new Option<bool>( "--lavapipe",
+			description: "Also run Borealis.Gpu.Test, on Lavapipe (Mesa's CPU Vulkan driver), with a device required",
+			getDefaultValue: () => false );
 		cmd.AddOption( noBuildOption );
 		cmd.AddOption( filterOption );
-		cmd.SetHandler( ( bool noBuild, string filter ) =>
+		cmd.AddOption( lavapipeOption );
+		cmd.SetHandler( ( bool noBuild, string filter, bool lavapipe ) =>
 		{
-			Environment.ExitCode = (int)new Test( noBuild, filter ).Run();
-		}, noBuildOption, filterOption );
+			Environment.ExitCode = (int)new Test( noBuild, filter, lavapipe ).Run();
+		}, noBuildOption, filterOption, lavapipeOption );
 		rootCommand.Add( cmd );
 	}
 

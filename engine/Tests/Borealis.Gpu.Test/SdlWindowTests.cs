@@ -16,9 +16,9 @@ public class SdlWindowTests
 	[TestMethod]
 	public void SwapChainOnHiddenWindowPresentsAndResizes()
 	{
-		if ( !SdlLibrary.IsAvailable ) Missing.Gpu( "No SDL3 library" );
+		if ( !SdlLibrary.IsAvailable ) Missing.Display( "No SDL3 library" );
 		if ( !Device.IsSupported ) Missing.Gpu( "No Vulkan loader is installed" );
-		if ( !Sdl.TryInit( out var error ) ) Missing.Gpu( error );
+		if ( !Sdl.TryInit( out var error ) ) Missing.Display( error );
 
 		var errors = new List<string>();
 		try
@@ -72,9 +72,9 @@ public class SdlWindowTests
 	[TestMethod]
 	public void PresentsOnThreadThroughAResize()
 	{
-		if ( !SdlLibrary.IsAvailable ) Missing.Gpu( "No SDL3 library" );
+		if ( !SdlLibrary.IsAvailable ) Missing.Display( "No SDL3 library" );
 		if ( !Device.IsSupported ) Missing.Gpu( "No Vulkan loader is installed" );
-		if ( !Sdl.TryInit( out var error ) ) Missing.Gpu( error );
+		if ( !Sdl.TryInit( out var error ) ) Missing.Display( error );
 
 		var errors = new List<string>();
 		try
@@ -114,9 +114,9 @@ public class SdlWindowTests
 	[TestMethod]
 	public void PresentsWithoutOrWithRepeatedSubmissionsDontHang()
 	{
-		if ( !SdlLibrary.IsAvailable ) Missing.Gpu( "No SDL3 library" );
+		if ( !SdlLibrary.IsAvailable ) Missing.Display( "No SDL3 library" );
 		if ( !Device.IsSupported ) Missing.Gpu( "No Vulkan loader is installed" );
-		if ( !Sdl.TryInit( out var error ) ) Missing.Gpu( error );
+		if ( !Sdl.TryInit( out var error ) ) Missing.Display( error );
 
 		var errors = new List<string>();
 		try
@@ -166,9 +166,9 @@ public class SdlWindowTests
 	[TestMethod]
 	public void ARefusedSubmissionForAnImageStillPresents()
 	{
-		if ( !SdlLibrary.IsAvailable ) Missing.Gpu( "No SDL3 library" );
+		if ( !SdlLibrary.IsAvailable ) Missing.Display( "No SDL3 library" );
 		if ( !Device.IsSupported ) Missing.Gpu( "No Vulkan loader is installed" );
-		if ( !Sdl.TryInit( out var error ) ) Missing.Gpu( error );
+		if ( !Sdl.TryInit( out var error ) ) Missing.Display( error );
 
 		var errors = new List<string>();
 		try
@@ -211,9 +211,9 @@ public class SdlWindowTests
 	[TestMethod]
 	public void ASwapChainThatFailsPartWayLeavesNothingBehind()
 	{
-		if ( !SdlLibrary.IsAvailable ) Missing.Gpu( "No SDL3 library" );
+		if ( !SdlLibrary.IsAvailable ) Missing.Display( "No SDL3 library" );
 		if ( !Device.IsSupported ) Missing.Gpu( "No Vulkan loader is installed" );
-		if ( !Sdl.TryInit( out var error ) ) Missing.Gpu( error );
+		if ( !Sdl.TryInit( out var error ) ) Missing.Display( error );
 
 		var errors = new List<string>();
 		try
@@ -262,9 +262,9 @@ public class SdlWindowTests
 	[TestMethod]
 	public void SeveralPresentsInOneDeviceFrameReuseNoSemaphoreInUse()
 	{
-		if ( !SdlLibrary.IsAvailable ) Missing.Gpu( "No SDL3 library" );
+		if ( !SdlLibrary.IsAvailable ) Missing.Display( "No SDL3 library" );
 		if ( !Device.IsSupported ) Missing.Gpu( "No Vulkan loader is installed" );
-		if ( !Sdl.TryInit( out var error ) ) Missing.Gpu( error );
+		if ( !Sdl.TryInit( out var error ) ) Missing.Display( error );
 
 		var errors = new List<string>();
 		try

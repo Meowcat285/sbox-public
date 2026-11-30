@@ -7,7 +7,7 @@ using static Facepunch.Constants;
 
 namespace Facepunch.Steps;
 
-internal partial class Test( bool noBuild = true, string filter = null )
+internal partial class Test( bool noBuild = true, string filter = null, bool lavapipe = false )
 {
 	/// <summary>
 	/// Filter for pull request runs: everything except tests that talk to the live backend, so a
@@ -22,7 +22,8 @@ internal partial class Test( bool noBuild = true, string filter = null )
 	/// <param name="ShardFilter">Which of the project's tests this part runs.</param>
 	/// <param name="Isolated">Runs one test at a time, with tiered compilation off.</param>
 	/// <param name="Path">The project or solution to test, relative to engine/, if it isn't under engine/Tests/.</param>
-	private record TestProject( string Name, bool NeedsEngine, string Shard = null, string ShardFilter = null, bool Isolated = false, string Path = null )
+	/// <param name="Lavapipe">Runs on Lavapipe, Mesa's CPU Vulkan driver, with a GPU required: only with <c>test --lavapipe</c>.</param>
+	private record TestProject( string Name, bool NeedsEngine, string Shard = null, string ShardFilter = null, bool Isolated = false, string Path = null, bool Lavapipe = false )
 	{
 		public string DisplayName => Shard is null ? Name : $"{Name} ({Shard})";
 		public string TestPath => Path ?? System.IO.Path.Combine( "Tests", Name, $"{Name}.csproj" );
@@ -43,6 +44,17 @@ internal partial class Test( bool noBuild = true, string filter = null )
 	/// </summary>
 	private const string IntegrationCompileTests = "FullyQualifiedName~ShaderGraphTests.|FullyQualifiedName~AddonTests.BuiltInTest.|FullyQualifiedName~StandaloneTests.";
 	private const string IntegrationOtherTests = "FullyQualifiedName!~ShaderGraphTests.&FullyQualifiedName!~AddonTests.BuiltInTest.&FullyQualifiedName!~StandaloneTests.";
+
+	/// <summary>
+	/// Borealis.Gpu.Test on Lavapipe, split so no part takes much longer than the others: the GPU-driven tests (they share
+	/// the renderer's globals, so they run one at a time: about six minutes on Lavapipe), then the rest by the first letter of
+	/// their class's name. Every class starts with a capital, so the parts cover the project.
+	/// </summary>
+	private const string GpuDrivenTests = "FullyQualifiedName~BorealisGpuTests.GpuDrivenTests.";
+	private static readonly string GpuTestsAToL = GpuTestsStartingWith( "ABCDEFGHIJKL" );
+	private static readonly string GpuTestsMToZ = GpuTestsStartingWith( "MNOPQRSTUVWXYZ" );
+	private static string GpuTestsStartingWith( string letters ) =>
+		$"({string.Join( '|', letters.Select( x => $"FullyQualifiedName~BorealisGpuTests.{x}" ) )})&FullyQualifiedName!~BorealisGpuTests.GpuDrivenTests.";
 
 	/// <summary>
 	/// The test projects. They run at the same time, so the whole run takes as long as the slowest one
@@ -67,6 +79,11 @@ internal partial class Test( bool noBuild = true, string filter = null )
 		new( "Borealis.Test", NeedsEngine: false, Shard: "allocations", ShardFilter: AllocationTests, Isolated: true ),
 		new( "Sandbox.Test.NetSim", NeedsEngine: true ),
 		new( "Addons", NeedsEngine: true, Path: AddonSolution ),
+
+		new( "Borealis.Gpu.Test", NeedsEngine: false, Shard: "gpu-driven", ShardFilter: $"{GpuDrivenTests}&{NotAllocationTests}", Lavapipe: true ),
+		new( "Borealis.Gpu.Test", NeedsEngine: false, Shard: "A-L", ShardFilter: $"{GpuTestsAToL}&{NotAllocationTests}", Lavapipe: true ),
+		new( "Borealis.Gpu.Test", NeedsEngine: false, Shard: "M-Z", ShardFilter: $"{GpuTestsMToZ}&{NotAllocationTests}", Lavapipe: true ),
+		new( "Borealis.Gpu.Test", NeedsEngine: false, Shard: "allocations", ShardFilter: AllocationTests, Isolated: true, Lavapipe: true ),
 	];
 
 	private const string AddonSolution = "../game/s&box.slnx";
@@ -89,17 +106,21 @@ internal partial class Test( bool noBuild = true, string filter = null )
 			string engineDir = Path.Combine( rootDir, "engine" );
 			string gameDir = Path.Combine( rootDir, "game" );
 
-			var projects = Projects.Where( x => x.Path is null || Path.Exists( Path.Combine( engineDir, x.Path ) ) ).ToArray();
+			var chosen = Projects.Where( x => lavapipe || !x.Lavapipe ).ToArray();
+			var projects = chosen.Where( x => x.Path is null || Path.Exists( Path.Combine( engineDir, x.Path ) ) ).ToArray();
 
-			foreach ( var project in Projects.Except( projects ) )
+			foreach ( var project in chosen.Except( projects ) )
 			{
 				Log.Info( $"Skipping {project.DisplayName}: {project.Path} doesn't exist, run build-addons first." );
 			}
 
-			Log.Info( $"Running {projects.Length} test processes at the same time..." );
+			string icd = null;
+			if ( lavapipe && (icd = LavapipeIcd( rootDir )) is null ) return ExitCode.Failure;
+
+			Log.Info( $"Running {projects.Length} test processes at the same time{(lavapipe ? $", Borealis.Gpu.Test's on Lavapipe ({icd})" : "")}..." );
 
 			var tasks = projects
-				.Select( project => Task.Factory.StartNew( () => RunTestProject( project, engineDir, gameDir ), TaskCreationOptions.LongRunning ) )
+				.Select( project => Task.Factory.StartNew( () => RunTestProject( project, engineDir, gameDir, icd ), TaskCreationOptions.LongRunning ) )
 				.ToArray();
 
 			// Print each project's output as one block when it finishes, rather than interleaving them.
@@ -144,7 +165,7 @@ internal partial class Test( bool noBuild = true, string filter = null )
 	/// Runs a single test project with the environment its tier expects, collecting its output and
 	/// the duration of every test.
 	/// </summary>
-	private TestResult RunTestProject( TestProject project, string engineDir, string gameDir )
+	private TestResult RunTestProject( TestProject project, string engineDir, string gameDir, string lavapipeIcd )
 	{
 		// --no-build: BuildManaged already compiled all projects in Sandbox-Engine.slnx (including test projects),
 		// and build-addons compiled the addon solution.
@@ -154,10 +175,13 @@ internal partial class Test( bool noBuild = true, string filter = null )
 		// Run settings after the --, overriding the assembly's [Parallelize]
 		var isolatedFlag = project.Isolated ? " -- MSTest.Parallelize.Workers=1" : string.Empty;
 
+		// A test hung on Lavapipe (a fence that never signals) ends its process rather than the job's time limit
+		var hangFlag = project.Lavapipe ? " --blame-hang-timeout 15m --blame-hang-dump-type none" : string.Empty;
+
 		// A results file too: the console counts inconclusive tests as skipped, and only the results say which they were
 		var trx = Path.Combine( engineDir, "TestResults", "sboxbuild", $"{Regex.Replace( project.DisplayName, "[^A-Za-z0-9.]+", "-" ).Trim( '-' )}.trx" );
 		if ( File.Exists( trx ) ) File.Delete( trx );
-		var testArgs = $"test \"{project.TestPath}\" --logger \"console;verbosity=normal;consoleLoggerParameters=ErrorsOnly\" --logger \"trx;LogFileName={trx}\" -c Release{noBuildFlag}{filterFlag}{isolatedFlag}";
+		var testArgs = $"test \"{project.TestPath}\" --logger \"console;verbosity=normal;consoleLoggerParameters=ErrorsOnly\" --logger \"trx;LogFileName={trx}\" -c Release{noBuildFlag}{filterFlag}{hangFlag}{isolatedFlag}";
 
 		var output = new List<string>();
 		var failedTests = new List<string>();
@@ -170,6 +194,16 @@ internal partial class Test( bool noBuild = true, string filter = null )
 			{ "FACEPUNCH_ENGINE", project.NeedsEngine ? gameDir : null },
 			{ "DOTNET_TieredCompilation", project.Isolated ? "0" : null },
 		};
+
+		// Lavapipe alone, with no implicit layers (vendor switchable graphics, overlays) between it and the tests, and a device
+		// and the validation layer required: a run that can't make one fails rather than going inconclusive. Content isn't
+		// required: some fixtures (glass, foliage, the rail) aren't in what build-content makes, so those stay inconclusive
+		if ( project.Lavapipe )
+		{
+			environment["VK_DRIVER_FILES"] = lavapipeIcd;
+			environment["VK_LOADER_LAYERS_DISABLE"] = "~implicit~";
+			environment["SBOX_TEST_REQUIRE"] = "gpu";
+		}
 
 		// Steam's game server finds steamclient.so through the loader's path (or ~/.steam/sdk64), which is read once at
 		// process start, so the test host needs the engine's native folder on it from the beginning
@@ -360,6 +394,21 @@ internal partial class Test( bool noBuild = true, string filter = null )
 			Log.Warning( $"Couldn't read {trx}: {e.Message}" );
 		}
 
+		return found;
+	}
+
+	/// <summary>
+	/// Lavapipe's ICD manifest: LAVAPIPE_ICD, else on Linux the distribution's (mesa-vulkan-drivers), else on Windows the
+	/// pinned release the render tests use. Null, having said why, when there's none.
+	/// </summary>
+	private static string LavapipeIcd( string root )
+	{
+		if ( OperatingSystem.IsWindows() || !string.IsNullOrEmpty( Environment.GetEnvironmentVariable( "LAVAPIPE_ICD" ) ) )
+			return BorealisRenderTests.FindLavapipe( root );
+
+		string[] candidates = ["/usr/share/vulkan/icd.d/lvp_icd.json", "/usr/share/vulkan/icd.d/lvp_icd.x86_64.json", "/usr/share/vulkan/icd.d/lvp_icd.aarch64.json"];
+		var found = candidates.FirstOrDefault( File.Exists );
+		if ( found is null ) Log.Error( "Lavapipe isn't installed: install mesa-vulkan-drivers, or set LAVAPIPE_ICD to an lvp_icd.json" );
 		return found;
 	}
 
