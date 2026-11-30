@@ -235,6 +235,9 @@ internal static class ContentCompilerHost
 				while ( !thread.Join( ThreadSafe.IsMainThread ? 0 : Timeout.Infinite ) ) Pump( MainThreadWorkPoll );
 			}
 
+			// Beside the report, which is native's and holds the inputs they stand for as it read them
+			if ( !job.Special.IsEmpty ) System.IO.File.WriteAllLines( Sandbox.ContentBuild.BuildReportParser.SpecialPath( report ), job.Special.Distinct() );
+
 			if ( job.Log.Length > 0 )
 				System.IO.File.WriteAllText( $"{report}.log", job.Log.ToString() );
 		}
@@ -391,6 +394,13 @@ internal static class ContentCompilerHost
 	{
 		public readonly string Name = name;
 		public readonly StringBuilder Log = new();
+
+		/// <summary>
+		/// The special dependencies its managed compiles registered (<see cref="AddSpecialDependency"/>), each with the input
+		/// it stands for, as lines of the file beside its report.
+		/// </summary>
+		public readonly ConcurrentQueue<string> Special = new();
+
 		public readonly BlockingCollection<Action> Work = new();
 
 		/// <summary>
@@ -420,6 +430,19 @@ internal static class ContentCompilerHost
 			return compiled.Task;
 		}
 	}
+
+	/// <summary>Whether this thread compiles for a build job, whose report takes special dependencies (<see cref="AddSpecialDependency"/>).</summary>
+	internal static bool InBuildJob => CurrentJob is not null;
+
+	/// <summary>
+	/// A special dependency of the build job this thread compiles for, which stands for the input <paramref name="covers"/>:
+	/// the build then checks the source against the fingerprint (<see cref="Fingerprint(string)"/>), not the file's bytes,
+	/// while a change to it during the compile still counts (<see cref="Sandbox.ContentBuild.CompileResult.Covered"/>).
+	/// Written beside the job's report (<see cref="Sandbox.ContentBuild.BuildReportParser.SpecialPath"/>). Nothing outside a
+	/// build job, where the input stays.
+	/// </summary>
+	internal static void AddSpecialDependency( string covers, string compiler, uint data, string name, uint fingerprint )
+		=> CurrentJob?.Special.Enqueue( Sandbox.ContentBuild.BuildReportParser.SpecialLine( new Sandbox.ContentBuild.SpecialDependency( compiler, data, name, fingerprint ), covers ) );
 
 	/// <summary>
 	/// The jobs running, by name (their staging).
@@ -564,7 +587,10 @@ internal static class ContentCompilerHost
 	static string Fingerprint( string line )
 	{
 		var parts = line.Split( '\t' );
-		var fingerprint = parts.Length == 3 && uint.TryParse( parts[1], out var data ) ? IResourceCompilerSystem.SpecialDependencyFingerprint( parts[0], parts[2], data ) : -1;
+		if ( parts.Length != 3 || !uint.TryParse( parts[1], out var data ) ) return "-";
+		if ( parts[0] == SlangMaterialCompiler.ShaderSpecial ) return SlangMaterialCompiler.ShaderFingerprint( data, parts[2] )?.ToString( "x8" ) ?? "-";
+
+		var fingerprint = IResourceCompilerSystem.SpecialDependencyFingerprint( parts[0], parts[2], data );
 		return fingerprint < 0 ? "-" : ((uint)fingerprint).ToString( "x8" );
 	}
 

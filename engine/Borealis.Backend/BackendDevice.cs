@@ -5244,7 +5244,13 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	public override bool SupportsAsyncCompute => AsyncCompute && Gpu.Capabilities.AsyncCompute;
 
 	/// <inheritdoc/>
-	public override bool SupportsDrawIndirectCount => Gpu.Capabilities.DrawIndirectCount && !Gpu.Capabilities.CountedDrawsUnrolled;
+	public override bool SupportsDrawIndirectCount => CountedDraws && Gpu.Capabilities.DrawIndirectCount && !Gpu.Capabilities.CountedDrawsUnrolled;
+
+	/// <summary>
+	/// Off draws as a device whose counted draws cost their maximum count does (<see cref="DeviceCapabilities.CountedDrawsUnrolled"/>:
+	/// no resident lists or compaction), on any device, so tests cover that path where it can't run.
+	/// </summary>
+	internal bool CountedDraws { get; init; } = true;
 
 	//
 	// The vertex cache: skinned vertices compute skinning writes for the frame (CachedAnimatedVertex_t, 24 bytes each), which

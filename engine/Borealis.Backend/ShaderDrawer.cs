@@ -983,8 +983,8 @@ public sealed partial class ShaderDrawer : IDisposable
 	/// </summary>
 	public void Dispose()
 	{
-		// A variant being made aside makes device modules: done before what it makes them on goes
-		foreach ( var making in makingVariants.Values )
+		// A variant being made aside makes device modules: done before what it makes them on goes, one let go of included
+		foreach ( var making in makingVariants.Values.Concat( retiredVariants ) )
 		{
 			try
 			{
@@ -997,6 +997,7 @@ public sealed partial class ShaderDrawer : IDisposable
 		}
 
 		makingVariants.Clear();
+		retiredVariants.Clear();
 		foreach ( var pipeline in pipelines.Values ) gpu.Destroy( pipeline );
 		pipelines.Clear();
 		foreach ( var pipeline in computePipelines.Values ) gpu.Destroy( pipeline );
@@ -1026,12 +1027,41 @@ public sealed partial class ShaderDrawer : IDisposable
 	const int VariantMemos = 256;
 	readonly VariantMemo[] variantMemo = new VariantMemo[VariantMemos];
 
+	// The shader files' generation (ShaderLibrary.FilesGeneration) the lookups above were made in: a source written since can
+	// change a module's stages under the same ShaderFile (a Slang .shader edited while running), so they're made again
+	long variantsGeneration = -1;
+
+	void ForgetVariantsIfFilesChanged()
+	{
+		var generation = shaders.FilesGeneration;
+		if ( generation == variantsGeneration ) return;
+		variantsGeneration = generation;
+		variants.Clear();
+		packedVariants.Clear();
+		// A worker still making a variant from before makes device modules: Dispose still waits for it, and what it made is
+		// let go (asked for again from the files as they are now)
+		retiredVariants.RemoveAll( t => t.IsCompleted );
+		foreach ( var making in makingVariants.Values )
+		{
+			if ( !making.IsCompleted ) retiredVariants.Add( making );
+		}
+
+		makingVariants.Clear();
+		waitedVariants.Clear();
+		Array.Clear( variantMemo );
+	}
+
+	// Workers made aside before the files last changed (ForgetVariantsIfFilesChanged) still running: their variants are let go,
+	// but Dispose waits for them as for its own
+	readonly List<Task<(ShaderVariant Variant, bool Pending)>> retiredVariants = new();
+
 	/// <summary>
 	/// The shader's variant for its first mode (or <paramref name="mode"/>) and the attributes' dynamic combos.
 	/// </summary>
 	public ShaderVariant Variant( ShaderFile shader, ShaderAttributes attributes, string mode = null )
 	{
 		pendingVariant = false;
+		ForgetVariantsIfFilesChanged();
 		mode ??= shader.Modes[0].Name;
 		var material = MaterialOf( shader );
 		var materialVersion = material?.Version ?? 0;
@@ -1153,7 +1183,10 @@ public sealed partial class ShaderDrawer : IDisposable
 	readonly HashSet<(ShaderFile, string, string, FeatureKey, ulong)> waitedVariants = new();
 
 	/// <summary>Variants a worker is still making for draws redrawn every frame, for tests.</summary>
-	internal int VariantsBeingMadeAside => makingVariants.Values.Count( t => !t.IsCompleted );
+	internal int VariantsBeingMadeAside => makingVariants.Values.Concat( retiredVariants ).Count( t => !t.IsCompleted );
+
+	/// <summary>Held at the start of each worker making a variant aside while set: for tests that need one still running.</summary>
+	internal static System.Threading.ManualResetEventSlim MakingAsideGate { get; set; }
 
 	// True with the variant (null: none, or not made yet; pendingVariant set then) when it's made aside; false to ask here
 	bool MadeAside( (ShaderFile, string, string, FeatureKey, ulong) key, ShaderFile shader, ShaderAttributes attributes, string mode, FeatureKey features, out ShaderVariant variant )
@@ -1165,6 +1198,7 @@ public sealed partial class ShaderDrawer : IDisposable
 			var library = shaders;
 			makingVariants[key] = Task.Run( () =>
 			{
+				MakingAsideGate?.Wait();
 				var made = library.Variant( shader, mode, features?.Values ?? [], inputs.GetCombo, name => inputs.Get( name ) is float[] { Length: > 0 } f ? (int)f[0] : null, false, out var pending );
 				return (made, pending);
 			} );

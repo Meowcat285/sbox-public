@@ -139,6 +139,7 @@ public class ContentBuilderTests
 			var args = new List<string>();
 			var reads = new List<PrerequisiteRead>();
 			var sources = new List<ChildSource>();
+			var covered = new List<string>();
 			var success = true;
 
 			foreach ( var line in File.ReadAllLines( Script( job ) ) )
@@ -171,6 +172,13 @@ public class ContentBuilderTests
 					case "input": inputs.Add( Input( Resolve( job, f[1] ) ) ); break;
 					case "anycase": inputs.Add( AnyCase( job, Resolve( job, f[1] ) ) ); break;
 					case "version": special.Add( new SpecialDependency( "Script", 0, "version", Versions["version"] ) ); break;
+					case "covers":
+						// Reads a file whose version stands for it, as a material what it reads of its shader
+						var file = Resolve( job, f[1] );
+						inputs.Add( Input( file ) );
+						special.Add( new SpecialDependency( "Script", 0, f[2], Versions.GetOrAdd( f[2], 1 ) ) );
+						covered.Add( file );
+						break;
 					case "arg": args.Add( f[1] ); break;
 					case "sleep": Thread.Sleep( int.Parse( f[1] ) ); break;
 					case "fail": success = false; break;
@@ -181,7 +189,7 @@ public class ContentBuilderTests
 			outputs.Add( Write( job, SoundOrNull( Path.GetExtension( rel ) ) is { } sound ? Path.ChangeExtension( rel, sound ) : rel + "_c", content.ToString() ) );
 			var readsRecorded = reads.Where( x => RecordsReads && x.Compiled is not null && !x.OrderOnly ).Select( x => $"read\t{x.Compiled}\t{Hashing.Checksum( x.Compiled )}" );
 			outputs.Add( Write( job, rel + ".src_c", string.Join( "\n", readsRecorded.Prepend( sourceHash ) ) ) );
-			return new CompileResult( success, success ? "" : "scripted failure", outputs, inputs, special, args, reads, sources );
+			return new CompileResult( success, success ? "" : "scripted failure", outputs, inputs, special, args, reads, sources, covered );
 		}
 
 		public IReadOnlyList<uint?> Fingerprints( IReadOnlyList<SpecialDependency> dependencies ) =>
@@ -1404,6 +1412,48 @@ public class ContentBuilderTests
 
 		AssertJobs( fx.Build(), "a.vtex" );
 		AssertJobs( fx.Build() );
+	}
+
+	/// <summary>
+	/// An input a special dependency stands for (<see cref="CompileResult.Covered"/>: a material's shader) is checked by the
+	/// dependency's fingerprint, not its bytes; but an edit to it during the compile still builds again.
+	/// </summary>
+	[TestMethod]
+	public void CoveredInputIsCheckedByItsSpecialDependency()
+	{
+		using var fx = new Fixture();
+		fx.Write( "shader.txt", "one" );
+		fx.Write( "a.vtex", "covers shader.txt reads" );
+		Assert.IsTrue( fx.Build().Success );
+
+		fx.Write( "shader.txt", "two" );
+		AssertJobs( fx.Build() );
+
+		fx.Compiler.Versions["reads"] = 2;
+		AssertJobs( fx.Build(), "a.vtex" );
+		AssertJobs( fx.Build() );
+
+		fx.Compiler.During = job => { Thread.Sleep( 20 ); File.WriteAllText( Path.Combine( fx.Root, "shader.txt" ), "three\n" ); };
+		fx.Write( "a.vtex", "covers shader.txt reads", "again" );
+		AssertJobs( fx.Build(), "a.vtex" );
+		fx.Compiler.During = null;
+		AssertJobs( fx.Build(), "a.vtex" );
+		AssertJobs( fx.Build() );
+	}
+
+	/// <summary>The special dependencies beside a report read with the inputs they stand for; one it can't read fails the job.</summary>
+	[TestMethod]
+	public void SpecialDependenciesBesideAReportRead()
+	{
+		var dependency = new SpecialDependency( "SlangMaterialCompiler", 7, "a%7Cb|0000002a|F=1|c:/root", 0x2a );
+		var parsed = BuildReportParser.Parse( ["buildreport\t1", "input\t2\t00000001\tc:/root/shader.shader", "result\t1"], true, "" );
+		var result = BuildReportParser.WithSpecial( parsed, [BuildReportParser.SpecialLine( dependency, "c:/root/shader.shader" )] );
+		Assert.IsTrue( result.Success );
+		CollectionAssert.AreEqual( new[] { dependency }, result.Special.ToArray() );
+		CollectionAssert.AreEqual( new[] { Path.GetFullPath( "c:/root/shader.shader" ) }, result.Covered.ToArray() );
+		Assert.AreEqual( 1, result.Inputs.Count, "the report's input stays" );
+
+		Assert.IsFalse( BuildReportParser.WithSpecial( parsed, ["special\tx\t1"] ).Success, "malformed" );
 	}
 
 	[TestMethod]

@@ -157,6 +157,7 @@ public class GpuDrivenTests : RenderGpuTest
 	{
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDrivenMeshes = true };
 		RequireGpuDrivenDepth( backend );
+		RequireCountedDraws( backend );
 
 		var previousHost = RenderHost.Current;
 		RenderHost.Current = new BackendRenderHost( backend );
@@ -416,6 +417,7 @@ public class GpuDrivenTests : RenderGpuTest
 	{
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true };
 		RequireGpuDrivenDepth( backend );
+		RequireCountedDraws( backend );
 
 		var previousHost = RenderHost.Current;
 		RenderHost.Current = new BackendRenderHost( backend );
@@ -536,6 +538,7 @@ public class GpuDrivenTests : RenderGpuTest
 				+ "\t\tm.Opacity = frac( i.Uv.x * 4 ) < 0.5 ? 1.0 : 0.0;\n\t\treturn m;\n\t}\n}\n" );
 
 			using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true };
+			RequireCountedDraws( backend );
 			RenderHost.Current = new BackendRenderHost( backend );
 			var material = (SurfaceMaterial)backend.Surfaces.CreateMaterial( path, null, new Dictionary<string, float[]> { ["Clip"] = [1], ["Tint"] = [0.8f, 0.5f, 0.3f] } );
 			Assert.IsNotNull( material, "the surface compiled" );
@@ -608,6 +611,7 @@ public class GpuDrivenTests : RenderGpuTest
 	{
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true };
 		RequireGpuDrivenDepth( backend );
+		RequireCountedDraws( backend );
 
 		var previousHost = RenderHost.Current;
 		RenderHost.Current = new BackendRenderHost( backend );
@@ -739,6 +743,7 @@ public class GpuDrivenTests : RenderGpuTest
 
 			using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true };
 			RequireGpuDrivenDepth( backend );
+			RequireCountedDraws( backend );
 			RenderHost.Current = new BackendRenderHost( backend );
 			var materials = new[] { new[] { 0.9f, 0.2f, 0.2f }, new[] { 0.2f, 0.9f, 0.2f } }
 				.Select( tint => (SurfaceMaterial)backend.Surfaces.CreateMaterial( path, null, new Dictionary<string, float[]> { ["Clip"] = [1], ["Tint"] = tint } ) ).ToArray();
@@ -848,6 +853,7 @@ public class GpuDrivenTests : RenderGpuTest
 	{
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true };
 		RequireGpuDrivenDepth( backend );
+		RequireCountedDraws( backend );
 
 		if ( backend.ResidentCullShader is null ) Missing.Content( "borealis_resident_cull_cs isn't compiled" );
 
@@ -952,6 +958,7 @@ public class GpuDrivenTests : RenderGpuTest
 	{
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, IdsNormals = idsNormals };
 		RequireGpuDrivenDepth( backend );
+		RequireCountedDraws( backend );
 		if ( backend.ResidentCullShader is null ) Missing.Content( "borealis_resident_cull_cs isn't compiled" );
 
 		var previousHost = RenderHost.Current;
@@ -1066,6 +1073,7 @@ public class GpuDrivenTests : RenderGpuTest
 	{
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true };
 		RequireGpuDrivenDepth( backend );
+		RequireCountedDraws( backend );
 
 		if ( backend.ResidentCullShader is null ) Missing.Content( "borealis_resident_cull_cs isn't compiled" );
 
@@ -1134,6 +1142,7 @@ public class GpuDrivenTests : RenderGpuTest
 	{
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true };
 		RequireGpuDrivenDepth( backend );
+		RequireCountedDraws( backend );
 
 		if ( backend.ResidentCullShader is null ) Missing.Content( "borealis_resident_cull_cs isn't compiled" );
 
@@ -1262,10 +1271,13 @@ public class GpuDrivenTests : RenderGpuTest
 	/// GPU-driven switches.
 	/// </summary>
 	[TestMethod]
-	public void RecordMemoGivesTheRecordsLookingUpDoes()
+	[DataRow( true )]
+	[DataRow( false )]
+	public void RecordMemoGivesTheRecordsLookingUpDoes( bool countedDraws )
 	{
-		// Views preparing their own batches, which the memo serves (resident lists are drawn from plans instead)
-		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenResident = false };
+		// Views preparing their own batches, which the memo serves (resident lists are drawn from plans instead); without
+		// counted draws (CountedDraws: KosmicKrisp's) every view does
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenResident = false, CountedDraws = countedDraws };
 		RequireGpuDrivenDepth( backend );
 
 		var previousHost = RenderHost.Current;
@@ -1397,10 +1409,11 @@ public class GpuDrivenTests : RenderGpuTest
 			backend.PositionStreams = false;
 			Same( "full vertices for depth", moves: false );
 			backend.PositionStreams = true;
+			// Visibility's ids need counted draws: without them switching it moves nothing, and the memo still matches
 			backend.GpuDrivenVisibility = false;
-			Same( "no visibility" );
+			Same( "no visibility", moves: backend.SupportsDrawIndirectCount );
 			backend.GpuDrivenVisibility = true;
-			Same( "visibility again" );
+			Same( "visibility again", moves: backend.SupportsDrawIndirectCount );
 			// Splits only compiled variants' buckets: these are surfaces, so nothing moves, and the memo still matches
 			backend.GpuDrivenMaterialBuckets = true;
 			Same( "a bucket per material", moves: false );
@@ -1420,9 +1433,11 @@ public class GpuDrivenTests : RenderGpuTest
 	/// read back, and the static mesh as a classic draw that says why it isn't GPU-driven. Counting doesn't change the frame.
 	/// </summary>
 	[TestMethod]
-	public void CensusCountsEveryDraw()
+	[DataRow( true )]
+	[DataRow( false )]
+	public void CensusCountsEveryDraw( bool countedDraws )
 	{
-		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, GpuDrivenMeshes = false };
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, GpuDrivenMeshes = false, CountedDraws = countedDraws };
 		RequireGpuDrivenDepth( backend );
 
 		var previousHost = RenderHost.Current;
@@ -1494,7 +1509,8 @@ public class GpuDrivenTests : RenderGpuTest
 			Assert.AreEqual( 1, forward.Select( d => d.Bucket ).Distinct().Count(), "the three materials share one forward bucket" );
 			Assert.AreEqual( Rows, forward[0].BucketMaterials, "of three materials" );
 			Assert.IsTrue( forward.All( d => d.Commands >= 0 && d.Shader == "standard (surface)" ), $"its multi-draws' commands were read back: {string.Join( ", ", forward.Select( d => $"{d.Shader} {d.Commands}" ) )}" );
-			Assert.IsTrue( census.Draws.Where( d => d.Path == DrawCensus.Path.BucketIds ).Sum( d => d.Triangles ) >= Rows * 4 * 12, "the prepass drew every box in view as ids" );
+			// Ids need counted draws
+			if ( backend.SupportsDrawIndirectCount ) Assert.IsTrue( census.Draws.Where( d => d.Path == DrawCensus.Path.BucketIds ).Sum( d => d.Triangles ) >= Rows * 4 * 12, "the prepass drew every box in view as ids" );
 
 			var meshDraws = census.Draws.Where( d => d.Path == DrawCensus.Path.Classic && d.Material == "Census mesh boxes" ).ToArray();
 			Assert.IsTrue( meshDraws.Length > 0, "the static mesh drew classic" );
@@ -2562,6 +2578,7 @@ public class GpuDrivenTests : RenderGpuTest
 	{
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true };
 		RequireGpuDrivenDepth( backend );
+		RequireCountedDraws( backend );
 
 		var previousHost = RenderHost.Current;
 		RenderHost.Current = new BackendRenderHost( backend );
@@ -2666,6 +2683,7 @@ public class GpuDrivenTests : RenderGpuTest
 	{
 		// One call draws every id (no resident call before the view's own), so the ids hold the whole prepass's
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDrivenVisibility = true, GpuDrivenResident = false };
+		RequireCountedDraws( backend );
 		var previousHost = RenderHost.Current;
 		RenderHost.Current = new BackendRenderHost( backend );
 		try
@@ -2797,6 +2815,7 @@ public class GpuDrivenTests : RenderGpuTest
 	{
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDrivenVisibility = true, GpuDriven = true };
 		RequireGpuDrivenDepth( backend );
+		RequireCountedDraws( backend );
 		var previousHost = RenderHost.Current;
 		RenderHost.Current = new BackendRenderHost( backend );
 		try
@@ -3175,9 +3194,12 @@ public class GpuDrivenTests : RenderGpuTest
 	/// alpha-blended rows don't share a multi-draw around the additive one; nothing of theirs draws the classic way.
 	/// </summary>
 	[TestMethod]
-	public void TranslucentListDrawsGpuDrivenInOrder()
+	[DataRow( true )]
+	[DataRow( false )]
+	public void TranslucentListDrawsGpuDrivenInOrder( bool countedDraws )
 	{
-		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = false, GpuDrivenMeshes = true };
+		// Ordered draws keep no compaction either way: the same with counted draws off (CountedDraws: KosmicKrisp's)
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = false, GpuDrivenMeshes = true, CountedDraws = countedDraws };
 		RequireGpuDrivenDepth( backend );
 
 		var previousHost = RenderHost.Current;
@@ -3581,6 +3603,7 @@ public class GpuDrivenTests : RenderGpuTest
 
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true };
 		RequireGpuDrivenDepth( backend );
+		RequireCountedDraws( backend );
 
 		var plane = backend.LoadModel( "models/dev/plane_large.vmdl" );
 		var can = backend.LoadModel( "models/citizen_props/trashcan01.vmdl" );
@@ -3731,6 +3754,7 @@ public class GpuDrivenTests : RenderGpuTest
 
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, GpuDrivenResidentCull = residentCull, Meshlets = meshlets, HiZMinFragments = 0, HiZAlways = true };
 		RequireGpuDrivenDepth( backend );
+		RequireCountedDraws( backend );
 
 		if ( backend.HiZShader is null ) Assert.Inconclusive( "borealis_hiz_cs isn't built, or pass modules are off" );
 		var plane = backend.LoadModel( "models/dev/plane_large.vmdl" );
@@ -3882,6 +3906,7 @@ public class GpuDrivenTests : RenderGpuTest
 
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, GpuDrivenResidentCull = true, Meshlets = true };
 		RequireGpuDrivenDepth( backend );
+		RequireCountedDraws( backend );
 
 		if ( backend.ResidentCullShader is null ) Missing.Content( "borealis_resident_cull_cs isn't compiled" );
 		var plane = backend.LoadModel( "models/dev/plane_large.vmdl" );
@@ -3993,6 +4018,7 @@ public class GpuDrivenTests : RenderGpuTest
 
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, Meshlets = true };
 		RequireGpuDrivenDepth( backend );
+		RequireCountedDraws( backend );
 
 		var plane = backend.LoadModel( "models/dev/plane_large.vmdl" );
 		var can = backend.LoadModel( "models/citizen_props/trashcan01.vmdl" );
@@ -4220,6 +4246,7 @@ public class GpuDrivenTests : RenderGpuTest
 		// Not resident: each call culls its own batches (the resident cull is a thread an entry, not a group a batch)
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, GpuDrivenResident = false, GpuDrivenResidentCull = false };
 		RequireGpuDrivenDepth( backend );
+		RequireCountedDraws( backend );
 
 		var previousHost = RenderHost.Current;
 		RenderHost.Current = new BackendRenderHost( backend );
@@ -4357,6 +4384,7 @@ public class GpuDrivenTests : RenderGpuTest
 	{
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, GpuDrivenResident = true, GpuDrivenResidentCull = true };
 		RequireGpuDrivenDepth( backend );
+		RequireCountedDraws( backend );
 		if ( backend.ResidentCullShader is null ) Missing.Content( "borealis_resident_cull_cs isn't compiled" );
 
 		var previousHost = RenderHost.Current;
@@ -4669,6 +4697,16 @@ public class GpuDrivenTests : RenderGpuTest
 	internal static void RequireGpuDrivenDepth( BackendDevice backend )
 	{
 		if ( backend.Shaders.GpuDriven( backend.Shaders.Load( "shaders/depth_only.shader" ) ) is null ) Assert.Inconclusive( "depth_only has no GPU-driven form" );
+	}
+
+	/// <summary>
+	/// Inconclusive where the device's counted draws cost their most (<see cref="BackendDevice.SupportsDrawIndirectCount"/> false:
+	/// KosmicKrisp, or <see cref="BackendDevice.CountedDraws"/> off), which keeps resident lists, compaction and what's built on
+	/// them (visibility ids, their motion and normals, Hi-Z and meshlet culling) off. Tests of what draws either way run in both.
+	/// </summary>
+	internal static void RequireCountedDraws( BackendDevice backend )
+	{
+		if ( !backend.SupportsDrawIndirectCount ) Assert.Inconclusive( "The device's counted draws cost their maximum count: no resident lists or compaction" );
 	}
 
 	/// <summary>

@@ -4,9 +4,14 @@ using Sandbox.Resources;
 using Sandbox.ShaderCompiler;
 using System;
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.IO;
+using System.IO.Hashing;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Editor;
 
@@ -52,8 +57,18 @@ internal class SlangMaterialCompiler : ResourceCompiler
 		var relative = Context.RelativePath.Replace( '\\', '/' );
 		Context.AddCompileReference( shader );
 
-		var module = Module( modulePath, roots );
+		var (module, _) = Module( modulePath, roots );
 		var inputs = Inputs( module, material.Features );
+
+		// The build compiles the material again when what it reads of the shader changes, not whenever the shader's bytes
+		// do: an edit to its code alone makes the shader again, not every material using it (ShaderFingerprint). Only in a
+		// build job, whose report takes it
+		if ( ContentCompilerHost.InBuildJob )
+		{
+			var (name, fingerprint) = ShaderDependency( modulePath, roots, material.Features, out var sources );
+			ContentCompilerHost.AddSpecialDependency( modulePath, ShaderSpecial, sources, name, fingerprint );
+		}
+
 		var compiled = MaterialCompile.Compile( material, relative, shader, inputs, file => roots.Exists( r => File.Exists( Path.Combine( r, file ) ) ), file => ImageSize( file, roots ) );
 
 		foreach ( var prerequisite in compiled.Prerequisites ) Context.AddCompiledReference( prerequisite );
@@ -183,18 +198,37 @@ internal class SlangMaterialCompiler : ResourceCompiler
 		return null;
 	}
 
-	static readonly Dictionary<string, (DateTime Written, PassModule Module)> modules = new( StringComparer.OrdinalIgnoreCase );
+	// Modules by path and roots, with the checksum of their sources (SourcesChecksum) and when that was last checked
+	static readonly Dictionary<string, (PassModule Module, uint Checksum, long CheckedAt)> modules = new( StringComparer.OrdinalIgnoreCase );
 
 	/// <summary>
-	/// A module read once while its file is unchanged (many materials share a shader), its includes found beside it and in
-	/// the roots' shaders. A VFX <c>.shader</c> is read as the standalone module it converts to.
+	/// How long a module's sources are trusted before they're checked again (a time and length read for each, and the
+	/// includes found again): the materials of one shader compiled together, or a build's questions about them, check once.
 	/// </summary>
-	static PassModule Module( string path, List<string> roots )
+	internal static long SourcesCheckMs { get; set; } = 1000;
+
+	/// <summary>
+	/// A module read once while its sources are unchanged (many materials share a shader), its includes found beside it and
+	/// in the roots' shaders, with the checksum of its sources (<see cref="SourcesChecksum"/>): its file and every file it can
+	/// include, so an edited header, or one found in front of it, reads it again. A VFX <c>.shader</c> is read as the
+	/// standalone module it converts to.
+	/// </summary>
+	static (PassModule Module, uint Checksum) Module( string path, List<string> roots )
 	{
-		var written = File.GetLastWriteTimeUtc( path );
+		var key = string.Join( '\n', [Path.GetFullPath( path ), .. roots] );
 		lock ( modules )
 		{
-			if ( modules.TryGetValue( path, out var known ) && known.Written == written ) return known.Module;
+			var now = Environment.TickCount64;
+			if ( modules.TryGetValue( key, out var known ) )
+			{
+				if ( now - known.CheckedAt < SourcesCheckMs ) return (known.Module, known.Checksum);
+				if ( SourcesChecksum( path, known.Module ) == known.Checksum )
+				{
+					modules[key] = known with { CheckedAt = now };
+					return (known.Module, known.Checksum);
+				}
+			}
+
 			var folders = roots.SelectMany( r => new[] { Path.Combine( r, "shaders" ), r } ).Where( Directory.Exists ).ToList();
 			var text = File.ReadAllText( path );
 			PassModule module;
@@ -205,11 +239,105 @@ internal class SlangMaterialCompiler : ResourceCompiler
 			}
 			else
 			{
-				module = PassModule.Read( path, folders );
+				module = PassModule.FromText( Path.GetFullPath( path ), text, folders );
 			}
 
-			modules[path] = (written, module);
-			return module;
+			var checksum = SourcesChecksum( path, module );
+			modules[key] = (module, checksum, now);
+			return (module, checksum);
+		}
+	}
+
+	/// <summary>
+	/// The checksum of what a module is read from: its file and every file it can include as they're found now
+	/// (<see cref="PassModule.IncludesNow"/>), each by path and contents.
+	/// </summary>
+	static uint SourcesChecksum( string path, PassModule module )
+	{
+		var hash = new XxHash3();
+		void Add( string file )
+		{
+			hash.Append( Encoding.UTF8.GetBytes( Path.GetFullPath( file ).ToLowerInvariant() ) );
+			hash.Append( BitConverter.GetBytes( FileChecksum( file ) ) );
+		}
+
+		Add( path );
+		foreach ( var (include, _) in module.IncludesNow().OrderBy( i => i.Path, StringComparer.OrdinalIgnoreCase ) ) Add( include );
+		return (uint)hash.GetCurrentHashAsUInt64();
+	}
+
+	static readonly Dictionary<string, (DateTime Written, long Length, uint Checksum)> fileChecksums = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>A file's bytes hashed, once while its time and length stay.</summary>
+	static uint FileChecksum( string path )
+	{
+		var info = new FileInfo( path );
+		var written = info.LastWriteTimeUtc;
+		var length = info.Length;
+		lock ( fileChecksums )
+		{
+			if ( fileChecksums.TryGetValue( path, out var known ) && known.Written == written && known.Length == length ) return known.Checksum;
+			var checksum = (uint)XxHash3.HashToUInt64( File.ReadAllBytes( path ) );
+			fileChecksums[path] = (written, length, checksum);
+			return checksum;
+		}
+	}
+
+	/// <summary>
+	/// The compiler of the special dependency a material has on its shader (<see cref="ShaderFingerprint"/>).
+	/// </summary>
+	internal const string ShaderSpecial = "SlangMaterialCompiler";
+
+	static readonly JsonSerializerOptions fingerprintJson = new() { IncludeFields = true, NumberHandling = JsonNumberHandling.AllowNamedFloatingPointLiterals };
+
+	static readonly ConditionalWeakTable<MaterialInputs, StrongBox<uint>> fingerprints = new();
+
+	/// <summary>
+	/// Everything a material reads of its shader, hashed: its inputs serialized, every collection of them in the order it
+	/// was read in. Once per inputs (a module's for some features).
+	/// </summary>
+	static uint Fingerprint( MaterialInputs inputs ) => fingerprints.GetValue( inputs, i => new StrongBox<uint>( (uint)XxHash3.HashToUInt64( JsonSerializer.SerializeToUtf8Bytes( i, fingerprintJson ) ) ) ).Value;
+
+	/// <summary>
+	/// The name and fingerprint of a material's special dependency on its shader (<see cref="ShaderFingerprint"/>), with the
+	/// checksum of the shader's sources the fingerprint is of.
+	/// </summary>
+	internal static (string Name, uint Fingerprint) ShaderDependency( string modulePath, List<string> roots, IReadOnlyDictionary<string, int> features, out uint sources )
+	{
+		var (module, checksum) = Module( modulePath, roots );
+		sources = checksum;
+		var fingerprint = Fingerprint( Inputs( module, features ) );
+		string[] parts = [modulePath, fingerprint.ToString( "x8" ), FeatureKey( features ), .. roots];
+		return (string.Join( '|', parts.Select( EscapeName ) ), fingerprint);
+	}
+
+	/// <summary>A part of the dependency's name with the characters that separate its parts, or a report's fields, escaped.</summary>
+	internal static string EscapeName( string part ) => part.Replace( "%", "%25" ).Replace( "|", "%7C" ).Replace( "\t", "%09" ).Replace( "\r", "%0D" ).Replace( "\n", "%0A" );
+
+	/// <summary>
+	/// The current fingerprint of a material's special dependency on its shader, named <c>module|fingerprint|features|roots...</c>
+	/// (each part escaped, <see cref="EscapeName"/>) with the checksum of the shader's sources it compiled from (its file and
+	/// includes, <see cref="SourcesChecksum"/>): the fingerprint it recorded while they're still those, otherwise that of what
+	/// the material would read of the shader now. Null when it can't be read, which compiles the material again.
+	/// </summary>
+	internal static uint? ShaderFingerprint( uint checksum, string name )
+	{
+		var parts = name.Split( '|' ).Select( Uri.UnescapeDataString ).ToArray();
+		if ( parts.Length < 4 || !uint.TryParse( parts[1], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var recorded ) ) return null;
+
+		try
+		{
+			// Most builds see the shader as it was: its sources' times answer without reading the module again
+			var (module, sources) = Module( parts[0], [.. parts[3..]] );
+			if ( sources == checksum ) return recorded;
+
+			var features = parts[2].Split( ';', StringSplitOptions.RemoveEmptyEntries ).Select( f => f.Split( '=' ) ).ToDictionary( f => f[0], f => int.Parse( f[1], CultureInfo.InvariantCulture ) );
+			return Fingerprint( Inputs( module, features ) );
+		}
+		// Gone or unreadable: the compile says why
+		catch ( Exception )
+		{
+			return null;
 		}
 	}
 
@@ -221,9 +349,10 @@ internal class SlangMaterialCompiler : ResourceCompiler
 	/// </summary>
 	static MaterialInputs Inputs( PassModule module, IReadOnlyDictionary<string, int> features )
 	{
-		var key = string.Join( ";", features.OrderBy( f => f.Key, StringComparer.Ordinal ).Select( f => $"{f.Key}={f.Value}" ) );
-		return inputsByFeatures.GetOrCreateValue( module ).GetOrAdd( key, _ => MaterialInputs.Read( module, features ) );
+		return inputsByFeatures.GetOrCreateValue( module ).GetOrAdd( FeatureKey( features ), _ => MaterialInputs.Read( module, features ) );
 	}
+
+	static string FeatureKey( IReadOnlyDictionary<string, int> features ) => string.Join( ";", features.OrderBy( f => f.Key, StringComparer.Ordinal ).Select( f => $"{f.Key}={f.Value.ToString( CultureInfo.InvariantCulture )}" ) );
 
 	/// <summary>KV3 text as the binary KV3 native resources keep in their data block.</summary>
 	static byte[] Kv3Binary( string text )

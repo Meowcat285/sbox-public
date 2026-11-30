@@ -7,3 +7,4 @@ using System.Runtime.CompilerServices;
 [assembly: InternalsVisibleTo( "Borealis.Gpu.Test" )]
 [assembly: InternalsVisibleTo( "Borealis.Backend" )]
 [assembly: InternalsVisibleTo( "borealislab" )]
+[assembly: InternalsVisibleTo( "Sandbox.Tools" )]

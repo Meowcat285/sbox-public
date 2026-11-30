@@ -354,8 +354,7 @@ public sealed partial class PassModule
 	/// <summary>An include's path and text, from the including file's folder or the search paths; null when there's none.</summary>
 	(string Path, string Text)? Include( string from, string name )
 	{
-		name = name.Replace( '\\', '/' );
-		if ( SlangHeaders.Replaced.TryGetValue( name, out var ours ) ) name = ours;
+		name = IncludeName( name );
 		var here = System.IO.Path.GetDirectoryName( from );
 
 		// Found within the last check interval: its text as read then, without looking at the disk again
@@ -373,6 +372,36 @@ public sealed partial class PassModule
 	}
 
 	readonly System.Collections.Concurrent.ConcurrentDictionary<(string Here, string Name), (string Full, long At)> resolved = new();
+
+	/// <summary>An include's name as it's looked for: forward slashes, and a replaced header's replacement.</summary>
+	static string IncludeName( string name )
+	{
+		name = name.Replace( '\\', '/' );
+		return SlangHeaders.Replaced.TryGetValue( name, out var ours ) ? ours : name;
+	}
+
+	/// <summary>
+	/// Every file it can include, whatever the combos, found now as a compile finds them (beside the including file, then in
+	/// the search paths: one added in front of a file found before is found instead), with its text. What depends on the
+	/// module's includes (a material's inputs) checks these; <see cref="BindingNames"/> keeps what it found first.
+	/// </summary>
+	internal List<(string Path, string Text)> IncludesNow()
+	{
+		var found = new List<(string Path, string Text)>();
+		var seen = new HashSet<string>( StringComparer.OrdinalIgnoreCase );
+		void Scan( string from, string text )
+		{
+			foreach ( var name in PassPreprocessor.IncludeNames( text ) )
+			{
+				if ( FindInclude( System.IO.Path.GetDirectoryName( from ), IncludeName( name ) ) is not { } include || !seen.Add( include.Path ) ) continue;
+				found.Add( include );
+				Scan( include.Path, include.Text );
+			}
+		}
+
+		Scan( Path, Text );
+		return found;
+	}
 
 	(string Path, string Text)? FindInclude( string here, string name )
 	{

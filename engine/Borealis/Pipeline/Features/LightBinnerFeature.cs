@@ -323,14 +323,13 @@ internal sealed partial class LightBinnerFeature : RenderFeature
 			Capacities = new( lightCapacity, envMapCapacity, decalCapacity, view.Capture ? 0 : 1 ),
 		} );
 
-		// Write-after-read needs only an execution dependency on previous-frame readers: shading, particle lighting and volumetric fog in compute.
+		// Write-after-read needs only an execution dependency on previous-frame readers: shading (vertex-lit draws walk the
+		// clusters in their vertex stage), particle lighting and volumetric fog in compute.
 		foreach ( var buffer in ClusterBuffers() )
-			context.BufferBarrier( buffer, GpuStage.FragmentShader | GpuStage.ComputeShader, 0, GpuStage.ComputeShader, GpuAccess.ShaderWrite );
+			context.BufferBarrier( buffer, ClusterReaders, 0, GpuStage.ComputeShader, GpuAccess.ShaderWrite );
 
-		context.BufferBarrier( lightBuffer, GpuStage.Transfer, GpuAccess.TransferWrite,
-			GpuStage.ComputeShader | GpuStage.FragmentShader, GpuAccess.ShaderRead );
-		context.BufferBarrier( envMapBuffer, GpuStage.Transfer, GpuAccess.TransferWrite,
-			GpuStage.ComputeShader | GpuStage.FragmentShader, GpuAccess.ShaderRead );
+		context.BufferBarrier( lightBuffer, GpuStage.Transfer, GpuAccess.TransferWrite, ClusterReaders, GpuAccess.ShaderRead );
+		context.BufferBarrier( envMapBuffer, GpuStage.Transfer, GpuAccess.TransferWrite, ClusterReaders, GpuAccess.ShaderRead );
 		context.BufferBarrier( decalBuffer, GpuStage.Transfer, GpuAccess.TransferWrite,
 			GpuStage.ComputeShader | GpuStage.FragmentShader, GpuAccess.ShaderRead );
 		context.BufferBarrier( decalExtraBuffer, GpuStage.Transfer, GpuAccess.TransferWrite,
@@ -348,8 +347,14 @@ internal sealed partial class LightBinnerFeature : RenderFeature
 		context.EndGpuScope( scope );
 
 		foreach ( var buffer in ClusterBuffers() )
-			context.BufferBarrier( buffer, GpuStage.ComputeShader, GpuAccess.ShaderWrite, GpuStage.FragmentShader | GpuStage.ComputeShader, GpuAccess.ShaderRead );
+			context.BufferBarrier( buffer, GpuStage.ComputeShader, GpuAccess.ShaderWrite, ClusterReaders, GpuAccess.ShaderRead );
 	}
+
+	/// <summary>
+	/// What reads the cluster lists and the lights and envmaps they index: pixel shading, a vertex-lit draw's vertex stage
+	/// (its ambient walks the clusters there), and compute (particle lighting, volumetric fog).
+	/// </summary>
+	const GpuStage ClusterReaders = GpuStage.PreRasterizationShaders | GpuStage.FragmentShader | GpuStage.ComputeShader;
 
 	GpuBuffer[] clusterBuffers;
 

@@ -146,6 +146,57 @@ public class RedrawnDrawTests : GpuTest
 		foreach ( var buffer in (ReadOnlySpan<BufferHandle>)[sprites, spritesOut, distances, counter] ) Device.Destroy( buffer );
 	}
 
+	/// <summary>
+	/// A shader file written while a variant is made aside for a dispatch redrawn every frame: the drawer lets go of its lookups
+	/// (<see cref="ShaderLibrary.FilesGeneration"/>) but not of the worker, which makes device modules, so disposing it still
+	/// waits for that worker as for the one asked for since.
+	/// </summary>
+	[TestMethod]
+	public void DisposeWaitsForAVariantMadeAsideBeforeAFileChanged()
+	{
+		if ( !ShaderDrawer.MakeVariantsAside ) Assert.Inconclusive( "Variants aren't made aside (BOREALIS_VARIANTS_ASIDE=0)" );
+		using var backend = new BackendDevice( Device );
+		var sprite = backend.Shaders.Load( "shaders/sprite/sprite_cs.shader" );
+		if ( sprite is null ) Missing.Content( "sprite_cs isn't compiled" );
+
+		ShaderDrawer drawer = null;
+		var attributes = new ShaderAttributes();
+		bool Dispatch()
+		{
+			var list = Device.BeginCommandList( QueueType.Graphics, "Redrawn dispatch" );
+			bool done;
+			using ( Borealis.RedrawnEveryFrame.Begin() ) done = drawer.Dispatch( list, sprite, attributes, 1, 1, 1 );
+			Device.Wait( Device.Submit( list ) );
+			return done;
+		}
+
+		using var gate = new System.Threading.ManualResetEventSlim( false );
+		ShaderDrawer.MakingAsideGate = gate;
+		try
+		{
+			drawer = new ShaderDrawer( backend );
+			Assert.IsFalse( Dispatch(), "made on a worker" );
+			Assert.AreEqual( 1, drawer.VariantsBeingMadeAside );
+
+			backend.Shaders.FileWritten( "shaders/sprite/sprite_cs.shader" );
+			Assert.IsFalse( Dispatch(), "asked for again from the files as they are" );
+			Assert.AreEqual( 2, drawer.VariantsBeingMadeAside, "the worker from before the file changed is still the drawer's" );
+
+			var disposing = System.Threading.Tasks.Task.Run( drawer.Dispose );
+			Assert.IsFalse( disposing.Wait( 300 ), "disposing waits for both workers" );
+			gate.Set();
+			Assert.IsTrue( disposing.Wait( TimeSpan.FromSeconds( 60 ) ), "and ends once they're done" );
+			Assert.AreEqual( 0, drawer.VariantsBeingMadeAside );
+			drawer = null;
+		}
+		finally
+		{
+			gate.Set();
+			ShaderDrawer.MakingAsideGate = null;
+			drawer?.Dispose();
+		}
+	}
+
 	BufferHandle Buffer( ReadOnlySpan<byte> data )
 	{
 		var buffer = Device.CreateBuffer( new BufferInfo { Size = data.Length, Usage = BufferUsage.Storage } );

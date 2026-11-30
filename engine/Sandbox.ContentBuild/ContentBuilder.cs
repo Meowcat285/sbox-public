@@ -894,12 +894,14 @@ public static class ContentBuilder
 			return NewRecord( node, result, inputs, outputs, prerequisites );
 		}
 
+		// An input a special dependency stands for is checked by its fingerprint, not its bytes; a change during the compile
+		// still counts, as for any input
 		AssetRecord NewRecord( Node node, CompileResult result, List<InputFact> inputs, Dictionary<string, FileStamp> outputs, List<RecordedPrerequisite> prerequisites ) => new()
 		{
 			Source = node.Source,
 			Job = NewJob(),
 			Outputs = outputs,
-			Inputs = inputs.Where( x => !x.Game ).DistinctBy( x => x.Path, StringComparer.OrdinalIgnoreCase ).Select( StampInput ).ToList(),
+			Inputs = inputs.Where( x => !x.Game && !Covered( result, x.Path ) ).DistinctBy( x => x.Path, StringComparer.OrdinalIgnoreCase ).Select( StampInput ).ToList(),
 			ChangedWhileCompiling = node.Launched != default && inputs.Any( x => File.Exists( x.Path ) && File.GetLastWriteTimeUtc( x.Path ) >= node.Launched ),
 			Special = result.Special.Distinct().ToList(),
 			Arguments = result.Arguments.Distinct().ToDictionary( x => x, x => arguments.GetValueOrDefault( x ) ),
@@ -907,6 +909,8 @@ public static class ContentBuilder
 			Input = node.Root.Declared.GetValueOrDefault( node.Source )?.Bytes,
 			Fingerprint = node.Root.Declared.GetValueOrDefault( node.Source )?.Fingerprint ?? 0,
 		};
+
+		static bool Covered( CompileResult result, string path ) => result.Covered is { Count: > 0 } covered && covered.Contains( Path.GetFullPath( path ), StringComparer.OrdinalIgnoreCase );
 
 		/// <summary>
 		/// Report each deletion as it happens, including those completed before a locked file stopped cleanup.

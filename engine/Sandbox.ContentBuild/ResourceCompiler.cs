@@ -160,7 +160,14 @@ public sealed class ResourceCompiler( string executable, AssetTypeTable types, I
 
 		var lines = File.Exists( report ) ? File.ReadAllLines( report ) : [];
 		File.Delete( report );
-		return BuildReportParser.Parse( lines, answer.Outcome == CompilerWorker.Outcome.Succeeded, text );
+		var result = BuildReportParser.Parse( lines, answer.Outcome == CompilerWorker.Outcome.Succeeded, text );
+
+		// What its managed compiles depend on in place of an input (a material on what it reads of its shader)
+		var special = BuildReportParser.SpecialPath( report );
+		if ( !File.Exists( special ) ) return result;
+		var specialLines = File.ReadAllLines( special );
+		File.Delete( special );
+		return result.Success ? BuildReportParser.WithSpecial( result, specialLines ) : result;
 	}
 
 	/// <summary>

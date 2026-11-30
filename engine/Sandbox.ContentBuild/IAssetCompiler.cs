@@ -79,6 +79,8 @@ public sealed record CompileJob( ContentRoot Root, IReadOnlyList<(string Mod, st
 /// <param name="Arguments">Names of the compiler arguments the compile asked for.</param>
 /// <param name="Prerequisites">Other assets' compiled outputs the compile read.</param>
 /// <param name="Sources">Children the compile would make from bytes, which the build compiles as sources of their own.</param>
+/// <param name="Covered">Inputs a special dependency stands for (<see cref="BuildReportParser.SpecialPath"/>): the record checks
+/// them by its fingerprint rather than their bytes, though a change to one while compiling still counts.</param>
 public sealed record CompileResult(
 	bool Success,
 	string Log,
@@ -87,7 +89,8 @@ public sealed record CompileResult(
 	IReadOnlyList<SpecialDependency> Special,
 	IReadOnlyList<string> Arguments,
 	IReadOnlyList<PrerequisiteRead> Prerequisites,
-	IReadOnlyList<ChildSource> Sources = null );
+	IReadOnlyList<ChildSource> Sources = null,
+	IReadOnlyList<string> Covered = null );
 
 /// <param name="Path">Absolute path, as the compiler resolved it.</param>
 /// <param name="Exists">False for an optional input that wasn't there; it matters if it appears.</param>
@@ -161,6 +164,37 @@ public static class BuildReportParser
 		}
 
 		return new CompileResult( success && list[^1] == "result\t1", log, outputs, inputs, special, arguments, prerequisites, sources );
+	}
+
+	/// <summary>
+	/// The file beside a job's report with the special dependencies its managed compiles registered in place of an input (a
+	/// material's on what it reads of its shader, rather than the shader's bytes). The report is native's: it keeps the input
+	/// as it was read, and this says which special dependency stands for it.
+	/// </summary>
+	public static string SpecialPath( string report ) => $"{report}.special";
+
+	/// <summary>A line of <see cref="SpecialPath"/>: the dependency as a report's <c>special</c> line, then the input it stands for.</summary>
+	public static string SpecialLine( SpecialDependency dependency, string covers ) => $"special\t{dependency.Compiler}\t{dependency.Data}\t{dependency.Fingerprint:x8}\t{dependency.Name}\t{covers}";
+
+	/// <summary>
+	/// A result with the special dependencies of <see cref="SpecialPath"/>'s lines, and the inputs they stand for as
+	/// <see cref="CompileResult.Covered"/>. A line it can't read fails the job, as a report's would.
+	/// </summary>
+	public static CompileResult WithSpecial( CompileResult result, IEnumerable<string> lines )
+	{
+		var special = new List<SpecialDependency>( result.Special );
+		var covered = new List<string>( result.Covered ?? [] );
+		foreach ( var line in lines.Select( x => x.TrimEnd( '\r', '\0' ) ).Where( x => x.Length > 0 ) )
+		{
+			var f = line.Split( '\t' );
+			if ( f is not ["special", _, _, _, _, _] || !uint.TryParse( f[2], out var data ) || !uint.TryParse( f[3], System.Globalization.NumberStyles.HexNumber, null, out var fingerprint ) )
+				return result with { Success = false, Log = $"malformed special dependency: {line}\n{result.Log}" };
+
+			special.Add( new SpecialDependency( f[1], data, f[4], fingerprint ) );
+			covered.Add( Path.GetFullPath( f[5] ) );
+		}
+
+		return result with { Special = special, Covered = covered };
 	}
 
 	static bool Add<T>( List<T> list, T item )

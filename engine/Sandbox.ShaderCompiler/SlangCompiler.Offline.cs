@@ -37,7 +37,9 @@ public sealed partial class SlangCompiler
 	public async Task<OfflineResult> CompileOfflineAsync( string source, string output = null, Action<string> log = null, IReadOnlyList<string> vertexDefines = null )
 	{
 		vertexDefines ??= [];
-		source = Path.GetFullPath( source );
+		// As it's spelled on disk: the sources it embeds are named from it, and the asset system's lowercase path named them
+		// apart from the project scan's, so the two rewrote each other's compiled file on every launch
+		source = OnDiskCasing( Path.GetFullPath( source ) );
 		output ??= SlangOutput.PathOf( source );
 		// A VFX .shader compiles as the module it converts to; one the converter refuses fails with its reason
 		string text;
@@ -152,6 +154,48 @@ public sealed partial class SlangCompiler
 				log?.Invoke( $"{what}: {e.Errors}" );
 			}
 		}
+	}
+
+	/// <summary>
+	/// <paramref name="path"/> with each part spelled as it is on disk, as far as it exists; as given past that. Only where the
+	/// file system ignores case (<see cref="CaseInsensitiveFiles"/>): where it doesn't, a path that exists is spelled as on disk
+	/// already. Each folder's names are listed once (<see cref="DiskName"/>), not a listing per part of every path.
+	/// </summary>
+	internal static string OnDiskCasing( string path )
+	{
+		if ( !CaseInsensitiveFiles ) return path;
+		var root = Path.GetPathRoot( path );
+		if ( string.IsNullOrEmpty( root ) ) return path;
+		var resolved = root;
+		foreach ( var part in path[root.Length..].Split( Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries ) )
+			resolved = Path.Combine( resolved, DiskName( resolved, part ) ?? part );
+
+		return resolved;
+	}
+
+	/// <summary>Whether the file system ignores case in names (Windows, macOS): a name is found however it's spelled.</summary>
+	internal static bool CaseInsensitiveFiles { get; set; } = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS();
+
+	// Each folder's entries, by name whatever its case, as spelled on disk
+	static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Dictionary<string, string>> diskNames = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>How many folders <see cref="OnDiskCasing"/> has listed, for tests.</summary>
+	internal static int DiskNameListings;
+
+	/// <summary>
+	/// <paramref name="name"/> as it's spelled in <paramref name="folder"/>, or null when it isn't there. The folder is listed
+	/// again when a name isn't found in what it held (a file made since).
+	/// </summary>
+	static string DiskName( string folder, string name )
+	{
+		if ( diskNames.TryGetValue( folder, out var names ) && names.TryGetValue( name, out var known ) ) return known;
+		if ( !Directory.Exists( folder ) ) return null;
+
+		System.Threading.Interlocked.Increment( ref DiskNameListings );
+		names = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase );
+		foreach ( var entry in Directory.EnumerateFileSystemEntries( folder ) ) names.TryAdd( Path.GetFileName( entry ), Path.GetFileName( entry ) );
+		diskNames[folder] = names;
+		return names.GetValueOrDefault( name );
 	}
 
 	/// <summary>
