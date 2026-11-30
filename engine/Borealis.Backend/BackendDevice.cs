@@ -24,6 +24,9 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 
 	// Materials freed since the last frame's start, whose GPU-driven records are forgotten then (GpuDrivenTables.ForgetMaterials)
 	readonly HashSet<GpuMaterial> freedMaterials = new( ReferenceEqualityComparer.Instance );
+	// Materials their owners let go of on any thread (ReleaseMaterial, from a finalizer), freed with those at the next frame's start
+	readonly System.Collections.Concurrent.ConcurrentQueue<GpuMaterial> releasedMaterials = new();
+	readonly List<GpuMaterial> freedFallbacks = new();
 	readonly Dictionary<IntPtr, SyncPoint> semaphores = new();
 	readonly Dictionary<IntPtr, BufferHandle> constantBuffers = new();
 	readonly List<(SyncPoint Point, BufferHandle Buffer, int Bytes, GpuReadback Callback)> readbacks = new();
@@ -2194,6 +2197,23 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		// destroyed images through the binding sets kept for it
 		released?.TexturesChanged();
 	}
+
+	/// <summary>
+	/// A material made for one owner (<see cref="CreateMaterial(string, string)"/>, <see cref="CreateRawMaterial"/>, a
+	/// <see cref="LoadMaterial(string, IReadOnlyDictionary{string, float[]}, IReadOnlyDictionary{string, GpuTexture}, string, string)"/>
+	/// of its own) whose owner is gone: at the next frame's start its GPU-driven records are forgotten and its material
+	/// objects and their sets dropped, as a shared material's are once released, so it and the textures it holds can go.
+	/// Any thread, a finalizer's included. Never a shared material, which others may still hold.
+	/// </summary>
+	public void ReleaseMaterial( GpuMaterial material )
+	{
+		// Once the device is disposed there's nothing left to free: its material objects went with it
+		if ( material is null || Volatile.Read( ref materialsClosed ) ) return;
+		releasedMaterials.Enqueue( material );
+	}
+
+	// Set when the device is disposed: materials released after (finalizers) aren't kept for a frame that never comes
+	bool materialsClosed;
 
 	/// <summary>
 	/// A compiled material as its <c>.shader</c> draws it, with its shader, values and textures: <see cref="LoadMaterial(string)"/>'s,
@@ -5377,6 +5397,8 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		}
 
 		Poll();
+		Volatile.Write( ref materialsClosed, true );
+		releasedMaterials.Clear();
 		// Surface compilation uses the material cache's shared descriptor layouts.
 		surfaces?.Dispose();
 		materialCache?.Dispose();

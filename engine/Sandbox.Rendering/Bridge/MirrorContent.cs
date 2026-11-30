@@ -246,6 +246,9 @@ internal static class MirrorContent
 				var (values, textures) = Lower( material.SetInCode );
 				var shader = material.ShaderSetInCode;
 
+				// The one made at the shader before was this material's alone: given back, freed at the next frame's start
+				var replaced = made.Owned;
+
 				// Made in code from a shader: the shader's defaults, its textures native's (their defaults, or the error texture),
 				// then what's set
 				if ( madeFrom is not null )
@@ -270,6 +273,8 @@ internal static class MirrorContent
 
 				made.Took( material.SetInCode );
 				made.Features = material.FeaturesSetInCode;
+				made.Owned = new OwnedMaterial( gpu, made.Material );
+				replaced?.Release();
 			}
 
 			return made.Material;
@@ -375,6 +380,13 @@ internal static class MirrorContent
 	sealed class SetMaterial
 	{
 		public GpuMaterial Material;
+
+		/// <summary>
+		/// <see cref="Material"/>, made for this material alone: given back when a shader set makes it again, or once the
+		/// material (and so this) is collected. What borrows it (the engine drawer's backing) leaves it to this.
+		/// </summary>
+		public OwnedMaterial Owned;
+
 		public int Version;
 
 		/// <summary>The material's <see cref="Sandbox.Material.ShaderVersion"/> it was made at: a shader set since makes it again.</summary>

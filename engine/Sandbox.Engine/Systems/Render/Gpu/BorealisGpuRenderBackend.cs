@@ -2630,6 +2630,13 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 
 		/// <summary>The textures set in code it took: one cleared since makes it again (<see cref="TextureCleared"/>).</summary>
 		public HashSet<string> Textures;
+
+		/// <summary>
+		/// What this device made for this material alone (its <see cref="File"/>, or the surface it's the fallback of), freed
+		/// once the material is collected or made again; null for a shared or borrowed file (the <c>.shader</c>'s, the scene's,
+		/// which their owners free).
+		/// </summary>
+		public Borealis.Backend.OwnedMaterial Owned;
 	}
 
 	/// <summary>The names code set textures for on a material, as a backing made from it takes them; null for none.</summary>
@@ -2662,7 +2669,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	readonly MaterialBacking[] backingValues = new MaterialBacking[4];
 	int backingNext;
 
-	BackendMaterial MaterialFile( Material material )
+	internal BackendMaterial MaterialFile( Material material )
 	{
 		if ( material is null ) return null;
 		MaterialBacking known = null;
@@ -2686,6 +2693,8 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 				if ( ReferenceEquals( backingKeys[i], material ) ) (backingKeys[i], backingValues[i]) = (null, null);
 			}
 
+			// What it made for this material alone goes with it
+			known.Owned?.Release();
 			materialFiles.Remove( material );
 			known = null;
 		}
@@ -2725,13 +2734,16 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		// a shader is that shader's defaults with them over
 		var path = material.FilePath;
 		BackendMaterial file = null;
+		Borealis.GpuMaterial owned = null;
 		if ( material.MadeFromShader is { } shader )
 		{
 			// The shader draws with it (a package's shader compiled at run time is only known by its draw's name), so its
 			// values reach the draw: Unicycle Frenzy's speed lines set their intensity to 0 at rest
-			file = (ShaderOf( material ) is { } drawn ? services.CreateMaterial( material.Name ?? path ?? shader, drawn ) : ((Borealis.GpuDevice)services).CreateMaterial( material.Name ?? path ?? shader, ShaderPath( shader ) )) as BackendMaterial;
+			// Made for it alone, kept as its own even when it has no shader to draw with
+			owned = ShaderOf( material ) is { } drawn ? services.CreateMaterial( material.Name ?? path ?? shader, drawn ) : ((Borealis.GpuDevice)services).CreateMaterial( material.Name ?? path ?? shader, ShaderPath( shader ) );
+			file = owned as BackendMaterial;
 			if ( file?.Shader is null ) file = null;
-			else if ( material.SetInCode is { Count: > 0 } set )
+			if ( file is not null && material.SetInCode is { Count: > 0 } set )
 			{
 				var (values, textures) = LowerSetInCode( set );
 				services.SetOnMaterial( file, values, textures );
@@ -2746,12 +2758,15 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 			// doesn't draw on
 			if ( material.ShaderSetInCode is not null || material.SetInCode is { Count: > 0 } || material.FeaturesSetInCode is { Count: > 0 } )
 			{
+				// The scene's is the scene's own (borrowed); one loaded here is this material's alone, the surface whole when its
+				// fallback is what draws
 				var loaded = SceneMaterial?.Invoke( this, material );
 				if ( loaded is null )
 				{
 					var (values, textures) = LowerSetInCode( material.SetInCode ?? new Dictionary<string, object>() );
 					loaded = services.LoadMaterial( path, values, textures, $"{path} (set in code)", material.ShaderSetInCode is { } shaderSet ? ShaderPath( shaderSet ) : null );
 					services.SetFeaturesOnMaterial( loaded, material.FeaturesSetInCode );
+					owned = loaded;
 				}
 
 				file = (loaded as SurfaceMaterial)?.Fallback ?? loaded as BackendMaterial;
@@ -2759,7 +2774,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 			else file = services.ShaderMaterial( path );
 		}
 
-		materialFiles.AddOrUpdate( material, new MaterialBacking { File = file, Version = material.SetInCodeVersion, Features = material.FeaturesSetInCode, ShaderVersion = material.ShaderVersion, Textures = TexturesSet( material ) } );
+		materialFiles.AddOrUpdate( material, new MaterialBacking { File = file, Version = material.SetInCodeVersion, Features = material.FeaturesSetInCode, ShaderVersion = material.ShaderVersion, Textures = TexturesSet( material ), Owned = owned is null ? null : new Borealis.Backend.OwnedMaterial( services, owned ) } );
 		return file;
 	}
 
