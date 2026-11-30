@@ -11,7 +11,6 @@ namespace Borealis.Backend;
 /// variant with each attribute set (<see cref="ShaderDrawer.CheckBindings"/>): each mistake that otherwise draws with a
 /// black texture, zeros or garbage, said once with the shader and binding it's about.
 /// <list type="bullet">
-/// <item>A resource given nothing where the attributes hold a value under a near name (a misspelling).</item>
 /// <item>A resource given a value of a kind it can't bind (a buffer for a texture).</item>
 /// <item>A name the view set owns set on the draw's own attributes, which the shader reads from the view instead.</item>
 /// <item>A structured buffer whose elements (<see cref="BufferInfo.Stride"/>) aren't the size the shader reads.</item>
@@ -87,8 +86,8 @@ public sealed class BindingChecks
 			}
 		}
 
-		// A name added or taken away (here or in the set under) may be what a missing binding's misspelling is. By the names
-		// themselves: a set cleared and filled again with the same names each frame (a command list's) hasn't changed them
+		// The set's names, for the view-owned check below: by the names themselves, so a set cleared and filled again with the
+		// same names each frame (a command list's) hasn't changed them
 		int? names = null;
 		int Names() => names ??= attributes.NamesSignature();
 
@@ -104,18 +103,13 @@ public sealed class BindingChecks
 			if ( resource.Kind is ShaderResourceKind.MaterialConstants or ShaderResourceKind.Counter ) continue;
 			var value = attributes.Get( variable.BindingId );
 			var type = value is byte[] bytes ? DescriptionOf( bytes ) : null;
-			if ( ReferenceEquals( last.Values[i].Value, value ) && last.Values[i].Type == type && !(value is null && last.Names != Names()) ) continue;
+			if ( ReferenceEquals( last.Values[i].Value, value ) && last.Values[i].Type == type ) continue;
 			last.Values[i] = (value, type);
 
 			// Each check once for what decides it, whatever set or draw it's in: draws whose values change every frame (a
 			// command list's buffers, a sprite batch's constants) pay a lookup, not the check again
 			var where = new Where( shader, resource.Set, resource.Binding, resource.Name );
-			if ( value is null )
-			{
-				if ( FirstTime( variant, i, CheckKind.Near, Names() ) && NearName( resource.Name, attributes, variant ) is { } near )
-					Say( $"{where} was given nothing, so it reads a placeholder; the attributes have '{near}': misspelled?" );
-				continue;
-			}
+			if ( value is null ) continue;
 
 			if ( !Fits( resource.Kind, value ) )
 			{
@@ -130,7 +124,6 @@ public sealed class BindingChecks
 				CheckConstants( variant, resource, data, where );
 		}
 
-		if ( last.Names != Names() ) last.Names = Names();
 
 		// The view set's names, again whenever the draw's own names change
 		if ( !variant.UsesViewSet || last.ViewChecked && last.ViewNames == Names() ) return;
@@ -164,12 +157,11 @@ public sealed class BindingChecks
 		}
 
 		public readonly (object Value, Type Type)[] Values;
-		public int Names;
 		public bool ViewChecked;
 		public int ViewNames;
 	}
 
-	enum CheckKind { Near, Fits, Stride, Constants }
+	enum CheckKind { Fits, Stride, Constants }
 
 	// The checks made, by variant, binding and what decides each: the names around a missing binding, the kind of value given,
 	// a buffer's stride, a constant buffer's size and struct. Forgotten wholesale past a bound
@@ -377,82 +369,6 @@ public sealed class BindingChecks
 		_ => value.GetType().Name,
 	};
 
-	/// <summary>A name among the attributes a letter or two from <paramref name="name"/>, ignoring case and underscores; null if none.</summary>
-	/// <remarks>
-	/// It runs once for each variant, binding given nothing and set of names around it (<see cref="Check"/>), and allocates
-	/// nothing.
-	/// </remarks>
-	static string NearName( string name, ShaderAttributes attributes, ShaderVariant variant )
-	{
-		if ( PlainLength( name ) < 4 ) return null;
-		foreach ( var (other, _) in attributes.Values )
-		{
-			// A name the shader reads itself is another binding, not a misspelling of this one
-			if ( Reads( variant, other ) ) continue;
-			if ( IsNearName( name, other ) ) return other;
-		}
-
-		return null;
-	}
-
-	/// <summary>
-	/// Whether <paramref name="other"/> is <paramref name="name"/>, or two letters or fewer from it, ignoring case and
-	/// underscores. Allocates nothing.
-	/// </summary>
-	internal static bool IsNearName( string name, string other )
-	{
-		if ( name is null || other is null ) return false;
-		Span<char> wanted = name.Length <= 128 ? stackalloc char[128] : new char[name.Length];
-		Span<char> plain = other.Length <= 128 ? stackalloc char[128] : new char[other.Length];
-		wanted = wanted[..Plain( name, wanted )];
-		plain = plain[..Plain( other, plain )];
-		if ( plain.SequenceEqual( wanted ) ) return true;
-		return Math.Abs( plain.Length - wanted.Length ) <= 2 && Distance( plain, wanted ) <= 2;
-	}
-
-	static bool Reads( ShaderVariant variant, string name )
-	{
-		foreach ( ref readonly var resource in variant.ResourceSpan )
-		{
-			if ( string.Equals( resource.Name, name, StringComparison.OrdinalIgnoreCase ) ) return true;
-		}
-
-		for ( int s = 0; s < StageCount; s++ )
-		{
-			if ( StageAt( variant, s ) is not { } stage ) continue;
-			var constants = stage.MaterialConstants;
-			for ( int i = 0; i < constants.Count; i++ )
-			{
-				if ( string.Equals( constants[i].Variable.Attribute, name, StringComparison.OrdinalIgnoreCase ) ) return true;
-			}
-		}
-
-		return false;
-	}
-
-	// The name without underscores, lower case, into the span; returns its length
-	static int Plain( string name, Span<char> into )
-	{
-		var length = 0;
-		foreach ( var c in name )
-		{
-			if ( c != '_' ) into[length++] = char.ToLowerInvariant( c );
-		}
-
-		return length;
-	}
-
-	static int PlainLength( string name )
-	{
-		var length = 0;
-		foreach ( var c in name )
-		{
-			if ( c != '_' ) length++;
-		}
-
-		return length;
-	}
-
 	// Shader members are often the field's name with a g_ and a type letter or two before it (g_vTint for Tint)
 	internal static bool SameMember( string member, string field )
 	{
@@ -461,24 +377,5 @@ public sealed class BindingChecks
 		if ( string.Equals( m, field, StringComparison.OrdinalIgnoreCase ) ) return true;
 		var prefix = m.Length - field.Length;
 		return prefix is > 0 and <= 2 && m.EndsWith( field, StringComparison.OrdinalIgnoreCase ) && m[..prefix].All( char.IsLower ) && char.IsUpper( m[prefix] );
-	}
-
-	static int Distance( ReadOnlySpan<char> a, ReadOnlySpan<char> b )
-	{
-		Span<int> row = stackalloc int[b.Length + 1];
-		for ( int j = 0; j <= b.Length; j++ ) row[j] = j;
-		for ( int i = 1; i <= a.Length; i++ )
-		{
-			var diagonal = row[0];
-			row[0] = i;
-			for ( int j = 1; j <= b.Length; j++ )
-			{
-				var above = row[j];
-				row[j] = Math.Min( Math.Min( row[j] + 1, row[j - 1] + 1 ), diagonal + (a[i - 1] == b[j - 1] ? 0 : 1) );
-				diagonal = above;
-			}
-		}
-
-		return row[b.Length];
 	}
 }
