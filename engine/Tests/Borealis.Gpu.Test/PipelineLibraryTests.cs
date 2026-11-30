@@ -961,7 +961,8 @@ public class PipelineLibraryTests : GpuTest
 			{
 				failures[i] = e;
 			}
-		} ) { IsBackground = true } ).ToArray();
+		} )
+		{ IsBackground = true } ).ToArray();
 		var started = new bool[2];
 		var returned = new bool[2];
 		var bothWaited = false;
