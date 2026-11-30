@@ -51,9 +51,14 @@ public sealed unsafe partial class Device
 	{
 		get
 		{
-			int pending;
-			lock ( buildQueue ) pending = buildQueue.Count + buildingDeferred;
-			var made = Volatile.Read( ref deferredMade );
+			// Both under the lock: a pipeline stops counting as building as it's counted as made, never seen as both
+			int pending, made;
+			lock ( buildQueue )
+			{
+				pending = buildQueue.Count + buildingDeferred;
+				made = deferredMade;
+			}
+
 			var ms = Interlocked.Read( ref deferredTicks ) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
 			return new DeferredPipelineStats( made, pending, Volatile.Read( ref deferredFailed ), made > 0 ? ms / made : 0,
 				Interlocked.Read( ref deferredMaxTicks ) * 1000.0 / System.Diagnostics.Stopwatch.Frequency,
@@ -764,9 +769,10 @@ public sealed unsafe partial class Device
 				if ( ahead ) buildingAhead++;
 			}
 
+			var madeDeferred = false;
 			try
 			{
-				if ( isJob ) MakeDeferred( job.Handle, job.Info, job.Layout, job.Frame, job.Requested );
+				if ( isJob ) madeDeferred = MakeDeferred( job.Handle, job.Info, job.Layout, job.Frame, job.Requested );
 				else if ( aheadPipeline ) MakeDeferred( job.Handle, job.Info, job.Layout, 0, 0, counted: false );
 				else if ( prepare.Parts == PipelinePartManifest.Compute ) MakeComputeAhead( prepare.Info, prepare.Line );
 				else if ( prepare.Parts == WholeAhead ) MakeWholeAhead( prepare.Info );
@@ -791,7 +797,12 @@ public sealed unsafe partial class Device
 				{
 					building--;
 					if ( !isJob && prepare.Parts == PipelinePartManifest.Compute && prepare.Line is { } made ) computeQueuedPending.Remove( made );
-					if ( isJob ) buildingDeferred--;
+					if ( isJob )
+					{
+						buildingDeferred--;
+						if ( madeDeferred ) deferredMade++;
+					}
+
 					if ( ahead ) buildingAhead--;
 					if ( aheadPipeline )
 					{
@@ -805,10 +816,11 @@ public sealed unsafe partial class Device
 		}
 	}
 
-	// Counted, one a draw skipped for (DeferredPipelines); else one made ahead (CreateGraphicsPipelineAhead)
-	void MakeDeferred( PipelineHandle handle, in GraphicsPipelineInfo info, ulong layout, ulong frame, long requested, bool counted = true )
+	// Counted, one a draw skipped for (DeferredPipelines; true when it's made, which the caller counts as it stops counting it
+	// as building); else one made ahead (CreateGraphicsPipelineAhead)
+	bool MakeDeferred( PipelineHandle handle, in GraphicsPipelineInfo info, ulong layout, ulong frame, long requested, bool counted = true )
 	{
-		if ( !Pipelines.IsAlive( handle.Index, handle.Generation ) ) return;
+		if ( !Pipelines.IsAlive( handle.Index, handle.Generation ) ) return false;
 
 		// Its owner destroyed a shader before the pipeline: it can never be made (said once, by name, in PipelineFailed)
 		foreach ( var shader in (ReadOnlySpan<ShaderHandle>)[info.VertexShader, info.FragmentShader, info.MeshShader, info.TaskShader] )
@@ -877,7 +889,7 @@ public sealed unsafe partial class Device
 		{
 			Interlocked.Add( ref aheadTicks, System.Diagnostics.Stopwatch.GetTimestamp() - started );
 			if ( alive && parts is not null && !optimised ) QueueOptimise( handle, parts, layout );
-			return;
+			return false;
 		}
 
 		var took = System.Diagnostics.Stopwatch.GetTimestamp() - requested;
@@ -888,8 +900,8 @@ public sealed unsafe partial class Device
 		{
 		}
 
-		Interlocked.Increment( ref deferredMade );
 		if ( alive && parts is not null && !optimised ) QueueOptimise( handle, parts, layout );
+		return true;
 	}
 
 	/// <summary>Stop the builder threads, finishing what they're making; what's still queued isn't made.</summary>

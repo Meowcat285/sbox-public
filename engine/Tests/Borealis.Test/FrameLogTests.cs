@@ -172,7 +172,7 @@ public class FrameLogTests
 		using var system = new RenderSystem();
 
 		var commands = Render( system, world, target ).Commands.ToList();
-		var culling = Device.MaterialFromShader( "shaders/clustered_light_culling_cs.shader" );
+		var culling = Device.MaterialFromShader( "shaders/passes/lighting/clustered_light_culling_cs.shader" );
 		var dispatch = commands.FindIndex( c => c.Op == GpuOp.Dispatch && c.Material == culling );
 		Assert.IsTrue( dispatch >= 0, "the light culling ran" );
 
