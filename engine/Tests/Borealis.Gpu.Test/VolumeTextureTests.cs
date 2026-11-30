@@ -141,6 +141,49 @@ public class VolumeTextureTests : GpuTest
 	}
 
 	/// <summary>
+	/// A copy between different mips of two volumes with the same extent there (mip 0 of a 4x4x4 volume into mip 1 of an
+	/// 8x8x8 one) moves every slice; copies whose mips differ in depth alone (a 4x4x2 volume into that 4x4x4 mip, 8x8x8 into
+	/// 8x8x4) are refused before anything is recorded.
+	/// </summary>
+	[TestMethod]
+	public void VolumeCopiesBetweenMipsMatchTheirDepths()
+	{
+		TextureHandle Volume( int size, int depth, int mips, string name ) => Device.CreateTexture( new TextureInfo
+		{
+			Width = size,
+			Height = size,
+			Depth = depth,
+			Layers = 1,
+			Mips = mips,
+			Samples = 1,
+			Dimension = TextureDimension.Texture3D,
+			Format = Format.RGBA8Unorm,
+			Usage = TextureUsage.Sampled | TextureUsage.CopyDestination | TextureUsage.CopySource,
+			Name = name,
+		} );
+
+		var source = Volume( 4, 4, 1, "Mip 0 copied from" );
+		var destination = Volume( 8, 8, 2, "Mip 1 copied to" );
+		var data = new byte[4 * 4 * 4 * 4];
+		for ( int i = 0; i < data.Length; i++ ) data[i] = (byte)(i / (4 * 4 * 4) * 53 + i % 61 + 1);
+		Device.WriteTexture( source, data );
+		Device.WriteTexture( destination, new byte[8 * 8 * 8 * 4], 0 );
+		Device.WriteTexture( destination, new byte[data.Length], 1 );
+		Copy( source, destination, 1, list => list.CopyTextureSubresource( source, 0, 0, destination, 1, 0 ) );
+		CollectionAssert.AreEqual( data, ReadVolume( destination, 1, data.Length ), "every slice of mip 0 lands in mip 1" );
+
+		var shallow = Volume( 4, 2, 1, "Shallower" );
+		var deep = Volume( 8, 8, 1, "Deep" );
+		var half = Volume( 8, 4, 1, "Half as deep" );
+		var list = Device.BeginCommandList( QueueType.Graphics, "Refused copies" );
+		Assert.ThrowsException<ArgumentException>( () => list.CopyTextureSubresource( shallow, 0, 0, destination, 1, 0 ), "4x4x2 into 4x4x4" );
+		Assert.ThrowsException<ArgumentException>( () => list.CopyTexture( deep, half ), "8x8x8 into 8x8x4" );
+		Device.Wait( Device.Submit( list ) );
+
+		foreach ( var texture in (ReadOnlySpan<TextureHandle>)[source, destination, shallow, deep, half] ) Device.Destroy( texture );
+	}
+
+	/// <summary>
 	/// The same copies between 2D array textures copy a single slice per layer: three layers of mip 1 copied whole
 	/// (<see cref="CommandList.CopyTexture"/>), and one layer into another (<see cref="CommandList.CopyTextureSubresource"/>),
 	/// leaving the rest as they were.

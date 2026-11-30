@@ -444,12 +444,20 @@ public sealed unsafe partial class Device
 				return 0;
 			}
 
-			while ( !ahead.Ready ) Monitor.Wait( computeAhead );
+			while ( !ahead.Ready )
+			{
+				WaitingForComputeAheadForTests?.Invoke( line );
+				Monitor.Wait( computeAhead );
+			}
+
 			if ( !computeAhead.Remove( line ) ) return 0;
 			computeMadeHere.Add( line );
 			return ahead.Pipeline;
 		}
 	}
+
+	/// <summary>Called with the line, under the lock, each time a caller is about to wait for a builder to finish its pipeline.</summary>
+	internal Action<string> WaitingForComputeAheadForTests { get; set; }
 
 	void MakeComputeAhead( in GraphicsPipelineInfo recorded, string line )
 	{

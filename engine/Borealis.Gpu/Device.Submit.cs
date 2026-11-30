@@ -945,6 +945,9 @@ public sealed unsafe partial class Device
 	/// </summary>
 	static bool AcquireDoneOnReturn => OperatingSystem.IsMacOS();
 
+	/// <summary>Called with the other queue's timeline semaphore and value each time a submission waits for that queue.</summary>
+	internal Action<ulong, ulong> QueueWaitForTests { get; set; }
+
 	/// <summary>
 	/// Submit a recorded command list to its queue, after the work in <paramref name="waits"/> (on any queue). With a
 	/// swap chain, it also waits for the image <see cref="SwapChain.Acquire"/> returned and lets it be presented. Returns
@@ -977,6 +980,7 @@ public sealed unsafe partial class Device
 				// What it waits for has to reach the GPU first
 				if ( latest > Volatile.Read( ref from.Flushed ) ) Flush( from );
 				waitInfos[waitCount++] = new VkSemaphoreSubmitInfo { sType = VkStructureType.SemaphoreSubmitInfo, semaphore = from.Timeline, value = latest, stageMask = Vulkan.Vk.Stage2AllCommands };
+				QueueWaitForTests?.Invoke( from.Timeline, latest );
 			}
 		}
 		catch

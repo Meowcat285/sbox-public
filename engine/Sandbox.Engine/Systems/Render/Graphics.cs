@@ -676,9 +676,18 @@ public static partial class Graphics
 		if ( dstTexture == null ) throw new ArgumentNullException( nameof( dstTexture ) );
 		if ( srcTexture.ImageFormat != dstTexture.ImageFormat ) throw new ArgumentException( "Source and destination texture format must match!" );
 		if ( srcTexture.Size != dstTexture.Size ) throw new ArgumentException( "Source and destination texture size must match!" );
+		if ( CopyDepth( srcTexture, 0 ) != CopyDepth( dstTexture, 0 ) ) throw new ArgumentException( "Source and destination volume texture depth must match!" );
 
 		Backend.CopyTexture( srcTexture, dstTexture, 0, 0, 0, 0 );
 	}
+
+	/// <summary>
+	/// The slices a copy of one mip moves (<see cref="CopyTexture(Texture, Texture, int, int, int, int)"/>): a volume's depth
+	/// at that mip, 1 for any other texture. Checked here, where it's called: a recorded copy only reaches the device later.
+	/// </summary>
+	internal static int CopyDepth( bool volume, int depth, int mip ) => volume ? Math.Max( 1, depth >> mip ) : 1;
+
+	static int CopyDepth( Texture texture, int mip ) => CopyDepth( texture.Desc.m_nFlags.HasFlag( RuntimeTextureSpecificationFlags.TSPEC_VOLUME_TEXTURE ), texture.Desc.m_nDepth, mip );
 	/// <summary>Compatibility overload that copies one subresource. The legacy mip-count arguments are ignored.</summary>
 	[Obsolete( "Use the CopyTexture overload without 'srcMipLevels' and 'dstMipLevels' parameters instead." )]
 	public static void CopyTexture( Texture srcTexture, Texture dstTexture, int srcMipSlice = 0, int srcArraySlice = 0, int srcMipLevels = 1, int dstMipSlice = 0, int dstArraySlice = 0, int dstMipLevels = 1 )
@@ -714,6 +723,8 @@ public static partial class Graphics
 
 		if ( srcMipWidth != dstMipWidth || srcMipHeight != dstMipHeight )
 			throw new ArgumentException( "Source and destination texture mip level sizes must match!" );
+		if ( CopyDepth( srcTexture, srcMipSlice ) != CopyDepth( dstTexture, dstMipSlice ) )
+			throw new ArgumentException( "Source and destination volume texture mip level depths must match!" );
 
 		Backend.CopyTexture( srcTexture, dstTexture, srcMipSlice, srcArraySlice, dstMipSlice, dstArraySlice );
 	}

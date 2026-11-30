@@ -637,7 +637,8 @@ public class DeviceTests : GpuTest
 	/// <summary>
 	/// A compute shader on the async compute queue writes a texture; once the CPU has seen that work complete, a graphics
 	/// list still waits for its sync point (the queue's semaphore makes the writes available to the other queue, which the CPU
-	/// seeing it done doesn't) and reads back what the same shader writes on the graphics queue.
+	/// seeing it done doesn't: the submission names the compute queue's timeline at the producer's value) and reads back what
+	/// the same shader writes on the graphics queue.
 	/// </summary>
 	[TestMethod]
 	public void CrossQueueReadAfterTheCpuSawCompletionReadsTheWrites()
@@ -670,7 +671,18 @@ public class DeviceTests : GpuTest
 		read.Barrier( TextureBarrier.Transition( written, ImageLayout.General, ImageLayout.CopySource, PipelineStage.ComputeShader, MemoryAccess.ShaderWrite, PipelineStage.Transfer, MemoryAccess.TransferRead ) );
 		read.CopyTextureToBuffer( written, 0, 0, readback );
 		read.Barrier( new BufferBarrier { Buffer = readback, SourceStage = PipelineStage.Transfer, SourceAccess = MemoryAccess.TransferWrite, DestinationStage = PipelineStage.Host, DestinationAccess = MemoryAccess.HostRead } );
-		Device.Wait( Device.Submit( read, [produced] ) );
+		var waited = new List<(ulong Semaphore, ulong Value)>();
+		Device.QueueWaitForTests = ( semaphore, value ) => waited.Add( (semaphore, value) );
+		try
+		{
+			Device.Wait( Device.Submit( read, [produced] ) );
+		}
+		finally
+		{
+			Device.QueueWaitForTests = null;
+		}
+
+		CollectionAssert.AreEqual( new[] { (Device.QueueFor( QueueType.Compute ).Timeline, produced.Value) }, waited, "the submission still waits for the compute queue's timeline at the producer's value" );
 		var pixels = Device.Map( readback ).ToArray();
 
 		Device.Wait( Pattern( reference, QueueType.Graphics ) );

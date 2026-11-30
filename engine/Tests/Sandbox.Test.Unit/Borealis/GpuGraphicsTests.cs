@@ -102,4 +102,18 @@ public class GpuGraphicsTests
 		Assert.AreEqual( 66, BorealisGpuRenderBackend.PlaceIndices( ref end, 0, 6 ) );
 		Assert.AreEqual( 72, end );
 	}
+
+	/// <summary>
+	/// <c>Graphics.CopyTexture</c> refuses mips that match in width and height but not in volume depth, where it's called
+	/// rather than when a recorded copy reaches the device: a volume's mip moves its depth at that mip, anything else one slice.
+	/// </summary>
+	[TestMethod]
+	public void CopiesCompareVolumeDepthsAtTheirMips()
+	{
+		Assert.AreEqual( 4, Sandbox.Graphics.CopyDepth( true, 8, 1 ), "8 deep at mip 1" );
+		Assert.AreEqual( Sandbox.Graphics.CopyDepth( true, 4, 0 ), Sandbox.Graphics.CopyDepth( true, 8, 1 ), "mip 0 of 4x4x4 and mip 1 of 8x8x8 match" );
+		Assert.AreNotEqual( Sandbox.Graphics.CopyDepth( true, 2, 0 ), Sandbox.Graphics.CopyDepth( true, 8, 1 ), "4x4x2 and mip 1 of 8x8x8 don't" );
+		Assert.AreEqual( 1, Sandbox.Graphics.CopyDepth( true, 3, 5 ), "at least one slice" );
+		Assert.AreEqual( 1, Sandbox.Graphics.CopyDepth( false, 6, 0 ), "an array or cube copies one slice per layer" );
+	}
 }
