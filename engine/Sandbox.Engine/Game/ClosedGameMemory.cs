@@ -65,8 +65,9 @@ internal static class ClosedGameMemory
 	/// <summary>
 	/// Collect aggressively if the heap keeps at least <paramref name="threshold"/> bytes committed that aren't live, so the
 	/// collector compacts and decommits them; the bytes it gave back (0 when it didn't run).
+	/// <paramref name="cause"/> names what left the space, in the log line.
 	/// </summary>
-	internal static long Return( long threshold = Threshold )
+	internal static long Return( string cause, long threshold = Threshold )
 	{
 		var before = GC.GetGCMemoryInfo();
 		if ( Unused( before ) < threshold ) return 0;
@@ -75,7 +76,7 @@ internal static class ClosedGameMemory
 		GC.Collect( GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true );
 		var after = GC.GetGCMemoryInfo();
 		var given = before.TotalCommittedBytes - after.TotalCommittedBytes;
-		Log.Info( $"Gave back {given >> 20} MiB of the managed heap ({after.TotalCommittedBytes >> 20} MiB committed, {(GC.GetTotalPauseDuration() - paused).TotalMilliseconds:F0} ms)" );
+		Log.Info( $"Gave back {given >> 20} MiB of the managed heap after {cause} ({after.TotalCommittedBytes >> 20} MiB committed, {(GC.GetTotalPauseDuration() - paused).TotalMilliseconds:F0} ms)" );
 		return given;
 	}
 
@@ -97,7 +98,7 @@ internal static class ClosedGameMemory
 		if ( !contentLoaded ) await BorealisGpuRenderBackend.WaitForContent( scene );
 		if ( load != loads || !scene.IsValid ) return;
 
-		if ( CompactsAfterLoad( Application.IsEditor ) ) Return();
+		if ( CompactsAfterLoad( Application.IsEditor ) ) Return( "a scene's load" );
 		else GC.Collect( GC.MaxGeneration, GCCollectionMode.Forced, blocking: false );
 		_ = SettleAfterLoad( load, scene );
 	}
@@ -130,7 +131,7 @@ internal static class ClosedGameMemory
 		await Task.Delay( TimeSpan.FromSeconds( StepSeconds ) );
 		if ( load != loads || !scene.IsValid ) return;
 
-		Return();
+		Return( "the minute after a scene's load" );
 	}
 
 	/// <summary>Whether the minute after a load ends with a compaction: in the editor only, where no game is playing.</summary>
