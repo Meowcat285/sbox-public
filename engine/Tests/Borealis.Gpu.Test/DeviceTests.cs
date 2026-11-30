@@ -956,9 +956,10 @@ public class DeviceTests : GpuTest
 	/// <summary>
 	/// Saving the pipeline cache reads it into native memory, not a managed array: a map's cache runs to hundreds of MiB,
 	/// and each save in the game put that much on the large object heap. The file is written through its handle, so a save
-	/// allocates only its paths, under 4 KiB whatever the cache's size. The part manifest, which the same call writes as
-	/// lines of text (about 12 KiB for the sample, against a cache the driver sizes at 26 to 33 KiB), is off here: its
-	/// lines are its own allocations, not a copy of the cache.
+	/// allocates only its paths and file handle, 1 to 5 KiB whatever the cache's size, where a copy is the whole cache (AMD's
+	/// driver sizes the sample's at 6.5 KiB, others at 25 to 33, so on AMD only a whole copy stands out from the paths). The
+	/// part manifest, which the same call writes as lines of text (about 12 KiB for the sample), is off here: its lines are
+	/// its own allocations, not a copy of the cache.
 	/// </summary>
 	[TestMethod]
 	public void SavingThePipelineCacheAllocatesNoCopyOfIt()
@@ -983,7 +984,7 @@ public class DeviceTests : GpuTest
 			var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
 
 			var saved = new FileInfo( device.PipelineCachePath ).Length;
-			Assert.IsTrue( allocated < Math.Min( saved / 2, 4096 ), $"saving a {saved} B cache allocated {allocated} B" );
+			Assert.IsTrue( allocated < Math.Min( saved, 8192 ), $"saving a {saved} B cache allocated {allocated} B" );
 		}
 		finally
 		{
