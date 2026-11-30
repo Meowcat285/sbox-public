@@ -364,7 +364,18 @@ public sealed unsafe partial class Device : IDisposable
 	/// <summary>
 	/// Create a device. Throws <see cref="GpuException"/> if there's no Vulkan 1.3 GPU.
 	/// </summary>
-	public static Device Create( DeviceOptions options = null ) => new( options ?? new DeviceOptions() );
+	public static Device Create( DeviceOptions options = null )
+	{
+		lock ( Lifetimes ) return new( options ?? new DeviceOptions() );
+	}
+
+	/// <summary>
+	/// Held while a device is made or torn down: AMD's driver (RX 580, 26.5.2) crashes in a device's setup calls (such as
+	/// vkCreateDescriptorPool) while another device in the process is made or torn down, as parallel GPU tests do (Intel's
+	/// doesn't), so they're made and torn down in turn. A slow teardown (a hung GPU, a large pipeline cache) holds up the next
+	/// device's creation.
+	/// </summary>
+	static readonly Lock Lifetimes = new();
 
 	internal readonly struct Features
 	{
@@ -1140,6 +1151,11 @@ public sealed unsafe partial class Device : IDisposable
 	}
 
 	void Teardown()
+	{
+		lock ( Lifetimes ) TeardownDevice();
+	}
+
+	void TeardownDevice()
 	{
 		StopWatch();
 
