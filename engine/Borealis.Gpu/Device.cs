@@ -677,6 +677,11 @@ public sealed unsafe partial class Device : IDisposable
 		if ( options.Presentation && deviceExtensions.Contains( "VK_KHR_swapchain" ) ) extensions.Add( "VK_KHR_swapchain" );
 		if ( countersPrepared ) AddCounterExtensions( extensions );
 
+		// Slang compiles half types and f16tof32 to SPIR-V's Float16, which needs shaderFloat16 or AMD's older extension:
+		// GCN cards (RX 580) have only the extension
+		if ( e12.values[VkPhysicalDeviceVulkan12Features.ShaderFloat16] == 0 && deviceExtensions.Contains( "VK_AMD_gpu_shader_half_float" ) )
+			extensions.Add( "VK_AMD_gpu_shader_half_float" );
+
 		// What a library working on the device asks for (a vendor upscaler), where the device has it
 		foreach ( var name in options.OptionalDeviceExtensions?.Invoke( Instance.Instance, PhysicalDevice ) ?? [] )
 		{
