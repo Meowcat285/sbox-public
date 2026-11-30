@@ -7,7 +7,7 @@ using System.Text;
 namespace Borealis.Source2.Resources;
 
 /// <summary>
-/// Binary KeyValues3 (version 2, <c>0x4B563302</c>), which compiled materials and most other resources keep in their
+/// Binary KeyValues3 (version 2, <c>0x4B563302</c>, and the older version 1, <c>0x4B563301</c>), which compiled materials and most other resources keep in their
 /// <c>DATA</c> block: a header, then LZ4 or Zstandard compressed sections of bytes, 32-bit and 64-bit values, strings
 /// and one type byte per value. Values read as <see cref="Dictionary{TKey,TValue}"/> (objects), <c>object[]</c>
 /// (arrays), <see cref="string"/>, <see cref="long"/>, <see cref="ulong"/>, <see cref="double"/>, <see cref="float"/>,
@@ -20,6 +20,7 @@ namespace Borealis.Source2.Resources;
 /// </remarks>
 public static class Kv3
 {
+	const uint Version1 = 0x4B563301;
 	const uint Version2 = 0x4B563302;
 
 	/// <summary>The most a block decompresses to: what's bigger is corrupt, rather than an allocation of the world.</summary>
@@ -41,7 +42,8 @@ public static class Kv3
 	{
 		if ( block.Length < 4 ) throw new InvalidDataException( "KV3 block is too short" );
 		var magic = BinaryPrimitives.ReadUInt32LittleEndian( block );
-		if ( magic != Version2 ) throw new InvalidDataException( $"KV3 format {magic:X8} isn't supported (only version 2)" );
+		if ( magic == Version1 ) return ReadVersion1( block );
+		if ( magic != Version2 ) throw new InvalidDataException( $"KV3 format {magic:X8} isn't supported (only versions 1 and 2)" );
 
 		var header = new ByteReader( block[4..].ToArray() );
 		header.Skip( 16 );
@@ -90,6 +92,35 @@ public static class Kv3
 		var parser = new Parser( data, byteCount, intCount, eightCount );
 		if ( blockCount > 0 ) parser.Blobs = Blobs( data, (long)parser.StringsStart + stringsAndTypes, blockCount, compression, frameSize, blobSource );
 		return parser.Root();
+	}
+
+	/// <summary>
+	/// Version 1 (<c>0x4B563301</c>), which older compiled models still have: the format's guid, the compression (0 none,
+	/// 1 one LZ4 block), the byte, int and eight-byte counts, then the size of the data and the data, laid out as version
+	/// 2's main section (strings and types after the eight-byte values, a 4-byte trailer after the types). No blobs.
+	/// </summary>
+	static object ReadVersion1( ReadOnlySpan<byte> block )
+	{
+		var header = new ByteReader( block[4..Math.Min( block.Length, 4 + 16 + 4 * 5 )].ToArray() );
+		header.Skip( 16 );
+		var compression = header.UInt();
+		var byteCount = Size( header, "byte count" );
+		var intCount = Size( header, "int count" );
+		var eightCount = Size( header, "eight-byte count" );
+		var size = Size( header, "size" );
+
+		var body = block[(4 + header.Position)..];
+		var data = compression switch
+		{
+			0 when size <= body.Length => body[..size].ToArray(),
+			0 => throw new InvalidDataException( $"KV3 data of {size} bytes runs past the block" ),
+			// LZ4 expands a byte to 255 at the most
+			1 when size <= body.Length * 255L + 64 => Lz4.Decompress( body, size ),
+			1 => throw new InvalidDataException( $"KV3 LZ4 data of {body.Length} bytes to {size}" ),
+			_ => throw new InvalidDataException( $"KV3 compression {compression}" ),
+		};
+
+		return new Parser( data, byteCount, intCount, eightCount ).Root();
 	}
 
 	/// <summary>The binary blobs, from their lengths after the types and the data after the main section.</summary>
