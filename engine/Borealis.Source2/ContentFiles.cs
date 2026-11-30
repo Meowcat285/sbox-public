@@ -55,12 +55,12 @@ public sealed class ContentFiles
 	string[] fallbacks = [];
 
 	/// <summary>
-	/// Folders searched last, after <see cref="Resolve"/>: the rest of the engine's GAME search path, which a game's files
-	/// come before.
+	/// The rest of the engine's GAME search path: searched after <see cref="Resolve"/> for shaders, which a game's may
+	/// shadow, and before it for every other resource, as the engine's loose files come before a package's.
 	/// </summary>
 	public IReadOnlyList<string> Fallbacks => fallbacks;
 
-	/// <summary>Search another folder last, after the others and <see cref="Resolve"/>.</summary>
+	/// <summary>Search another folder after the others (<see cref="Fallbacks"/>).</summary>
 	public void AddFallback( string root )
 	{
 		if ( Directory.Exists( root ) ) Append( ref fallbacks, Path.GetFullPath( root ), gate );
@@ -129,10 +129,20 @@ public sealed class ContentFiles
 	/// <summary>
 	/// The full path of a resource's compiled file (<c>_c</c> appended unless it's there), or null.
 	/// </summary>
-	public string Find( string path ) => Find( path, out _ );
+	public string Find( string path ) => Find( path, out _, foldersFirst: true );
 
-	/// <summary>Find a compiled resource and indicate whether it came from a primary search folder.</summary>
-	public string Find( string path, out bool fromRoot )
+	/// <summary>
+	/// Find a compiled shader and indicate whether it came from a primary search folder: a mount's comes before the
+	/// <see cref="Fallbacks"/>, so a game's shader shadows one of the same name there.
+	/// </summary>
+	public string Find( string path, out bool fromRoot ) => Find( path, out fromRoot, foldersFirst: false );
+
+	/// <summary>
+	/// The folders, then the mounts (<see cref="Resolve"/>) and the <see cref="Fallbacks"/>: with <paramref name="foldersFirst"/>
+	/// the fallbacks before the mounts, as the engine resolves a resource, whose loose search path files come before a
+	/// package's (a game shipping an older <c>tallgrass_a.vmat</c> than <c>addons/menu/Transients</c>' draws the engine's).
+	/// </summary>
+	string Find( string path, out bool fromRoot, bool foldersFirst )
 	{
 		fromRoot = false;
 		if ( string.IsNullOrEmpty( path ) ) return null;
@@ -146,8 +156,13 @@ public sealed class ContentFiles
 			return full;
 		}
 
+		if ( foldersFirst && InFallback( path ) is { } early ) return early;
 		if ( Resolve?.Invoke( path ) is { } resolved && File.Exists( resolved ) ) return MostOf( resolved );
+		return foldersFirst ? null : InFallback( path );
+	}
 
+	string InFallback( string path )
+	{
 		foreach ( var root in fallbacks )
 		{
 			var full = Path.Combine( root, path );

@@ -1291,8 +1291,10 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		var added = mapPackages.Add( vpk );
 		if ( added )
 		{
-			// <package>/maps/<map>.vpk
-			if ( System.IO.Path.GetDirectoryName( System.IO.Path.GetDirectoryName( vpk ) ) is { } root && mapRoots.Add( root ) ) files.Add( root );
+			// <package>/maps/<map>.vpk: the package's folder, after the engine's own (a game's file doesn't replace one the engine
+			// ships, as on the engine's search path: S&Miner's tallgrass_a.vmat, whose textures are only in the cloud, draws as
+			// addons/menu/Transients' does)
+			if ( System.IO.Path.GetDirectoryName( System.IO.Path.GetDirectoryName( vpk ) ) is { } root && mapRoots.Add( root ) ) files.AddFallback( root );
 			AddPackage( vpk );
 
 			if ( System.IO.File.Exists( sky ) && mapPackages.Add( sky ) ) AddPackage( sky );
