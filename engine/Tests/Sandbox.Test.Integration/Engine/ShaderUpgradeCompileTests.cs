@@ -146,6 +146,26 @@ public class ShaderUpgradeCompileTests
 	}
 
 	/// <summary>
+	/// A pixel stage only one combination of two features has (its entry under <c>#if S_FIRST &amp;&amp; !S_SECOND</c>, none with
+	/// both features off or both on) that doesn't compile there fails the upgrade: the check compiles that combination, and
+	/// the error says which it was.
+	/// </summary>
+	[TestMethod]
+	public async Task AStageOnlyOneFeatureCombinationHasIsChecked()
+	{
+		var text = Vfx.ReplaceLineEndings( "\n" )
+			.Replace( "MODES\n{", "FEATURES\n{\n\tFeature( F_FIRST, 0..1, \"Test\" );\n\tFeature( F_SECOND, 0..1, \"Test\" );\n}\n\nMODES\n{" )
+			.Replace( "\t#include \"common/pixel.hlsl\"\n", "\t#include \"common/pixel.hlsl\"\n\n\tStaticCombo( S_FIRST, F_FIRST, Sys( ALL ) );\n\tStaticCombo( S_SECOND, F_SECOND, Sys( ALL ) );\n\n\t#if S_FIRST && !S_SECOND\n" )
+			.Replace( "\t\treturn float4( i.vVertexColor.rgb, 1 );\n\t}\n", "\t\treturn g_vOnlyFirst;\n\t}\n\t#endif\n" );
+		Assert.IsTrue( text.Contains( "#if S_FIRST && !S_SECOND", StringComparison.Ordinal ) && text.Contains( "return g_vOnlyFirst;\n\t}\n\t#endif", StringComparison.Ordinal ), "the test shader's text has changed" );
+
+		var result = await Upgrade( "onlyfirst.shader", text );
+		Assert.AreEqual( ShaderUpgrade.UpgradeKind.Failed, result.Kind, result.Message );
+		StringAssert.Contains( result.Errors, "S_FIRST=1" );
+		StringAssert.Contains( result.Errors, "g_vOnlyFirst" );
+	}
+
+	/// <summary>
 	/// Two modes' switches set together are a combination no mode draws (the offline compile leaves it out): code that only
 	/// breaks there doesn't fail the upgrade.
 	/// </summary>

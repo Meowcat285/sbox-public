@@ -330,7 +330,7 @@ public sealed partial class PassModules : IShaderModules
 		var programs = new List<(ShaderProgramType, ShaderCombo[], ShaderCombo[])>();
 		foreach ( var (kind, type) in new[] { (StageKind.Vertex, ShaderProgramType.Vertex), (StageKind.Pixel, ShaderProgramType.Pixel), (StageKind.Compute, ShaderProgramType.Compute) } )
 		{
-			if ( !module.MayHave( kind ) ) continue;
+			if ( !Describes( module, kind ) ) continue;
 			var combos = module.Combos( kind );
 			programs.Add( (type, combos.Where( c => c.Static && Settable( c ) ).Select( c => Combo( c, true ) ).ToArray(), combos.Where( c => !c.Static && c.Name != PassModule.GpuDrivenCombo ).Select( c => Combo( c, false ) ).ToArray()) );
 		}
@@ -698,6 +698,18 @@ public sealed partial class PassModules : IShaderModules
 
 	bool Skipped( ShaderFile shader ) => Skip.Count > 0 && Skip.Contains( Path.GetFileName( shader.Name ).Split( '.' )[0] );
 
+	/// <summary>
+	/// Whether a module's description has a program for the stage: one its combos' extremes find, or one only some values
+	/// have where the module isn't of the other kind (a compute stage beside found vertex or pixel ones, or the reverse, is a
+	/// definition in an include, not what the module is).
+	/// </summary>
+	static bool Describes( PassModule module, StageKind kind )
+	{
+		if ( module.Found( kind ) ) return true;
+		if ( !module.Has( kind ) ) return false;
+		return kind == StageKind.Compute ? !module.Found( StageKind.Vertex ) && !module.Found( StageKind.Pixel ) : !module.Found( StageKind.Compute );
+	}
+
 	/// <inheritdoc/>
 	public ModuleProgram Compile( ShaderFile shader, ShaderMode mode, ReadOnlySpan<int> features, Func<string, int?> dynamicCombos, Func<string, int?> attributes ) =>
 		Compile( shader, mode, features, dynamicCombos, attributes, gpuDriven: false );
@@ -707,8 +719,13 @@ public sealed partial class PassModules : IShaderModules
 		var module = ModuleOf( shader );
 		if ( module is null ) return null;
 
-		// Its GPU-driven form needs one for the vertex stage; compute and mesh pipelines have none
-		if ( gpuDriven && (!module.HasGpuDriven( StageKind.Vertex ) || module.Has( StageKind.Compute ) || module.Has( StageKind.Mesh )) ) return null;
+		var featureValues = FeatureValues( module, shader, features );
+		var settings = Settings( mode );
+
+		// Its GPU-driven form needs one for the vertex stage; compute and mesh pipelines have none. A compute or mesh entry only
+		// some values have counts where these values have it
+		bool HasFor( StageKind kind ) => module.Found( kind ) || (module.Has( kind ) && module.Has( kind, StageValues( module, kind, settings, featureValues, dynamicCombos ) ));
+		if ( gpuDriven && (!module.HasGpuDriven( StageKind.Vertex ) || HasFor( StageKind.Compute ) || HasFor( StageKind.Mesh )) ) return null;
 
 		// The GPU-driven form sets its define; a classic variant never does
 		var asked = dynamicCombos;
@@ -718,9 +735,6 @@ public sealed partial class PassModules : IShaderModules
 		{
 			if ( used.Add( Path.GetFileNameWithoutExtension( module.Path ) ) && LogUse ) Console.WriteLine( $"Borealis.Gpu: {Path.GetFileName( module.Path )} draws {Path.GetFileName( shader.Name )}" );
 		}
-
-		var featureValues = FeatureValues( module, shader, features );
-		var settings = Settings( mode );
 
 		var waiting = false;
 		var samplerKey = "";

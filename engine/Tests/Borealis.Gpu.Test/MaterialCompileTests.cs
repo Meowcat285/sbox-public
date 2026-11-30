@@ -27,6 +27,55 @@ public class MaterialCompileTests
 		return PassModule.Read( Path.Combine( shaders, name + ".shader" ), [shaders] );
 	}
 
+	/// <summary>
+	/// A texture declared and sampled in a pixel stage only <c>F_A=1 F_B=0</c> has (its features' static combos under
+	/// <c>#if ( S_A &amp;&amp; !S_B )</c>, no entry with every feature at either end): a fresh module, which no draw has asked for that
+	/// stage, reads it for a material that selects those features, and not for one that doesn't.
+	/// </summary>
+	[TestMethod]
+	public void InputsOfAStageOnlySomeFeaturesHave()
+	{
+		var shaders = Shaders();
+		var folder = Path.Combine( Path.GetTempPath(), "borealis-material-between-test-" + Guid.NewGuid().ToString( "N" ) );
+		Directory.CreateDirectory( folder );
+		try
+		{
+			var path = Path.Combine( folder, "material_between.shader" );
+			File.WriteAllText( path, """
+				#include "sbox/pass.slangh"
+				Mode( Default );
+				Feature( F_A, 0..1 );
+				Feature( F_B, 0..1 );
+				struct VS_INPUT { float3 vPositionSs : POSITION < Semantic( PosXyz ); >; };
+				struct PS_INPUT { float4 vPositionPs : SV_Position; };
+				#if ( PROGRAM == VFX_PROGRAM_VS )
+				[shader( "vertex" )] PS_INPUT MainVs( const VS_INPUT i ) { PS_INPUT o; o.vPositionPs = float4( i.vPositionSs, 1 ); return o; }
+				#endif
+				#if ( PROGRAM == VFX_PROGRAM_PS )
+				StaticCombo( S_A, F_A, Sys( ALL ) );
+				StaticCombo( S_B, F_B, Sys( ALL ) );
+				#if ( S_A && !S_B )
+				CreateInputTexture2D( TextureBetween, Srgb, 8, "", "_color", "Color", Default3( 1.0, 1.0, 1.0 ) );
+				Texture2D g_tBetween < Channel( RGB, Box( TextureBetween ), Srgb ); OutputFormat( DXT1 ); SrgbRead( true ); >;
+				SamplerState g_sBetween;
+				[shader( "pixel" )] float4 MainPs( PS_INPUT i ) : SV_Target0 { return g_tBetween.Sample( g_sBetween, i.vPositionPs.xy ); }
+				#endif
+				#endif
+				""" );
+
+			var selected = MaterialInputs.Read( PassModule.Read( path, [shaders] ), new Dictionary<string, int> { ["F_A"] = 1 } );
+			Assert.IsTrue( selected.Textures.Any( t => t.Name == "g_tBetween" ), string.Join( ", ", selected.Textures.Select( t => t.Name ) ) );
+			Assert.IsTrue( selected.Inputs.ContainsKey( "TextureBetween" ) );
+
+			var other = MaterialInputs.Read( PassModule.Read( path, [shaders] ), new Dictionary<string, int> { ["F_A"] = 1, ["F_B"] = 1 } );
+			Assert.IsFalse( other.Textures.Any( t => t.Name == "g_tBetween" ), "not where the stage has no entry" );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
 	/// <summary>tools_sprite's colour texture is the one its alpha test feature picks, with that one's channels and format.</summary>
 	[TestMethod]
 	public void FeaturesPickTheMadeTexture()

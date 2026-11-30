@@ -56,7 +56,7 @@ public sealed partial class PassModules
 			{
 				try
 				{
-					if ( !File.Exists( a.Path ) || ModuleBeside( Path.ChangeExtension( a.Path, ".shader_c" ) ) is not { } module || !module.Has( a.Kind ) ) return;
+					if ( !File.Exists( a.Path ) || ModuleBeside( Path.ChangeExtension( a.Path, ".shader_c" ) ) is not { } module || !module.Has( a.Kind, a.Values ) ) return;
 					var task = Start( module, a.Kind, a.Values, asked: false, priority: CompilePriority.Background() );
 					if ( task is null ) return;
 					System.Threading.Interlocked.Increment( ref readAhead );

@@ -59,7 +59,6 @@ public sealed partial class SlangCompiler
 		var raw = kind == ShaderModuleKind.Raw;
 
 		var paths = Paths( source );
-		var module = pass ? PassModule.Read( source, searchPaths ) : null;
 		// A compiler that tells checked from unchecked (Unvalidated set) says which made it: an unchecked compile, or one from
 		// before this was recorded, isn't a checked one, and a checked run compiles it again. One that never sets it (the
 		// engine's own shaders, always checked) keeps the identity it always had
@@ -68,9 +67,9 @@ public sealed partial class SlangCompiler
 		// A text the compiler read differently before comments and strings stopped counting keeps no compile from then
 		// A surface's offline compile names which passes it holds (SurfaceStages): one made before a change to them is compiled
 		// again by build-shaders and the editor, while its entries (keyed by the compiler's identity alone) still serve players
-		// A pass module with a stage only some combinations have says so: an archive made before those stages were looked
-		// for (one without them, complete) is out of date, while every other module's stays current
-		var identity = $"{CompileCache.Identity( slangDirectory )}|{(pass ? module.HasConditionalStage ? ConditionalStagesKind : "pass" : raw ? "raw" : SurfaceStages)}{checking}{vertexVariants}{ShaderDeclaration.CacheSalt( declaration )}";
+		// A pass module's says how its stages were found (PassStages): one made before is compiled again once, while one made
+		// since is current without reading the module, its stages' files among what it read
+		var identity = $"{CompileCache.Identity( slangDirectory )}|{(pass ? PassStages : raw ? "raw" : SurfaceStages)}{checking}{vertexVariants}{ShaderDeclaration.CacheSalt( declaration )}";
 		if ( SlangOutput.At( output ) is { } existing && existing.Current( identity, text, paths ) )
 		{
 			// Current, but it may embed less than the package's files it read (made before they were embedded by where they
@@ -96,6 +95,7 @@ public sealed partial class SlangCompiler
 		var offline = new SlangCompiler( slangDirectory, engineFolders ) { CacheFolder = CacheFolder, UseOffline = false, Warning = Warning, Unvalidated = Unvalidated, ReadsCache = checking != "|checked" };
 		offline.saved = collector;
 		var jobs = new List<Task>();
+		var module = pass ? PassModule.Read( source, searchPaths ) : null;
 		if ( pass )
 		{
 			foreach ( var stage in Enum.GetValues<StageKind>() )
@@ -122,6 +122,16 @@ public sealed partial class SlangCompiler
 
 		await Task.WhenAll( jobs ).ConfigureAwait( false );
 		if ( entries.IsEmpty ) return OfflineResult.Failed;
+
+		// The files that decide which stages it has, whether a compile read them or not (a header whose only entry is under an
+		// #if no combination takes yet): an edit to one makes it out of date
+		if ( module is not null )
+		{
+			foreach ( var file in module.StageSources() )
+			{
+				if ( paths.Name( file ) is { } name ) read[(name, PassCache.FileHash( file ))] = true;
+			}
+		}
 
 		SlangOutput.Write( output, identity, text, failed == 0, read.Keys, entries, module?.Declarations(), EmbeddedSources( source, text, paths, read.Keys.Select( k => k.Item1 ) ) );
 		return failed > 0 ? OfflineResult.Failed : OfflineResult.Compiled;
@@ -187,11 +197,11 @@ public sealed partial class SlangCompiler
 		module.MayHave( stage ) ? Combinations( module.Combos( stage ) ).Where( v => !OtherModes( module.Combos( stage ), v ) && module.Allows( stage, v ) && module.Has( stage, v ) ) : [];
 
 	/// <summary>
-	/// The kind an offline compile of a pass module with a stage only combinations between its combos' extremes have records
-	/// in its identity (<see cref="PassModule.HasConditionalStage"/>), where every other pass module's says <c>pass</c>: such a
-	/// module's archive made before those stages were found lacks them.
+	/// The kind a pass module's offline compile records in its identity: how its stages were found. <c>pass</c> before stages
+	/// only combinations between the combo extremes have were found, <c>pass+stages</c> while only vertex and pixel ones were
+	/// and the files deciding them weren't recorded; each of those is compiled again once.
 	/// </summary>
-	internal const string ConditionalStagesKind = "pass+stages";
+	internal const string PassStages = "pass+stages2";
 
 	/// <summary>Whether more than one mode's combo (<c>S_MODE_*</c>) is set: no mode draws with two.</summary>
 	internal static bool OtherModes( IReadOnlyList<PassCombo> combos, Dictionary<string, int> values ) =>
