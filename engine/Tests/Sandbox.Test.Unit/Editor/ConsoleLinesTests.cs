@@ -141,7 +141,7 @@ public class ConsoleLinesTests
 	[TestMethod]
 	public void LinesFromTwoCallSitesStayApart()
 	{
-		LogEvent At( string stack ) => Line( "ready" ) with { Stack = stack };
+		static LogEvent At( string stack ) => Line( "ready" ) with { Stack = stack };
 		var events = new[] { At( "first site" ), At( "second site" ), At( "second site" ) };
 
 		var shown = ConsoleLines.Coalesce( events );
