@@ -35,6 +35,12 @@ public class ShaderMovesTests : GpuTest
 			Assert.AreEqual( "SHADERS/passes/lighting/gtao_cs.shader", ShaderAliases.ResolveMoved( "SHADERS/GTAO_CS.shader" ), "names are matched without case" );
 			Assert.AreEqual( "game/core/shaders/passes/gpu_driven/borealis_hiz_cs.shader", ShaderAliases.ResolveMoved( "game/core/shaders/borealis_hiz_cs.shader" ) );
 
+			// One that was in a folder of its own, matched folder and all
+			Assert.AreEqual( "shaders/tools/gizmo/gizmo_line.shader", ShaderAliases.ResolveMoved( "shaders/gizmo/gizmo_line.shader" ) );
+			Assert.AreEqual( "shaders/tools/gizmo/gizmo_line.shader", ShaderAliases.ResolveMoved( "gizmo/gizmo_line" ) );
+			Assert.AreEqual( "shaders\\tools/debug/screen_texture.shader_c", ShaderAliases.ResolveMoved( "shaders\\Debug\\screen_texture.shader_c" ) );
+			Assert.AreSame( "shaders/gizmo_line.shader", ShaderAliases.ResolveMoved( "shaders/gizmo_line.shader" ), "only the whole old path" );
+
 			// Through Resolve too, which every lookup of a shader's source by name takes; complex still stands for standard
 			Assert.AreEqual( "shaders/passes/frame/copytexture.shader", ShaderAliases.Resolve( "shaders/copytexture.shader" ) );
 			Assert.AreEqual( "shaders/standard.shader", ShaderAliases.Resolve( "shaders/complex.shader" ) );
@@ -49,7 +55,7 @@ public class ShaderMovesTests : GpuTest
 		}
 
 		// Once per name, however it was written
-		Assert.AreEqual( 0, warnings.Count( w => !w.Contains( "copytexture", StringComparison.Ordinal ) && !w.Contains( "gtao_cs", StringComparison.OrdinalIgnoreCase ) && !w.Contains( "borealis_hiz_cs", StringComparison.Ordinal ) ), string.Join( "\n", warnings ) );
+		Assert.IsTrue( warnings.All( w => w.Contains( "has moved to", StringComparison.Ordinal ) ), string.Join( "\n", warnings ) );
 		Assert.IsTrue( warnings.Count( w => w.Contains( "copytexture", StringComparison.Ordinal ) ) <= 1, string.Join( "\n", warnings ) );
 	}
 

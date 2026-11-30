@@ -21,7 +21,7 @@ public class PassModulePictureTests : RenderGpuTest
 	public void MaterialModulesDrawAsTheirShaders()
 	{
 		// error.shader has only its Default mode, which mesh draws don't use
-		string[] shaders = ["shaders/line.shader", "shaders/eyeball.shader", "shaders/terrain_brush.shader", "shaders/lpv_debug.shader"];
+		string[] shaders = ["shaders/line.shader", "shaders/eyeball.shader", "shaders/tools/terrain_brush.shader", "shaders/tools/debug/lpv_debug.shader"];
 		var differences = new List<string>();
 		var compared = 0;
 

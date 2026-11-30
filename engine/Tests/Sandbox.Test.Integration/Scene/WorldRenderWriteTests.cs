@@ -407,7 +407,7 @@ public class WorldRenderWriteTests
 		try
 		{
 			var plain = Material.Create( "stencil test plain", "shaders/complex.shader" );
-			var stencilled = Material.Create( "stencil test stencilled", "shaders/tools_textured_unlit.shader" );
+			var stencilled = Material.Create( "stencil test stencilled", "shaders/tools/tools_textured_unlit.shader" );
 			var dynamic = new SceneDynamicObject( world );
 			dynamic.Init( Graphics.PrimitiveType.Triangles );
 			dynamic.AddVertex( new Vertex( Vector3.Zero ) );

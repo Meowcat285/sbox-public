@@ -1369,7 +1369,7 @@ public class GraphicsContextTests : GpuTest
 	[TestMethod]
 	public void DepthAloneDrawsItsModeIntoTheSlice()
 	{
-		var color = library.Load( "shaders/scene_renderer_attribute_test.shader" );
+		var color = library.Load( "shaders/tests/scene_renderer_attribute_test.shader" );
 		if ( color is null || library.Load( "shaders/depth_only.shader" ) is null ) Missing.Content( "scene_renderer_attribute_test or depth_only isn't compiled" );
 
 		var list = Device.BeginCommandList( QueueType.Graphics, "Depth alone" );

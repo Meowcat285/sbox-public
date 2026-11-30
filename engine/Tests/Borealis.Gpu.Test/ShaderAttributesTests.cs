@@ -294,7 +294,7 @@ public class DrawConstantsTests : GpuTest
 		using var defaults = new ShaderDefaults( Device );
 		using var drawer = new ShaderDrawer( Device, library, defaults );
 		var compared = 0;
-		foreach ( var path in new[] { "shaders/sprite.shader", "shaders/line.shader", "shaders/tools_generic.shader", "shaders/tools_2d_generic.shader", "shaders/passes/frame/copytexture.shader", "shaders/surface_test_rock.shader" } )
+		foreach ( var path in new[] { "shaders/sprite.shader", "shaders/line.shader", "shaders/tools/tools_generic.shader", "shaders/tools/tools_2d_generic.shader", "shaders/passes/frame/copytexture.shader", "shaders/surface_test_rock.shader" } )
 		{
 			var shader = library.Load( path );
 			if ( shader is null ) continue;

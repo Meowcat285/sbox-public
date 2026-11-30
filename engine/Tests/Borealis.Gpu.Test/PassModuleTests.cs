@@ -146,8 +146,8 @@ public class PassModuleTests : GpuTest
 		var errors = new List<string>();
 		backend.Passes.Error = e => errors.Add( e );
 		using var drawer = new ShaderDrawer( backend );
-		var line = backend.Shaders.Load( "shaders/gizmo/gizmo_line.shader" );
-		var sprite = backend.Shaders.Load( "shaders/gizmo/gizmo_sprite.shader" );
+		var line = backend.Shaders.Load( "shaders/tools/gizmo/gizmo_line.shader" );
+		var sprite = backend.Shaders.Load( "shaders/tools/gizmo/gizmo_sprite.shader" );
 		if ( line is null || sprite is null ) Missing.Content( "gizmo_line or gizmo_sprite isn't compiled" );
 
 		// World space is clip space: x and y -1 to 1 across the target, depth 0.5
@@ -226,7 +226,7 @@ public class PassModuleTests : GpuTest
 		var errors = new List<string>();
 		backend.Passes.Error = e => errors.Add( e );
 		using var drawer = new ShaderDrawer( backend );
-		var line = backend.Shaders.Load( "shaders/gizmo/gizmo_line.shader" );
+		var line = backend.Shaders.Load( "shaders/tools/gizmo/gizmo_line.shader" );
 		if ( line is null ) Missing.Content( "gizmo_line isn't compiled" );
 
 		// World space is clip space: x and y -1 to 1 across the target, depth 0.5
@@ -286,7 +286,7 @@ public class PassModuleTests : GpuTest
 	{
 		using var backend = new BackendDevice( Device );
 		using var drawer = new ShaderDrawer( backend );
-		var line = backend.Shaders.Load( "shaders/gizmo/gizmo_line.shader" );
+		var line = backend.Shaders.Load( "shaders/tools/gizmo/gizmo_line.shader" );
 		if ( line is null ) Missing.Content( "gizmo_line isn't compiled" );
 
 		var attributes = new ShaderAttributes();
@@ -348,7 +348,7 @@ public class PassModuleTests : GpuTest
 		var errors = new List<string>();
 		backend.Passes.Error = e => errors.Add( e );
 		using var drawer = new ShaderDrawer( backend );
-		var line = backend.Shaders.Load( "shaders/gizmo/gizmo_line.shader" );
+		var line = backend.Shaders.Load( "shaders/tools/gizmo/gizmo_line.shader" );
 		if ( line is null ) Missing.Content( "gizmo_line isn't compiled" );
 
 		// World space is clip space: x and y -1 to 1 across the target, depth 0.5
@@ -570,8 +570,8 @@ public class PassModuleTests : GpuTest
 		}
 
 		Assert.IsFalse( Needs( "shaders/surface_test_rock.shader" ), "a lit .shader (surface_test_rock): tests NOT_EQUAL 3 against bit 0, writes nothing" );
-		Assert.IsFalse( Needs( "shaders/gizmo/gizmo_line.shader" ), "gizmo_line writes zero" );
-		Assert.IsTrue( Needs( "shaders/tools_solid.shader" ), "tools_solid writes one" );
+		Assert.IsFalse( Needs( "shaders/tools/gizmo/gizmo_line.shader" ), "gizmo_line writes zero" );
+		Assert.IsTrue( Needs( "shaders/tools/tools_solid.shader" ), "tools_solid writes one" );
 		Assert.IsTrue( Needs( "shaders/postprocess/ObjectHighlight/ObjectHighlight.shader" ), "the highlight's inside pass writes one" );
 	}
 
@@ -583,7 +583,7 @@ public class PassModuleTests : GpuTest
 	[TestMethod]
 	public void PixelStateMatchesTheVariantWithoutMakingIt()
 	{
-		string[] paths = ["shaders/surface_test_rock.shader", "shaders/gizmo/gizmo_line.shader", "shaders/tools_solid.shader", "shaders/tools_selection_overlay.shader", "shaders/postprocess/ObjectHighlight/ObjectHighlight.shader"];
+		string[] paths = ["shaders/surface_test_rock.shader", "shaders/tools/gizmo/gizmo_line.shader", "shaders/tools/tools_solid.shader", "shaders/tools/tools_selection_overlay.shader", "shaders/postprocess/ObjectHighlight/ObjectHighlight.shader"];
 		using var backend = new BackendDevice( Device, Fixtures.WithCompiledShaders() );
 		var library = backend.Shaders;
 		var modules = (PassModules)library.Modules;

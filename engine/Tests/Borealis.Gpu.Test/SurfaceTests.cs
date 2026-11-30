@@ -2701,7 +2701,7 @@ public class SurfaceTests : GpuTest
 		using var backend = new BackendDevice( Device );
 		CullMode Cull( int noCulling )
 		{
-			var overlay = (BackendMaterial)((GpuDevice)backend).CreateMaterial( $"Overlay {noCulling}", "shaders/tools_selection_overlay.shader" );
+			var overlay = (BackendMaterial)((GpuDevice)backend).CreateMaterial( $"Overlay {noCulling}", "shaders/tools/tools_selection_overlay.shader" );
 			if ( overlay.Shader is null ) Missing.Content( "tools_selection_overlay isn't compiled" );
 			var feature = overlay.Shader.FeatureIndex( "F_NO_CULLING" );
 			Assert.IsTrue( feature >= 0, "tools_selection_overlay has no F_NO_CULLING" );

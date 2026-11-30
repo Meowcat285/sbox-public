@@ -81,6 +81,45 @@ public static class ShaderAliases
 		["text_gpufont_cs"] = "passes/frame/text_gpufont_cs",
 		["tonemap_query"] = "passes/frame/tonemap_query",
 		["yuv_resolve_cs"] = "passes/frame/yuv_resolve_cs",
+
+		// Editor and tool overlays, gizmos and debug views. tools_wireframe and tools_shading_complexity stay at the top, as
+		// depth_only does: shaders name them by bare file name as their modes' fallbacks
+		["tools_2d_generic"] = "tools/tools_2d_generic",
+		["tools_generic"] = "tools/tools_generic",
+		["tools_light_probe"] = "tools/tools_light_probe",
+		["tools_selection_mask"] = "tools/tools_selection_mask",
+		["tools_selection_outline"] = "tools/tools_selection_outline",
+		["tools_selection_overlay"] = "tools/tools_selection_overlay",
+		["tools_selection_stencil_copy"] = "tools/tools_selection_stencil_copy",
+		["tools_solid"] = "tools/tools_solid",
+		["tools_sprite"] = "tools/tools_sprite",
+		["tools_textured_unlit"] = "tools/tools_textured_unlit",
+		["tools_view"] = "tools/tools_view",
+		["tools_visualize_collision_mesh"] = "tools/tools_visualize_collision_mesh",
+		["tools_visualize_tangent_frame"] = "tools/tools_visualize_tangent_frame",
+		["terrain_brush"] = "tools/terrain_brush",
+		["visualize_quad_overdraw"] = "tools/visualize_quad_overdraw",
+		["gizmo/gizmo_grid"] = "tools/gizmo/gizmo_grid",
+		["gizmo/gizmo_line"] = "tools/gizmo/gizmo_line",
+		["gizmo/gizmo_sprite"] = "tools/gizmo/gizmo_sprite",
+		["Debug/screen_texture"] = "tools/debug/screen_texture",
+		["debug_shadow_map"] = "tools/debug/debug_shadow_map",
+		["debug_show_texture"] = "tools/debug/debug_show_texture",
+		["debug_wireframe_2d"] = "tools/debug/debug_wireframe_2d",
+		["debugoverlay_wireframe"] = "tools/debug/debugoverlay_wireframe",
+		["lpv_debug"] = "tools/debug/lpv_debug",
+		["motion_vectors_debug"] = "tools/debug/motion_vectors_debug",
+		["occlusion_debug_cs"] = "tools/debug/occlusion_debug_cs",
+		["reactive_mask_debug"] = "tools/debug/reactive_mask_debug",
+
+		// MovieMaker's export
+		["moviemaker_accumulate_cs"] = "moviemaker/moviemaker_accumulate_cs",
+		["moviemaker_alphadivide_cs"] = "moviemaker/moviemaker_alphadivide_cs",
+
+		// The scene renderer's test shaders
+		["scene_renderer_attribute_test"] = "tests/scene_renderer_attribute_test",
+		["scene_renderer_depth_chain"] = "tests/scene_renderer_depth_chain",
+		["scene_renderer_mesh"] = "tests/scene_renderer_mesh",
 	};
 
 	/// <summary>

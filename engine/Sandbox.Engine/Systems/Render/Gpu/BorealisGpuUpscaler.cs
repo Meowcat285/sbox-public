@@ -338,7 +338,7 @@ internal sealed class BorealisGpuUpscaler : IDisposable
 			motionMaterial ??= Material.FromShader( "shaders/passes/frame/motion_vectors.shader" );
 			reactiveMaterial ??= Material.FromShader( "shaders/passes/frame/reactive_mask_generate.shader" );
 			reactiveAttributes ??= RenderAttributes.CreateManaged();
-			if ( debugReactiveMask ) reactiveDebugMaterial ??= Material.FromShader( "shaders/reactive_mask_debug.shader" );
+			if ( debugReactiveMask ) reactiveDebugMaterial ??= Material.FromShader( "shaders/tools/debug/reactive_mask_debug.shader" );
 		}
 	}
 
@@ -461,7 +461,7 @@ internal sealed class BorealisGpuUpscaler : IDisposable
 		_ = DepthResolve;
 		motionMaterial ??= Material.FromShader( "shaders/passes/frame/motion_vectors.shader" );
 		reactiveMaterial ??= Material.FromShader( "shaders/passes/frame/reactive_mask_generate.shader" );
-		reactiveDebugMaterial ??= Material.FromShader( "shaders/reactive_mask_debug.shader" );
+		reactiveDebugMaterial ??= Material.FromShader( "shaders/tools/debug/reactive_mask_debug.shader" );
 	}
 
 	/// <summary>Made outside any block, with the rest of a frame's materials (materials can't be made while drawing).</summary>

@@ -13,7 +13,7 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 	/// <summary>
 	/// The shader draws use when a mesh draw has no material of its own.
 	/// </summary>
-	public const string DefaultShader = "shaders/scene_renderer_mesh.shader";
+	public const string DefaultShader = "shaders/tests/scene_renderer_mesh.shader";
 
 	/// <summary>
 	/// Fast-path depth material (<c>CBaseSceneObjectDesc::GetMaterialForDraw</c>).

@@ -20,8 +20,8 @@ public abstract class GpuDevice
 		GpuPassMaterial.ShadowTiles => "shaders/passes/gpu_driven/borealis_shadow_tiles_cs.shader",
 		GpuPassMaterial.ShadowCacheCopy => "shaders/passes/gpu_driven/borealis_shadow_cache_copy.shader",
 		GpuPassMaterial.OutputFlip => "shaders/passes/frame/copytexture.shader",
-		GpuPassMaterial.ShadowDebug => "shaders/debug_shadow_map.shader",
-		GpuPassMaterial.IdsView => "shaders/debug_show_texture.shader",
+		GpuPassMaterial.ShadowDebug => "shaders/tools/debug/debug_shadow_map.shader",
+		GpuPassMaterial.IdsView => "shaders/tools/debug/debug_show_texture.shader",
 		_ => throw new ArgumentOutOfRangeException( nameof( pass ) ),
 	} );
 

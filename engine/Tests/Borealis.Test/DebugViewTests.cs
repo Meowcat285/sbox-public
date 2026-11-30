@@ -15,7 +15,7 @@ namespace BorealisTests;
 [DoNotParallelize]
 public class DebugViewTests
 {
-	const string ThumbnailShader = "shaders/debug_shadow_map.shader";
+	const string ThumbnailShader = "shaders/tools/debug/debug_shadow_map.shader";
 
 	[TestCleanup]
 	public void ViewsOff()

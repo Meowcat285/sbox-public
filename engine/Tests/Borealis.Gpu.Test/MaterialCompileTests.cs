@@ -80,7 +80,7 @@ public class MaterialCompileTests
 	[TestMethod]
 	public void FeaturesPickTheMadeTexture()
 	{
-		var module = Module( "tools_sprite" );
+		var module = Module( "tools/tools_sprite" );
 
 		var none = MaterialInputs.Read( module, new Dictionary<string, int> { ["F_TEXTURED"] = 1 } );
 		var a = none.Textures.Single( t => t.Name.StartsWith( "g_tColor", StringComparison.Ordinal ) );
@@ -111,16 +111,16 @@ public class MaterialCompileTests
 	[TestMethod]
 	public void MaterialTextIsTypedAsKeyValues()
 	{
-		var quoted = VmatSource.Parse( "\"Layer0\"\n{\n\t\"shader\"\t\t\"shaders/tools_sprite.shader_c\"\n\t\"F_ALPHA_TEST\"\t\t\"2\"\n\t\"g_flAlphaTestReference\"\t\t\"0.300000\"\n\t\"g_vOverrideColor\"\t\t\"[1.000000 0.5 0.000000 1.000000]\"\n\t\"TextureColor\"\t\t\"materials\\tools\\x.tga\"\n\t\"Attributes\"\n\t{\n\t\t\"tools.toolsmaterial\"\t\t\"1\"\n\t}\n}\n" );
-		Assert.AreEqual( "shaders/tools_sprite.shader", MaterialCompile.ShaderName( quoted.Shader ) );
+		var quoted = VmatSource.Parse( "\"Layer0\"\n{\n\t\"shader\"\t\t\"shaders/tools/tools_sprite.shader_c\"\n\t\"F_ALPHA_TEST\"\t\t\"2\"\n\t\"g_flAlphaTestReference\"\t\t\"0.300000\"\n\t\"g_vOverrideColor\"\t\t\"[1.000000 0.5 0.000000 1.000000]\"\n\t\"TextureColor\"\t\t\"materials\\tools\\x.tga\"\n\t\"Attributes\"\n\t{\n\t\t\"tools.toolsmaterial\"\t\t\"1\"\n\t}\n}\n" );
+		Assert.AreEqual( "shaders/tools/tools_sprite.shader", MaterialCompile.ShaderName( quoted.Shader ) );
 		Assert.AreEqual( 2, quoted.Features["F_ALPHA_TEST"] );
 		Assert.AreEqual( VmatSource.Kind.Float, VmatSource.TypeOf( quoted.Value( "g_flAlphaTestReference" ) ) );
 		Assert.AreEqual( VmatSource.Kind.Vector, VmatSource.TypeOf( quoted.Value( "g_vOverrideColor" ) ) );
 		Assert.AreEqual( "materials\\tools\\x.tga", quoted.Value( "TextureColor" ), "backslashes are kept" );
 		Assert.AreEqual( ("tools.toolsmaterial", "1"), quoted.Attributes.Single() );
 
-		var bare = VmatSource.Parse( "// THIS FILE IS AUTO-GENERATED\n\nLayer0\n{\n\tshader \"shaders/gizmo/gizmo_line.shader\"\n\n\tF_TRANSLUCENT 1\n\t//---- Line Thickness ----\n\tg_LineThickness \"1.000\"\n\tAttributes\n\t{\n\t\ttools.toolsmaterial \"1\"\n\t}\n}" );
-		Assert.AreEqual( "shaders/gizmo/gizmo_line.shader", MaterialCompile.ShaderName( bare.Shader ) );
+		var bare = VmatSource.Parse( "// THIS FILE IS AUTO-GENERATED\n\nLayer0\n{\n\tshader \"shaders/tools/gizmo/gizmo_line.shader\"\n\n\tF_TRANSLUCENT 1\n\t//---- Line Thickness ----\n\tg_LineThickness \"1.000\"\n\tAttributes\n\t{\n\t\ttools.toolsmaterial \"1\"\n\t}\n}" );
+		Assert.AreEqual( "shaders/tools/gizmo/gizmo_line.shader", MaterialCompile.ShaderName( bare.Shader ) );
 		Assert.AreEqual( 1, bare.Features["F_TRANSLUCENT"] );
 		Assert.AreEqual( VmatSource.Kind.Float, VmatSource.TypeOf( bare.Value( "g_LineThickness" ) ) );
 		Assert.AreEqual( "shaders/complex.shader", MaterialCompile.ShaderName( "complex.vfx" ) );
@@ -133,11 +133,11 @@ public class MaterialCompileTests
 	[TestMethod]
 	public void MaterialDataAndTexturesAreWritten()
 	{
-		var material = VmatSource.Parse( "\"Layer0\"\n{\n\t\"shader\"\t\t\"shaders/tools_sprite.shader_c\"\n\t\"F_ALPHA_TEST\"\t\t\"1\"\n\t\"F_TEXTURED\"\t\t\"1\"\n\t\"g_flAlphaTestReference\"\t\t\"0.3\"\n\t\"g_vTint\"\t\t\"[1 0.5 0 1]\"\n\t\"TextureColor\"\t\t\"materials/tools/handle_circle_color.tga\"\n\t\"Attributes\"\n\t{\n\t\t\"tools.toolsmaterial\"\t\t\"1\"\n\t}\n}\n" );
-		var inputs = MaterialInputs.Read( Module( "tools_sprite" ), material.Features );
-		var compiled = MaterialCompile.Compile( material, "materials/tools/handle_circle.vmat", "shaders/tools_sprite.shader", inputs, _ => false );
+		var material = VmatSource.Parse( "\"Layer0\"\n{\n\t\"shader\"\t\t\"shaders/tools/tools_sprite.shader_c\"\n\t\"F_ALPHA_TEST\"\t\t\"1\"\n\t\"F_TEXTURED\"\t\t\"1\"\n\t\"g_flAlphaTestReference\"\t\t\"0.3\"\n\t\"g_vTint\"\t\t\"[1 0.5 0 1]\"\n\t\"TextureColor\"\t\t\"materials/tools/handle_circle_color.tga\"\n\t\"Attributes\"\n\t{\n\t\t\"tools.toolsmaterial\"\t\t\"1\"\n\t}\n}\n" );
+		var inputs = MaterialInputs.Read( Module( "tools/tools_sprite" ), material.Features );
+		var compiled = MaterialCompile.Compile( material, "materials/tools/handle_circle.vmat", "shaders/tools/tools_sprite.shader", inputs, _ => false );
 
-		StringAssert.Contains( compiled.Data, "m_shaderName = \"shaders/tools_sprite.shader\"" );
+		StringAssert.Contains( compiled.Data, "m_shaderName = \"shaders/tools/tools_sprite.shader\"" );
 		StringAssert.Contains( compiled.Data, "{ m_name = \"F_ALPHA_TEST\" m_nValue = 1 }" );
 		StringAssert.Contains( compiled.Data, "{ m_name = \"g_flAlphaTestReference\" m_flValue = 0.3 }" );
 		StringAssert.Contains( compiled.Data, "{ m_name = \"g_vTint\" m_value = [ 1.0, 0.5, 0.0, 1.0 ] }" );
@@ -165,8 +165,8 @@ public class MaterialCompileTests
 		var blendable = MaterialCompile.Compile( blend, "materials/x.vmat", "shaders/blendable.shader", MaterialInputs.Read( Module( "blendable" ), blend.Features ), _ => false );
 		StringAssert.Contains( blendable.Data, "m_shaderVersion = 1\n" );
 
-		var sprite = VmatSource.Parse( "Layer0 { shader \"shaders/tools_sprite.shader\" }" );
-		var tools = MaterialCompile.Compile( sprite, "materials/y.vmat", "shaders/tools_sprite.shader", MaterialInputs.Read( Module( "tools_sprite" ), sprite.Features ), _ => false );
+		var sprite = VmatSource.Parse( "Layer0 { shader \"shaders/tools/tools_sprite.shader\" }" );
+		var tools = MaterialCompile.Compile( sprite, "materials/y.vmat", "shaders/tools/tools_sprite.shader", MaterialInputs.Read( Module( "tools/tools_sprite" ), sprite.Features ), _ => false );
 		StringAssert.Contains( tools.Data, "m_shaderVersion = 0\n" );
 	}
 
@@ -177,8 +177,8 @@ public class MaterialCompileTests
 	[TestMethod]
 	public void AttributesAreTypedAsTheNativeCompilerTypedThem()
 	{
-		var material = VmatSource.Parse( "Layer0 { shader \"shaders/tools_sprite.shader\" Attributes { eyes \"1\" } SystemAttributes { PhysicsSurfaceProperties \"flesh\" } }" );
-		var compiled = MaterialCompile.Compile( material, "materials/x.vmat", "shaders/tools_sprite.shader", MaterialInputs.Read( Module( "tools_sprite" ), material.Features ), _ => false );
+		var material = VmatSource.Parse( "Layer0 { shader \"shaders/tools/tools_sprite.shader\" Attributes { eyes \"1\" } SystemAttributes { PhysicsSurfaceProperties \"flesh\" } }" );
+		var compiled = MaterialCompile.Compile( material, "materials/x.vmat", "shaders/tools/tools_sprite.shader", MaterialInputs.Read( Module( "tools/tools_sprite" ), material.Features ), _ => false );
 
 		StringAssert.Contains( compiled.Data, "{ m_name = \"eyes\" m_nValue = 1 }" );
 		StringAssert.Contains( compiled.Data, "{ m_name = \"eyes\" m_flValue = 1.0 }" );
@@ -190,8 +190,8 @@ public class MaterialCompileTests
 	[TestMethod]
 	public void NamedCompiledTexturesAreKept()
 	{
-		var material = VmatSource.Parse( "Layer0 { shader \"shaders/tools_sprite.shader\" F_TEXTURED 1 g_tColorA \"materials/x.vtex_c\" }" );
-		var compiled = MaterialCompile.Compile( material, "materials/x.vmat", "shaders/tools_sprite.shader", MaterialInputs.Read( Module( "tools_sprite" ), material.Features ), _ => false );
+		var material = VmatSource.Parse( "Layer0 { shader \"shaders/tools/tools_sprite.shader\" F_TEXTURED 1 g_tColorA \"materials/x.vtex_c\" }" );
+		var compiled = MaterialCompile.Compile( material, "materials/x.vmat", "shaders/tools/tools_sprite.shader", MaterialInputs.Read( Module( "tools/tools_sprite" ), material.Features ), _ => false );
 		Assert.AreEqual( 0, compiled.Generated.Count );
 		CollectionAssert.AreEqual( new[] { "materials/x.vtex" }, compiled.Prerequisites.ToArray() );
 		StringAssert.Contains( compiled.Data, "m_pValue = resource:\"materials/x.vtex\"" );
@@ -351,7 +351,7 @@ public class MaterialCompileTests
 	[DataRow( "vertex_color", "", "nBoneIndex:BlendIndices:BLENDINDICES0 vBlendWeight:BlendWeight:BLENDWEIGHT0 vColor:Color:COLOR0 vNormalOs:OptionallyCompressedTangentFrame:NORMAL0 vPositionOs:PosXyz:POSITION0 vTangentUOs_flTangentVSign:TangentU_SignV:TANGENT0 vTexCoord:LowPrecisionUv:TEXCOORD0 vLightmapUV:LightmapUV:TEXCOORD3 nInstanceTransformID:InstanceTransformUv:TEXCOORD13 nVertexIndex:MorphIndex:TEXCOORD14 nVertexCacheIndex:MorphIndex:TEXCOORD15" )]
 	[DataRow( "glass", "", "nBoneIndex:BlendIndices:BLENDINDICES0 vBlendWeight:BlendWeight:BLENDWEIGHT0 vNormalOs:OptionallyCompressedTangentFrame:NORMAL0 vPositionOs:PosXyz:POSITION0 vTangentUOs_flTangentVSign:TangentU_SignV:TANGENT0 vTexCoord:LowPrecisionUv:TEXCOORD0 vTexCoord2:LowPrecisionUv1:TEXCOORD1 vLightmapUV:LightmapUV:TEXCOORD3 nInstanceTransformID:InstanceTransformUv:TEXCOORD13 nVertexIndex:MorphIndex:TEXCOORD14 nVertexCacheIndex:MorphIndex:TEXCOORD15" )]
 	[DataRow( "water_simple", "", "nBoneIndex:BlendIndices:BLENDINDICES0 vBlendWeight:BlendWeight:BLENDWEIGHT0 vNormalOs:OptionallyCompressedTangentFrame:NORMAL0 vPositionOs:PosXyz:POSITION0 vTangentUOs_flTangentVSign:TangentU_SignV:TANGENT0 vTexCoord:LowPrecisionUv:TEXCOORD0 vTexCoord2:LowPrecisionUv1:TEXCOORD1 vLightmapUV:LightmapUV:TEXCOORD3 nInstanceTransformID:InstanceTransformUv:TEXCOORD13 nVertexIndex:MorphIndex:TEXCOORD14 nVertexCacheIndex:MorphIndex:TEXCOORD15" )]
-	[DataRow( "tools_solid", "", "vColor:Color:COLOR0 vNormalOs:OptionallyCompressedTangentFrame:NORMAL0 vPositionOs:PosXyz:POSITION0 nInstanceTransformID:InstanceTransformUv:TEXCOORD13" )]
+	[DataRow( "tools/tools_solid", "", "vColor:Color:COLOR0 vNormalOs:OptionallyCompressedTangentFrame:NORMAL0 vPositionOs:PosXyz:POSITION0 nInstanceTransformID:InstanceTransformUv:TEXCOORD13" )]
 	[DataRow( "terrain", "", "PositionAndLod:PosXyz:POSITION0 InstanceID:InstanceTransformUv:SV_InstanceID0" )]
 	public void SurfacesGiveTheirShadersVertexInputs( string shader, string feature, string expected )
 	{

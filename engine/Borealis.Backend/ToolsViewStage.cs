@@ -6,12 +6,12 @@ using System.Threading;
 namespace Borealis.Backend;
 
 /// <summary>
-/// The engine's tools view pixel stage (<c>shaders/tools_view.shader</c>, a standalone module), which colour draws in a tools
+/// The engine's tools view pixel stage (<c>shaders/tools/tools_view.shader</c>, a standalone module), which colour draws in a tools
 /// pass draw with (<see cref="ToolsPass"/>, <see cref="ToolsViews"/>): each keeps its own vertex stage, whatever made it.
 /// </summary>
 internal static class ToolsViewStage
 {
-	const string Path = "shaders/tools_view.shader";
+	const string Path = "shaders/tools/tools_view.shader";
 
 	sealed class Loaded
 	{

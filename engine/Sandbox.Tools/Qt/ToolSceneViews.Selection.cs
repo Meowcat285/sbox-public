@@ -54,7 +54,7 @@ internal static partial class ToolSceneViews
 		static readonly StringToken EnabledMaskName = "EnabledMask";
 		static readonly StringToken EnabledTintName = "EnabledTint";
 
-		readonly Material maskMaterial = Material.FromShader( "shaders/tools_selection_mask.shader" );
+		readonly Material maskMaterial = Material.FromShader( "shaders/tools/tools_selection_mask.shader" );
 		readonly RenderAttributes attributes = new();
 
 		readonly List<SceneObject> selected = new();

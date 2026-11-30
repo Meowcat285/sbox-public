@@ -28,7 +28,7 @@ public class ToolsViewTests : RenderGpuTest
 	public void GeometricViewsDrawEveryDraw( bool gpuDriven )
 	{
 		using var backend = new BackendDevice( Device ) { GpuDriven = gpuDriven, GpuDrivenGeometry = gpuDriven };
-		if ( backend.Shaders.Load( "shaders/tools_view.shader" ) is null ) Missing.Content( "tools_view.shader isn't built" );
+		if ( backend.Shaders.Load( "shaders/tools/tools_view.shader" ) is null ) Missing.Content( "tools_view.shader isn't built" );
 
 		var previousHost = RenderHost.Current;
 		RenderHost.Current = new BackendRenderHost( backend );
