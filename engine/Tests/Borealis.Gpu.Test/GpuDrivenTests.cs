@@ -1698,6 +1698,36 @@ public class GpuDrivenTests : RenderGpuTest
 	}
 
 	/// <summary>
+	/// A skinned mesh whose block of the vertex cache reaches past <see cref="BackendDevice.MaxVertexIds"/> vertices gets a
+	/// geometry record for its draws from the cache (it drew classic, and its classic draw read past the ids): the ids widen
+	/// to the next power of two, for both paths, and records made before keep the narrower ids they read.
+	/// </summary>
+	[TestMethod]
+	public void VertexCacheDrawsPastTheVertexIdsGetRecords()
+	{
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
+		var tables = backend.GpuDrivenTables;
+		var layout = backend.Layout( new VertexLayout( 12, [new VertexLayout.Field( VertexSemantic.Position, 0, VertexFormat.Float3, 0 )] ) );
+		var (slot, offset) = tables.AddVertices( new byte[1024] );
+
+		var narrow = tables.VertexCacheGeometry( slot, offset, layout, 1000, 0, 0 );
+		Assert.AreNotEqual( 0u, narrow, "a draw within the ids" );
+		_ = backend.VertexIds;
+		Assert.AreEqual( BackendDevice.MaxVertexIds, backend.VertexIdCount, "the ids start at native's count" );
+
+		var wide = tables.VertexCacheGeometry( slot, offset, layout, 100_000, 50_000, BackendDevice.MaxVertexIds + 20_000 );
+		Assert.AreNotEqual( 0u, wide, "a draw past them gets a record" );
+		Assert.AreNotEqual( narrow, wide );
+		Assert.AreEqual( narrow, tables.VertexCacheGeometry( slot, offset, layout, 1000, 0, 0 ), "and the narrower one is kept" );
+
+		var ids = backend.VertexIdsFor( BackendDevice.MaxVertexIds + 120_000 );
+		Assert.AreEqual( BackendDevice.MaxVertexIds * 2, backend.VertexIdCount, "the classic ids widen to the next power of two" );
+		Assert.AreEqual( ids, backend.VertexIds, "and are what classic draws bind" );
+		Assert.AreEqual( 0u, tables.VertexCacheGeometry( slot, offset, layout, 16, 0, BackendDevice.VertexIdLimit ), "past what floats count, none" );
+		Device.WaitIdle();
+	}
+
+	/// <summary>
 	/// A page all of whose meshes have gone (their models freed) is freed at a frame's start, with the records keyed by its
 	/// slot, so a page that takes the slot later doesn't find them; one that still holds a mesh stays. The page being filled
 	/// goes too once it's empty (a map unloaded left two 56 MiB index pages behind), and the next mesh starts a new one.

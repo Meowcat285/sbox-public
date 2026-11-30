@@ -721,22 +721,24 @@ internal sealed class GpuDrivenTables : IDisposable
 	const int VertexIdSemantic = (int)VertexSemantic.TexCoord * 16 + 14, CacheVertexSemantic = (int)VertexSemantic.TexCoord * 16 + 15;
 
 	readonly Dictionary<(int Page, long Offset, VertexLayout Layout, int Count, int FirstVertexId, int FirstCacheVertex), uint> cacheGeometryRecords = new();
-	(int Slot, long Offset) vertexIds = (-1, 0);
+	(int Slot, long Offset, int Count) vertexIds = (-1, 0, 0);
 
 	/// <summary>
-	/// 0, 1, 2 ... as floats, <see cref="BackendDevice.MaxVertexIds"/> of them, in a vertex page (made the first time it's
-	/// asked for): what a vertex-cache draw's geometry record reads its vertex ids from, as its classic draw binds
-	/// <see cref="BackendDevice.VertexIds"/> on streams 2 and 3.
+	/// 0, 1, 2 ... as floats, at least <paramref name="count"/> of them (<see cref="BackendDevice.MaxVertexIds"/> at first,
+	/// then the next power of two up to <see cref="BackendDevice.VertexIdLimit"/>), in a vertex page, made the first time
+	/// they're asked for: what a vertex-cache draw's geometry record reads its vertex ids from, as its classic draw binds
+	/// <see cref="BackendDevice.VertexIds"/> on streams 2 and 3. A narrower stream stays where it is for the records that read it.
 	/// </summary>
-	(int Slot, long Offset) VertexIds()
+	(int Slot, long Offset, int Count) VertexIds( int count )
 	{
 		lock ( pagesLock )
 		{
-			if ( vertexIds.Slot >= 0 ) return vertexIds;
-			var ids = new float[BackendDevice.MaxVertexIds];
+			if ( vertexIds.Slot >= 0 && count <= vertexIds.Count ) return vertexIds;
+			var size = (int)Math.Min( Math.Max( System.Numerics.BitOperations.RoundUpToPowerOf2( (uint)Math.Max( count, 1 ) ), BackendDevice.MaxVertexIds ), BackendDevice.VertexIdLimit );
+			var ids = new float[size];
 			for ( int i = 0; i < ids.Length; i++ ) ids[i] = i;
 			var (_, offset, slot) = AddVertexStream( MemoryMarshal.AsBytes( ids.AsSpan() ) );
-			return vertexIds = (slot, offset);
+			return vertexIds = (slot, offset, size);
 		}
 	}
 
@@ -745,13 +747,15 @@ internal sealed class GpuDrivenTables : IDisposable
 	/// writes them, and its two vertex id streams from <see cref="VertexIds"/> - <c>TEXCOORD14</c> from its first vertex
 	/// among its mesh's draws, <c>TEXCOORD15</c> from its vertex buffer's place in the mesh's block of the cache - which its
 	/// classic draw binds on streams 2 and 3. A vertex's place in the cache is then its instance's cache offset (its base
-	/// entry's) plus <c>TEXCOORD15</c>, as the shaders' <c>D_CS_VERTEX_ANIMATION</c> code reads it. 0 when the ids run out.
+	/// entry's) plus <c>TEXCOORD15</c>, as the shaders' <c>D_CS_VERTEX_ANIMATION</c> code reads it. The ids widen to what the
+	/// draw reaches; 0 past <see cref="BackendDevice.VertexIdLimit"/>.
 	/// </summary>
 	public uint VertexCacheGeometry( int slot, long offset, VertexLayout layout, int count, int firstVertexId, int firstCacheVertex )
 	{
-		var max = BackendDevice.MaxVertexIds;
-		if ( firstVertexId < 0 || firstCacheVertex < 0 || firstVertexId >= max || firstCacheVertex + count > max ) return 0;
-		var ids = VertexIds();
+		var limit = BackendDevice.VertexIdLimit;
+		if ( firstVertexId < 0 || firstCacheVertex < 0 || count < 0 || firstVertexId >= limit || (long)firstCacheVertex + count > limit ) return 0;
+		var ids = VertexIds( Math.Max( firstCacheVertex + count, firstVertexId + 1 ) );
+		var max = ids.Count;
 		lock ( cacheGeometryRecords )
 		{
 			var key = (slot, offset, layout, count, firstVertexId, firstCacheVertex);

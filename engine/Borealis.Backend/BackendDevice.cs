@@ -5389,30 +5389,46 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		vertexCacheCapacity = capacity;
 	}
 
-	/// <summary>Vertices <see cref="VertexIds"/> numbers (native's <c>VERTEX_ID_BUFFER_MAX_VERTICES</c>).</summary>
+	/// <summary>Vertices <see cref="VertexIds"/> numbers at first (native's <c>VERTEX_ID_BUFFER_MAX_VERTICES</c>).</summary>
 	internal const int MaxVertexIds = 131072;
 
+	/// <summary>The most vertex ids can number (<see cref="VertexIdsFor"/>): a float holds every whole number up to 2^24.</summary>
+	internal const int VertexIdLimit = 1 << 24;
+
 	BufferHandle vertexIds;
+	int vertexIdCount;
 
 	/// <summary>
 	/// 0, 1, 2 ... as floats, one per vertex (native's <c>SCENESYSTEMVB_INSTANCE_VERTEX_ID</c>): bound at an offset, it gives
-	/// a vertex-cache draw's vertices their place in the cache.
+	/// a vertex-cache draw's vertices their place in the cache. <see cref="VertexIdCount"/> of them.
 	/// </summary>
-	internal BufferHandle VertexIds
+	internal BufferHandle VertexIds => VertexIdsFor( MaxVertexIds );
+
+	/// <summary>How many <see cref="VertexIds"/> numbers now.</summary>
+	internal int VertexIdCount => Volatile.Read( ref vertexIdCount );
+
+	/// <summary>
+	/// <see cref="VertexIds"/>, numbering at least <paramref name="count"/> vertices (up to <see cref="VertexIdLimit"/>): a
+	/// model whose vertex-cache draws reach further widens it as it loads, to the next power of two. A narrower buffer it
+	/// replaces is kept, as draws recorded before may bind it, and goes with the device.
+	/// </summary>
+	internal BufferHandle VertexIdsFor( int count )
 	{
-		get
+		lock ( vertexCacheLock )
 		{
-			lock ( vertexCacheLock )
-			{
-				if ( vertexIds.IsValid ) return vertexIds;
-				var ids = new float[MaxVertexIds];
-				for ( int i = 0; i < ids.Length; i++ ) ids[i] = i;
-				var buffer = Gpu.CreateBuffer( new BufferInfo { Size = ids.Length * sizeof( float ), Usage = BufferUsage.Vertex, Name = "Borealis vertex ids" } );
-				Gpu.WriteBuffer( buffer, System.Runtime.InteropServices.MemoryMarshal.AsBytes( ids.AsSpan() ) );
-				return vertexIds = buffer;
-			}
+			if ( vertexIds.IsValid && count <= vertexIdCount ) return vertexIds;
+			var size = (int)Math.Min( Math.Max( System.Numerics.BitOperations.RoundUpToPowerOf2( (uint)Math.Max( count, 1 ) ), MaxVertexIds ), VertexIdLimit );
+			var ids = new float[size];
+			for ( int i = 0; i < ids.Length; i++ ) ids[i] = i;
+			var buffer = Gpu.CreateBuffer( new BufferInfo { Size = ids.Length * sizeof( float ), Usage = BufferUsage.Vertex, Name = "Borealis vertex ids" } );
+			Gpu.WriteBuffer( buffer, System.Runtime.InteropServices.MemoryMarshal.AsBytes( ids.AsSpan() ) );
+			if ( vertexIds.IsValid ) narrowerVertexIds.Add( vertexIds );
+			Volatile.Write( ref vertexIdCount, size );
+			return vertexIds = buffer;
 		}
 	}
+
+	readonly List<BufferHandle> narrowerVertexIds = new();
 
 	/// <summary>The frame's composite morph atlas, which <see cref="BackendMorphs"/> queue meshes in.</summary>
 	internal MorphAtlas Morphs => morphs ??= new MorphAtlas( this );

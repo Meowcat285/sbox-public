@@ -315,12 +315,32 @@ public sealed class BackendModel : GpuMesh, IBackendGeometry, ISkinnedGeometry
 		return (int)Math.Min( bytes, (long)mesh.IndexBuffers[buffer].Count * size );
 	}
 
+	/// <summary>
+	/// The vertex ids a model's vertex-cache draws read: past its skinned meshes' draws' vertices (their first vertex among
+	/// the mesh's draws) and their blocks of the cache.
+	/// </summary>
+	static int VertexIdsNeeded( ModelFile file )
+	{
+		long needed = 0;
+		foreach ( var mesh in file.Meshes )
+		{
+			if ( !Animated( mesh ) ) continue;
+			long draws = 0, block = 0;
+			foreach ( var call in mesh.DrawCalls ) draws += call.VertexCount;
+			foreach ( var buffer in mesh.VertexBuffers ) block += buffer.Count;
+			needed = Math.Max( needed, Math.Max( draws, block ) );
+		}
+
+		return (int)Math.Min( needed, int.MaxValue );
+	}
+
 	void Make( ModelFile file )
 	{
 		var gpu = device.Gpu;
 
-		// The vertex ids its vertex-cache draws read, made here rather than while a frame records
-		if ( file.Meshes.Any( Animated ) ) _ = device.VertexIds;
+		// The vertex ids its vertex-cache draws read, made here rather than while a frame records, as many as its widest
+		// mesh's draws and block of the cache need
+		if ( file.Meshes.Any( Animated ) ) _ = device.VertexIdsFor( VertexIdsNeeded( file ) );
 
 		for ( int m = 0; m < file.Meshes.Count; m++ )
 		{
