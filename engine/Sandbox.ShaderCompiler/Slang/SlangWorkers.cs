@@ -58,8 +58,27 @@ internal static class SlangWorkers
 	/// <summary>Whether the calling thread is a compile thread.</summary>
 	internal static bool OnCompileThread => compileThread;
 
-	/// <summary>How long a compile thread waits for a job before it ends (all but the last).</summary>
-	internal static TimeSpan IdleTimeout { get; set; } = TimeSpan.FromSeconds( 30 );
+	/// <summary>
+	/// How long a compile thread waits for a job before it ends (all but the last). Set, it applies to the threads already
+	/// waiting too: they wait again from then for the new time.
+	/// </summary>
+	internal static TimeSpan IdleTimeout
+	{
+		get
+		{
+			lock ( queue ) return idleTimeout;
+		}
+		set
+		{
+			lock ( queue )
+			{
+				idleTimeout = value;
+				Monitor.PulseAll( queue );
+			}
+		}
+	}
+
+	static TimeSpan idleTimeout = TimeSpan.FromSeconds( 30 );
 
 	/// <summary>Compile threads alive now, for tests.</summary>
 	internal static int Threads
@@ -134,7 +153,7 @@ internal static class SlangWorkers
 					}
 
 					waiting++;
-					var woken = Monitor.Wait( queue, IdleTimeout );
+					var woken = Monitor.Wait( queue, idleTimeout );
 					waiting--;
 					if ( woken || queue.Count > 0 || closed ) continue;
 
