@@ -613,7 +613,7 @@ public class ShaderDrawTests : GpuTest
 		var extra = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-rewrite-extra-{Guid.NewGuid():N}" );
 		System.IO.Directory.CreateDirectory( extra );
 		var compiled = System.IO.Path.Combine( folder, "shaders", "rewrite_test.shader_c" );
-		System.IO.File.WriteAllBytes( compiled, CoreUnlit() );
+		System.IO.File.WriteAllBytes( compiled, VfxUnlit() );
 		try
 		{
 			using var backend = new Borealis.Backend.BackendDevice( Device );
@@ -630,7 +630,7 @@ public class ShaderDrawTests : GpuTest
 			backend.Shaders.FileWritten( "/shaders/another.shader_c" );
 			Assert.AreSame( first, backend.Shaders.Load( "shaders/rewrite_test.shader" ), "another shader's file written" );
 
-			System.IO.File.WriteAllBytes( compiled, CoreUnlit() );
+			System.IO.File.WriteAllBytes( compiled, VfxUnlit() );
 			System.IO.File.SetLastWriteTimeUtc( compiled, DateTime.UtcNow.AddMinutes( 1 ) );
 			backend.Shaders.FileWritten( "/shaders/rewrite_test.shader_c" );
 			var rewritten = backend.Shaders.Load( "shaders/rewrite_test.shader" );
@@ -655,7 +655,7 @@ public class ShaderDrawTests : GpuTest
 		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-remount-{Guid.NewGuid():N}" );
 		System.IO.Directory.CreateDirectory( System.IO.Path.Combine( folder, "old" ) );
 		System.IO.Directory.CreateDirectory( System.IO.Path.Combine( folder, "new" ) );
-		var unlit = CoreUnlit();
+		var unlit = VfxUnlit();
 		var oldFile = System.IO.Path.Combine( folder, "old", "remount_test.shader_c" );
 		var newFile = System.IO.Path.Combine( folder, "new", "remount_test.shader_c" );
 		System.IO.File.WriteAllBytes( oldFile, unlit );
@@ -710,8 +710,8 @@ public class ShaderDrawTests : GpuTest
 		System.IO.Directory.CreateDirectory( System.IO.Path.Combine( folder, "b" ) );
 		var a = System.IO.Path.Combine( folder, "a", "same_file_test.shader_c" );
 		var b = System.IO.Path.Combine( folder, "b", "same_file_test.shader_c" );
-		System.IO.File.WriteAllBytes( a, CoreUnlit() );
-		System.IO.File.WriteAllBytes( b, CoreUnlit() );
+		System.IO.File.WriteAllBytes( a, VfxUnlit() );
+		System.IO.File.WriteAllBytes( b, VfxUnlit() );
 		try
 		{
 			using var backend = new Borealis.Backend.BackendDevice( Device );
@@ -792,7 +792,7 @@ public class ShaderDrawTests : GpuTest
 		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-older-miss-{Guid.NewGuid():N}" );
 		System.IO.Directory.CreateDirectory( folder );
 		var compiled = System.IO.Path.Combine( folder, "older_miss_test.shader_c" );
-		System.IO.File.WriteAllBytes( compiled, CoreUnlit() );
+		System.IO.File.WriteAllBytes( compiled, VfxUnlit() );
 		using var sampled = new System.Threading.ManualResetEventSlim();
 		using var release = new System.Threading.ManualResetEventSlim();
 		try
@@ -884,7 +884,7 @@ public class ShaderDrawTests : GpuTest
 		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-hlsl-written-{Guid.NewGuid():N}" );
 		System.IO.Directory.CreateDirectory( folder );
 		var compiled = System.IO.Path.Combine( folder, "hlsl_written_test.shader_c" );
-		System.IO.File.WriteAllBytes( compiled, CoreUnlit() );
+		System.IO.File.WriteAllBytes( compiled, VfxUnlit() );
 		try
 		{
 			using var backend = new Borealis.Backend.BackendDevice( Device );
@@ -926,10 +926,10 @@ public class ShaderDrawTests : GpuTest
 	{
 		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-unreadable-preferred-{Guid.NewGuid():N}" );
 		foreach ( var dir in (string[])["fallback/shaders", "mounted"] ) System.IO.Directory.CreateDirectory( System.IO.Path.Combine( folder, dir ) );
-		System.IO.File.WriteAllBytes( System.IO.Path.Combine( folder, "fallback/shaders/unreadable_preferred_test.shader_c" ), CoreUnlit() );
-		System.IO.File.WriteAllBytes( System.IO.Path.Combine( folder, "fallback/shaders/unreadable_on_test.shader_c" ), CoreUnlit() );
+		System.IO.File.WriteAllBytes( System.IO.Path.Combine( folder, "fallback/shaders/unreadable_preferred_test.shader_c" ), VfxUnlit() );
+		System.IO.File.WriteAllBytes( System.IO.Path.Combine( folder, "fallback/shaders/unreadable_on_test.shader_c" ), VfxUnlit() );
 		var mountedFile = System.IO.Path.Combine( folder, "mounted", "preferred.shader_c" );
-		System.IO.File.WriteAllBytes( mountedFile, CoreUnlit() );
+		System.IO.File.WriteAllBytes( mountedFile, VfxUnlit() );
 		try
 		{
 			using var backend = new Borealis.Backend.BackendDevice( Device );
@@ -1210,11 +1210,8 @@ public class ShaderDrawTests : GpuTest
 		}
 	}
 
-	/// <summary>A compiled vfx shader: the test content's unlit (the game's own may be a Slang compile).</summary>
+	/// <summary>A compiled vfx shader: the test content's frozen unlit. The game's own may be a Slang compile, which loads as a module instead.</summary>
 	static byte[] VfxUnlit() => ShaderFileTests.Files.Read( "shaders/unlit.shader" );
-
-	// The game's unlit, whatever its format here
-	static byte[] CoreUnlit() => ContentFiles.FindGame().Read( "shaders/unlit.shader" );
 
 	static Vector4 Half4( byte[] pixels, int x, int y )
 	{
