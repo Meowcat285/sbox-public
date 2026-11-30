@@ -191,7 +191,7 @@ public class GraphicsContextScopeTests : GpuTest
 		}
 		finally
 		{
-			Directory.Delete( folder, true );
+			DeleteFolder( folder );
 		}
 	}
 
@@ -293,6 +293,142 @@ public class GraphicsContextScopeTests : GpuTest
 		} );
 	}
 
+	const string SampledColor = "Texture2D g_tColor < Attribute( \"Color\" ); >;\n";
+	const string StorageColor = "RWTexture2D<float4> g_tColor < Attribute( \"Color\" ); >;\n";
+
+	/// <summary>
+	/// The same attributes, found readable for a shader that samples a texture, are looked at again for a shader that binds
+	/// the same name as a storage image: the texture goes to General for it, as its descriptor has it, and takes its writes.
+	/// </summary>
+	[TestMethod]
+	public void AShaderBindingTheSameNameAsStorageMovesItToGeneral()
+	{
+		WithModules( [("samples_color_test", TestModule( SampledColor, "return g_tColor.Load( int3( int2( i.vPosition.xy ), 0 ) );" )), ("writes_color_test", TestModule( StorageColor, "g_tColor[int2( i.vPosition.xy )] = float4( 0, 1, 0, 1 ); return float4( 1, 0, 0, 1 );" ))], ( list, context, shaders ) =>
+		{
+			var main = context.CreateTarget( Size, Size, Format.RGBA8Unorm, name: "Main" );
+			var color = context.CreateTarget( Size, Size, Format.RGBA8Unorm, name: "Colour" );
+			context.SetTarget( color );
+			context.Clear( new Vector4( 0, 0, 1, 1 ) );
+			context.SetTarget( main );
+			var attributes = new ShaderAttributes();
+			attributes.Set( "Color", color );
+			Assert.IsTrue( context.DrawVertices( shaders[0], attributes, Quad( -1, 1 ), VertexStreamLayout.EngineVertex, 4, PrimitiveTopology.TriangleStrip ) );
+			Assert.IsTrue( context.DrawVertices( shaders[0], attributes, Quad( -1, 1 ), VertexStreamLayout.EngineVertex, 4, PrimitiveTopology.TriangleStrip ) );
+			Assert.AreEqual( ImageLayout.ShaderRead, context.LayoutOf( color ), "sampled" );
+
+			Assert.IsTrue( context.DrawVertices( shaders[1], attributes, Quad( -1, 1 ), VertexStreamLayout.EngineVertex, 4, PrimitiveTopology.TriangleStrip ) );
+			Assert.AreEqual( ImageLayout.General, context.LayoutOf( color ), "written as a storage image by the other shader" );
+			Near( (0, 255, 0, 255), Pixel( Finish( context, color ), Size, 8, 8 ), "what the storage writes left" );
+		} );
+	}
+
+	/// <summary>
+	/// A draw reading through a storage image what the draw before it wrote there waits for that write: for an ordinary
+	/// texture the scope ends and the texture is ordered after the write in the layout it stays in (with the colour after
+	/// the scope); for a storage mip of the target, the next draw's scope starts after the last one's, the mip back in
+	/// ColorTarget and out again. Each reads the first draw's green.
+	/// </summary>
+	[TestMethod]
+	public void AStorageImageWrittenByOneDrawIsReadByTheNext()
+	{
+		const string target = "RWTexture2D<float4> g_tOut < Attribute( \"Out\" ); >;\n";
+		WithModules( [("writes_color_test", TestModule( StorageColor, "g_tColor[int2( i.vPosition.xy )] = float4( 0, 1, 0, 1 ); return float4( 1, 0, 0, 1 );" )),
+			("reads_color_test", TestModule( StorageColor, "return g_tColor[int2( i.vPosition.xy )];" )),
+			("writes_mip_test", TestModule( target, "g_tOut[int2( i.vPosition.xy ) / 2] = float4( 0, 1, 0, 1 ); return float4( 1, 0, 0, 1 );" )),
+			("reads_mip_test", TestModule( target, "return g_tOut[int2( i.vPosition.xy ) / 2];" ))], ( list, context, shaders ) =>
+		{
+			var main = context.CreateTarget( Size, Size, Format.RGBA8Unorm, mips: 2, name: "Main" );
+			var color = context.CreateTarget( Size, Size, Format.RGBA8Unorm, name: "Colour" );
+			context.SetTarget( color );
+			context.Clear( new Vector4( 0, 0, 1, 1 ) );
+			context.SetTarget( main );
+			context.Clear( new Vector4( 0, 0, 0, 1 ) );
+			var attributes = new ShaderAttributes();
+			attributes.Set( "Color", color );
+			Assert.IsTrue( context.DrawVertices( shaders[0], attributes, Quad( -1, 0 ), VertexStreamLayout.EngineVertex, 4, PrimitiveTopology.TriangleStrip ) );
+			var barriers = list.BarrierDetail.Images;
+			Assert.IsTrue( context.DrawVertices( shaders[1], attributes, Quad( -1, 0 ), VertexStreamLayout.EngineVertex, 4, PrimitiveTopology.TriangleStrip ) );
+			Assert.AreEqual( 2, list.BarrierDetail.Images - barriers, "the storage image after its write, and the colour after the scope" );
+
+			var mip1 = new ShaderAttributes();
+			mip1.Set( "Out", context.View( main, 1 ) );
+			Assert.IsTrue( context.DrawVertices( shaders[2], mip1, Quad( 0, 1 ), VertexStreamLayout.EngineVertex, 4, PrimitiveTopology.TriangleStrip ) );
+			barriers = list.BarrierDetail.Images;
+			Assert.IsTrue( context.DrawVertices( shaders[3], mip1, Quad( 0, 1 ), VertexStreamLayout.EngineVertex, 4, PrimitiveTopology.TriangleStrip ) );
+			Assert.AreEqual( 2, list.BarrierDetail.Images - barriers, "mip 1 after the scope that wrote it, and mip 0 after its store" );
+
+			var pixels = Finish( context, main );
+			Near( (0, 255, 0, 255), Pixel( pixels, Size, 8, 8 ), "the left half, read from the storage image written before" );
+			Near( (0, 255, 0, 255), Pixel( pixels, Size, 48, 8 ), "the right half, read from the mip written before" );
+		} );
+	}
+
+	/// <summary>
+	/// What a draw reaches of each texture is gathered by mip before any layout's chosen. One mip bound both sampled and as a
+	/// storage image (of the target, or of another texture, or within a whole texture's binding) is refused before anything's
+	/// recorded; mip 0 of a texture sampled and its mip 1 written keep their own layouts: the texture in General with mip 0
+	/// readable, each mip moved once (two image barriers, beside the target's), and mip 1 holding what was sampled.
+	/// </summary>
+	[TestMethod]
+	public void SampledAndStorageBindingsOfATextureAreGatheredByMip()
+	{
+		const string mixed = "Texture2D g_tColor < Attribute( \"Color\" ); >;\nRWTexture2D<float4> g_tOut < Attribute( \"Out\" ); >;\n";
+		WithModules( [("mixed_test", TestModule( mixed, "float4 c = g_tColor.Load( int3( int2( i.vPosition.xy ), 0 ) ); g_tOut[int2( i.vPosition.xy ) / 2] = c; return c;" ))], ( list, context, shaders ) =>
+		{
+			var main = context.CreateTarget( Size, Size, Format.RGBA8Unorm, mips: 2, name: "Main" );
+			var other = context.CreateTarget( Size, Size, Format.RGBA8Unorm, mips: 2, name: "Other" );
+			context.SetTarget( other );
+			context.Clear( new Vector4( 0.5f, 0.5f, 0.5f, 1 ) );
+			context.SetTarget( main );
+			context.Clear( new Vector4( 0, 0, 0, 1 ) );
+
+			void Refused( TextureHandle texture, bool whole, string what )
+			{
+				var attributes = new ShaderAttributes();
+				if ( whole ) attributes.Set( "Color", texture );
+				else attributes.Set( "Color", context.View( texture, 1 ) );
+				attributes.Set( "Out", context.View( texture, 1 ) );
+				Assert.ThrowsException<InvalidOperationException>( () => context.DrawVertices( shaders[0], attributes, Quad( -1, 1 ), VertexStreamLayout.EngineVertex, 4, PrimitiveTopology.TriangleStrip ), what );
+			}
+
+			Refused( main, false, "the target's mip 1, sampled and written" );
+			Refused( other, false, "another texture's mip 1, sampled and written" );
+			Refused( other, true, "another texture sampled whole and its mip 1 written" );
+
+			var disjoint = new ShaderAttributes();
+			disjoint.Set( "Color", context.View( other, 0 ) );
+			disjoint.Set( "Out", context.View( other, 1 ) );
+			var barriers = list.BarrierDetail.Images;
+			Assert.IsTrue( context.DrawVertices( shaders[0], disjoint, Quad( -1, 1 ), VertexStreamLayout.EngineVertex, 4, PrimitiveTopology.TriangleStrip ) );
+			Assert.AreEqual( 3, list.BarrierDetail.Images - barriers, "mip 0 to ShaderRead and mip 1 to General, each once, and the target" );
+			Assert.AreEqual( ImageLayout.General, context.LayoutOf( other ) );
+
+			var mip = Device.CreateBuffer( new BufferInfo { Size = Size * Size, Memory = MemoryLocation.Readback, Name = "Mip 1" } );
+			context.CopyToBuffer( other, mip, 1 );
+			var pixels = Finish( context, main );
+			Near( (128, 128, 128, 255), Pixel( pixels, Size, 8, 8 ), "mip 0 sampled" );
+			Near( (128, 128, 128, 255), Pixel( Device.Map( mip ).ToArray(), Size / 2, 8, 8 ), "mip 1 written with it" );
+			Device.Destroy( mip );
+		} );
+	}
+
+	// A test's folder, gone: the module cache can still be writing a file into it as the backend goes, so a few tries
+	static void DeleteFolder( string folder )
+	{
+		for ( int attempt = 0; ; attempt++ )
+		{
+			try
+			{
+				if ( Directory.Exists( folder ) ) Directory.Delete( folder, true );
+				return;
+			}
+			catch ( IOException ) when ( attempt < 10 )
+			{
+				System.Threading.Thread.Sleep( 100 );
+			}
+		}
+	}
+
 	// A clip-space quad from x0 to x1, top to bottom
 	static ReadOnlySpan<byte> Quad( float x0, float x1 )
 	{
@@ -324,7 +460,7 @@ public class GraphicsContextScopeTests : GpuTest
 		}
 		finally
 		{
-			Directory.Delete( folder, true );
+			DeleteFolder( folder );
 		}
 	}
 

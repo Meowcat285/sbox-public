@@ -200,6 +200,74 @@ public class MaterialReloadTests : GpuTest
 		}
 	}
 
+	/// <summary>
+	/// A material's first load one of whose textures can't be read (thrown), as a model's, as one loaded for good and as a
+	/// two-sided copy, holds nothing it read and leaves nothing holding the material; loaded again without it, it holds its
+	/// textures once, and a model's released goes with them.
+	/// </summary>
+	[TestMethod]
+	public void AFailedFirstLoadHoldsNothing()
+	{
+		const string corrupt = "materials/test/held_load_corrupt.vtex";
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-held-load-corrupt-{Guid.NewGuid():N}" );
+		System.IO.Directory.CreateDirectory( System.IO.Path.Combine( folder, "materials", "test" ) );
+		System.IO.File.WriteAllText( System.IO.Path.Combine( folder, "materials", "test", "held_load_corrupt.vtex_c" ), "version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 1\n" );
+		try
+		{
+			using var backend = new BackendDevice( Device );
+			backend.Content.Add( folder );
+			var bad = WithTextures( "shaders/standard.shader", new Dictionary<string, string> { ["g_tColor"] = First, ["g_tNormal"] = corrupt } );
+			var good = Colored( First );
+			var loads = new (string Path, Func<string, GpuMaterial> Load)[]
+			{
+				("materials/test/held_load_model.vmat", backend.ModelMaterial),
+				("materials/test/held_load_pinned.vmat", backend.LoadMaterial),
+				("materials/test/held_load_two_sided.vmat", backend.LoadTwoSidedMaterial),
+			};
+
+			foreach ( var (path, load) in loads )
+			{
+				backend.ReadAhead( path, bad );
+				try
+				{
+					load( path );
+					Assert.Inconclusive( "the unreadable texture didn't throw" );
+				}
+				catch ( System.IO.InvalidDataException )
+				{
+				}
+
+				Assert.AreEqual( 0, backend.TextureLife( First ).Holders, $"{path}: the texture read before the bad one isn't held" );
+				Assert.AreEqual( 0, backend.TextureLife( corrupt ).Holders, $"{path}: nor the bad one" );
+				Assert.AreEqual( 0, backend.MaterialHolds( path ), $"{path}: the material holds nothing" );
+
+				backend.ReadAhead( path, good );
+				if ( load( path ) is not ConvertedMaterial ) { Assert.Inconclusive( "standard isn't drawn as a surface here" ); return; }
+				Assert.AreEqual( 1, backend.TextureLife( First ).Holders, $"{path}: loaded again, its texture held once" );
+				Assert.AreEqual( 1, backend.MaterialHolds( path ) );
+				if ( path == loads[0].Path )
+				{
+					var freed = backend.MaterialsFreed;
+					backend.ReleaseModelMaterial( path );
+					Assert.AreEqual( freed + 1, backend.MaterialsFreed, "the model's material goes: the failed load didn't hold it" );
+					Assert.AreEqual( 0, backend.TextureLife( First ).Holders );
+				}
+				else if ( path == loads[1].Path )
+				{
+					// Replaced by a reload, so the next path starts with it held by nothing
+					Assert.IsTrue( backend.ReloadMaterialFrom( path, Colored( Second ) ) );
+					Assert.AreEqual( 0, backend.TextureLife( First ).Holders, $"{path}: replaced, let go" );
+				}
+			}
+
+			Device.WaitIdle();
+		}
+		finally
+		{
+			System.IO.Directory.Delete( folder, true );
+		}
+	}
+
 	/// <summary>A reload notice for a material that isn't loaded (the engine sends one for every reloaded path) reads nothing.</summary>
 	[TestMethod]
 	public void AReloadOfAMaterialNotLoadedReadsNothing()

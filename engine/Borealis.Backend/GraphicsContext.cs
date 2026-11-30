@@ -30,6 +30,13 @@ public sealed class GraphicsContext
 	const int ReadableKept = 4;
 	readonly ShaderAttributes[] readableSets = new ShaderAttributes[ReadableKept];
 	readonly int[] readableRevisions = new int[ReadableKept], readableEpochs = new int[ReadableKept];
+
+	// Textures a draw or dispatch wrote as storage images since anything was last ordered after them: in General, which a
+	// next access keeps, so it waits for the write with a barrier of its own
+	readonly HashSet<TextureHandle> storageWrites = new();
+
+	// The variant each readable set was found readable for: another shader (or variant) may bind the same names otherwise
+	readonly ShaderVariant[] readableVariants = new ShaderVariant[ReadableKept];
 	int readableNext;
 
 	Format targetFormat, depthFormat;
@@ -98,6 +105,8 @@ public sealed class GraphicsContext
 		List = list;
 		rendering = false;
 		scopeTargetMips = scopeDepthMips = scopeTargetStorageMips = 0;
+		scopeMixed.Clear();
+		drawMixed.Clear();
 		Target = default;
 		Depth = default;
 		DepthSlice = 0;
@@ -168,6 +177,7 @@ public sealed class GraphicsContext
 	{
 		layouts.Remove( texture );
 		dispatched.Remove( texture );
+		storageWrites.Remove( texture );
 		// Removing while enumerating is allowed; this runs for every texture a block releases, so it allocates nothing
 		foreach ( var (key, view) in mipViews )
 		{
@@ -1398,6 +1408,7 @@ public sealed class GraphicsContext
 		quadIndices = default;
 		identityTransform = default;
 		Array.Clear( readableSets );
+		Array.Clear( readableVariants );
 	}
 
 	/// <summary>Gives <paramref name="attributes"/> the identity transform unless they set one, as every draw does, so drawing doesn't change a kept set.</summary>
@@ -1506,12 +1517,14 @@ public sealed class GraphicsContext
 
 		var samplesDepth = false;
 		ulong targetMips = 0, depthMips = 0, targetStorageMips = 0;
-		var reflected = variant;
+		// The variant that binds them (none for a surface): how it binds each name is part of what was found readable
+		var reflected = variant ?? (shader is null ? null : drawer.Variant( shader, attributes, mode ));
 		var known = false;
-		for ( int i = 0; i < ReadableKept && !known; i++ ) known = ReferenceEquals( readableSets[i], attributes ) && readableRevisions[i] == attributes.Revision && readableEpochs[i] == layoutEpoch;
+		for ( int i = 0; i < ReadableKept && !known; i++ ) known = ReferenceEquals( readableSets[i], attributes ) && readableRevisions[i] == attributes.Revision && readableEpochs[i] == layoutEpoch && ReferenceEquals( readableVariants[i], reflected );
 		if ( !known )
 		{
 			var targets = false;
+			drawAccess.Clear();
 			foreach ( var (name, value) in attributes.Values )
 			{
 				// A texture, or a mip view of one (whose layout is the caller's unless it's of an attachment)
@@ -1568,19 +1581,29 @@ public sealed class GraphicsContext
 					}
 				}
 
-				// A storage image goes to General, where its descriptor has it; and isn't kept readable
-				var wanted = storage ? ImageLayout.General : ImageLayout.ShaderRead;
+				// Its mips as this binding reaches them (a texture's own binding samples them all, and writes mip 0), gathered
+				// by texture before any layout's chosen: one binding of a texture mustn't move the mips another uses
+				var bits = view.IsValid ? (mip < 64 ? 1UL << mip : 0) : storage ? 1UL : ulong.MaxValue;
+				ref var access = ref CollectionsMarshal.GetValueRefOrAddDefault( drawAccess, texture, out _ );
+				if ( storage ) access.Written |= bits;
+				else access.Sampled |= bits;
 				targets |= storage;
-				if ( Layout( texture ) == wanted ) continue;
-				EndScope();
-				Transition( texture, wanted );
 			}
+
+			// The target's mips: sampled and written in the same mip can't be both layouts
+			if ( (targetMips & targetStorageMips) != 0 )
+			{
+				drawAccess.Clear();
+				throw new InvalidOperationException( $"A mip of the target is both sampled and written as a storage image (mips 0x{targetMips & targetStorageMips:X})." );
+			}
+
+			ReadableForDraw();
 
 			if ( !targets )
 			{
 				var slot = Array.IndexOf( readableSets, attributes );
 				if ( slot < 0 ) slot = readableNext++ % ReadableKept;
-				(readableSets[slot], readableRevisions[slot], readableEpochs[slot]) = (attributes, attributes.Revision, layoutEpoch);
+				(readableSets[slot], readableRevisions[slot], readableEpochs[slot], readableVariants[slot]) = (attributes, attributes.Revision, layoutEpoch, reflected);
 			}
 		}
 
@@ -1599,8 +1622,9 @@ public sealed class GraphicsContext
 		}
 
 		// A depth-writing scope also takes depth-test-only draws unless they sample the attachment; a scope takes draws
-		// sampling only the attachments' mips it has readable
-		var mipsReadable = (targetMips & ~scopeTargetMips) == 0 && (depthMips & ~scopeDepthMips) == 0 && (targetStorageMips & ~scopeTargetStorageMips) == 0;
+		// sampling only the attachments' mips it has readable, and none writing the target's mips as storage (each such
+		// draw's scope starts after the last one's writes, ending in a barrier back to ColorTarget)
+		var mipsReadable = (targetMips & ~scopeTargetMips) == 0 && (depthMips & ~scopeDepthMips) == 0 && targetStorageMips == 0;
 		if ( rendering && mipsReadable && (scopeDepth == depth || scopeDepth == DepthUse.Write && depth == DepthUse.ReadOnly && !samplesDepth) ) return depth == DepthUse.None ? Format.Unknown : depthFormat;
 		EndScope();
 
@@ -1619,6 +1643,8 @@ public sealed class GraphicsContext
 		scopeDepthMips = depthMips;
 		scopeTargetMips = targetMips;
 		scopeTargetStorageMips = targetStorageMips;
+		scopeMixed.AddRange( drawMixed );
+		drawMixed.Clear();
 		if ( Target.IsValid )
 		{
 			// The colour too, loaded after the last scope's store to it (a split scope's stays in ColorTarget)
@@ -1634,6 +1660,61 @@ public sealed class GraphicsContext
 	}
 
 	/// <summary>
+	/// Before a draw: the layouts its textures' bindings want, by what it reaches of each (<see cref="drawAccess"/>). One
+	/// only sampled is in ShaderRead; one written as a storage image in General, after what wrote it as one last; one
+	/// sampled in some mips and written in others in General with the sampled mips in ShaderRead for the scope. One
+	/// sampled and written in the same mips is refused.
+	/// </summary>
+	void ReadableForDraw()
+	{
+		foreach ( var (texture, (sampled, written)) in drawAccess )
+		{
+			if ( written == 0 )
+			{
+				if ( Layout( texture ) == ImageLayout.ShaderRead ) continue;
+				EndScope();
+				Transition( texture, ImageLayout.ShaderRead );
+				continue;
+			}
+
+			if ( (sampled & written) != 0 )
+			{
+				drawAccess.Clear();
+				throw new InvalidOperationException( $"'{gpu.InfoOf( texture ).Name}' is both sampled and written as a storage image in the same mips." );
+			}
+
+			if ( Layout( texture ) != ImageLayout.General )
+			{
+				EndScope();
+				Transition( texture, ImageLayout.General );
+			}
+			else if ( storageWrites.Contains( texture ) )
+			{
+				EndScope();
+				TransitionForWrite( texture, ImageLayout.General );
+			}
+
+			if ( sampled != 0 )
+			{
+				EndScope();
+				MaskBarriers( texture, sampled, ImageLayout.General, ImageLayout.ShaderRead );
+				drawMixed.Add( (texture, sampled) );
+			}
+
+			storageWrites.Add( texture );
+		}
+
+		drawAccess.Clear();
+	}
+
+	// What a draw reaches of each texture it binds that isn't an attachment, by mip: sampled, and written as storage
+	readonly Dictionary<TextureHandle, (ulong Sampled, ulong Written)> drawAccess = new();
+
+	// Textures in General whose sampled mips are in ShaderRead: for the draw being prepared, and for the open scope (put
+	// back in General as it ends)
+	readonly List<(TextureHandle Texture, ulong Mask)> drawMixed = new(), scopeMixed = new();
+
+	/// <summary>
 	/// Before a draw: what dispatches wrote goes to <see cref="ImageLayout.ShaderRead"/>, as a bindless descriptor samples it,
 	/// except what the draw binds itself (its attributes' textures take the layouts their bindings want).
 	/// </summary>
@@ -1641,7 +1722,15 @@ public sealed class GraphicsContext
 	{
 		foreach ( var texture in dispatched )
 		{
-			if ( Layout( texture ) == ImageLayout.ShaderRead || Binds( attributes, texture ) ) continue;
+			if ( Layout( texture ) == ImageLayout.ShaderRead ) continue;
+
+			// One the draw binds itself takes the layout its binding wants, after what the dispatch wrote
+			if ( Binds( attributes, texture ) )
+			{
+				storageWrites.Add( texture );
+				continue;
+			}
+
 			EndScope();
 			Transition( texture, ImageLayout.ShaderRead );
 		}
@@ -1681,6 +1770,8 @@ public sealed class GraphicsContext
 		if ( scopeTargetStorageMips != 0 ) MaskBarriers( Target, scopeTargetStorageMips, ImageLayout.General, ImageLayout.ColorTarget );
 		if ( scopeDepthMips != 0 ) MaskBarriers( Depth, scopeDepthMips, ImageLayout.ShaderRead, scopeDepth == DepthUse.Write ? ImageLayout.DepthTarget : ImageLayout.DepthReadOnly );
 		scopeTargetMips = scopeDepthMips = scopeTargetStorageMips = 0;
+		foreach ( var (texture, mask) in scopeMixed ) MaskBarriers( texture, mask, ImageLayout.ShaderRead, ImageLayout.General );
+		scopeMixed.Clear();
 	}
 
 	ImageLayout Layout( TextureHandle texture ) => layouts.TryGetValue( texture, out var layout ) ? layout : ImageLayout.ShaderRead;
@@ -1704,6 +1795,7 @@ public sealed class GraphicsContext
 			return;
 		}
 
+		if ( storageWrites.Count > 0 ) storageWrites.Remove( texture );
 		List.Barrier( new TextureBarrier
 		{
 			Texture = texture,
@@ -1728,6 +1820,7 @@ public sealed class GraphicsContext
 		if ( GraphMeasure.Listing ) GraphMeasure.Used( List, texture.Index, texture.Generation, null, (int)layout, from != layout );
 		if ( from == layout ) return;
 
+		if ( storageWrites.Count > 0 ) storageWrites.Remove( texture );
 		List.Barrier( new TextureBarrier
 		{
 			Texture = texture,

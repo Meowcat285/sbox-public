@@ -2096,18 +2096,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			life.Pinned = true;
 
 			// Its textures held by it, as its reloads' are, so a reload that replaces them lets them go
-			var holds = new List<string>();
-			var outer = collectingTextures;
-			collectingTextures = holds;
-			try
-			{
-				material = LoadFileMaterial( path );
-			}
-			finally
-			{
-				collectingTextures = outer;
-			}
-
+			material = LoadHolding( path, out var holds );
 			if ( material is not null ) (life.Holds ??= new())[material] = holds;
 			SetFeaturesOnMaterial( material, new Dictionary<string, int> { [BackendMaterial.RenderBackfaces] = 1 } );
 			return twoSidedMaterials[path] = material;
@@ -2128,16 +2117,34 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			var life = LifeOf( path );
 			life.Pinned = true;
 			if ( sharedMaterials.TryGetValue( path, out var material ) ) return material;
-			var outer = collectingTextures;
-			collectingTextures = life.Textures ??= new List<string>();
-			try
-			{
-				return sharedMaterials[path] = LoadFileMaterial( path );
-			}
-			finally
-			{
-				collectingTextures = outer;
-			}
+			material = LoadHolding( path, out var holds );
+			(life.Textures ??= new List<string>()).AddRange( holds );
+			return sharedMaterials[path] = material;
+		}
+	}
+
+	/// <summary>
+	/// <see cref="LoadFileMaterial"/>, the textures it reads held in <paramref name="holds"/> for the caller to give its
+	/// owner. Under sharedMaterials' lock. When a texture can't be read (thrown), those it held are let go before the throw
+	/// goes on, so a load that failed holds nothing and one tried again holds its textures once.
+	/// </summary>
+	GpuMaterial LoadHolding( string path, out List<string> holds )
+	{
+		var held = holds = new List<string>();
+		var outer = collectingTextures;
+		collectingTextures = held;
+		try
+		{
+			return LoadFileMaterial( path );
+		}
+		catch
+		{
+			ReleaseTextures( held );
+			throw;
+		}
+		finally
+		{
+			collectingTextures = outer;
 		}
 	}
 
@@ -2209,20 +2216,17 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		lock ( sharedMaterials )
 		{
 			var life = LifeOf( path );
-			life.Holders++;
-			if ( sharedMaterials.TryGetValue( path, out var material ) ) return material;
+			if ( sharedMaterials.TryGetValue( path, out var material ) )
+			{
+				life.Holders++;
+				return material;
+			}
 
-			// The textures it reads by path are held by it
-			var outer = collectingTextures;
-			collectingTextures = life.Textures ??= new List<string>();
-			try
-			{
-				return sharedMaterials[path] = LoadFileMaterial( path );
-			}
-			finally
-			{
-				collectingTextures = outer;
-			}
+			// The textures it reads by path are held by it; a load that throws holds nothing, nor is it held
+			material = LoadHolding( path, out var holds );
+			life.Holders++;
+			(life.Textures ??= new List<string>()).AddRange( holds );
+			return sharedMaterials[path] = material;
 		}
 	}
 
