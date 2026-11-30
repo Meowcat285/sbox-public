@@ -1063,8 +1063,19 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 		=> Variant( library, mode, key, combos, attributes, out _ );
 
 	internal ShaderVariant Variant( ShaderLibrary library, string mode, string key, Func<string, int?> combos, Func<string, int?> attributes, out bool pending )
+		=> Variant( library, mode, key, null, combos, attributes, out pending, out _ );
+
+	/// <summary>
+	/// <see cref="Variant(ShaderLibrary, string, string, Func{string, int?}, Func{string, int?})"/> for a key made from
+	/// <paramref name="keyed"/>, the inputs as they were (null: whatever they are): <paramref name="stale"/>, and nothing
+	/// looked up, made or kept, when they've been widened since (<see cref="Widen"/>), so the key no longer tells apart what
+	/// it must; the caller makes its key again.
+	/// </summary>
+	internal ShaderVariant Variant( ShaderLibrary library, string mode, string key, ShaderInputs keyed, Func<string, int?> combos, Func<string, int?> attributes, out bool pending, out bool stale )
 	{
 		pending = false;
+		stale = keyed is not null && !ReferenceEquals( keyed, Inputs );
+		if ( stale ) return null;
 		if ( Volatile.Read( ref variants ).TryGetValue( key, out var known ) ) return known;
 
 		ShaderFile shader;
@@ -1073,6 +1084,8 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 		bool twoSided;
 		ShaderInputs inputs;
 		lock ( variantsGate ) (shader, features, loaded, twoSided, inputs) = (Shader, Features, loads, drawsTwoSided, Inputs);
+		stale = keyed is not null && !ReferenceEquals( keyed, inputs );
+		if ( stale ) return null;
 
 		// Made outside the lock: making one loads the shader's combos and reads the attributes, which take locks of their own.
 		// Not kept while its module compiles: its programs draw until then. A two-sided material's is two-sided whatever its
@@ -1107,7 +1120,7 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 	/// material of its shader: a variant made with them isn't kept under a key that doesn't tell their values apart, and those
 	/// made before are dropped. True when it widened, so the variant just made isn't kept.
 	/// </summary>
-	bool Widen( ShaderInputs inputs, List<string> missing )
+	internal bool Widen( ShaderInputs inputs, List<string> missing )
 	{
 		if ( missing is null || inputs is null ) return false;
 
@@ -1155,6 +1168,9 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 
 	Dictionary<string, ShaderVariant> gpuDrivenVariants = new();
 
+	/// <summary>Whether a variant is kept under <paramref name="key"/> (<paramref name="gpuDriven"/>: a GPU-driven one), for tests.</summary>
+	internal bool Keeps( string key, bool gpuDriven = false ) => Volatile.Read( ref gpuDriven ? ref gpuDrivenVariants : ref variants ).ContainsKey( key );
+
 	/// <summary>Add a variant made from load <paramref name="loaded"/> to a map, unless another got there first: the one kept.</summary>
 	ShaderVariant Keep( ref Dictionary<string, ShaderVariant> map, string key, ShaderVariant variant, int loaded )
 	{
@@ -1175,8 +1191,14 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 		=> GpuDrivenVariant( library, mode, key, combos, attributes, out _ );
 
 	internal ShaderVariant GpuDrivenVariant( ShaderLibrary library, string mode, string key, Func<string, int?> combos, Func<string, int?> attributes, out bool pending )
+		=> GpuDrivenVariant( library, mode, key, null, combos, attributes, out pending, out _ );
+
+	/// <summary><see cref="GpuDrivenVariant(ShaderLibrary, string, string, Func{string, int?}, Func{string, int?})"/> for a key made from <paramref name="keyed"/>, as <see cref="Variant(ShaderLibrary, string, string, ShaderInputs, Func{string, int?}, Func{string, int?}, out bool, out bool)"/>.</summary>
+	internal ShaderVariant GpuDrivenVariant( ShaderLibrary library, string mode, string key, ShaderInputs keyed, Func<string, int?> combos, Func<string, int?> attributes, out bool pending, out bool stale )
 	{
 		pending = false;
+		stale = keyed is not null && !ReferenceEquals( keyed, Inputs );
+		if ( stale ) return null;
 		if ( Volatile.Read( ref gpuDrivenVariants ).TryGetValue( key, out var known ) ) return known;
 
 		ShaderFile shader;
@@ -1185,6 +1207,8 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 		bool twoSided;
 		ShaderInputs inputs;
 		lock ( variantsGate ) (shader, features, loaded, twoSided, inputs) = (Shader, Features, loads, drawsTwoSided, Inputs);
+		stale = keyed is not null && !ReferenceEquals( keyed, inputs );
+		if ( stale ) return null;
 
 		// Made outside the lock, as Variant's are; two-sided as they are
 		ShaderVariant variant;

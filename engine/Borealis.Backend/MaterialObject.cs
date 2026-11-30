@@ -784,7 +784,14 @@ internal sealed class MaterialObject
 		}
 	}
 
-	/// <summary>Binds an immediate draw; sets are reused per attribute structure and only constants rewritten, so pass bindings resolve whole only when structure, material or a bound set changed.</summary>
+	/// <summary>
+	/// Binds an immediate draw; sets are reused per attribute structure and only constants rewritten, so pass bindings resolve
+	/// whole only when structure, material or a bound set changed. An immediate object keeps no material constants of its own
+	/// (<see cref="ConstantVariant"/>): its layout makes them pass bindings (<see cref="MaterialLayout.PassSlots"/>), written for
+	/// each draw into this frame's region of the pass constants buffer and bound at a dynamic offset, so what its sets point
+	/// at is that buffer, alive for the cache's life, and the material's textures; the sets themselves stay while
+	/// <see cref="SetEntry.LastUsed"/> moves on, and one evicted is made again.
+	/// </summary>
 	public void BindImmediate( CommandList list, ref PipelineHandle bound, BackendMaterial material, int materialVersion, PassBindings pass )
 	{
 		if ( bound != Pipeline )
@@ -799,7 +806,7 @@ internal sealed class MaterialObject
 		var state = structure >= 0 ? node.ForStructure( structure, material is null ? Resolved.ImmediateLeaves : Resolved.Leaves ) : node;
 		var values = pass.AttributesEpoch;
 		var frame = cache.Frame;
-		var current = structure >= 0 && state.Structure == structure && state.MaterialVersion == materialVersion && !AnyDead( state ) && ConstantsKept( state, frame );
+		var current = structure >= 0 && state.Structure == structure && state.MaterialVersion == materialVersion && !AnyDead( state );
 		if ( !current || (state.Values != values && !Layout.Refreshable) )
 		{
 			Resolve( state, cache.NextEpoch(), pass );
@@ -818,10 +825,6 @@ internal sealed class MaterialObject
 			list.SetBindingSet( set, entry.Handle, state.Offsets[set] );
 		}
 	}
-
-	// The constant buffers a state's sets point at, touched as its sets are when they're bound again without resolving: false
-	// when they've been taken to be written for other values or retired since, so the state resolves again
-	static bool ConstantsKept( Resolved state, long frame ) => state.LastConstants is not { } constants || constants.TryTouch( state.LastConstantsKey, frame );
 
 	static bool AnyDead( Resolved state )
 	{

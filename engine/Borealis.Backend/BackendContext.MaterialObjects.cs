@@ -287,7 +287,8 @@ internal sealed partial class BackendContext
 			if ( mode is null ) return false;
 			comboLookup ??= name => LookupCombo( Token( name ) );
 			specializationLookup ??= name => Integer( Lookup( Token( name ) ) );
-			variant = m.Variant( device.Shaders, mode, ComboKey( m.Inputs, mode, specializationLayer ), comboLookup, specializationLookup, out var pending );
+			variant = KeyedVariant( m, mode, gpuDriven: false, out var pending );
+			specializationLayer = SpecializationLayer( m.Inputs );
 			if ( TwoSided ) variant = variant?.TwoSided;
 			if ( !pending && variant is not null )
 				(lastMaterial, lastMode, lastEpoch, lastLayerCombos, lastSpecializationLayer, lastVariant, lastTwoSided) = (m, shaderMode.Value, passEpoch, layerCombos, specializationLayer, variant, TwoSided);
@@ -367,8 +368,27 @@ internal sealed partial class BackendContext
 
 	long SpecializationLayer( BackendMaterial.ShaderInputs inputs ) => inputs.Specialization.Length == 0 ? 0 : layerEpoch;
 
-	/// <summary>The variant key <see cref="Variant"/> builds, made once per shader, pass state and object variant inputs.</summary>
-	string ComboKey( BackendMaterial material, string mode ) => ComboKey( material.Inputs, mode );
+	/// <summary>
+	/// The material's variant (or GPU-driven variant) for a mode, keyed from its inputs as they are now: made again with the
+	/// key made again when another worker widened them (<see cref="BackendMaterial.Variant(ShaderLibrary, string, string, BackendMaterial.ShaderInputs, Func{string, int?}, Func{string, int?}, out bool, out bool)"/>)
+	/// between the key and the variant, so a key that doesn't tell an attribute's values apart never finds or keeps one made
+	/// with a value of it. <paramref name="byValue"/> makes the key from the values alone (<see cref="ComboKeyByValue"/>), for
+	/// draws that don't move the pass state on when they change.
+	/// </summary>
+	internal ShaderVariant KeyedVariant( BackendMaterial material, string mode, bool gpuDriven, out bool pending, bool byValue = false )
+	{
+		comboLookup ??= name => LookupCombo( Token( name ) );
+		specializationLookup ??= name => Integer( Lookup( Token( name ) ) );
+		while ( true )
+		{
+			var inputs = material.Inputs;
+			var key = byValue ? ComboKeyByValue( inputs, mode ) : ComboKey( inputs, mode, SpecializationLayer( inputs ) );
+			var variant = gpuDriven
+				? material.GpuDrivenVariant( device.Shaders, mode, key, inputs, comboLookup, specializationLookup, out pending, out var stale )
+				: material.Variant( device.Shaders, mode, key, inputs, comboLookup, specializationLookup, out pending, out stale );
+			if ( !stale ) return variant;
+		}
+	}
 
 	/// <summary>The variant key for a shader's inputs as the draw now would ask, with the object attributes set now.</summary>
 	internal string ComboKey( BackendMaterial.ShaderInputs inputs, string mode ) => ComboKey( inputs, mode, SpecializationLayer( inputs ) );

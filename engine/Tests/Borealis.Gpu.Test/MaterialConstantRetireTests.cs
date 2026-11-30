@@ -223,10 +223,11 @@ public class MaterialConstantRetireTests
 		""";
 
 	/// <summary>
-	/// An immediate dispatch (a material object with no material, <c>ShaderDrawer</c>'s) with the same values every frame,
-	/// next to one whose values change every frame, for longer than what nothing binds is kept
-	/// (<see cref="MaterialObjectCache.EvictAfterFrames"/>): each reads its own values every frame, its sets and constants
-	/// bound again without resolving kept, not evicted or taken for the other's.
+	/// Immediate dispatches (a material object with no material, <c>ShaderDrawer</c>'s), whose material constants are written
+	/// for each draw into the frame's pass constants: one with the same values every frame, then none for longer than what
+	/// nothing binds is kept (<see cref="MaterialObjectCache.EvictAfterFrames"/>), so its sets are evicted, then again; next
+	/// to one whose values change every frame. Each frame's output is reset first, so every value read was written that
+	/// frame: each reads its own values, the sets bound again without resolving, made again after eviction.
 	/// </summary>
 	[TestMethod]
 	[Timeout( 180_000 )]
@@ -247,34 +248,50 @@ public class MaterialConstantRetireTests
 			var shader = backend.Shaders.Load( "shaders/stores_values_test.shader" );
 			Assert.IsNotNull( shader, "the test module loads" );
 
+			// A buffer each, so each binds its own sets (an attribute structure each)
 			var output = device.CreateBuffer( new BufferInfo { Size = 64, Usage = BufferUsage.Storage | BufferUsage.CopySource | BufferUsage.CopyDestination, Name = "Output" } );
+			var hotOutput = device.CreateBuffer( new BufferInfo { Size = 64, Usage = BufferUsage.Storage | BufferUsage.CopySource | BufferUsage.CopyDestination, Name = "Hot output" } );
 			var readback = device.CreateBuffer( new BufferInfo { Size = 64, Memory = MemoryLocation.Readback, Name = "Output readback" } );
-			for ( int frame = 0; frame < MaterialObjectCache.EvictAfterFrames * 2; frame++ )
+			var hotReadback = device.CreateBuffer( new BufferInfo { Size = 64, Memory = MemoryLocation.Readback, Name = "Hot output readback" } );
+			const int sentinel = -12345;
+			const int pause = 8, resume = pause + MaterialObjectCache.EvictAfterFrames + 16;
+			var evicted = backend.MaterialCache.Evicted;
+			var evictedWhilePaused = false;
+			for ( int frame = 0; frame < resume + 16; frame++ )
 			{
+				device.WriteBuffer<int>( output, Enumerable.Repeat( sentinel, 16 ).ToArray() );
+				device.WriteBuffer<int>( hotOutput, Enumerable.Repeat( sentinel, 16 ).ToArray() );
 				device.BeginFrame();
 				backend.MaterialCache.NextEpoch();
+				if ( frame == resume ) evictedWhilePaused = backend.MaterialCache.Evicted > evicted;
 				var list = device.BeginCommandList( QueueType.Graphics, "Stores values" );
 				var context = new GraphicsContext( device, drawer, list );
-				Store( context, 0, 7 );
-				Store( context, 1, 1000 + frame );
+				var hot = frame < pause || frame >= resume;
+				if ( hot ) Store( context, hotOutput, 0, 7 );
+				Store( context, output, 1, 1000 + frame );
 				context.CopyToReadback( output, 0, readback, 64 );
+				context.CopyToReadback( hotOutput, 0, hotReadback, 64 );
 				device.Wait( device.Submit( list ) );
 				context.Release();
 
 				var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, int>( device.Map( readback ).ToArray() ).ToArray();
-				Assert.AreEqual( 7, words[0], $"frame {frame}: the dispatch with the same values" );
+				var hotWords = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, int>( device.Map( hotReadback ).ToArray() ).ToArray();
+				Assert.AreEqual( hot ? 7 : sentinel, hotWords[0], $"frame {frame}: the dispatch with the same values" );
+				Assert.AreEqual( sentinel, words[0], $"frame {frame}: nothing else writes there" );
 				Assert.AreEqual( 1000 + frame, words[1], $"frame {frame}: the dispatch with new values" );
 			}
 
-			Assert.IsTrue( backend.MaterialCache.Frame > MaterialObjectCache.EvictAfterFrames, "past the eviction age" );
+			Assert.IsTrue( evictedWhilePaused, "the paused dispatch's sets were evicted before it drew again" );
 			device.WaitIdle();
 			device.Destroy( readback );
+			device.Destroy( hotReadback );
 			device.Destroy( output );
+			device.Destroy( hotOutput );
 
-			void Store( GraphicsContext context, int slot, int value )
+			void Store( GraphicsContext context, BufferHandle into, int slot, int value )
 			{
 				var attributes = new ShaderAttributes();
-				attributes.Set( "Output", output );
+				attributes.Set( "Output", into );
 				attributes.Set( "Value", value );
 				attributes.Set( "Slot", slot );
 				Assert.IsTrue( context.Dispatch( shader, attributes, 1, 1, 1 ) );

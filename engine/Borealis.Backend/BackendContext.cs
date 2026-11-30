@@ -1286,19 +1286,8 @@ internal sealed partial class BackendContext : GpuContext
 	/// </summary>
 	ShaderVariant Variant( BackendMaterial material, string mode )
 	{
-		// The key DrawWithMaterialObject uses, made once per values; the lookups made once per context
-		comboLookup ??= name => LookupCombo( Token( name ) );
-		specializationLookup ??= name => Integer( Lookup( Token( name ) ) );
-		return VariantFor( material, mode, ComboKeyByValue( material.Inputs, mode ) );
-	}
-
-	/// <summary>
-	/// The material's variant for a mode and combo key, with the lookups made: two-sided while the context draws two-sided
-	/// (<see cref="TwoSided"/>, <see cref="ShaderVariant.TwoSided"/>).
-	/// </summary>
-	ShaderVariant VariantFor( BackendMaterial material, string mode, string key )
-	{
-		var variant = material.Variant( device.Shaders, mode, key, comboLookup, specializationLookup );
+		// The key DrawWithMaterialObject uses, made from the values: this path doesn't move the pass state on
+		var variant = KeyedVariant( material, mode, gpuDriven: false, out _, byValue: true );
 		return TwoSided ? variant?.TwoSided : variant;
 	}
 

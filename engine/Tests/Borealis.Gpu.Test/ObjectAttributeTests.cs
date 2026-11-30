@@ -1,6 +1,7 @@
 using Borealis;
 using Borealis.Backend;
 using Borealis.Gpu;
+using Borealis.Source2;
 using Sandbox;
 
 namespace BorealisGpuTests;
@@ -921,8 +922,8 @@ public class ObjectAttributeTests : RenderGpuTest
 	[TestMethod]
 	public void SuccessiveObjectsKeyTheirOwnSpecialization()
 	{
-		using var backend = new BackendDevice( Device, Fixtures.WithCompiledShaders() );
-		if ( backend.Shaders.Load( "shaders/unlit.shader" ) is not { } shader ) { Missing.Content( "unlit isn't compiled" ); return; }
+		using var backend = new BackendDevice( Device );
+		if ( new[] { "generic", "simple", "bark" }.Select( n => backend.Shaders.Load( $"shaders/{n}.shader" ) ).FirstOrDefault( s => s is not null ) is not { } shader ) { Missing.Content( "No compiled game shader" ); return; }
 		using var context = (BackendContext)backend.CreateContext();
 		var inputs = new BackendMaterial.ShaderInputs( shader, ["TestSpecialized"] );
 
@@ -947,5 +948,146 @@ public class ObjectAttributeTests : RenderGpuTest
 		Assert.AreEqual( none, Key( unset ), "the first object's again" );
 		Assert.AreEqual( on, Key( three ) );
 		Device.WaitIdle();
+	}
+
+	/// <summary>
+	/// A draw whose key was made from a material's inputs before another worker widened them (a module stage that
+	/// specializes on an attribute the compiled programs don't list) finds and keeps nothing under that key, which no longer
+	/// tells the attribute's values apart: an object that leaves the attribute unset would draw the other's variant. Made
+	/// again from the widened inputs, the key has the value, and the variant is kept under it alone; both for classic and
+	/// GPU-driven variants.
+	/// </summary>
+	[TestMethod]
+	public void AKeyMadeBeforeInputsWidenedKeepsNothing()
+	{
+		using var backend = new BackendDevice( Device );
+		using var context = (BackendContext)backend.CreateContext();
+		var three = new BackendParameters();
+		three.Set( BackendContext.Token( "TestSpecialized" ), 3 );
+		context.SetObjectAttributes( three );
+		static int? Specialized( string name ) => name == "TestSpecialized" ? 3 : null;
+
+		// A shader each: widened inputs are the shader's, for every material of it
+		var shaders = new[] { "generic", "simple", "bark", "surface_test_rock" }.Select( n => backend.Shaders.Load( $"shaders/{n}.shader" ) ).Where( s => s is { Modes.Count: > 0 } ).Take( 2 ).ToList();
+		if ( shaders.Count < 2 ) { Missing.Content( "Not two compiled game shaders" ); return; }
+		foreach ( var (shader, gpuDriven) in new[] { (shaders[0], false), (shaders[1], true) } )
+		{
+			var mode = shader.Modes[0].Name;
+			using var material = new BackendMaterial( "Widened test", shader, null, null );
+			var keyed = material.Inputs;
+			var key = context.ComboKey( keyed, mode );
+			Assert.AreEqual( mode, key, "the attribute isn't in the key yet" );
+
+			// Another worker widens the inputs between this draw's key and its variant
+			Assert.IsTrue( material.Widen( keyed, ["TestSpecialized"] ) );
+			var stale = gpuDriven
+				? material.GpuDrivenVariant( backend.Shaders, mode, key, keyed, static _ => null, Specialized, out _, out var wasStale ) is null && wasStale
+				: material.Variant( backend.Shaders, mode, key, keyed, static _ => null, Specialized, out _, out wasStale ) is null && wasStale;
+			Assert.IsTrue( stale, $"gpuDriven {gpuDriven}: the old key is told stale" );
+			Assert.IsFalse( material.Keeps( key, gpuDriven ), "nothing kept under the key without the value" );
+
+			// The draw's own path makes its key again
+			context.KeyedVariant( material, mode, gpuDriven, out _ );
+			Assert.IsFalse( material.Keeps( key, gpuDriven ), "still nothing under the old key" );
+			Assert.IsTrue( material.Keeps( $"{mode};#TestSpecialized=3", gpuDriven ), "kept under the key with the value" );
+		}
+
+		Device.WaitIdle();
+	}
+
+	/// <summary>A backend's modules, with one shader's module still compiling while <see cref="Compiling"/>, and once done giving no module (its error variant draws).</summary>
+	sealed class OneCompiling( Borealis.Source2.Shaders.IShaderModules modules, Borealis.Source2.Shaders.ShaderFile compiling ) : Borealis.Source2.Shaders.IShaderModules
+	{
+		public volatile bool Compiling = true;
+		bool Ours( Borealis.Source2.Shaders.ShaderFile shader ) => ReferenceEquals( shader, compiling );
+		public bool Has( Borealis.Source2.Shaders.ShaderFile shader ) => Ours( shader ) || modules.Has( shader );
+		public Borealis.Source2.Shaders.ModuleProgram Compile( Borealis.Source2.Shaders.ShaderFile shader, Borealis.Source2.Shaders.ShaderMode mode, ReadOnlySpan<int> features, Func<string, int?> dynamicCombos, Func<string, int?> attributes ) =>
+			Ours( shader ) ? (Compiling ? Borealis.Source2.Shaders.ModuleProgram.Pending : null) : modules.Compile( shader, mode, features, dynamicCombos, attributes );
+		public IReadOnlyList<(int State, Borealis.Source2.Shaders.ShaderVariable Variable)> PixelRenderStates( Borealis.Source2.Shaders.ShaderFile shader, Borealis.Source2.Shaders.ShaderMode mode, ReadOnlySpan<int> features ) =>
+			Ours( shader ) ? [] : modules.PixelRenderStates( shader, mode, features );
+		public Borealis.Source2.Shaders.ShaderFile Describe( string compiledPath ) => modules.Describe( compiledPath );
+		public Borealis.Source2.Shaders.ShaderFile DescribeStandalone( string compiledPath ) => modules.DescribeStandalone( compiledPath );
+		public bool Skips( string compiledPath ) => modules.Skips( compiledPath );
+		public bool HasGpuDriven( Borealis.Source2.Shaders.ShaderFile shader ) => !Ours( shader ) && modules.HasGpuDriven( shader );
+		public Borealis.Source2.Shaders.ModuleProgram CompileGpuDriven( Borealis.Source2.Shaders.ShaderFile shader, Borealis.Source2.Shaders.ShaderMode mode, ReadOnlySpan<int> features, Func<string, int?> dynamicCombos, Func<string, int?> attributes ) =>
+			Ours( shader ) ? null : modules.CompileGpuDriven( shader, mode, features, dynamicCombos, attributes );
+		public IReadOnlyCollection<string> BindingNames( Borealis.Source2.Shaders.ShaderFile shader ) => modules.BindingNames( shader );
+		public bool CoveredByStandardSurface( Borealis.Source2.Shaders.ShaderFile shader ) => Ours( shader ) || modules.CoveredByStandardSurface( shader );
+	}
+
+	/// <summary>
+	/// Two boxes of one package material whose module is still compiling each draw its stand-in, the second as the first,
+	/// frame after frame (the first draw's nothing-to-draw isn't kept for the next); once the compile is done neither does,
+	/// both drawing the material's own variant.
+	/// </summary>
+	[TestMethod]
+	public void EveryDrawOfACompilingMaterialDrawsItsStandIn()
+	{
+		using var backend = new BackendDevice( Device ) { GpuDriven = false, MaterialObjects = true };
+		if ( ContentFiles.FindGame().TryRead( "shaders/complex.shader" ) is not { } compiled ) { Missing.Content( "No compiled complex" ); return; }
+		if ( !backend.Surfaces.HasConversions ) { Assert.Inconclusive( "no surfaces here" ); return; }
+		var shader = Borealis.Source2.Shaders.ShaderFile.ReadOutdated( EmbeddedSourceTests.Outdated( compiled, null ), "shaders/package_compiling_test.shader" );
+		if ( shader.Outdated is null ) { Assert.Inconclusive( "not read as outdated" ); return; }
+		backend.Shaders.Load( BackendDevice.CompilingStandInShader );
+		var modules = new OneCompiling( backend.Shaders.Modules, shader );
+		backend.Shaders.Modules = modules;
+		var file = new Borealis.Source2.Materials.MaterialFile
+		{
+			Name = "materials/test/package_compiling_test.vmat",
+			Shader = shader.Name,
+			Ints = new Dictionary<string, int>(),
+			Floats = new Dictionary<string, float>(),
+			Vectors = new Dictionary<string, float[]>(),
+			Textures = new Dictionary<string, string>(),
+			IntAttributes = new Dictionary<string, int>(),
+		};
+		using var material = new BackendMaterial( "Compiling test", shader, file, null );
+
+		var previousHost = RenderHost.Current;
+		RenderHost.Current = new BackendRenderHost( backend );
+		try
+		{
+			using var system = new RenderSystem { ParallelRecording = false };
+			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Compiling stand-in test" );
+			// A mesh each, so they aren't drawn as instances of one draw
+			RenderMesh[] boxes = [BoxMesh( backend, material ), BoxMesh( backend, material )];
+			var view = new RenderView { Name = "Compiling stand-in test", FieldOfView = 60, ZNear = 4, ZFar = 4000, ClearColor = Color.Black, Viewport = new Rect( 0, 0, Width, Height ) };
+			view.Position = new Vector3( 0, -700, 150 );
+			view.Rotation = Rotation.LookAt( -view.Position.WithZ( view.Position.z - 20 ) );
+
+			RenderWorld World( int count )
+			{
+				var world = new RenderWorld();
+				world.Lighting.SunShadowCascades = 0;
+				for ( int b = 0; b < count; b++ ) world.Add( new MeshObject( boxes[b], new Transform( Centres[b + 1] ) ) );
+				return world;
+			}
+
+			long StandIns( RenderWorld world )
+			{
+				var before = backend.CompilingStandInDraws;
+				backend.BeginFrame();
+				RenderHost.Current.NextFrame();
+				system.Render( world, view, target );
+				Device.WaitIdle();
+				return backend.CompilingStandInDraws - before;
+			}
+
+			var one = World( 1 );
+			var two = World( 2 );
+			StandIns( one );
+			var single = StandIns( one );
+			Assert.IsTrue( single > 0, "a compiling material's draw draws its stand-in" );
+			for ( int frame = 0; frame < 3; frame++ ) Assert.AreEqual( 2 * single, StandIns( two ), $"frame {frame}: each box draws it" );
+
+			modules.Compiling = false;
+			StandIns( two );
+			Assert.AreEqual( 0, StandIns( two ), "compiled: neither draws the stand-in" );
+		}
+		finally
+		{
+			Device.WaitIdle();
+			RenderHost.Current = previousHost;
+		}
 	}
 }

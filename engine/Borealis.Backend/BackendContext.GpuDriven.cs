@@ -478,7 +478,7 @@ internal sealed partial class BackendContext
 
 				comboLookup ??= name => LookupCombo( Token( name ) );
 				specializationLookup ??= name => Integer( Lookup( Token( name ) ) );
-				var variant = m.GpuDrivenVariant( device.Shaders, mode, ComboKey( m, mode ), comboLookup, specializationLookup, out var pending );
+				var variant = KeyedVariant( m, mode, gpuDriven: true, out var pending );
 				pendingPrefix |= pending && i < prefix;
 				if ( variant?.Vertex?.Bytecode is null )
 				{
@@ -2190,7 +2190,7 @@ internal sealed partial class BackendContext
 			}
 
 			var mode = CachedModeName( material.Shader, shaderMode );
-			var now = mode is null ? null : material.GpuDrivenVariant( device.Shaders, mode, ComboKey( material, mode ), comboLookup, specializationLookup );
+			var now = mode is null ? null : KeyedVariant( material, mode, gpuDriven: true, out _ );
 			if ( !SameDrawing( now, variant ) )
 			{
 				current = false;
