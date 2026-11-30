@@ -93,6 +93,8 @@ public class OnDiskCasingTests
 	public void SiblingsThatDifferInCaseAreEachTheirOwn()
 	{
 		File.WriteAllText( Path.Combine( shaders, "Sky.shader" ), "upper" );
+		// Only a volume that keeps case apart holds both (Windows' NTFS folders don't, unless made case-sensitive)
+		if ( File.Exists( Path.Combine( shaders, "sky.shader" ) ) ) Assert.Inconclusive( "The temp folder ignores case: siblings can't differ in case alone there" );
 		File.WriteAllText( Path.Combine( shaders, "sky.shader" ), "lower" );
 		Assert.AreEqual( Path.Combine( shaders, "Sky.shader" ), SlangCompiler.OnDiskCasing( Path.Combine( shaders, "Sky.shader" ) ) );
 		Assert.AreEqual( Path.Combine( shaders, "sky.shader" ), SlangCompiler.OnDiskCasing( Path.Combine( shaders, "sky.shader" ) ) );
