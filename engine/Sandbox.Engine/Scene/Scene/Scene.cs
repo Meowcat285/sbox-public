@@ -558,16 +558,12 @@ public partial class Scene : GameObject
 	internal void PrepareSceneForRendering()
 	{
 		// Prepare scene-owned rendering data before cameras copy it. Child views reuse the snapshot.
-		if ( ThreadSafe.IsMainThread && !ThreadSafe.IsRenderThread )
+		var onMainThread = ThreadSafe.IsMainThread && !ThreadSafe.IsRenderThread;
+		if ( onMainThread )
 		{
 			BorealisGpuRenderBackend.JoinRenderThread();
 			TakeRenderSnapshots();
 			Signal( GameObjectSystem.Stage.PrepareRender );
-
-			// What the stage changed (a game's viewmodel bounds, modulated lights) is for this frame, and the frame's sync point
-			// has run: write it now, or a frame handed to the render thread draws it a frame late, after the next update has
-			// changed it again
-			Rendering.RenderSync.Run();
 		}
 
 		// Alpha is used to lerp between IBL and fixed ambient light
@@ -593,6 +589,11 @@ public partial class Scene : GameObject
 		{
 			SceneWorld.AmbientLightColor = ambientLight;
 		}
+
+		// What the stage changed (a game's viewmodel bounds, modulated lights) and the ambient light are for this frame, and
+		// the frame's sync point has run: write them now, or a frame handed to the render thread draws them a frame late,
+		// after the next update has changed them again
+		if ( onMainThread ) Rendering.RenderSync.Run();
 	}
 
 	private VolumeSystem _volumeSystem;

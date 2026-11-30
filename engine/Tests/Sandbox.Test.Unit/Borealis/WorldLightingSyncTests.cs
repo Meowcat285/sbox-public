@@ -96,6 +96,40 @@ public class WorldLightingSyncTests
 	}
 
 	/// <summary>
+	/// A world with nothing made in it yet is lit at the sync point too: its first frame on the render thread doesn't read the
+	/// game's fog volumes while the game adds one.
+	/// </summary>
+	[TestMethod]
+	public void AnEmptyWorldsFirstFrameKeepsItsSyncPointsLighting()
+	{
+		RenderSync.DeferWrites = true;
+		RenderSync.Overlapping = true;
+		var world = new SceneWorld { AmbientLightColor = Color.Red };
+		var render = new WorldRender( world );
+		try
+		{
+			Assert.AreEqual( 0, render.PendingChanges, "nothing made" );
+			RenderSync.Run();
+			Assert.AreEqual( Color.Red, render.World.Lighting.AmbientColor, "lit at the sync point" );
+
+			world.AmbientLightColor = Color.Blue;
+			_ = new SceneFogVolume( world, Transform.Zero, BBox.FromPositionAndSize( 0, 20 ) );
+			OnRenderThread( render.Prepare );
+			Assert.AreEqual( 0, render.World.FogVolumes.Count, "the fog volume added after the hand-over is the next frame's" );
+			Assert.AreEqual( Color.Red, render.World.Lighting.AmbientColor, "and so is the ambient change" );
+
+			RenderSync.Run();
+			Assert.AreEqual( 1, render.World.FogVolumes.Count, "the next sync point copies the fog volume" );
+			Assert.AreEqual( Color.Blue, render.World.Lighting.AmbientColor );
+		}
+		finally
+		{
+			render.Dispose();
+			world.Delete();
+		}
+	}
+
+	/// <summary>
 	/// A tool's world (<see cref="SceneWorld.WrittenByItsViews"/>) isn't written at the sync point, its lighting neither: the
 	/// view drawing it lights it, on whichever thread it draws.
 	/// </summary>

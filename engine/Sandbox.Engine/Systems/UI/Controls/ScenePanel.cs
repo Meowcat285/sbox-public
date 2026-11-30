@@ -113,8 +113,6 @@ namespace Sandbox.UI
 			if ( !RenderOnce ) shouldRender = true;
 			if ( RenderTexture == null ) shouldRender = true;
 
-			Retired.Dispose();
-
 			var oldRt = RenderTexture;
 			RenderTexture = Texture.CreateRenderTarget( "__scenePanel", ImageFormat.RGBA8888, Box.RectInner.Size, RenderTexture );
 			if ( RenderTexture == null ) return;
@@ -122,7 +120,7 @@ namespace Sandbox.UI
 			// Texture changed - force an update
 			if ( oldRt != RenderTexture )
 			{
-				Retired.Add( oldRt );
+				Retire( oldRt );
 				shouldRender = true;
 			}
 
@@ -197,38 +195,14 @@ namespace Sandbox.UI
 			}
 		}
 
-		// Targets this panel made and replaced (a resize), not disposed yet
-		internal readonly RetiredTargets Retired = new();
-
 		/// <summary>
-		/// Targets a panel made and replaced, each with the hand-over it was replaced after: the frame handed over then may still
-		/// draw the panel with it on the render thread. One is disposed at once unless the render thread is drawing that frame,
-		/// else once a later frame has been handed over, which means that one was drawn.
+		/// Let go of a target this panel made, replaced (a resize) or with the panel deleted. Disposing invalidates a texture at
+		/// once, so it waits for the frame's end, after everything has finished rendering (<see cref="EngineLoop.DisposeAtFrameEnd"/>):
+		/// the frame being drawn, on the render thread too, still draws the panel with it.
 		/// </summary>
-		internal sealed class RetiredTargets
+		static void Retire( Texture texture )
 		{
-			readonly List<(IDisposable Target, long Epoch)> targets = new();
-
-			public int Count => targets.Count;
-
-			public void Add( IDisposable target )
-			{
-				if ( target is null ) return;
-				targets.Add( (target, RenderSync.Epoch) );
-				Dispose();
-			}
-
-			/// <summary>Dispose the ones no frame handed over draws any more, or every one.</summary>
-			public void Dispose( bool all = false )
-			{
-				for ( int i = targets.Count - 1; i >= 0; i-- )
-				{
-					var (target, epoch) = targets[i];
-					if ( !all && RenderSync.RenderThreadDrawing && RenderSync.Epoch == epoch ) continue;
-					targets.RemoveAt( i );
-					target.Dispose();
-				}
-			}
+			if ( texture is not null ) EngineLoop.DisposeAtFrameEnd( texture );
 		}
 
 		internal bool shouldRenderNextFrame = true;
@@ -258,8 +232,7 @@ namespace Sandbox.UI
 
 		void ReleaseRenderResources()
 		{
-			Retired.Dispose( all: true );
-			RenderTexture?.Dispose();
+			Retire( RenderTexture );
 			RenderTexture = null;
 
 			// Only destroy the scene if we created it ourselves, if the user created it themselves then they should be the one destroying it

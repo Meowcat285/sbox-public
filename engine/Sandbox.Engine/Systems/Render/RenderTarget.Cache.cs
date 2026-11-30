@@ -235,6 +235,7 @@ internal static class CaptureIdlePolicy
 	internal const ulong Frames = 600;
 	internal const double Seconds = 5;
 
+	/// <summary>Whether both limits passed; a last frame after <paramref name="frame"/> (another thread's) hasn't.</summary>
 	internal static bool Expired( ulong frame, ulong lastFrame, long lastTicks )
-		=> frame - lastFrame > Frames && Stopwatch.GetElapsedTime( lastTicks ).TotalSeconds >= Seconds;
+		=> frame > lastFrame && frame - lastFrame > Frames && Stopwatch.GetElapsedTime( lastTicks ).TotalSeconds >= Seconds;
 }

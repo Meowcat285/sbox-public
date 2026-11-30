@@ -169,6 +169,84 @@ public class AutoExposureTests : GpuTest
 	}
 
 	/// <summary>
+	/// Restarted (<see cref="AutoExposure.Restart"/>, a view drawing into a new destination), an exposure that metered bright
+	/// frames meters dark ones as a fresh one does, frame by frame; one carrying its history on doesn't.
+	/// </summary>
+	[TestMethod]
+	public void ARestartedExposureMetersAsAFreshOne()
+	{
+		using var backend = new BackendDevice( Device );
+		using var drawer = new ShaderDrawer( backend );
+		var restarted = new AutoExposure( Device );
+		var fresh = new AutoExposure( Device );
+		var carried = new AutoExposure( Device );
+		try
+		{
+			var shader = backend.Shaders.Load( "shaders/tonemap_query.shader" );
+			if ( shader is null ) Missing.Content( "tonemap_query isn't built" );
+
+			TextureHandle Frame( float luminance, string name )
+			{
+				var pixels = new Half[Size * Size * 4];
+				pixels.AsSpan().Fill( (Half)luminance );
+				var texture = Device.CreateTexture( TextureInfo.Texture2D( Size, Size, Format.RGBA16Float, name: name ) );
+				var upload = Device.BeginCommandList( QueueType.Graphics, name );
+				upload.Barrier( TextureBarrier.Transition( texture, ImageLayout.Undefined, ImageLayout.CopyDestination, PipelineStage.None, MemoryAccess.None, PipelineStage.Transfer, MemoryAccess.TransferWrite ) );
+				upload.UpdateTexture( texture, MemoryMarshal.AsBytes( pixels.AsSpan() ), 0, 0, Size, Size );
+				Device.Wait( Device.Submit( upload ) );
+				return texture;
+			}
+
+			var bright = Frame( 4.0f, "Bright" );
+			var dark = Frame( 0.05f, "Dark" );
+			TextureHandle target = default;
+			var context = new GraphicsContext( Device, drawer, null );
+			context.Track( bright, ImageLayout.CopyDestination );
+			context.Track( dark, ImageLayout.CopyDestination );
+			var time = 1.0;
+
+			void Count( TextureHandle color, params AutoExposure[] exposures )
+			{
+				foreach ( var exposure in exposures ) exposure.FrameUpdate( time );
+				var list = Device.BeginCommandList( QueueType.Graphics, "Count" );
+				context.Begin( list );
+				if ( !target.IsValid ) target = context.CreateTarget( Size, Size, Format.RGBA8Unorm, name: "Target" );
+				context.SetTarget( target );
+				foreach ( var exposure in exposures ) exposure.Draw( context, shader, color, 0, 0, Size, Size );
+				context.Finish();
+				Device.Wait( Device.Submit( list ) );
+				time += 1.0 / 60.0;
+			}
+
+			for ( int frame = 0; frame < 60; frame++ ) Count( bright, restarted, carried );
+			Assert.AreNotEqual( 1.0f, restarted.Scale, "the bright frames moved it" );
+
+			restarted.Restart();
+			Assert.AreEqual( fresh.Scale, restarted.Scale, "restarted at a fresh one's exposure" );
+			var differed = false;
+			for ( int frame = 0; frame < 60; frame++ )
+			{
+				Count( dark, restarted, fresh, carried );
+				Assert.AreEqual( fresh.Scale, restarted.Scale, $"frame {frame}: as a fresh one" );
+				Assert.AreEqual( fresh.Target, restarted.Target, $"frame {frame}: its target too" );
+				differed |= carried.Scale != fresh.Scale;
+			}
+
+			Assert.IsTrue( differed, "one carrying the bright history meters the dark frames otherwise" );
+			context.Release();
+			Device.Destroy( bright );
+			Device.Destroy( dark );
+		}
+		finally
+		{
+			Device.WaitIdle();
+			restarted.Dispose();
+			fresh.Dispose();
+			carried.Dispose();
+		}
+	}
+
+	/// <summary>
 	/// A frame picks its bucket as it begins (<see cref="AutoExposure.Reserve"/>, where native's pipeline picks it), so another
 	/// count drawn while the frame draws takes the next one: a 4x frame whose luminance is in the first bucket and a
 	/// single-sampled image whose luminance is in the second land each in their own, the frame's pixels four times each.

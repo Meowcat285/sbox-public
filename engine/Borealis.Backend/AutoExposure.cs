@@ -245,6 +245,38 @@ public sealed class AutoExposure : IDisposable
 		}
 	}
 
+	/// <summary>
+	/// Start over as it was made, its counts, moving average and time forgotten: for a view whose destination changed (a
+	/// bitmap render into a new bitmap), whose luminance isn't the last one's. Its queries stay; a count still in flight is
+	/// read and thrown away.
+	/// </summary>
+	public void Restart()
+	{
+		if ( reserved >= 0 ) buckets[reserved] = reservedWas;
+		reserved = -1;
+		currentScale = targetScale = shaderScale = 1;
+		movingAverageValid = 0;
+		movingAverage.AsSpan( 0, movingAverage.Length - 1 ).Fill( 1.0f );
+		movingAverage[^1] = 0;
+		lastTime = 0;
+		for ( int i = 0; i < Buckets; i++ )
+		{
+			ref var bucket = ref buckets[i];
+			bucket.Pixels = -1;
+			bucket.Samples = 0;
+			if ( bucket.State is State.FirstQueryInFlight or State.QueryInFlight )
+			{
+				bucket.IgnoreNext = true;
+				continue;
+			}
+
+			bucket.State = State.Initial;
+			bucket.Queried = false;
+			bucket.IgnoreNext = false;
+			bucket.FrameQueued = 0;
+		}
+	}
+
 	static float Choose( float value, float fallback ) => value >= 0 ? value : fallback >= 0 ? fallback : -1;
 
 	void UpdateParameters()

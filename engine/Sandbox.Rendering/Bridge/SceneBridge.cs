@@ -613,6 +613,12 @@ internal sealed partial class SceneBridge : ISceneRenderer
 			reusable = new CameraState( camera, directCapture );
 			captures.Add( reusable );
 		}
+		else if ( !ReferenceEquals( reusable.Destination, destination ) )
+		{
+			// Another destination's view: its exposure starts over, as a new state's would (the last one's luminance isn't its)
+			reusable.Exposure?.Restart();
+		}
+
 		reusable.SetDestinations( destination, depth );
 		return reusable;
 

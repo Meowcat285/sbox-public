@@ -311,14 +311,16 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 
 		// With a render thread the frame's views don't prepare their worlds (they'd read the game's objects on it), so every
 		// world drawn is prepared here: its changes, and models and textures that finished loading
-		if ( RenderSync.Overlapping ) { if ( !HasPrepared && !Waiting ) return; }
-		else if ( !HasPrepared || !Waiting ) return;
-
-		PrepareFrame();
-		syncedFrame = Application.FrameCount;
+		var prepare = RenderSync.Overlapping ? HasPrepared || Waiting : HasPrepared && Waiting;
+		if ( prepare )
+		{
+			PrepareFrame();
+			syncedFrame = Application.FrameCount;
+		}
 
 		// The frame handed over draws on the render thread while the game changes the scene: its lighting is copied here,
-		// with the objects. Serially, each view's prepare writes it as it draws
+		// with the objects, a world with nothing to prepare yet's too (the render thread would read the game's fog volumes
+		// as they change). Serially, each view's prepare writes it as it draws
 		if ( RenderSync.Overlapping )
 		{
 			using ( Borealis.Zones.WorldLighting.Start() ) UpdateLighting();

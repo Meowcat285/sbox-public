@@ -356,6 +356,83 @@ public class WorldRenderWriteTests
 	}
 
 	/// <summary>
+	/// A scene's ambient light, worked out as the scene prepares to render, is written at the sync point that preparation
+	/// runs, not a frame late.
+	/// </summary>
+	[TestMethod]
+	public void AScenesAmbientLightReachesTheFrameItsPreparedFor()
+	{
+		typeof( ThreadSafe ).GetMethod( "MarkMainThread", Any ).Invoke( null, null );
+		var deferred = RenderSync.DeferWrites;
+		var overlapping = RenderSync.Overlapping;
+		RenderSync.DeferWrites = true;
+		RenderSync.Overlapping = true;
+		var scene = new Scene();
+		using var scope = scene.Push();
+		var render = new Sandbox.Rendering.Bridge.WorldRender( scene.SceneWorld );
+		try
+		{
+			var light = new GameObject( true, "ambient" ).Components.Create<AmbientLight>();
+			light.Color = Color.Red;
+			scene.PrepareSceneForRendering();
+			Assert.AreEqual( Color.Red, render.World.Lighting.AmbientColor, "the frame prepared draws the ambient light set" );
+
+			light.Color = Color.Blue;
+			scene.PrepareSceneForRendering();
+			Assert.AreEqual( Color.Blue, render.World.Lighting.AmbientColor, "and its change" );
+		}
+		finally
+		{
+			RenderSync.DeferWrites = deferred;
+			RenderSync.Overlapping = overlapping;
+			render.Dispose();
+			scene.Destroy();
+		}
+	}
+
+	/// <summary>
+	/// A dynamic object's stencil need (<c>CustomObject.NeedsStencil</c>) follows its material on Borealis.Gpu: a plain one,
+	/// one whose shader writes stencil (tools_textured_unlit), then the plain one again, on the same render object with the
+	/// same vertices.
+	/// </summary>
+	[TestMethod]
+	public void ADynamicObjectsStencilFollowsItsMaterial()
+	{
+		TestGraphics.Require();
+		typeof( ThreadSafe ).GetMethod( "MarkMainThread", Any ).Invoke( null, null );
+		Assert.IsInstanceOfType( RenderBackend.Default, typeof( BorealisGpuRenderBackend ), "draws on Borealis.Gpu" );
+
+		var world = new SceneWorld();
+		var render = new Sandbox.Rendering.Bridge.WorldRender( world );
+		try
+		{
+			var plain = Material.Create( "stencil test plain", "shaders/complex.shader" );
+			var stencilled = Material.Create( "stencil test stencilled", "shaders/tools_textured_unlit.shader" );
+			var dynamic = new SceneDynamicObject( world );
+			dynamic.Init( Graphics.PrimitiveType.Triangles );
+			dynamic.AddVertex( new Vertex( Vector3.Zero ) );
+			render.Prepare();
+			var custom = (Borealis.CustomObject)render.Find( dynamic );
+			Assert.IsNotNull( custom );
+
+			foreach ( var (material, needs, what) in new[] { (plain, false, "plain"), (stencilled, true, "stencil-writing"), (plain, false, "plain again") } )
+			{
+				dynamic.Material = material;
+				render.Prepare();
+				Assert.AreSame( custom, render.Find( dynamic ), $"{what}: the same render object" );
+				Assert.AreEqual( needs, custom.NeedsStencil, what );
+			}
+
+			Assert.AreEqual( 1, dynamic.ManagedVertices.Count, "the vertices are kept" );
+		}
+		finally
+		{
+			render.Dispose();
+			world.Delete();
+		}
+	}
+
+	/// <summary>
 	/// A native tool's world (Hammer's, ModelDoc's, <see cref="SceneWorld.WrittenByItsViews"/>) isn't written at the sync point:
 	/// native may have destroyed objects whose changes wait by then (Hammer's view crashed writing one there, once the editor's
 	/// scene view drew on the render thread). Its changes wait for the view drawing it, which writes them as it prepares.

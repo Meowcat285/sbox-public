@@ -42,7 +42,9 @@ public class CaptureReleaseTests
 		Assert.IsFalse( SceneBridge.Freeable( false, false, true, Frame, Frame - 1, Now ), "rendered last frame, which may still draw" );
 		Assert.IsTrue( SceneBridge.Freeable( false, false, true, Frame, Frame - 2, Now ), "before that, ahead of idling out" );
 		Assert.IsFalse( SceneBridge.Freeable( false, false, false, Frame, Frame - 2, Now ), "a destination still there waits to idle out" );
-		Assert.IsFalse( SceneBridge.Freeable( false, false, true, Frame, Frame + 3, Now ), "a last frame ahead of this one (another thread's) doesn't wrap around" );
+		var longAgo = Now - (long)(2 * CaptureIdlePolicy.Seconds * System.Diagnostics.Stopwatch.Frequency);
+		Assert.IsFalse( SceneBridge.Freeable( false, false, true, Frame, Frame + 3, longAgo ), "a last frame ahead of this one (another thread's) doesn't wrap around" );
+		Assert.IsFalse( SceneBridge.Freeable( false, false, false, Frame, Frame + 3, longAgo ), "nor idles it out" );
 	}
 
 	/// <summary>One recording, or with a child unfinished (a capture finishing later), is never freed, whatever went.</summary>
