@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.IO;
+using System.Runtime.CompilerServices;
 
 namespace Sandbox;
 
@@ -14,18 +16,37 @@ namespace Sandbox;
 internal sealed partial class BorealisGpuRenderBackend
 {
 	static readonly string[] SourceExtensions = [".slang", ".slangh", ".slang_c", ".hlsl", ".fxc"];
-	static readonly Dictionary<string, string> laidOut = new( StringComparer.OrdinalIgnoreCase );
+
+	// Each mount's folders laid out, by folder: the latest layout, with the mounts it was made in (MountsVersion). Asked again
+	// in the same mounts, the first asker's work is joined before anything is enumerated; a mount that goes is forgotten with
+	// its file system, and each folder keeps one layout
+	static readonly ConditionalWeakTable<BaseFileSystem, ConcurrentDictionary<string, Layout>> laidOut = new();
+
+	sealed record Layout( long Mounts, Lazy<LaidOut> Work );
+
+	// A folder's layout on disk, with each source it copied (name under the folder: physical file, length, write time)
+	sealed record LaidOut( string Target, Dictionary<string, (string Full, long Length, long Ticks)> Sources )
+	{
+		// Whether the source of a file in the folder is still the one laid out (a package's file rewritten in place isn't)
+		public bool Holds( string name, string full )
+		{
+			if ( !Sources.TryGetValue( name, out var source ) || !string.Equals( source.Full, full, StringComparison.OrdinalIgnoreCase ) ) return false;
+			var info = new FileInfo( full );
+			return info.Exists && info.Length == source.Length && info.LastWriteTimeUtc.Ticks == source.Ticks;
+		}
+	}
 
 	/// <summary>A <c>.shader</c> or <c>.shader_c</c> (<see cref="IsModuleFile"/>).</summary>
 	static bool IsShaderFile( string name ) =>
 		name.EndsWith( ".shader", StringComparison.OrdinalIgnoreCase ) || name.EndsWith( ".shader_c", StringComparison.OrdinalIgnoreCase );
 
 	/// <summary>
-	/// Whether a shader file on disk is something Borealis.Gpu reads: any <c>.shader</c> (a module source, Slang or VFX), or a
-	/// <c>.shader_c</c> that's a Slang compile (<c>SLGC</c>) by content; a vfx <c>.shader_c</c> isn't.
+	/// Whether a shader file is something Borealis.Gpu reads: any <c>.shader</c> (a module source, Slang or VFX), or a
+	/// <c>.shader_c</c> that's a Slang compile (<c>SLGC</c>) by content; a vfx <c>.shader_c</c> isn't. Told by its
+	/// <paramref name="name"/>, as the mount names it: a package's file on disk is named by its hash, with no extension.
 	/// </summary>
-	static bool IsModuleFile( string full ) =>
-		!full.EndsWith( "_c", StringComparison.OrdinalIgnoreCase ) || Sandbox.ShaderCompiler.ShaderFormat.IsSlangCompiledFile( full );
+	static bool IsModuleFile( string name, string full ) =>
+		!name.EndsWith( "_c", StringComparison.OrdinalIgnoreCase ) || Sandbox.ShaderCompiler.ShaderFormat.IsSlangCompiledFile( full );
 
 	/// <summary>
 	/// What <see cref="MountedSource"/> and <see cref="MountedFile"/> look in, as a number that changes with it: mounts and
@@ -40,15 +61,18 @@ internal sealed partial class BorealisGpuRenderBackend
 		foreach ( var context in (Sandbox.Engine.GlobalContext[])[Sandbox.Engine.GlobalContext.Game, Sandbox.Engine.GlobalContext.Menu] )
 		{
 			if ( context?.FileMount is not { } mount ) continue;
+			string full;
 			try
 			{
-				if ( !mount.FileExists( path ) || mount.GetFullPath( path ) is not { } full ) continue;
-				return string.Equals( Path.GetFileName( full ), Path.GetFileName( path ), StringComparison.OrdinalIgnoreCase ) ? full : LayOut( mount, path );
+				if ( !mount.FileExists( path ) || (full = mount.GetFullPath( path )) is null ) continue;
 			}
 			catch ( IOException )
 			{
 				// A package mounting or unmounting while a worker looks: not found this time
+				continue;
 			}
+
+			return string.Equals( Path.GetFileName( full ), Path.GetFileName( path ), StringComparison.OrdinalIgnoreCase ) ? full : LayOut( mount, path, full );
 		}
 
 		return null;
@@ -56,39 +80,102 @@ internal sealed partial class BorealisGpuRenderBackend
 
 	/// <summary>
 	/// <paramref name="path"/>'s folder's shader sources in <paramref name="mount"/>, subfolders and all, copied by name into
-	/// a folder named for where they are on disk (a new version of any is a new folder); <paramref name="path"/>'s copy.
+	/// a folder named for where they are on disk (a new version of any is a new folder); <paramref name="path"/>'s copy, or
+	/// null when the mount changed under the layout (unmounted, a file gone or rewritten while it was copied): asked again,
+	/// it's laid out again. <paramref name="full"/> is where the mount has <paramref name="path"/> on disk.
 	/// </summary>
-	static string LayOut( BaseFileSystem mount, string path )
+	internal static string LayOut( BaseFileSystem mount, string path, string full )
 	{
-		var folder = Path.GetDirectoryName( path.Replace( '\\', '/' ) )?.Replace( '\\', '/' ) ?? "";
-		var files = mount.FindFile( folder, "*", recursive: true )
-			.Where( f => SourceExtensions.Contains( Path.GetExtension( f ), StringComparer.OrdinalIgnoreCase ) || IsShaderFile( f ) )
-			.Select( f => (Name: f.Replace( '\\', '/' ), Full: mount.GetFullPath( $"{folder}/{f}" )) )
-			.Where( f => f.Full is not null )
-			.OrderBy( f => f.Name, StringComparer.OrdinalIgnoreCase )
-			.ToList();
+		path = path.Replace( '\\', '/' );
+		var folder = Path.GetDirectoryName( path )?.Replace( '\\', '/' ) ?? "";
+		var name = Path.GetFileName( path );
+		var mounts = MountsVersion();
+		var folders = laidOut.GetValue( mount, _ => new( StringComparer.OrdinalIgnoreCase ) );
+		var layout = folders.GetOrAdd( folder, _ => New( mount, folder, mounts ) );
+		if ( layout.Mounts != mounts ) layout = Replace( mount, folders, folder, layout, mounts );
+		var done = Run( folders, folder, layout );
 
-		var identity = string.Join( "\n", files.Select( f => $"{f.Name}|{f.Full}" ) );
-		lock ( laidOut )
+		// Its source changed in place since (the mounts didn't move): laid out again, once
+		if ( done is not null && !done.Holds( name, full ) ) done = Run( folders, folder, Replace( mount, folders, folder, layout, mounts ) );
+		return done is null ? null : Path.Combine( done.Target, name );
+	}
+
+	static Layout New( BaseFileSystem mount, string folder, long mounts ) => new( mounts, new( () => CopySources( mount, folder ) ) );
+
+	// A newer layout in place of stale, unless another asker replaced it first: then theirs
+	static Layout Replace( BaseFileSystem mount, ConcurrentDictionary<string, Layout> folders, string folder, Layout stale, long mounts )
+	{
+		var fresh = New( mount, folder, mounts );
+		return folders.TryUpdate( folder, fresh, stale ) ? fresh : folders.GetOrAdd( folder, fresh );
+	}
+
+	// A layout's result, joining its work; one that failed is forgotten, so the next ask lays the folder out again
+	static LaidOut Run( ConcurrentDictionary<string, Layout> folders, string folder, Layout layout )
+	{
+		try
 		{
-			if ( laidOut.TryGetValue( identity, out var known ) ) return Path.Combine( known, Path.GetFileName( path ) );
+			return layout.Work.Value;
+		}
+		catch ( Exception e ) when ( e is IOException or UnauthorizedAccessException )
+		{
+			folders.TryRemove( new KeyValuePair<string, Layout>( folder, layout ) );
+			return null;
+		}
+	}
+
+	static LaidOut CopySources( BaseFileSystem mount, string folder )
+	{
+		var files = new List<(string Name, string Full, long Length, long Ticks)>();
+		foreach ( var found in mount.FindFile( folder, "*", recursive: true ) )
+		{
+			if ( !SourceExtensions.Contains( Path.GetExtension( found ), StringComparer.OrdinalIgnoreCase ) && !IsShaderFile( found ) ) continue;
+			if ( mount.GetFullPath( $"{folder}/{found}" ) is not { } full ) continue;
+
+			// Gone since it was listed: the mount is going, so this layout isn't kept
+			var info = new FileInfo( full );
+			if ( !info.Exists ) throw new FileNotFoundException( $"Shader source {found} went while its folder was laid out", full );
+			files.Add( (found.Replace( '\\', '/' ), full, info.Length, info.LastWriteTimeUtc.Ticks) );
 		}
 
+		files.Sort( ( a, b ) => StringComparer.OrdinalIgnoreCase.Compare( a.Name, b.Name ) );
+		var identity = folder + "\n" + string.Join( "\n", files.Select( f => FormattableString.Invariant( $"{f.Name}|{f.Full}|{f.Length}|{f.Ticks}" ) ) );
 		var hash = Convert.ToHexString( System.Security.Cryptography.SHA256.HashData( System.Text.Encoding.UTF8.GetBytes( identity ) ) )[..16].ToLowerInvariant();
 		var target = Path.Combine( EngineFileSystem.Root.GetFullPath( "/.source2/gamesources" ), hash, folder );
-		foreach ( var (name, full) in files )
+		var sources = new Dictionary<string, (string Full, long Length, long Ticks)>( StringComparer.OrdinalIgnoreCase );
+		foreach ( var (name, full, length, ticks) in files )
 		{
+			sources[name] = (full, length, ticks);
 			var copy = Path.Combine( target, name );
 			if ( File.Exists( copy ) ) continue;
 
 			// A .shader_c is laid out only when it's a Slang compile: told by content, read here once per new folder
-			if ( IsShaderFile( name ) && !IsModuleFile( full ) ) continue;
+			if ( IsShaderFile( name ) && !IsModuleFile( name, full ) ) continue;
 			Directory.CreateDirectory( Path.GetDirectoryName( copy ) );
-			File.Copy( full, copy + ".tmp", overwrite: true );
-			File.Move( copy + ".tmp", copy, overwrite: true );
+
+			// Copied beside it under a name of its own, then moved into place whole: another process (or a layout of the same
+			// files) laying it out at once copies its own, and whichever lands first is the one kept (they're the same files)
+			var temporary = $"{copy}.{Guid.NewGuid():N}.tmp";
+			try
+			{
+				File.Copy( full, temporary );
+				var current = new FileInfo( full );
+				if ( !current.Exists || current.Length != length || current.LastWriteTimeUtc.Ticks != ticks )
+					throw new IOException( $"Shader source changed while copying {full}" );
+
+				try
+				{
+					File.Move( temporary, copy );
+				}
+				catch ( IOException ) when ( File.Exists( copy ) )
+				{
+				}
+			}
+			finally
+			{
+				File.Delete( temporary );
+			}
 		}
 
-		lock ( laidOut ) laidOut[identity] = target;
-		return Path.Combine( target, Path.GetFileName( path ) );
+		return new LaidOut( target, sources );
 	}
 }

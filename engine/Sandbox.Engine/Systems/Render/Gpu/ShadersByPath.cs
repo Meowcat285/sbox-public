@@ -5,51 +5,60 @@ namespace Sandbox;
 /// <summary>
 /// The shaders <see cref="BorealisGpuRenderBackend"/> loaded, by the path materials name them with, and a version that moves
 /// whenever what's kept here is forgotten (a material keeps the shader it resolved to with the version it resolved in). A path
-/// not found is kept with the shader files' generation (<see cref="ShaderLibrary.FilesGeneration"/>): once a shader file is
-/// written, what wasn't found is forgotten (and the version moves), so materials of it look again. Render thread only.
+/// not found, or found where a mount may change what it finds (<see cref="ShaderLibrary.Load(string, out bool)"/>), is kept
+/// with the files' version (<see cref="Borealis.Source2.ContentFiles.Version"/>) and the shader files' generation
+/// (<see cref="ShaderLibrary.FilesGeneration"/>): once either moves, those are forgotten (and the version moves), so materials
+/// of them look again. One found in a root is kept (a mount can't shadow it; a rewritten one comes back through
+/// <see cref="Clear"/>, as a shader compiled while running). Render thread only.
 /// </summary>
 internal sealed class ShadersByPath
 {
-	readonly Dictionary<string, ShaderFile> shaders = new( StringComparer.OrdinalIgnoreCase );
+	readonly Dictionary<string, (ShaderFile Shader, bool MountDependent)> shaders = new( StringComparer.OrdinalIgnoreCase );
 	long generation;
-	bool anyMissing;
+	(int, long) files;
+	bool anyDependent;
 
 	/// <summary>Moves whenever what's kept is forgotten: what was resolved in an older version is resolved again.</summary>
 	public int Version { get; private set; }
 
 	/// <summary>
-	/// The shader files' generation now: if it moved since a path was kept as not found, those are forgotten. Once per
-	/// lookup; nothing is done or allocated while it hasn't moved.
+	/// The files' version and shader files' generation now: if either moved since a path was kept as not found or
+	/// mount-dependent, those are forgotten. Once per lookup; nothing is done or allocated while neither has moved.
 	/// </summary>
-	public void Observe( long filesGeneration )
+	public void Observe( (int, long) filesVersion, long filesGeneration )
 	{
-		if ( filesGeneration == generation ) return;
-		generation = filesGeneration;
-		if ( !anyMissing ) return;
-		foreach ( var (path, shader) in shaders )
+		if ( filesGeneration == generation && filesVersion == files ) return;
+		(generation, files) = (filesGeneration, filesVersion);
+		if ( !anyDependent ) return;
+		foreach ( var (path, kept) in shaders )
 		{
-			if ( shader is null ) shaders.Remove( path );
+			if ( kept.Shader is null || kept.MountDependent ) shaders.Remove( path );
 		}
 
-		anyMissing = false;
+		anyDependent = false;
 		Version++;
 	}
 
 	/// <summary>The shader kept for <paramref name="path"/>; true with null for one not found.</summary>
-	public bool TryGet( string path, out ShaderFile shader ) => shaders.TryGetValue( path, out shader );
-
-	/// <summary>Keep what <paramref name="path"/> loaded, null for nothing.</summary>
-	public void Set( string path, ShaderFile shader )
+	public bool TryGet( string path, out ShaderFile shader )
 	{
-		shaders[path] = shader;
-		anyMissing |= shader is null;
+		var found = shaders.TryGetValue( path, out var kept );
+		shader = kept.Shader;
+		return found;
+	}
+
+	/// <summary>Keep what <paramref name="path"/> loaded, null for nothing; <paramref name="mountDependent"/> for one a mount may change.</summary>
+	public void Set( string path, ShaderFile shader, bool mountDependent )
+	{
+		shaders[path] = (shader, mountDependent);
+		anyDependent |= shader is null || mountDependent;
 	}
 
 	/// <summary>Forget everything (a shader compiled while running replaced one).</summary>
 	public void Clear()
 	{
 		shaders.Clear();
-		anyMissing = false;
+		anyDependent = false;
 		Version++;
 	}
 }

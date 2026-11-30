@@ -554,6 +554,149 @@ public class ShaderDrawTests : GpuTest
 	}
 
 	/// <summary>
+	/// A shader found where a mount may shadow it (a fallback folder, or a bare name under its shaders/ path) is looked for
+	/// again once the mounts change, so the mount's own file is drawn from then on.
+	/// </summary>
+	[TestMethod]
+	public void AFallbackHitIsSupersededByAMount()
+	{
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-superseded-{Guid.NewGuid():N}" );
+		foreach ( var dir in (string[])["fallback/shaders", "root/shaders", "mounted"] ) System.IO.Directory.CreateDirectory( System.IO.Path.Combine( folder, dir ) );
+		var unlit = CoreUnlit();
+		System.IO.File.WriteAllBytes( System.IO.Path.Combine( folder, "fallback/shaders/superseded_test.shader_c" ), unlit );
+		System.IO.File.WriteAllBytes( System.IO.Path.Combine( folder, "root/shaders/bare_superseded_test.shader_c" ), unlit );
+		var mountedFile = System.IO.Path.Combine( folder, "mounted", "superseded_test.shader_c" );
+		var mountedBare = System.IO.Path.Combine( folder, "mounted", "bare_superseded_test_c" );
+		System.IO.File.WriteAllBytes( mountedFile, unlit );
+		System.IO.File.WriteAllBytes( mountedBare, unlit );
+		try
+		{
+			using var backend = new Borealis.Backend.BackendDevice( Device );
+			backend.Content.Add( System.IO.Path.Combine( folder, "root" ) );
+			backend.Content.AddFallback( System.IO.Path.Combine( folder, "fallback" ) );
+			long mounts = 0;
+			var mounted = false;
+			backend.Content.SourcesVersion = () => System.Threading.Interlocked.Read( ref mounts );
+			backend.Content.Resolve = path => !mounted ? null
+				: path.EndsWith( "/superseded_test.shader_c", StringComparison.OrdinalIgnoreCase ) ? mountedFile
+				: path.Equals( "bare_superseded_test_c", StringComparison.OrdinalIgnoreCase ) ? mountedBare : null;
+
+			var fallback = backend.Shaders.Load( "shaders/superseded_test.shader", out var dependent );
+			StringAssert.Contains( fallback.Name, "fallback" );
+			Assert.IsTrue( dependent, "a fallback folder's file may be shadowed by a mount" );
+			var bare = backend.Shaders.Load( "bare_superseded_test", out dependent );
+			StringAssert.Contains( bare.Name, "root" );
+			Assert.IsTrue( dependent, "a bare name found under shaders/ may be found under its own name in a mount" );
+			Assert.AreSame( fallback, backend.Shaders.Load( "shaders/superseded_test.shader" ), "kept while nothing's mounted" );
+
+			mounted = true;
+			System.Threading.Interlocked.Increment( ref mounts );
+			StringAssert.Contains( backend.Shaders.Load( "shaders/superseded_test.shader" ).Name, "mounted" );
+			StringAssert.Contains( backend.Shaders.Load( "bare_superseded_test" ).Name, "mounted" );
+		}
+		finally
+		{
+			System.IO.Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// A shader found in a root under its own name isn't reloaded when a package mounts or a folder is added (they come after
+	/// the roots), nor when another shader's file is written; rewritten in place, it is.
+	/// </summary>
+	[TestMethod]
+	public void ARootShaderIsReloadedOnlyWhenItsFileIsRewritten()
+	{
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-rewrite-{Guid.NewGuid():N}" );
+		System.IO.Directory.CreateDirectory( System.IO.Path.Combine( folder, "shaders" ) );
+		var extra = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-rewrite-extra-{Guid.NewGuid():N}" );
+		System.IO.Directory.CreateDirectory( extra );
+		var compiled = System.IO.Path.Combine( folder, "shaders", "rewrite_test.shader_c" );
+		System.IO.File.WriteAllBytes( compiled, CoreUnlit() );
+		try
+		{
+			using var backend = new Borealis.Backend.BackendDevice( Device );
+			backend.Content.Add( folder );
+			long mounts = 0;
+			backend.Content.SourcesVersion = () => System.Threading.Interlocked.Read( ref mounts );
+			var first = backend.Shaders.Load( "shaders/rewrite_test.shader", out var dependent );
+			Assert.IsNotNull( first );
+			Assert.IsFalse( dependent );
+
+			System.Threading.Interlocked.Increment( ref mounts );
+			backend.Content.AddFallback( extra );
+			Assert.AreSame( first, backend.Shaders.Load( "shaders/rewrite_test.shader" ), "a mount or a later folder can't shadow a root's" );
+			backend.Shaders.FileWritten( "/shaders/another.shader_c" );
+			Assert.AreSame( first, backend.Shaders.Load( "shaders/rewrite_test.shader" ), "another shader's file written" );
+
+			System.IO.File.WriteAllBytes( compiled, CoreUnlit() );
+			System.IO.File.SetLastWriteTimeUtc( compiled, DateTime.UtcNow.AddMinutes( 1 ) );
+			backend.Shaders.FileWritten( "/shaders/rewrite_test.shader_c" );
+			var rewritten = backend.Shaders.Load( "shaders/rewrite_test.shader" );
+			Assert.IsNotNull( rewritten );
+			Assert.AreNotSame( first, rewritten, "its own file rewritten" );
+			Assert.AreSame( rewritten, backend.Shaders.Load( "shaders/rewrite_test.shader" ) );
+		}
+		finally
+		{
+			System.IO.Directory.Delete( folder, true );
+			System.IO.Directory.Delete( extra, true );
+		}
+	}
+
+	/// <summary>
+	/// A look that finishes after a remount it didn't see isn't handed out or kept: it looks again in what's mounted now,
+	/// and the shader the new mount has is what its asker gets.
+	/// </summary>
+	[TestMethod]
+	public void ALoadFinishingAfterARemountLooksAgain()
+	{
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-remount-{Guid.NewGuid():N}" );
+		System.IO.Directory.CreateDirectory( System.IO.Path.Combine( folder, "old" ) );
+		System.IO.Directory.CreateDirectory( System.IO.Path.Combine( folder, "new" ) );
+		var unlit = CoreUnlit();
+		var oldFile = System.IO.Path.Combine( folder, "old", "remount_test.shader_c" );
+		var newFile = System.IO.Path.Combine( folder, "new", "remount_test.shader_c" );
+		System.IO.File.WriteAllBytes( oldFile, unlit );
+		System.IO.File.WriteAllBytes( newFile, unlit );
+		using var looking = new System.Threading.ManualResetEventSlim();
+		using var remounted = new System.Threading.ManualResetEventSlim();
+		try
+		{
+			using var backend = new Borealis.Backend.BackendDevice( Device );
+			long mounts = 0;
+			var first = 1;
+			backend.Content.SourcesVersion = () => System.Threading.Interlocked.Read( ref mounts );
+			backend.Content.Resolve = path =>
+			{
+				if ( !path.EndsWith( "remount_test.shader_c", StringComparison.OrdinalIgnoreCase ) ) return null;
+				if ( System.Threading.Interlocked.Exchange( ref first, 0 ) == 1 )
+				{
+					// The look from before the remount: it finds the old package's file, and finishes after the remount
+					looking.Set();
+					remounted.Wait( TimeSpan.FromSeconds( 20 ) );
+					return oldFile;
+				}
+
+				return System.Threading.Interlocked.Read( ref mounts ) > 0 ? newFile : oldFile;
+			};
+
+			var load = System.Threading.Tasks.Task.Run( () => backend.Shaders.Load( "shaders/remount_test.shader" ) );
+			Assert.IsTrue( looking.Wait( TimeSpan.FromSeconds( 20 ) ) );
+			System.Threading.Interlocked.Increment( ref mounts );
+			remounted.Set();
+			Assert.IsTrue( load.Wait( TimeSpan.FromSeconds( 20 ) ) );
+			StringAssert.Contains( load.Result.Name, System.IO.Path.Combine( folder, "new" ), "the remount's file, not the one looked at before it" );
+			Assert.AreSame( load.Result, backend.Shaders.Load( "shaders/remount_test.shader" ), "and that's kept" );
+		}
+		finally
+		{
+			remounted.Set();
+			System.IO.Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
 	/// A shader not found is found once its file appears (the editor or hotload dropping it into a mounted folder): an
 	/// unrelated file appearing keeps the miss without looking again, a shader file appearing drops it.
 	/// </summary>
@@ -616,8 +759,8 @@ public class ShaderDrawTests : GpuTest
 	}
 
 	/// <summary>
-	/// A look still going when a shader file appears keeps its miss with what it started in: a look after the file appeared
-	/// doesn't join it, and finds the file.
+	/// A look still going when a shader file appears isn't joined by a look after the file appeared, which finds the file;
+	/// the look from before sees the write before it publishes its miss, and looks again.
 	/// </summary>
 	[TestMethod]
 	public void ALookFromBeforeAFileWasWrittenIsntJoinedOrKept()
@@ -656,8 +799,10 @@ public class ShaderDrawTests : GpuTest
 			Assert.IsTrue( finished, "a look after the file appeared doesn't wait for the one before it" );
 			Assert.IsNotNull( after.Result, "found after it appeared" );
 
+			// The look from before sees the files' generation moved under it before it publishes, so it looks again and finds
+			// the file too, and nothing keeps its miss
 			Assert.IsTrue( before.Wait( TimeSpan.FromSeconds( 20 ) ) );
-			Assert.IsNull( before.Result );
+			Assert.IsNotNull( before.Result, "the look from before looks again once it sees the write" );
 			Assert.IsNotNull( backend.Shaders.Load( "shaders/appear_inflight_test.shader" ), "the miss from before isn't kept" );
 		}
 		finally

@@ -2335,8 +2335,9 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 			name.Loaded = -1;
 		}
 
-		// A shader file written since a path wasn't found: it's looked for again
-		shaders.Observe( services.Shaders.FilesGeneration );
+		// A shader file written or a mount changed since a path wasn't found, or was found where a mount may change it: it's
+		// looked for again
+		shaders.Observe( files.Version, services.Shaders.FilesGeneration );
 		if ( name.Loaded == shaders.Version ) return name.Shader;
 		var path = name.Path;
 		if ( string.IsNullOrEmpty( path ) ) return null;
@@ -2348,9 +2349,16 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 
 		var file = ShaderPath( path );
 
-		// Compute shaders name their path under shaders/ (postprocess/postprocess_bloom_cs)
-		shader = drawer.Shaders.Load( file ) ?? (file.StartsWith( "shaders/", StringComparison.OrdinalIgnoreCase ) ? null : drawer.Shaders.Load( "shaders/" + file ));
-		shaders.Set( path, shader );
+		// Compute shaders name their path under shaders/ (postprocess/postprocess_bloom_cs). Found under that second name, the
+		// first may still turn up in a mount
+		shader = drawer.Shaders.Load( file, out var mountDependent );
+		if ( shader is null && !file.StartsWith( "shaders/", StringComparison.OrdinalIgnoreCase ) )
+		{
+			shader = drawer.Shaders.Load( "shaders/" + file );
+			mountDependent = true;
+		}
+
+		shaders.Set( path, shader, mountDependent );
 		if ( shader is not null ) AddNames( shader );
 		(name.Shader, name.Loaded) = (shader, shaders.Version);
 		return shader;
@@ -2358,11 +2366,11 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 
 	ShaderFile Shader( string path )
 	{
-		shaders.Observe( services.Shaders.FilesGeneration );
+		shaders.Observe( files.Version, services.Shaders.FilesGeneration );
 		if ( shaders.TryGet( path, out var shader ) ) return shader;
-		shader = drawer.Shaders.Load( path );
+		shader = drawer.Shaders.Load( path, out var mountDependent );
 		if ( shader is not null ) AddNames( shader );
-		shaders.Set( path, shader );
+		shaders.Set( path, shader, mountDependent );
 		return shader;
 	}
 

@@ -14,14 +14,42 @@ namespace Borealis.Source2.Shaders;
 public sealed class ShaderLibrary : IDisposable
 {
 	readonly Device gpu;
-	readonly Dictionary<string, ShaderFile> files = new( StringComparer.OrdinalIgnoreCase );
-
 	// What a look saw: the files' version (ContentFiles.Version) and how many shader files had been written (FilesGeneration)
-	readonly record struct LookedIn( (int, long) Files, long Written );
+	readonly record struct LookedIn( (int Lists, long Sources) Files, long Written );
+
+	// A shader found, with what it was found in, and whether it came from beyond the roots (a mount, a fallback folder, a
+	// game's own module) or from its second name (a bare name's shaders/ path), so a mount or a written shader file may change
+	// what the path finds: such a hit is looked for again once either moved since. One found in a root under its first name is
+	// kept while the roots stay the same (roots are looked in first, and a folder, package or mount added later comes after
+	// them), so mounting a package or a map's VPK doesn't reload every engine shader; once a shader file is written, its
+	// file's stamp (write time and length, taken before it was read) says whether it was the one rewritten
+	readonly record struct Found( ShaderFile Shader, bool MountDependent, LookedIn In, int Roots = 0, string File = null, long Stamp = 0 )
+	{
+		public bool IsCurrent( LookedIn now, int roots ) => MountDependent ? In == now : Roots == roots && (In.Written == now.Written || File is null || StampOf( File ) == Stamp);
+	}
+
+	// How many times a load is looked for again when a mount, an added folder or a write landed while it looked, before it's
+	// kept with what it looked in (the next ask then looks again)
+	const int MaxLookAgain = 3;
+
+	static long StampOf( string file )
+	{
+		try
+		{
+			var info = new FileInfo( file );
+			return info.Exists ? info.LastWriteTimeUtc.Ticks ^ (info.Length << 1) : -1;
+		}
+		catch ( Exception e ) when ( e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException )
+		{
+			return -1;
+		}
+	}
+
+	readonly Dictionary<string, Found> files = new( StringComparer.OrdinalIgnoreCase );
 
 	// Loads in progress, with what each started in, so threads asking for the same shader at once (in the same version) load
 	// (and recompile) it once
-	readonly Dictionary<string, (LookedIn Version, Lazy<(ShaderFile Shader, bool Found)> Load)> loading = new( StringComparer.OrdinalIgnoreCase );
+	readonly Dictionary<string, (LookedIn Version, Lazy<(ShaderFile Shader, bool MountDependent, string File, long Stamp)> Load)> loading = new( StringComparer.OrdinalIgnoreCase );
 
 	// Shaders not found, with what they weren't found in: asked again with nothing mounted, added or written since, they're
 	// still not there. A surface shader (complex, blendable, static_overlay, glass) has no compiled file or module of its
@@ -138,42 +166,82 @@ public sealed class ShaderLibrary : IDisposable
 
 	/// <summary>
 	/// A shader by path (<c>shaders/complex.shader</c>, with or without <c>_c</c>) or by bare name (<c>downsample_spd</c>),
-	/// loaded once; null if there's no compiled file for it. Threads asking for one at once share one load.
+	/// or null if there's no compiled file for it. Threads asking for one at once share one load.
 	/// </summary>
 	public ShaderFile Load( string path )
+		=> Load( path, out _ );
+
+	/// <summary>Load a shader and report whether a change to the mounted files may change the result.</summary>
+	public ShaderFile Load( string path, out bool mountDependent )
 	{
 		var key = path.Replace( '\\', '/' );
 		if ( key.EndsWith( "_c", StringComparison.OrdinalIgnoreCase ) ) key = key[..^2];
-		Lazy<(ShaderFile Shader, bool Found)> load;
-		// Read before looking: a file that appears after this is counted after it, so a miss kept with it is looked at again
-		var version = new LookedIn( Files.Version, FilesGeneration );
-		lock ( files )
+		for ( var attempt = 0; ; attempt++ )
 		{
-			if ( files.TryGetValue( key, out var cached ) ) return cached;
-			if ( missing.TryGetValue( key, out var lookedIn ) && lookedIn == version ) return null;
-
-			// A load that started in an earlier version may have looked before a mount this one sees: not joined
-			if ( loading.TryGetValue( key, out var inFlight ) && inFlight.Version == version ) load = inFlight.Load;
-			else loading[key] = (version, load = new( () => LoadUncached( key ) ));
-		}
-
-		try
-		{
-			var (shader, found) = load.Value;
+			Lazy<(ShaderFile Shader, bool MountDependent, string File, long Stamp)> load;
+			// Read before looking: a file that appears after this is counted after it, so what's kept with it is looked at again
+			var version = new LookedIn( Files.Version, FilesGeneration );
+			var roots = Files.Roots.Count;
 			lock ( files )
 			{
-				if ( found && !files.TryAdd( key, shader ) ) shader = files[key];
-				else if ( !found ) missing[key] = version;
+				if ( files.TryGetValue( key, out var cached ) && (added.ContainsKey( key ) || cached.IsCurrent( version, roots )) )
+				{
+					// Its file wasn't the one written: kept as of now, so it isn't stamped again until the next write
+					if ( cached.In != version && !added.ContainsKey( key ) ) files[key] = cached with { In = version };
+					mountDependent = cached.MountDependent;
+					return cached.Shader;
+				}
+
+				if ( missing.TryGetValue( key, out var lookedIn ) && lookedIn == version )
+				{
+					mountDependent = true;
+					return null;
+				}
+
+				// A load that started in an earlier version may have looked before a mount this one sees: not joined
+				if ( loading.TryGetValue( key, out var inFlight ) && inFlight.Version == version ) load = inFlight.Load;
+				else loading[key] = (version, load = new( () => LoadUncached( key ) ));
 			}
 
-			MakeRecordedModules( shader );
-			return shader;
-		}
-		finally
-		{
-			lock ( files )
+			try
 			{
-				if ( loading.TryGetValue( key, out var inFlight ) && inFlight.Load == load ) loading.Remove( key );
+				var (shader, dependent, file, stamp) = load.Value;
+				var found = new Found( shader, dependent, version, roots, file, stamp );
+
+				// What's there now: a mount, an added folder or a write that landed while this looked may change what it finds, so
+				// it's looked for again rather than handed out (a few times at most; then it's kept with what it looked in)
+				var live = new LookedIn( Files.Version, FilesGeneration );
+				var liveRoots = Files.Roots.Count;
+				if ( attempt < MaxLookAgain && (shader is null ? live != version : !found.IsCurrent( live, liveRoots )) ) continue;
+				lock ( files )
+				{
+					// A shader added meanwhile, or one a later look found that's still current, wins (one file per path and version)
+					if ( files.TryGetValue( key, out var cached ) && (added.ContainsKey( key ) || cached.IsCurrent( live, liveRoots )) )
+					{
+						(shader, dependent) = (cached.Shader, cached.MountDependent);
+					}
+					else if ( shader is not null )
+					{
+						files[key] = found;
+						missing.Remove( key );
+					}
+					else
+					{
+						files.Remove( key );
+						missing[key] = version;
+					}
+				}
+
+				MakeRecordedModules( shader );
+				mountDependent = dependent;
+				return shader;
+			}
+			finally
+			{
+				lock ( files )
+				{
+					if ( loading.TryGetValue( key, out var inFlight ) && inFlight.Load == load ) loading.Remove( key );
+				}
 			}
 		}
 	}
@@ -200,7 +268,7 @@ public sealed class ShaderLibrary : IDisposable
 		var shader = ShaderFile.Read( compiled, key );
 		lock ( files )
 		{
-			files[key] = shader;
+			files[key] = new Found( shader, false, default );
 			added[key] = hash;
 			missing.Remove( key );
 		}
@@ -208,7 +276,8 @@ public sealed class ShaderLibrary : IDisposable
 		return true;
 	}
 
-	(ShaderFile Shader, bool Found) LoadUncached( string key )
+	// What a path finds, whether a mount or a written file may change it, and the file it read with its stamp (see Found)
+	(ShaderFile Shader, bool MountDependent, string File, long Stamp) LoadUncached( string key )
 	{
 		// A bare name (downsample_spd), as the engine's Material.FromShader takes one, is a shader under shaders/
 		var bare = !key.Contains( '/' ) && !key.EndsWith( ".shader", StringComparison.OrdinalIgnoreCase );
@@ -220,9 +289,13 @@ public sealed class ShaderLibrary : IDisposable
 		// a surface-only shader (standard) finds nothing to keep, so every material of it would ask again
 		var moduleOnly = Modules is { } m && !m.Skips( shaderPath + "_c" ) && Leftover( shaderPath );
 		string full = null;
+
+		// Only a file in a root under the path's first name can't be shadowed by a mount: a bare name found under shaders/
+		// could be found under its own name in a package mounted later
+		var fromRoot = false;
 		if ( !moduleOnly )
 		{
-			full = Files.Find( key );
+			full = Files.Find( key, out fromRoot );
 			if ( full is null && bare ) full = Files.Find( shaderPath );
 
 			// Found where its name is skipped (its module isn't used) but its file's isn't: a package's, named by its hash
@@ -231,20 +304,26 @@ public sealed class ShaderLibrary : IDisposable
 
 		if ( full is not null )
 		{
+			// Stamped before it's read: a rewrite while it's read stamps it differently, so it's read again
+			var stamp = StampOf( full );
+
 			// A Slang compile (SLGC, told by content) named .shader_c: its module describes it, never a vfx resource read
-			if ( IsSlangCompiled( full ) ) return Modules?.Describe( full ) is { } slang ? (slang, true) : (null, false);
+			ShaderFile shader;
+			if ( IsSlangCompiled( full ) ) shader = Modules?.Describe( full );
 
 			// A standalone module describes its shader itself: the compiled file beside it is only Source 2's renderer's
-			if ( !CompiledFirst && Modules?.DescribeStandalone( full ) is { } standalone ) return (standalone, true);
-			return (LoadCompiled( full ), true);
+			else shader = (!CompiledFirst ? Modules?.DescribeStandalone( full ) : null) ?? LoadCompiled( full );
+			return (shader, shader is null || !fromRoot, full, stamp);
 		}
 
-		// No compiled file: a shader with only a Slang module, where its .shader_c would be
-		if ( Modules is not { } modules ) return (null, false);
+		// No compiled file: a shader with only a Slang module, where its .shader_c would be. Without a module only (a leftover
+		// check), a compiled file mounted later is found first
+		if ( Modules is not { } modules ) return (null, true, null, 0);
 		foreach ( var root in Files.Roots )
 		{
 			var compiled = Path.Combine( root, shaderPath.TrimStart( '/' ) + "_c" );
-			if ( modules.Describe( Path.GetFullPath( compiled ) ) is { } described ) return (described, true);
+			var stamp = StampOf( compiled );
+			if ( modules.Describe( Path.GetFullPath( compiled ) ) is { } described ) return (described, !moduleOnly, Path.GetFullPath( compiled ), stamp);
 		}
 
 		// A game's own module (in its files, not a content folder): the .shader itself, Slang or VFX (converted as it's read), as native decides
@@ -252,9 +331,9 @@ public sealed class ShaderLibrary : IDisposable
 			&& Files.FindSource( shaderPath ) is { } source
 			&& !Files.Roots.Any( r => source.StartsWith( r, StringComparison.OrdinalIgnoreCase ) )
 			&& modules.Describe( Path.ChangeExtension( source, ".shader_c" ) ) is { } game )
-			return (game, true);
+			return (game, true, null, 0);
 
-		return (null, false);
+		return (null, true, null, 0);
 	}
 
 	/// <summary>
@@ -312,9 +391,9 @@ public sealed class ShaderLibrary : IDisposable
 	/// What a material whose shader won't load draws with, as native's material system draws it: the error shader, in its one
 	/// mode (it stands in for every mode). Null without one.
 	/// </summary>
-	ShaderVariant ErrorVariant( Func<string, int?> dynamicCombos, Func<string, int?> attributes )
+	ShaderVariant ErrorVariant( Func<string, int?> dynamicCombos, Func<string, int?> attributes, ShaderFile requested = null )
 	{
-		if ( Load( ErrorShader ) is not { Outdated: null } error || error.Modes.Count == 0 ) return null;
+		if ( Load( ErrorShader ) is not { Outdated: null } error || error.Modes.Count == 0 || ReferenceEquals( requested, error ) ) return null;
 		return Variant( error, error.Modes[0].Name, [], dynamicCombos, attributes );
 	}
 
@@ -404,8 +483,7 @@ public sealed class ShaderLibrary : IDisposable
 		return variant;
 	}
 
-	/// <summary>How many features a mode's fallback shader has, capped for the stack.</summary>
-	static int FallbackFeatureCount( ShaderFile fallback ) => Math.Min( fallback.Features?.StaticCombos.Length ?? 0, 64 );
+	const int MaxFallbackFeatures = 64;
 
 	/// <summary>
 	/// A material's feature values for a mode's fallback shader (<c>Depth( "depth_only.shader" )</c>), by name: each of the
@@ -422,6 +500,44 @@ public sealed class ShaderLibrary : IDisposable
 			var index = shader.FeatureIndex( names[i].Name );
 			if ( index >= 0 && index < features.Length ) carried[i] = features[index];
 		}
+	}
+
+	int ResolveFallbacks( ref ShaderFile shader, ref ShaderMode drawMode, string mode, ReadOnlySpan<int> features, Span<int> carried )
+		=> ResolveFallbacks( loadFallback ??= Load, ref shader, ref drawMode, mode, features, carried );
+
+	Func<string, ShaderFile> loadFallback;
+
+	/// <summary>
+	/// Follow a mode's fallbacks (<c>Depth( "depth_only.shader" )</c>, whose own mode may fall back again) from
+	/// <paramref name="shader"/> to the shader that draws <paramref name="mode"/>, carrying the material's features over at
+	/// each hop (<see cref="FallbackFeatures"/>) into <paramref name="carried"/>: how many it holds, or -1 when a fallback
+	/// doesn't load, has no such mode, or leads back to a shader already passed (a cycle draws nothing rather than recursing).
+	/// </summary>
+	internal static int ResolveFallbacks( Func<string, ShaderFile> load, ref ShaderFile shader, ref ShaderMode drawMode, string mode, ReadOnlySpan<int> features, Span<int> carried )
+	{
+		var first = shader;
+		HashSet<ShaderFile> visited = null;
+		Span<int> mapped = stackalloc int[MaxFallbackFeatures];
+		var count = 0;
+		while ( !string.IsNullOrEmpty( drawMode.Fallback ) )
+		{
+			var fallback = load( drawMode.Fallback.Contains( '/' ) ? drawMode.Fallback : $"shaders/{drawMode.Fallback}" );
+			if ( fallback is null || ReferenceEquals( fallback, first ) || fallback.Mode( mode ) is not { } nextMode ) return -1;
+			if ( !ReferenceEquals( shader, first ) )
+			{
+				visited ??= new( ReferenceEqualityComparer.Instance ) { shader };
+				if ( !visited.Add( fallback ) ) return -1;
+			}
+
+			count = Math.Min( fallback.Features?.StaticCombos.Length ?? 0, MaxFallbackFeatures );
+			FallbackFeatures( shader, features, fallback, mapped[..count] );
+			mapped[..count].CopyTo( carried );
+			features = carried[..count];
+			shader = fallback;
+			drawMode = nextMode;
+		}
+
+		return count;
 	}
 
 	/// <summary>
@@ -442,20 +558,22 @@ public sealed class ShaderLibrary : IDisposable
 	public ShaderVariant Variant( ShaderFile shader, string mode, ReadOnlySpan<int> features, Func<string, int?> dynamicCombos, Func<string, int?> attributes, bool gpuDriven, out bool pending )
 	{
 		pending = false;
+		var requested = shader;
 		var drawMode = shader.Mode( mode );
 		if ( drawMode is null ) return null;
+		scoped Span<int> carried = default;
+		scoped ReadOnlySpan<int> selectedFeatures = features;
 		if ( !string.IsNullOrEmpty( drawMode.Fallback ) )
 		{
-			var fallback = Load( drawMode.Fallback.Contains( '/' ) ? drawMode.Fallback : $"shaders/{drawMode.Fallback}" );
-			if ( fallback is null ) return null;
-			Span<int> carried = stackalloc int[FallbackFeatureCount( fallback )];
-			FallbackFeatures( shader, features, fallback, carried );
-			return Variant( fallback, mode, carried, dynamicCombos, attributes, gpuDriven, out pending );
+			carried = stackalloc int[MaxFallbackFeatures];
+			var count = ResolveFallbacks( ref shader, ref drawMode, mode, features, carried );
+			if ( count < 0 ) return null;
+			selectedFeatures = carried[..count];
 		}
 
 		// A shader with a module draws from it; one whose module doesn't compile draws from its programs, and so does one
 		// whose module is compiling in the background (one with no programs to draw from draws nothing meanwhile)
-		if ( !gpuDriven && Modules is { } modules && (!CompiledFirst || shader.ModuleOnly) && modules.Has( shader ) && modules.Compile( shader, drawMode, features, dynamicCombos, attributes ) is { } compiled )
+		if ( !gpuDriven && Modules is { } modules && (!CompiledFirst || shader.ModuleOnly) && modules.Has( shader ) && modules.Compile( shader, drawMode, selectedFeatures, dynamicCombos, attributes ) is { } compiled )
 		{
 			if ( !ReferenceEquals( compiled, ModuleProgram.Pending ) ) return ModuleVariant( shader, drawMode, compiled );
 			pending = true;
@@ -468,7 +586,7 @@ public sealed class ShaderLibrary : IDisposable
 		{
 			if ( gpuDriven ) return null;
 			NotLoaded( shader.Name, $"{shader.Outdated}, and the module made from its embedded source doesn't compile here" );
-			return ErrorVariant( dynamicCombos, attributes );
+			return ErrorVariant( dynamicCombos, attributes, requested );
 		}
 
 		// A shader with only a module has no programs to fall back to (modules off, or its module doesn't compile); its
@@ -476,7 +594,7 @@ public sealed class ShaderLibrary : IDisposable
 		if ( shader.ModuleOnly )
 		{
 			if ( !gpuDriven || Modules is not { } own || !own.HasGpuDriven( shader ) ) return null;
-			var form = own.CompileGpuDriven( shader, drawMode, features, dynamicCombos, attributes );
+			var form = own.CompileGpuDriven( shader, drawMode, selectedFeatures, dynamicCombos, attributes );
 			if ( ReferenceEquals( form, ModuleProgram.Pending ) )
 			{
 				pending = true;
@@ -507,9 +625,9 @@ public sealed class ShaderLibrary : IDisposable
 			return new ShaderStage( this, type, program, combo, dynamic, attributes, features );
 		}
 
-		var vertex = Stage( ShaderProgramType.Vertex, features );
-		var pixel = Stage( ShaderProgramType.Pixel, features );
-		var compute = Stage( ShaderProgramType.Compute, features );
+		var vertex = Stage( ShaderProgramType.Vertex, selectedFeatures );
+		var pixel = Stage( ShaderProgramType.Pixel, selectedFeatures );
+		var compute = Stage( ShaderProgramType.Compute, selectedFeatures );
 
 		// Materials that resolve to the same combos and constants share one variant, so they share its layouts and
 		// pipelines, and draws of them one after another don't switch pipeline. A GPU-driven variant (its combos are the
@@ -581,19 +699,20 @@ public sealed class ShaderLibrary : IDisposable
 		pending = false;
 		var drawMode = shader.Mode( mode );
 		if ( drawMode is null ) return null;
+		scoped Span<int> carried = default;
+		scoped ReadOnlySpan<int> selectedFeatures = features;
 		if ( !string.IsNullOrEmpty( drawMode.Fallback ) )
 		{
-			var fallback = Load( drawMode.Fallback.Contains( '/' ) ? drawMode.Fallback : $"shaders/{drawMode.Fallback}" );
-			if ( fallback is null ) return null;
-			Span<int> carried = stackalloc int[FallbackFeatureCount( fallback )];
-			FallbackFeatures( shader, features, fallback, carried );
-			return PixelState( fallback, mode, carried, out pending );
+			carried = stackalloc int[MaxFallbackFeatures];
+			var count = ResolveFallbacks( ref shader, ref drawMode, mode, features, carried );
+			if ( count < 0 ) return null;
+			selectedFeatures = carried[..count];
 		}
 
 		if ( Modules is { } modules && (!CompiledFirst || shader.ModuleOnly) && modules.Has( shader ) )
 		{
-			if ( modules.PixelRenderStates( shader, drawMode, features ) is { } states ) return ShaderPipelineState.Resolve( null, states, null );
-			return Variant( shader, mode, features )?.State;
+			if ( modules.PixelRenderStates( shader, drawMode, selectedFeatures ) is { } states ) return ShaderPipelineState.Resolve( null, states, null );
+			return Variant( shader, mode, selectedFeatures )?.State;
 		}
 
 		if ( shader.Outdated is not null ) return ErrorVariant( null, null )?.State;
@@ -601,8 +720,8 @@ public sealed class ShaderLibrary : IDisposable
 
 		var program = shader[ShaderProgramType.Pixel];
 		if ( program is null ) return ShaderPipelineState.Resolve( null );
-		var (combo, dynamic) = Combos( shader, drawMode, program, features, null, statesOnly: true );
-		return ShaderStage.PixelState( program, combo, dynamic, features );
+		var (combo, dynamic) = Combos( shader, drawMode, program, selectedFeatures, null, statesOnly: true );
+		return ShaderStage.PixelState( program, combo, dynamic, selectedFeatures );
 	}
 
 	/// <summary>

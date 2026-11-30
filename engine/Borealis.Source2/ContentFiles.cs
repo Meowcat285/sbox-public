@@ -118,15 +118,21 @@ public sealed class ContentFiles
 	/// <summary>
 	/// The full path of a resource's compiled file (<c>_c</c> appended unless it's there), or null.
 	/// </summary>
-	public string Find( string path )
+	public string Find( string path ) => Find( path, out _ );
+
+	/// <summary>Find a compiled resource and indicate whether it came from a primary search folder.</summary>
+	public string Find( string path, out bool fromRoot )
 	{
+		fromRoot = false;
 		if ( string.IsNullOrEmpty( path ) ) return null;
 		path = CompiledName( path );
 
 		foreach ( var root in roots )
 		{
 			var full = Path.Combine( root, path );
-			if ( File.Exists( full ) ) return full;
+			if ( !File.Exists( full ) ) continue;
+			fromRoot = true;
+			return full;
 		}
 
 		if ( Resolve?.Invoke( path ) is { } resolved && File.Exists( resolved ) ) return MostOf( resolved );
