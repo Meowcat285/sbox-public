@@ -313,7 +313,8 @@ public class StagePlanTests
 
 	/// <summary>
 	/// The scene's stages are planned before Borealis schedules them, and it schedules from the plan: a stage nothing draws at
-	/// isn't (except the first, which starts the frame's pipeline textures), and the plan says so.
+	/// isn't (except the first, which starts the frame's pipeline textures), and the plan says so. The first runs without
+	/// drawing, so the plan says nothing draws there: it reads nothing of the frame.
 	/// </summary>
 	[TestMethod]
 	public void SceneStagesArePlannedBeforeTheyAreScheduled()
@@ -323,8 +324,9 @@ public class StagePlanTests
 		var plan = new StagePlan();
 		plan.ResolveScene( contents );
 
-		Assert.IsTrue( plan.DrawsInScene( Stage.AfterDepthPrepass ), "the first stage always runs" );
+		Assert.IsTrue( Step( plan, Stage.AfterDepthPrepass ).Runs, "the first stage always runs" );
 		Assert.IsFalse( Step( plan, Stage.AfterDepthPrepass ).Draws );
+		Assert.IsFalse( plan.DrawsInScene( Stage.AfterDepthPrepass ), "nothing draws at the first stage" );
 		Assert.IsFalse( plan.DrawsInScene( Stage.AfterOpaque ), "nothing draws after opaque: not scheduled" );
 		Assert.IsFalse( Step( plan, Stage.AfterOpaque ).Runs );
 		Assert.IsTrue( plan.DrawsInScene( Stage.AfterSkybox ) );
