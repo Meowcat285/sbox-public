@@ -607,7 +607,7 @@ internal sealed partial class BackendContext : GpuContext
 			if ( isEnvironment )
 			{
 				// The environment's blocks, each from the constant buffer set by its name, back to back
-				var offset = cache.AllocatePassConstants( ShaderAbi.ViewEnvironmentSize, out var target );
+				var offset = cache.AllocatePassConstants( ShaderAbi.ViewEnvironmentSize, out var target, out var passBuffer );
 				target.Clear();
 				foreach ( var (block, blockOffset, blockSize) in ViewEnvironmentBlocks )
 				{
@@ -628,7 +628,7 @@ internal sealed partial class BackendContext : GpuContext
 						: (uint)Math.Max( Gpu.BindlessIndex( device.Defaults.Texture( SpirvImageDimension.Texture2D ) ), 0 );
 				}
 
-				viewBindings[i] = Binding.Uniform( binding, cache.PassBuffer, offset, ShaderAbi.ViewEnvironmentSize );
+				viewBindings[i] = Binding.Uniform( binding, passBuffer, offset, ShaderAbi.ViewEnvironmentSize );
 				continue;
 			}
 
@@ -638,10 +638,10 @@ internal sealed partial class BackendContext : GpuContext
 				if ( value is byte[] { Length: > 0 } data )
 				{
 					var size = (data.Length + 15) & ~15;
-					var offset = cache.AllocatePassConstants( size, out var target );
+					var offset = cache.AllocatePassConstants( size, out var target, out var passBuffer );
 					target.Clear();
 					data.CopyTo( target );
-					viewBindings[i] = Binding.Uniform( binding, cache.PassBuffer, offset, size );
+					viewBindings[i] = Binding.Uniform( binding, passBuffer, offset, size );
 				}
 				else
 				{

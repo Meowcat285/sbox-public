@@ -2155,9 +2155,12 @@ public sealed partial class ShaderDrawer : IDisposable
 			}
 		}
 
+		// The pass buffer the last Space went in, which Constants binds
+		BufferHandle spaceBuffer;
+
 		Span<byte> Space( int size, out uint offset )
 		{
-			var start = drawer.cache.TryAllocatePassConstants( size, out var data );
+			var start = drawer.cache.TryAllocatePassConstants( size, out var data, out spaceBuffer );
 			if ( start < 0 ) throw new InvalidOperationException( "Pass constant region is full" );
 			offset = (uint)start;
 			return data;
@@ -2166,7 +2169,7 @@ public sealed partial class ShaderDrawer : IDisposable
 		Binding Constants( in ShaderResource resource, ReadOnlySpan<byte> data, int size, bool dynamic )
 		{
 			var cache = drawer.cache;
-			if ( dynamic ) return new Binding { Slot = resource.Binding, Type = BindingType.UniformBufferDynamic, Buffer = cache.PassBuffer, Size = size };
+			if ( dynamic ) return new Binding { Slot = resource.Binding, Type = BindingType.UniformBufferDynamic, Buffer = spaceBuffer, Size = size };
 			return cache.MaterialConstants( resource.Binding, cache.KeepPassConstants( data, size ), size );
 		}
 	}

@@ -1,3 +1,4 @@
+using Borealis.Gpu;
 using System.Threading;
 
 namespace Borealis.Backend;
@@ -18,14 +19,14 @@ internal sealed class ObjectLayer
 	public string Combos = "";
 
 	object cacheIdentity;
-	readonly Dictionary<(uint Name, int Size, bool Dynamic), (long Frame, int Version, long Offset, MaterialObjectCache.Kept Kept)> constants = new();
+	readonly Dictionary<(uint Name, int Size, bool Dynamic), (long Frame, int Version, long Offset, BufferHandle Buffer, MaterialObjectCache.Kept Kept)> constants = new();
 
 	/// <summary>
 	/// Where constant buffer <paramref name="name"/> is this frame, copied at <paramref name="size"/>: in this frame's
 	/// pass region when <paramref name="dynamic"/> (bound at that dynamic offset), else in the material buffer, kept by
-	/// content.
+	/// content. <paramref name="passBuffer"/> is the pass buffer a dynamic one is in.
 	/// </summary>
-	public long Constants( MaterialObjectCache cache, uint name, int size, byte[] data, bool dynamic, int version )
+	public long Constants( MaterialObjectCache cache, uint name, int size, byte[] data, bool dynamic, int version, out BufferHandle passBuffer )
 	{
 		var frame = cache.Frame;
 		lock ( constants )
@@ -38,15 +39,19 @@ internal sealed class ObjectLayer
 
 			if ( constants.TryGetValue( (name, size, dynamic), out var found ) && found.Version == version
 				&& (dynamic ? found.Frame == frame : found.Kept.TryTouch( frame )) )
+			{
+				passBuffer = found.Buffer;
 				return found.Offset;
+			}
 
 			var bytes = data.AsSpan( 0, Math.Min( data.Length, size ) );
 			MaterialObjectCache.Kept kept = null;
 
 			long offset;
+			passBuffer = default;
 			if ( dynamic )
 			{
-				offset = cache.AllocatePassConstants( size, out var target );
+				offset = cache.AllocatePassConstants( size, out var target, out passBuffer );
 				bytes.CopyTo( target );
 				target[bytes.Length..].Clear();
 			}
@@ -56,7 +61,7 @@ internal sealed class ObjectLayer
 				offset = kept.Offset;
 			}
 
-			constants[(name, size, dynamic)] = (frame, version, offset, kept);
+			constants[(name, size, dynamic)] = (frame, version, offset, passBuffer, kept);
 			return offset;
 		}
 	}

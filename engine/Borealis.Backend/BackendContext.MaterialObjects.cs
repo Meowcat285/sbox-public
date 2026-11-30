@@ -54,10 +54,10 @@ internal sealed partial class BackendContext
 						HandFilledConstants.CheckSize( stage, name, data.Length );
 						var size = (Math.Max( data.Length, input.BufferSize ) + 15) & ~15;
 						var cache = device.MaterialCache;
-						var offset = ObjectLayer.Of( from, cache ).Constants( cache, token.Value, size, data, dynamic, from.Version );
+						var offset = ObjectLayer.Of( from, cache ).Constants( cache, token.Value, size, data, dynamic, from.Version, out var passBuffer );
 						if ( dynamic )
 						{
-							binding = new Binding { Slot = resource.Binding, Type = BindingType.UniformBufferDynamic, Buffer = cache.PassBuffer, Size = size };
+							binding = new Binding { Slot = resource.Binding, Type = BindingType.UniformBufferDynamic, Buffer = passBuffer, Size = size };
 							dynamicOffset = (uint)offset;
 						}
 						else
@@ -114,10 +114,10 @@ internal sealed partial class BackendContext
 						var key = (input.Token.Value, size);
 						if ( !constants.TryGetValue( key, out var found ) )
 						{
-							var offset = device.MaterialCache.AllocatePassConstants( size, out var target );
+							var offset = device.MaterialCache.AllocatePassConstants( size, out var target, out var passBuffer );
 							target.Clear();
 							data?.CopyTo( target );
-							found = (new Binding { Slot = resource.Binding, Type = BindingType.UniformBufferDynamic, Buffer = device.MaterialCache.PassBuffer, Size = size }, (uint)offset);
+							found = (new Binding { Slot = resource.Binding, Type = BindingType.UniformBufferDynamic, Buffer = passBuffer, Size = size }, (uint)offset);
 							constants[key] = found;
 						}
 

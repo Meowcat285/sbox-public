@@ -642,6 +642,9 @@ internal sealed class MaterialObject
 		/// <summary>Per material state of an immediate object: the structure, material version and values its last resolve was for.</summary>
 		public long Structure = -1, Values = -1;
 		public int MaterialVersion = -1;
+
+		/// <summary>The <see cref="MaterialObjectCache.PassBufferVersion"/> an immediate draw's sets were resolved at.</summary>
+		public int PassVersion = -1;
 		ConditionalWeakTable<BackendMaterial, Resolved> materials;
 		BackendMaterial lastMaterial;
 		Resolved lastState;
@@ -800,11 +803,13 @@ internal sealed class MaterialObject
 
 	/// <summary>
 	/// Binds an immediate draw; sets are reused per attribute structure and only constants rewritten, so pass bindings resolve
-	/// whole only when structure, material or a bound set changed. An immediate object keeps no material constants of its own
-	/// (<see cref="ConstantVariant"/>): its layout makes them pass bindings (<see cref="MaterialLayout.PassSlots"/>), written for
-	/// each draw into this frame's region of the pass constants buffer and bound at a dynamic offset, so what its sets point
-	/// at is that buffer, alive for the cache's life, and the material's textures; the sets themselves stay while
-	/// <see cref="SetEntry.LastUsed"/> moves on, and one evicted is made again.
+	/// whole only when structure, material, the pass constants buffer or a bound set changed. An immediate object keeps no
+	/// material constants of its own (<see cref="ConstantVariant"/>): its layout makes them pass bindings
+	/// (<see cref="MaterialLayout.PassSlots"/>), written for each draw into this frame's region of the pass constants buffer
+	/// and bound at a dynamic offset, so what its sets point at is that buffer and the material's textures. Constants
+	/// rewritten after the pass buffer grew (<see cref="MaterialObjectCache.PassBufferVersion"/>) are in a buffer the sets
+	/// don't point at, so they resolve whole again; the sets themselves stay while <see cref="SetEntry.LastUsed"/> moves on,
+	/// and one evicted is made again.
 	/// </summary>
 	public void BindImmediate( CommandList list, ref PipelineHandle bound, BackendMaterial material, int materialVersion, PassBindings pass )
 	{
@@ -816,16 +821,20 @@ internal sealed class MaterialObject
 		var state = structure >= 0 ? node.ForStructure( structure, material is null ? Resolved.ImmediateLeaves : Resolved.Leaves ) : node;
 		var values = pass.AttributesEpoch;
 		var frame = cache.Frame;
-		var current = structure >= 0 && state.Structure == structure && state.MaterialVersion == materialVersion && !AnyDead( state );
+		var passVersion = cache.PassBufferVersion;
+		var current = structure >= 0 && state.Structure == structure && state.MaterialVersion == materialVersion && state.PassVersion == passVersion && !AnyDead( state );
 		if ( !current || (state.Values != values && !Layout.Refreshable) )
 		{
-			Resolve( state, cache.NextEpoch(), pass );
+			ResolveImmediate( state, pass, passVersion );
 			(state.Structure, state.MaterialVersion, state.Values) = (structure, materialVersion, values);
 		}
 		else if ( state.Values != values )
 		{
 			Layout.RefreshDynamic( pass, state.Offsets );
 			state.Values = values;
+
+			// The frame ran out of pass constants while rewriting them: they went in a buffer the bound sets don't point at
+			if ( cache.PassBufferVersion != passVersion ) ResolveImmediate( state, pass, cache.PassBufferVersion );
 		}
 
 		for ( int set = 0; set < state.Bound.Length; set++ )
@@ -834,6 +843,14 @@ internal sealed class MaterialObject
 			entry.LastUsed = frame;
 			list.SetBindingSet( set, entry.Handle, state.Offsets[set] );
 		}
+	}
+
+	// A pass buffer that grows while resolving leaves some of the sets in the one before: the version from before the
+	// resolve then differs from the cache's, so the next bind resolves again
+	void ResolveImmediate( Resolved state, PassBindings pass, int passVersion )
+	{
+		Resolve( state, cache.NextEpoch(), pass );
+		state.PassVersion = passVersion;
 	}
 
 	static bool AnyDead( Resolved state )
@@ -1093,19 +1110,47 @@ internal sealed class MaterialObjectCache : IDisposable
 	/// <summary>
 	/// Material constants, written once per object and attribute value, in pages made as they fill: a scene whose objects
 	/// each set an attribute constant (tens of thousands of them) outgrows one. Offsets span the pages;
-	/// <see cref="MaterialConstants"/> binds the one an offset is in.
+	/// <see cref="MaterialConstants"/> binds the one an offset is in. Pages are small, so what's made is what's used: a
+	/// map's materials take kilobytes, and a 32 MiB page was write-combined memory nothing ever wrote.
 	/// </summary>
 	readonly BufferHandle[] materialPages = new BufferHandle[MaxMaterialPages];
-	const long MaterialPageSize = 32 << 20;
-	const int MaxMaterialPages = 32;
+	internal const long MaterialPageSize = 1 << 20;
+	const int MaxMaterialPages = 1024;
 	readonly ConstantHeap materialHeap;
 
-	/// <summary>Pass constants (view, lighting...), copied in once per pass state, a region per frame in flight.</summary>
-	public readonly BufferHandle PassBuffer;
-	const long PassRegionSize = 16 << 20;
+	/// <summary>
+	/// The buffer pass constants (view, lighting...) are copied into now, once per pass state, a region per frame in flight.
+	/// Each allocation says which buffer it's in: a frame that runs out of its region moves to a buffer with regions twice
+	/// the size, from <see cref="FirstPassRegionSize"/> up to <see cref="MaxPassRegionSize"/>, and the one it leaves is
+	/// destroyed once no frame can still be recording with it.
+	/// </summary>
+	public BufferHandle PassBuffer
+	{
+		get
+		{
+			lock ( passLock ) return passBuffer;
+		}
+	}
+
+	BufferHandle passBuffer;
+
+	/// <summary>Bytes a frame's pass region starts at: a map's frame in the game takes under a tenth of it.</summary>
+	internal const long FirstPassRegionSize = 512 << 10;
+
+	/// <summary>The most a frame's pass region grows to; past it a frame's pass constants are full.</summary>
+	internal const long MaxPassRegionSize = 16 << 20;
+
+	/// <summary>Bytes of each frame's pass region now.</summary>
+	internal long PassRegionSize { get; private set; } = FirstPassRegionSize;
+
+	/// <summary>Moves on each time pass constants move to a new buffer: sets kept across frames point at the one before.</summary>
+	public int PassBufferVersion => Volatile.Read( ref passBufferVersion );
+	int passBufferVersion;
+
 	long passUsed;
 	ulong passFrame = ulong.MaxValue;
 	readonly Lock passLock = new();
+	readonly List<(ulong Frame, BufferHandle Buffer)> retiredPassBuffers = new();
 
 	readonly int alignment;
 	long epochs;
@@ -1219,7 +1264,7 @@ internal sealed class MaterialObjectCache : IDisposable
 		Defaults = defaults;
 		alignment = Math.Max( gpu.Capabilities.UniformAlignment, 16 );
 		materialPages[0] = MaterialPage( 0 );
-		PassBuffer = gpu.CreateBuffer( new BufferInfo { Size = PassRegionSize * gpu.FramesInFlight, Usage = BufferUsage.Uniform, Memory = MemoryLocation.Upload, Name = "Pass constants" } );
+		passBuffer = PassConstantsBuffer( PassRegionSize );
 		materialHeap = new ConstantHeap( MaterialPageSize * MaxMaterialPages, alignment );
 	}
 
@@ -1468,6 +1513,8 @@ internal sealed class MaterialObjectCache : IDisposable
 	readonly HashSet<MaterialObject> allObjects = new( ReferenceEqualityComparer.Instance );
 	readonly List<MaterialObject> sweeping = new();
 
+	BufferHandle PassConstantsBuffer( long region ) => Gpu.CreateBuffer( new BufferInfo { Size = region * Gpu.FramesInFlight, Usage = BufferUsage.Uniform, Memory = MemoryLocation.Upload, Name = "Pass constants" } );
+
 	BufferHandle MaterialPage( int page ) => Gpu.CreateBuffer( new BufferInfo { Size = MaterialPageSize, Usage = BufferUsage.Uniform, Memory = MemoryLocation.Upload, Name = page == 0 ? "Material constants" : $"Material constants {page}" } );
 
 	/// <summary>A constant buffer binding of the material constants at <paramref name="offset"/>, in the page they're in.</summary>
@@ -1546,13 +1593,13 @@ internal sealed class MaterialObjectCache : IDisposable
 		}
 	}
 
-	/// <summary>Space for pass constants in this frame's region.</summary>
-	public long AllocatePassConstants( int size, out Span<byte> data ) => TryAllocatePassConstants( size, out data ) is var offset and >= 0
+	/// <summary>Space for pass constants in this frame's region of <paramref name="buffer"/>.</summary>
+	public long AllocatePassConstants( int size, out Span<byte> data, out BufferHandle buffer ) => TryAllocatePassConstants( size, out data, out buffer ) is var offset and >= 0
 		? offset
 		: throw new InvalidOperationException( "Pass constant region is full" );
 
-	/// <summary>Space for pass constants in this frame's region, or -1 when it's full.</summary>
-	public long TryAllocatePassConstants( int size, out Span<byte> data )
+	/// <summary>Space for pass constants in this frame's region of <paramref name="buffer"/>, or -1 when it's full.</summary>
+	public long TryAllocatePassConstants( int size, out Span<byte> data, out BufferHandle buffer )
 	{
 		long start;
 		lock ( passLock )
@@ -1562,29 +1609,67 @@ internal sealed class MaterialObjectCache : IDisposable
 			{
 				passFrame = frame;
 				passUsed = 0;
+				DestroyRetiredPassBuffers( frame );
 			}
 
 			var offset = (passUsed + alignment - 1) / alignment * alignment;
 			if ( offset + size > PassRegionSize )
 			{
-				data = default;
-				return -1;
+				// Out of room: on in a buffer with bigger regions; what this frame wrote stays where it is
+				if ( !GrowPassRegion( size, frame ) )
+				{
+					data = default;
+					buffer = default;
+					return -1;
+				}
+
+				offset = 0;
 			}
 
 			passUsed = offset + size;
 			start = Gpu.FrameSlot * PassRegionSize + offset;
+			buffer = passBuffer;
 		}
 
-		data = Gpu.Map( PassBuffer ).Slice( (int)start, size );
+		data = Gpu.Map( buffer ).Slice( (int)start, size );
 		return start;
 	}
 
-	/// <summary>Bytes left in this frame's pass region.</summary>
+	// Under passLock: a buffer whose regions hold this frame's allocations so far and size more, the old one retired
+	bool GrowPassRegion( int size, ulong frame )
+	{
+		var region = PassRegionSize;
+		while ( region < MaxPassRegionSize && region < Math.Max( passUsed, size ) * 2L ) region *= 2;
+		if ( region <= PassRegionSize || size > region ) return false;
+
+		retiredPassBuffers.Add( (frame, passBuffer) );
+		passBuffer = PassConstantsBuffer( region );
+		PassRegionSize = region;
+		Interlocked.Increment( ref passBufferVersion );
+		return true;
+	}
+
+	// Under passLock: a buffer left in frame F may be bound by what frame F records, which ends before frame F + 2 starts;
+	// the device then keeps it until the GPU is done with it
+	void DestroyRetiredPassBuffers( ulong frame )
+	{
+		for ( int i = retiredPassBuffers.Count - 1; i >= 0; i-- )
+		{
+			if ( frame < retiredPassBuffers[i].Frame + 2 ) continue;
+			Gpu.Destroy( retiredPassBuffers[i].Buffer );
+			retiredPassBuffers.RemoveAt( i );
+		}
+	}
+
+	/// <summary>
+	/// Bytes left for this frame's pass constants: in its region, or as far as the region can grow, so a draw falls back to
+	/// binding without material objects only once it couldn't.
+	/// </summary>
 	public long PassSpace
 	{
 		get
 		{
-			lock ( passLock ) return Gpu.FrameNumber == passFrame ? PassRegionSize - passUsed : PassRegionSize;
+			lock ( passLock ) return Gpu.FrameNumber != passFrame || PassRegionSize < MaxPassRegionSize ? MaxPassRegionSize : MaxPassRegionSize - passUsed;
 		}
 	}
 
@@ -1626,7 +1711,12 @@ internal sealed class MaterialObjectCache : IDisposable
 			if ( page.IsValid ) Gpu.Destroy( page );
 		}
 
-		Gpu.Destroy( PassBuffer );
+		lock ( passLock )
+		{
+			Gpu.Destroy( passBuffer );
+			foreach ( var (_, buffer) in retiredPassBuffers ) Gpu.Destroy( buffer );
+			retiredPassBuffers.Clear();
+		}
 	}
 }
 

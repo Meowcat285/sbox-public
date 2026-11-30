@@ -252,6 +252,48 @@ public class MaterialServiceTests : GpuTest
 	}
 
 	/// <summary>
+	/// Pass constants start in small regions and a frame that outgrows its region moves on to a buffer with bigger ones,
+	/// rather than failing: what it wrote before stays readable in the buffer it went in, which is destroyed once no frame
+	/// can still record with it. Material constant pages start small too.
+	/// </summary>
+	[TestMethod]
+	public void PassConstantsGrowWhenAFrameOutgrowsItsRegion()
+	{
+		using var cache = new MaterialObjectCache( Device, defaults );
+		Device.BeginFrame();
+		cache.NextEpoch();
+		Assert.AreEqual( MaterialObjectCache.FirstPassRegionSize, cache.PassRegionSize );
+		Assert.IsTrue( Device.SizeOf( cache.PassBuffer ) <= MaterialObjectCache.FirstPassRegionSize * Device.FramesInFlight, "the pass buffer starts small" );
+
+		var size = (int)(MaterialObjectCache.FirstPassRegionSize / 4);
+		var written = new (long Offset, BufferHandle Buffer)[6];
+		for ( int i = 0; i < written.Length; i++ )
+		{
+			var offset = cache.AllocatePassConstants( size, out var data, out var buffer );
+			BitConverter.TryWriteBytes( data, i + 1 );
+			written[i] = (offset, buffer);
+		}
+
+		var first = written[0].Buffer;
+		Assert.AreNotEqual( first, written[^1].Buffer, "the frame moved on to a bigger buffer" );
+		Assert.IsTrue( cache.PassRegionSize > MaterialObjectCache.FirstPassRegionSize, $"region {cache.PassRegionSize}" );
+		Assert.AreEqual( written[^1].Buffer, cache.PassBuffer );
+		for ( int i = 0; i < written.Length; i++ )
+			Assert.AreEqual( i + 1, BitConverter.ToInt32( Device.Map( written[i].Buffer ).Slice( (int)written[i].Offset, 4 ) ), $"constants {i}" );
+
+		// Kept while the frame that left it, and the next, could still be recording with it
+		Device.BeginFrame();
+		cache.AllocatePassConstants( 16, out _, out _ );
+		Assert.IsTrue( Device.IsAlive( first ), "kept the frame after" );
+		Device.BeginFrame();
+		cache.AllocatePassConstants( 16, out _, out _ );
+		Assert.IsFalse( Device.IsAlive( first ), "destroyed two frames on" );
+
+		var page = cache.AllocateMaterialConstants( 256, out _ );
+		Assert.IsTrue( page < MaterialObjectCache.MaterialPageSize && MaterialObjectCache.MaterialPageSize <= 1 << 20, "material constant pages start small" );
+	}
+
+	/// <summary>
 	/// A frame's sweep of material objects (the first pass state of each frame, evicting every eighth) allocates nothing: it
 	/// made a closure every frame and a copy of every object every eighth, the steady scene's largest frames.
 	/// </summary>
