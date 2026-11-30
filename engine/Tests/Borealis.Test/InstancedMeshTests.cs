@@ -179,6 +179,113 @@ public class InstancedMeshTests
 		Assert.IsTrue( system.GetFeature<MeshRenderFeature>().InstancesCulled >= 3 * 3, "the ones behind and too small were culled in every view" );
 	}
 
+	/// <summary>
+	/// What the mesh feature drew a view's instances from: each placement's x and packed tint, as its transform entry says.
+	/// </summary>
+	static Dictionary<float, uint> DrawnTints( RenderSystem system )
+	{
+		var drawn = new Dictionary<float, uint>();
+		foreach ( var run in system.GetFeature<MeshRenderFeature>().RunsFor( system.MainPass ).Opaque )
+		{
+			for ( int i = 0; i < run.Count; i++ )
+			{
+				var entry = system.Transforms[system.Transforms.InstanceSlot( run.FirstInstance + i )];
+				drawn[entry.Row0.w] = entry.TintRgb888;
+			}
+		}
+
+		return drawn;
+	}
+
+	static uint Packed( Color color ) => Borealis.Gpu.TransformBuffer.PackRgb888( color );
+
+	/// <summary>
+	/// Placements that change inside the bounds they had (two swapped, one moved between the others) rewrite the kept entries and
+	/// recast the static shadow; new tints alone rewrite the entries and leave shadows be.
+	/// </summary>
+	[TestMethod]
+	public void PlacementsChangedAtTheSameBoundsRewriteEntriesAndShadows()
+	{
+		var world = new RenderWorld();
+		var obj = new InstancedMeshObject { Mesh = ModelWithLods(), IsStatic = true };
+		Transform[] placements = [new( new Vector3( 5, -2, 0 ) ), new( new Vector3( 6, 0, 0 ) ), new( new Vector3( 7, 2, 0 ) )];
+		Color[] tints = [new Color( 1, 0, 0 ), new Color( 0, 1, 0 ), new Color( 0, 0, 1 )];
+		obj.SetInstances( placements, tints );
+		world.Add( obj );
+		Assert.AreEqual( 1, obj.EntriesPerInstance, "two LODs without draw tints: an entry per placement" );
+		Assert.AreEqual( 3, obj.RunLength );
+
+		using var system = new RenderSystem { DepthPrepass = false };
+		Borealis.Shadows.ShadowMapper.ResetCache();
+		var view = LookingDownX();
+		for ( int i = 0; i < 3; i++ ) CollectAndPrepare( system, world, view );
+		var drawn = DrawnTints( system );
+		Assert.AreEqual( Packed( tints[0] ), drawn[5] );
+		Assert.AreEqual( Packed( tints[2] ), drawn[7] );
+
+		void Changes( string change, Transform[] transforms, Color[] colors, bool shadow )
+		{
+			var bounds = (world.BoundsCenter[0], world.BoundsExtents[0]);
+			var entry = world.EntryVersions[0];
+			var casters = world.StaticChanges.Revision;
+			obj.SetInstances( transforms, colors );
+			Assert.AreEqual( bounds, (world.BoundsCenter[0], world.BoundsExtents[0]), $"{change}: the same bounds" );
+			Assert.AreNotEqual( entry, world.EntryVersions[0], $"{change}: its entries are written again" );
+			Assert.AreEqual( shadow, world.StaticChanges.Revision != casters, $"{change}: whether its shadow is cast again" );
+			CollectAndPrepare( system, world, view );
+		}
+
+		// The first and last swapped: each placement's tint follows its index, so the entries at x 5 and 7 swap tints
+		Changes( "swapped", [placements[2], placements[1], placements[0]], tints, shadow: true );
+		drawn = DrawnTints( system );
+		Assert.AreEqual( Packed( tints[2] ), drawn[5], "swapped: the entry at 5 rewritten" );
+		Assert.AreEqual( Packed( tints[0] ), drawn[7], "swapped: the entry at 7 rewritten" );
+
+		// The middle one moved between the others
+		Changes( "moved inside", [placements[0], new( new Vector3( 6.5f, 0, 0 ) ), placements[2]], tints, shadow: true );
+		CollectionAssert.AreEquivalent( new[] { 5f, 6.5f, 7f }, DrawnTints( system ).Keys.ToArray(), "moved inside: drawn where it is now" );
+
+		// Only the tints changed
+		var white = new[] { Color.White, Color.White, Color.White };
+		Changes( "tinted", [placements[0], new( new Vector3( 6.5f, 0, 0 ) ), placements[2]], white, shadow: false );
+		Assert.IsTrue( DrawnTints( system ).Values.All( t => t == Packed( Color.White ) ), "tinted: every entry rewritten" );
+
+		// The mesh replaced by another at the same bounds
+		var casters = world.StaticChanges.Revision;
+		obj.Mesh = ModelWithLods();
+		Assert.AreNotEqual( casters, world.StaticChanges.Revision, "a new mesh at the same bounds casts again" );
+		casters = world.StaticChanges.Revision;
+		obj.Mesh = obj.Mesh;
+		Assert.AreEqual( casters, world.StaticChanges.Revision, "the same mesh again doesn't" );
+	}
+
+	/// <summary>
+	/// A model with one draw that has a draw tint keeps an entry per placement, and that entry carries the draw's tint.
+	/// </summary>
+	[TestMethod]
+	public void ASingleTintedDrawKeepsItsTint()
+	{
+		var material = RenderHost.Current.Device.LoadMaterial( "instanced-test.vmat" );
+		var mesh = new RenderMesh( UnitBox, [[new RenderMesh.Draw( 0, 0, 0, 36, 24, 0, material, Tint: new Vector3( 0.5f, 1, 0.25f ) )]] );
+		var world = new RenderWorld();
+		var obj = new InstancedMeshObject { Mesh = mesh, Tint = new Color( 1, 0.5f, 1 ) };
+		obj.SetInstances( [new( new Vector3( 5, 0, 0 ) ), new( new Vector3( 6, 0, 0 ) )], default );
+		world.Add( obj );
+		Assert.AreEqual( 1, obj.EntriesPerInstance );
+
+		using var system = new RenderSystem { DepthPrepass = false };
+		Borealis.Shadows.ShadowMapper.ResetCache();
+		var view = LookingDownX();
+		var expected = Packed( new Color( 0.5f, 0.5f, 0.25f ) );
+		for ( int frame = 0; frame < 3; frame++ )
+		{
+			CollectAndPrepare( system, world, view );
+			var drawn = DrawnTints( system );
+			Assert.AreEqual( 2, drawn.Count, $"frame {frame}" );
+			Assert.IsTrue( drawn.Values.All( t => t == expected ), $"frame {frame}: the object's tint times the draw's" );
+		}
+	}
+
 	[TestMethod]
 	public void ViewsWithOcclusionCullingDrawInstancesThemselves()
 	{

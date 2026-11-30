@@ -9,11 +9,20 @@ internal readonly struct SizeCull
 	readonly Vector3 _cameraPosition;
 	readonly float _thresholdSquared;
 
-	// Texel-sized: the squared bounding-sphere radius below which an object is culled, wherever it is
+	// Orthographic or texel-sized: the squared bounding-sphere radius below which an object is culled, wherever it is
 	readonly float _minRadiusSquared;
 
 	public SizeCull( RenderView view )
 	{
+		// Projected size doesn't depend on depth in an orthographic view: a fixed radius, a fraction of half its width. A width
+		// or threshold that isn't positive and finite culls nothing
+		if ( view.Orthographic )
+		{
+			var minRadius = view.OrthoSize.x * view.SizeCullThreshold * 0.5f;
+			if ( view.OrthoSize.x > 0 && view.SizeCullThreshold > 0 && float.IsFinite( minRadius ) ) _minRadiusSquared = minRadius * minRadius;
+			return;
+		}
+
 		_cameraPosition = view.Position;
 		var threshold = view.SizeCullThreshold * MathF.Tan( view.FieldOfView.DegreeToRadian() * 0.5f );
 		_thresholdSquared = threshold * threshold;
@@ -67,7 +76,7 @@ internal readonly struct SizeCull
 	public bool Enabled => _thresholdSquared > 0 || _minRadiusSquared > 0;
 
 	/// <summary>
-	/// The camera and squared threshold, for culling on the GPU with the same test. A texel-sized cull sends its squared
+	/// The camera and squared threshold, for culling on the GPU with the same test. A fixed-size cull sends its squared
 	/// minimum radius negated, and no camera.
 	/// </summary>
 	public Vector4 CameraAndThreshold => _minRadiusSquared > 0 ? new( 0, 0, 0, -_minRadiusSquared )

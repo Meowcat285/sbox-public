@@ -44,8 +44,8 @@ public class ShadowCacheTests
 
 	/// <summary>
 	/// A static light draws its static casters once, into a cache. Adding, removing, moving, hiding or changing a static caster
-	/// within its reach draws the cache again; a change out of its reach doesn't, nor a transform or bounds set to what they were
-	/// (a skinned renderer writes its transform every frame).
+	/// within its reach (its mesh or forced LOD too, at the same bounds) draws the cache again; a change out of its reach doesn't,
+	/// nor a transform, bounds, mesh or LOD set to what they were (a skinned renderer writes its transform every frame).
 	/// </summary>
 	[TestMethod]
 	public void StaticCacheRedrawsWhenAStaticCasterInReachChanges()
@@ -83,6 +83,11 @@ public class ShadowCacheTests
 		Redraws( "stopped casting", () => near.CastShadows = false );
 		Redraws( "cast again", () => near.CastShadows = true );
 		Redraws( "faded", () => near.Tint = Color.White.WithAlpha( 0.5f ) );
+		Redraws( "given a mesh at the bounds it had", () => near.Mesh = TestMesh( false ) );
+		Redraws( "given the same mesh again", () => near.Mesh = near.Mesh, expected: false );
+		Redraws( "given another mesh at the same bounds", () => near.Mesh = TestMesh( false ) );
+		Redraws( "LOD forced", () => near.LodOverride = 0 );
+		Redraws( "LOD forced as it was", () => near.LodOverride = 0, expected: false );
 		Redraws( "hidden", () => near.Mesh = null );
 		Redraws( "made dynamic", () => near.IsStatic = false );
 		Redraws( "made static", () => near.IsStatic = true );

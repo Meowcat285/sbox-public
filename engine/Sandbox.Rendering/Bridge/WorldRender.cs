@@ -648,7 +648,7 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 		{
 			var drawnModel = sceneObject.Model ?? sceneObject.BufferObjectModel;
 			var drawn = sceneObject.RenderingEnabled ? VariantFor( sceneObject, ModelFor( drawnModel ) ) : null;
-			if ( drawn is null && drawnModel is not null && loading.Contains( drawnModel ) ) WaitFor( drawnModel, sceneObject );
+			if ( drawn is null && drawnModel is not null && sceneObject.RenderingEnabled ) WaitFor( drawnModel, sceneObject );
 			if ( drawn != mesh.Mesh )
 			{
 				Release( mesh.Mesh );
@@ -751,7 +751,7 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 		if ( ModelFor( model )?.Mesh is not { } mesh )
 		{
 			waiting = model is not null && loading.Contains( model );
-			if ( waiting ) WaitFor( model, sceneObject );
+			if ( model is not null ) WaitFor( model, sceneObject );
 			return null;
 		}
 
@@ -821,7 +821,7 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 		{
 			var drawnModel = sceneObject.Model;
 			var drawn = sceneObject.RenderingEnabled ? VariantFor( sceneObject, ModelFor( drawnModel ) ) : null;
-			if ( drawn is null && drawnModel is not null && loading.Contains( drawnModel ) ) WaitFor( drawnModel, sceneObject );
+			if ( drawn is null && drawnModel is not null && sceneObject.RenderingEnabled ) WaitFor( drawnModel, sceneObject );
 			if ( drawn != instances.Mesh )
 			{
 				Release( instances.Mesh );

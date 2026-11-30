@@ -351,10 +351,7 @@ internal sealed class MapGeometry
 			if ( calls.Count == 0 || source.Meshes.Count == 0 ) return;
 
 			var origin = map.Origin;
-			var transform = Matrix3x4.Identity;
-			transform.Row0.w = origin.x;
-			transform.Row1.w = origin.y;
-			transform.Row2.w = origin.z;
+			var transforms = FragmentTransforms( source, origin );
 
 			// Fragments by the buffers their draws bind, the first such draw's index (what the group's mesh draws) beside them
 			var draws = mesh.DrawsForLod( 0 );
@@ -394,11 +391,11 @@ internal sealed class MapGeometry
 
 				group.Fragments.Add( new AggregateObject.FragmentDraw
 				{
-					Transform = transform,
+					Transform = transforms[i],
 					BoundsMin = new Vector3( fragment.Mins.X, fragment.Mins.Y, fragment.Mins.Z ) + origin,
 					BoundsMax = new Vector3( fragment.Maxs.X, fragment.Maxs.Y, fragment.Maxs.Z ) + origin,
 					Flags = fragmentFlags,
-					DrawTint = new Vector3( call.Tint.X, call.Tint.Y, call.Tint.Z ),
+					DrawTint = FragmentTint( call.Tint, fragment.Tint ),
 					UvDensity = call.UvDensity,
 					Args = new Borealis.GpuBuffer.IndirectDrawIndexedArguments
 					{
@@ -427,6 +424,32 @@ internal sealed class MapGeometry
 				Add( aggregate );
 			}
 		}
+
+		/// <summary>
+		/// Each fragment's placement in the world: its own transform when it has one (the aggregate's table holds those in
+		/// fragment order, so every flagged fragment takes the next, whether its draw is drawn or not), then the map's origin.
+		/// A table shorter than the flags leaves the rest where the origin is.
+		/// </summary>
+		internal static Matrix3x4[] FragmentTransforms( WorldAggregate source, Vector3 origin )
+		{
+			var table = source.FragmentTransforms;
+			var transforms = new Matrix3x4[source.Meshes.Count];
+			var next = 0;
+			for ( int i = 0; i < transforms.Length; i++ )
+			{
+				var transform = Matrix3x4.Identity;
+				if ( source.Meshes[i].HasTransform && table is not null && next < table.Count ) transform = Matrix3x4.From( (Matrix)table[next++] );
+				transform.Row0.w += origin.x;
+				transform.Row1.w += origin.y;
+				transform.Row2.w += origin.z;
+				transforms[i] = transform;
+			}
+
+			return transforms;
+		}
+
+		/// <summary>A fragment's draw tint: its draw call's times its own.</summary>
+		internal static Vector3 FragmentTint( System.Numerics.Vector3 call, System.Numerics.Vector4 fragment ) => new( call.X * fragment.X, call.Y * fragment.Y, call.Z * fragment.Z );
 
 		/// <summary>The number of a mesh's first draw call among the model's, numbered across meshes in order.</summary>
 		static int FirstCall( ModelFile file, int mesh )

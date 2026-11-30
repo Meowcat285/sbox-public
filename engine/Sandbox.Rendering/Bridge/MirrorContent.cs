@@ -38,7 +38,26 @@ internal static class MirrorContent
 		if ( model is { IsProcedural: true } ) return RuntimeMesh( model, gpu, out pending );
 		var path = FilePath( model );
 		if ( string.IsNullOrEmpty( path ) ) return null;
-		return gpu.AsyncModels ? gpu.LoadModelAsync( path, ulong.MaxValue, out pending, pin ) : gpu.LoadModel( path, ulong.MaxValue );
+		if ( !gpu.AsyncModels ) return gpu.LoadModel( path, ulong.MaxValue );
+
+		if ( model.Revision != 0 ) Reloaded( model, gpu );
+		return gpu.LoadModelAsync( path, ulong.MaxValue, out pending, pin );
+	}
+
+	// Each model's revision the device last forgot its meshes at, by the model itself: what was made of the file before it
+	// reloaded goes once, however many worlds and mesh group sets ask after
+	static readonly ConditionalWeakTable<Model, StrongBox<int>> forgotten = new();
+
+	/// <summary>
+	/// A model that has reloaded since the device last made it (<see cref="Resource.Revision"/>): the device forgets what it
+	/// made of the file before (<see cref="BackendDevice.InvalidateModel"/>), so the next ask makes it of the file as it is.
+	/// </summary>
+	static void Reloaded( Model model, BackendDevice gpu )
+	{
+		var seen = forgotten.GetValue( model, static _ => new() );
+		if ( seen.Value == model.Revision ) return;
+		seen.Value = model.Revision;
+		gpu.InvalidateModel( model.ResourcePath );
 	}
 
 	/// <summary>What native draws for a model that isn't there (<c>models/dev/error.vmdl</c>).</summary>
@@ -157,7 +176,7 @@ internal static class MirrorContent
 	/// <summary>Whether a model loading asynchronously (<see cref="Mesh(Model, out bool)"/>) has been read, so asking again can make it.</summary>
 	public static bool MeshRead( Model model, BackendDevice gpu ) => model is { IsProcedural: true }
 		? !runtimeReads.TryGetValue( model, out var read ) || read.IsCompleted
-		: gpu.ModelRead( FilePath( model ) );
+		: !gpu.ModelReading( FilePath( model ) );
 
 	/// <summary>A run-time model's mesh, which frees its geometry after the engine's model is collected.</summary>
 	sealed class RuntimeModel( RenderMesh mesh )

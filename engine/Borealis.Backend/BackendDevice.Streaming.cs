@@ -367,6 +367,10 @@ public sealed partial class BackendDevice
 			return made;
 		}
 
+		// A model whose file wasn't there is looked for again once the content changes or its wait is over
+		if ( missingModels.Count > 0 && missingModels.TryGetValue( path, out var missing ) && missing.Content == Content.Version && Stopwatch.GetTimestamp() < missing.RetryAt )
+			return null;
+
 		var read = ReadModel( path );
 		if ( !read.IsCompleted )
 		{
@@ -374,6 +378,14 @@ public sealed partial class BackendDevice
 			pendingFrame = loadFrame;
 			return null;
 		}
+
+		if ( !read.IsCompletedSuccessfully || read.Result is not { } file )
+		{
+			Missing( path, read );
+			return null;
+		}
+
+		if ( missingModels.Count > 0 ) missingModels.Remove( path );
 
 		if ( !WithinBudget() )
 		{
@@ -388,7 +400,7 @@ public sealed partial class BackendDevice
 		var deferred = Gpu.DeferredUploadBytes;
 		using ( Zones.ModelMake.Start() )
 		using ( Gpu.DeferUploads() )
-			made = read.IsCompletedSuccessfully && read.Result is { } file ? BackendModel.Create( this, file, meshGroups ) : null;
+			made = BackendModel.Create( this, file, meshGroups );
 		Uploads.Charge( UploadUse.Models, Gpu.DeferredUploadBytes - deferred );
 		SlowModelMake( path, started );
 		streamedModels[(path, meshGroups)] = made;
@@ -399,11 +411,70 @@ public sealed partial class BackendDevice
 		Interlocked.Increment( ref modelReadChanges );
 		if ( made is not null )
 		{
-			lock ( modelLives ) modelLives[made] = new ModelLife { Key = (path, meshGroups), Model = made.Geometry as BackendModel, Pinned = pin };
+			lock ( modelLives ) modelLives[made] = new ModelLife { Key = (path, meshGroups), Mesh = made, Model = made.Geometry as BackendModel, Pinned = pin };
 		}
 
 		return made;
 	}
+
+	/// <summary>
+	/// Seconds before a model whose file wasn't there is read again, unless the content changes first: doubled each time it
+	/// still isn't, up to <see cref="MissingModelMostSeconds"/>, so one that never comes costs a read now and then.
+	/// </summary>
+	internal static double MissingModelSeconds { get; set; } = 1;
+
+	/// <summary>The longest wait between reads of a model whose file still isn't there (<see cref="MissingModelSeconds"/>).</summary>
+	internal static double MissingModelMostSeconds { get; set; } = 60;
+
+	// Models whose files weren't there when read, by path: the content's version then, when to read again, and the wait after
+	readonly Dictionary<string, ((int, long) Content, long RetryAt, double Wait)> missingModels = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>
+	/// Note a model read that found no file. Its read goes, so the next ask after the wait (or a content change) reads again:
+	/// kept, it stayed missing until something reloaded it.
+	/// </summary>
+	void Missing( string path, Task<ModelFile> read )
+	{
+		modelReads.TryRemove( new KeyValuePair<string, Task<ModelFile>>( path, read ) );
+		var wait = missingModels.TryGetValue( path, out var before ) ? Math.Min( before.Wait * 2, MissingModelMostSeconds ) : MissingModelSeconds;
+		missingModels[path] = (Content.Version, Stopwatch.GetTimestamp() + (long)(wait * Stopwatch.Frequency), wait);
+	}
+
+	/// <summary>
+	/// A model's file changed (a reload): forget what was made of it and its read, so the next ask reads and makes it again.
+	/// Every mesh group set of it goes. What was made of it before is freed once nothing holds it, as a model let go is
+	/// (<see cref="ModelGraceSeconds"/>, kept while drawn), pinned or not: no ask returns it again.
+	/// </summary>
+	internal void InvalidateModel( string path )
+	{
+		if ( string.IsNullOrEmpty( path ) ) return;
+		modelReads.TryRemove( path, out _ );
+		unmadeReads.Remove( path );
+		missingModels.Remove( path );
+		Interlocked.Increment( ref modelReadChanges );
+
+		invalidated.Clear();
+		foreach ( var (key, _) in streamedModels )
+		{
+			if ( string.Equals( key.Path, path, StringComparison.OrdinalIgnoreCase ) ) invalidated.Add( key );
+		}
+
+		if ( invalidated.Count == 0 ) return;
+		lock ( modelLives )
+		{
+			foreach ( var key in invalidated )
+			{
+				if ( !streamedModels.Remove( key, out var mesh ) || mesh is null || !modelLives.TryGetValue( mesh, out var life ) ) continue;
+				life.Key = default;
+				life.Pinned = false;
+				if ( life.Holders == 0 ) QueueUnheld( life );
+			}
+		}
+
+		invalidated.Clear();
+	}
+
+	readonly List<(string Path, ulong Groups)> invalidated = new();
 
 	//
 	// Model lifetimes: a model loaded for worlds' mirrors is held by each (HoldModel) and freed a while after the last lets
@@ -414,7 +485,6 @@ public sealed partial class BackendDevice
 	{
 		public (string Path, ulong Groups) Key;
 
-		/// <summary>A model made at run time (<see cref="TrackModel"/>), which has no key in the loaded models.</summary>
 		public RenderMesh Mesh;
 
 		/// <summary>Its geometry, whose last use (<see cref="BackendModel.LastUsedFrame"/>) says whether anything still draws it.</summary>
@@ -463,12 +533,17 @@ public sealed partial class BackendDevice
 		{
 			if ( !modelLives.TryGetValue( mesh, out var life ) || life.Holders == 0 ) return;
 			if ( --life.Holders > 0 || life.Pinned ) return;
-			life.ReleasedAt = Stopwatch.GetTimestamp();
-			life.ReleasedFrame = (long)Gpu.FrameNumber;
-			if ( life.Queued ) return;
-			life.Queued = true;
-			unheldModels.Add( life );
+			QueueUnheld( life );
 		}
+	}
+
+	void QueueUnheld( ModelLife life )
+	{
+		life.ReleasedAt = Stopwatch.GetTimestamp();
+		life.ReleasedFrame = (long)Gpu.FrameNumber;
+		if ( life.Queued ) return;
+		life.Queued = true;
+		unheldModels.Add( life );
 	}
 
 	/// <summary>
@@ -529,16 +604,12 @@ public sealed partial class BackendDevice
 
 					life.Queued = false;
 					unheldModels.RemoveAt( i );
-					if ( life.Mesh is { } made )
+					modelLives.Remove( life.Mesh );
+					freeing.Add( life.Mesh );
+					if ( life.Key.Path is not null )
 					{
-						modelLives.Remove( made );
-						freeing.Add( made );
-					}
-					else if ( streamedModels.Remove( life.Key, out var mesh ) && mesh is not null )
-					{
+						streamedModels.Remove( life.Key );
 						Interlocked.Increment( ref modelReadChanges );
-						modelLives.Remove( mesh );
-						freeing.Add( mesh );
 						(freedPaths ??= new( StringComparer.OrdinalIgnoreCase )).Add( life.Key.Path );
 					}
 				}
@@ -850,6 +921,12 @@ public sealed partial class BackendDevice
 
 	/// <summary>Whether a model's files have been read for <see cref="LoadModelAsync"/>, so asking again can make it.</summary>
 	public bool ModelRead( string path ) => modelReads.TryGetValue( path, out var read ) && read.IsCompleted;
+
+	/// <summary>
+	/// Whether a model's files are being read for <see cref="LoadModelAsync"/> now. Once not (read, let go, or found missing),
+	/// asking again makes it, reads it again, or says it isn't there.
+	/// </summary>
+	internal bool ModelReading( string path ) => !string.IsNullOrEmpty( path ) && modelReads.TryGetValue( path, out var read ) && !read.IsCompleted;
 
 	/// <summary>A model's file as <see cref="LoadModelAsync"/> reads it, on a worker, shared with it: null where there's none.</summary>
 	public Task<ModelFile> ReadModel( string path ) => modelReads.GetOrAdd( path, static ( path, device ) => device.StartRead( path ), this );

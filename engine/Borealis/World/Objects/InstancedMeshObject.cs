@@ -23,6 +23,7 @@ public sealed class InstancedMeshObject : RenderObject
 		{
 			if ( ReferenceEquals( mesh, value ) ) return;
 			mesh = value;
+			ShadowChanged();
 			Replaced();
 			UpdateAnimation();
 			DrawChanged();
@@ -94,9 +95,18 @@ public sealed class InstancedMeshObject : RenderObject
 	internal void Adopt( Transform[] transforms, Color[] tints )
 	{
 		var wasEmpty = instances.Length == 0;
+		var moved = !instances.AsSpan().SequenceEqual( transforms );
 		instances = transforms;
 		this.tints = tints;
-		Replaced();
+		if ( moved )
+		{
+			Replaced();
+			ShadowChanged();
+		}
+		else
+		{
+			Changed( WorldNote.Entry );
+		}
 
 		// Whether it has anything to draw decides whether it's a resident member at all
 		if ( wasEmpty != (transforms.Length == 0) ) DrawChanged();
@@ -108,8 +118,7 @@ public sealed class InstancedMeshObject : RenderObject
 	internal int Version { get; private set; }
 
 	/// <summary>
-	/// Count a change to the placements and put <see cref="RenderObject.LocalBounds"/> on their union, which moves the object's
-	/// transform entry version too (<see cref="RenderWorld.EntryVersions"/>).
+	/// Count a change to the placements, update their bounds and invalidate their kept transform entries.
 	/// </summary>
 	void Replaced()
 	{
@@ -128,6 +137,7 @@ public sealed class InstancedMeshObject : RenderObject
 		}
 
 		LocalBounds = bounds;
+		Changed( WorldNote.Entry );
 	}
 
 	/// <summary>
@@ -218,14 +228,14 @@ public sealed class InstancedMeshObject : RenderObject
 	/// </summary>
 	internal void WriteEntries( Gpu.TransformBuffer transforms, int first, bool kept )
 	{
-		var per = EntriesPerInstance;
+		var tinted = mesh.HasDrawTints;
 		var tint = Tint;
 		var slot = first;
 		for ( int i = 0; i < instances.Length; i++ )
 		{
 			var matrix = Matrix3x4.From( Transform.ToWorld( instances[i] ) );
 			var own = tints.Length == 0 ? new Color( tint.r, tint.g, tint.b ) : new Color( tint.r * tints[i].r, tint.g * tints[i].g, tint.b * tints[i].b );
-			if ( per == 1 )
+			if ( !tinted )
 			{
 				Put( slot++, matrix, own );
 				continue;

@@ -3,6 +3,7 @@ using Borealis.Backend;
 using Borealis.Gpu;
 using Borealis.Source2.Models;
 using Sandbox;
+using System.IO;
 
 namespace BorealisGpuTests;
 
@@ -214,6 +215,171 @@ public class ContentLifetimeTests : RenderGpuTest
 		finally
 		{
 			BackendDevice.ReadAheadSeconds = idle;
+		}
+
+		Device.WaitIdle();
+	}
+
+	/// <summary>A model as a world's mirror loads it, asked each frame until it's made or isn't there.</summary>
+	static RenderMesh LoadStreamed( BackendDevice backend, string path, ulong groups = ulong.MaxValue, bool pin = false )
+	{
+		for ( int i = 0; i < 500; i++ )
+		{
+			backend.BeginFrame();
+			var mesh = backend.LoadModelAsync( path, groups, out var pending, pin );
+			if ( !pending ) return mesh;
+			System.Threading.Thread.Sleep( 2 );
+		}
+
+		Assert.Fail( $"{path} still loading" );
+		return null;
+	}
+
+	/// <summary>A folder of content of its own, which the test writes compiled models into.</summary>
+	static string ContentFolder( BackendDevice backend )
+	{
+		var root = Path.Combine( Path.GetTempPath(), $"borealis-models-{Guid.NewGuid():N}" );
+		Directory.CreateDirectory( Path.Combine( root, "models", "retry" ) );
+		backend.Content.Add( root );
+		return root;
+	}
+
+	/// <summary>
+	/// A model whose file isn't there when first asked for is read again, without anything reloading: at once once the content
+	/// changes (a folder or package added), else after a wait that doubles while it stays missing. Asked in between, nothing
+	/// is read.
+	/// </summary>
+	[TestMethod]
+	public void AMissingModelIsReadAgainOnceItIsThere()
+	{
+		const string box = "models/dev/box.vmdl";
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
+		if ( backend.Content.TryRead( box ) is not { } data ) { Missing.Content( $"{box} isn't built" ); return; }
+		var root = ContentFolder( backend );
+		var (wait, most) = (BackendDevice.MissingModelSeconds, BackendDevice.MissingModelMostSeconds);
+		try
+		{
+			// Missing, it's not looked for again while its wait lasts, even once the file is there
+			BackendDevice.MissingModelSeconds = 1000;
+			const string first = "models/retry/first.vmdl";
+			Assert.IsNull( LoadStreamed( backend, first ), "not there" );
+			File.WriteAllBytes( Path.Combine( root, "models", "retry", "first.vmdl_c" ), data );
+			Assert.IsNull( LoadStreamed( backend, first ), "asked again in its wait" );
+			Assert.IsFalse( backend.ModelRead( first ), "nothing read in its wait" );
+
+			// The content changing ends the wait
+			var other = Path.Combine( root, "other" );
+			Directory.CreateDirectory( other );
+			backend.Content.Add( other );
+			Assert.IsNotNull( LoadStreamed( backend, first ), "read again once the content changed" );
+
+			// Its wait over, a missing one is read again with no content change or reload
+			BackendDevice.MissingModelSeconds = 0;
+			BackendDevice.MissingModelMostSeconds = 0;
+			const string second = "models/retry/second.vmdl";
+			Assert.IsNull( LoadStreamed( backend, second ), "not there" );
+			Assert.IsNull( LoadStreamed( backend, second ), "still not there" );
+			File.WriteAllBytes( Path.Combine( root, "models", "retry", "second.vmdl_c" ), data );
+			var made = LoadStreamed( backend, second );
+			Assert.IsNotNull( made, "read again after its wait" );
+			Assert.AreSame( made, LoadStreamed( backend, second ), "and kept once made" );
+		}
+		finally
+		{
+			(BackendDevice.MissingModelSeconds, BackendDevice.MissingModelMostSeconds) = (wait, most);
+			Device.WaitIdle();
+			Directory.Delete( root, true );
+		}
+	}
+
+	/// <summary>
+	/// A model whose file changed at the same path (a reload) is made again from the file as it is, every mesh group set of
+	/// it; what was made before stays while something holds it, and is freed once let go.
+	/// </summary>
+	[TestMethod]
+	public void AReloadedModelIsMadeAgainAndTheOldFreedOnceLetGo()
+	{
+		const string box = "models/dev/box.vmdl", sphere = "models/dev/sphere.vmdl";
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
+		if ( backend.Content.TryRead( box ) is not { } boxData || backend.Content.TryRead( sphere ) is not { } sphereData ) { Missing.Content( "the dev models aren't built" ); return; }
+		var root = ContentFolder( backend );
+		var file = Path.Combine( root, "models", "retry", "changed.vmdl_c" );
+		const string path = "models/retry/changed.vmdl";
+		var grace = BackendDevice.ModelGraceSeconds;
+		try
+		{
+			File.WriteAllBytes( file, boxData );
+			var whole = LoadStreamed( backend, path );
+			var first = LoadStreamed( backend, path, groups: 1 );
+			Assert.IsNotNull( whole );
+			Assert.IsNotNull( first );
+			backend.HoldModel( whole );
+			backend.HoldModel( first );
+			var boxBounds = whole.Bounds;
+
+			// The file replaced at the same path, and the model reloaded
+			File.WriteAllBytes( file, sphereData );
+			backend.InvalidateModel( path );
+			var wholeAgain = LoadStreamed( backend, path );
+			var firstAgain = LoadStreamed( backend, path, groups: 1 );
+			Assert.AreNotSame( whole, wholeAgain, "made again" );
+			Assert.AreNotSame( first, firstAgain, "every mesh group set of it" );
+			Assert.AreNotEqual( boxBounds, wholeAgain.Bounds, "from the file as it is" );
+			backend.HoldModel( wholeAgain );
+
+			// Held, the old ones stay; let go, they're freed, and what's made now stays
+			BackendDevice.ModelGraceSeconds = 0;
+			backend.BeginFrame();
+			Assert.IsFalse( ((BackendModel)whole.Geometry).Freed, "held, the old one stays" );
+			backend.ReleaseModel( whole );
+			backend.ReleaseModel( first );
+			backend.BeginFrame();
+			Assert.IsTrue( ((BackendModel)whole.Geometry).Freed, "let go, the old one is freed" );
+			Assert.IsTrue( ((BackendModel)first.Geometry).Freed, "and the old mesh group set" );
+			Assert.IsFalse( ((BackendModel)wholeAgain.Geometry).Freed, "the new one stays" );
+			Assert.AreSame( wholeAgain, LoadStreamed( backend, path ), "and is what's asked for" );
+			Assert.IsTrue( backend.ModelRead( path ), "with its file" );
+		}
+		finally
+		{
+			BackendDevice.ModelGraceSeconds = grace;
+			Device.WaitIdle();
+			Directory.Delete( root, true );
+		}
+	}
+
+	/// <summary>
+	/// A model loaded pinned and reloaded again and again keeps no more than what it is now: each one made before is freed
+	/// once nothing draws it, pinned or not.
+	/// </summary>
+	[TestMethod]
+	public void RepeatedReloadsOfAPinnedModelKeepOnlyTheLast()
+	{
+		const string box = "models/dev/box.vmdl";
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
+		if ( backend.Content.TryRead( box ) is null ) { Missing.Content( $"{box} isn't built" ); return; }
+		var grace = BackendDevice.ModelGraceSeconds;
+		BackendDevice.ModelGraceSeconds = 0;
+		try
+		{
+			var made = new List<RenderMesh>();
+			for ( int i = 0; i < 4; i++ )
+			{
+				if ( i > 0 ) backend.InvalidateModel( box );
+				var mesh = LoadStreamed( backend, box, pin: true );
+				Assert.IsNotNull( mesh );
+				Assert.IsFalse( made.Contains( mesh ), $"reload {i}: made again" );
+				made.Add( mesh );
+				backend.BeginFrame();
+				for ( int j = 0; j < made.Count; j++ )
+					Assert.AreEqual( j < made.Count - 1, ((BackendModel)made[j].Geometry).Freed, $"reload {i}: model {j} freed only once it's not the last" );
+			}
+
+			Assert.AreEqual( 3, backend.ModelsFreed );
+		}
+		finally
+		{
+			BackendDevice.ModelGraceSeconds = grace;
 		}
 
 		Device.WaitIdle();

@@ -251,6 +251,7 @@ internal sealed partial class WorldRender
 			}
 
 			cached.Queued = false;
+			if ( cached is CachedModel { Mesh: null } failed ) RetryFailed( failed.Model );
 			Drop( cached );
 			evicted++;
 		}
@@ -320,11 +321,40 @@ internal sealed partial class WorldRender
 	// object each time a model loaded cost a map's first seconds ~80 ms of native calls
 	readonly Dictionary<Model, HashSet<SceneObject>> modelWaiters = new();
 
-	/// <summary>Note that <paramref name="sceneObject"/> waits for <paramref name="model"/>, still loading: <see cref="CheckLoaded"/> applies it again.</summary>
+	// What drew nothing because its model has no mesh (its file wasn't there, or had no render geometry), by model: applied
+	// again when the model's cached failure goes, idle or reloaded, rather than every object looked through
+	readonly Dictionary<Model, HashSet<SceneObject>> failedWaiters = new();
+
+	// Models whose cached failure went, whose objects are applied again this frame
+	readonly HashSet<Model> retryFailed = new();
+
+	/// <summary>
+	/// Note that <paramref name="sceneObject"/> drew nothing of <paramref name="model"/>: while it's still loading
+	/// <see cref="CheckLoaded"/> applies it again, and once its cached failure goes so does <see cref="RetryFailed"/>.
+	/// </summary>
 	void WaitFor( Model model, SceneObject sceneObject )
 	{
-		if ( !modelWaiters.TryGetValue( model, out var waiters ) ) modelWaiters[model] = waiters = new();
+		var waiting = loading.Contains( model ) ? modelWaiters : models.TryGetValue( model, out var cached ) && cached.Mesh is null ? failedWaiters : null;
+		if ( waiting is null ) return;
+		if ( !waiting.TryGetValue( model, out var waiters ) ) waiting[model] = waiters = new();
 		waiters.Add( sceneObject );
+	}
+
+	/// <summary>A model's cached failure went: what drew nothing of it is applied again (<see cref="CheckReloads"/>).</summary>
+	void RetryFailed( Model model )
+	{
+		if ( failedWaiters.ContainsKey( model ) ) retryFailed.Add( model );
+	}
+
+	/// <summary>
+	/// Apply again an object that drew nothing while it waited for a model: a mesh asked for its model again, one that made no
+	/// render object (an aggregate, or a model's object made of one) made again.
+	/// </summary>
+	void ApplyAgain( SceneObject sceneObject )
+	{
+		if ( !sceneObject.IsValid() || !Added( sceneObject, out var obj ) ) return;
+		if ( obj is MeshObject { Mesh: null } or InstancedMeshObject { Mesh: null } ) Later( sceneObject, SceneObjectChange.Model );
+		else if ( obj is null && sceneObject.OwnsRenderObject ) remake.Add( sceneObject );
 	}
 
 	/// <summary>Models loading asynchronously, which what draws them waits for.</summary>
@@ -432,12 +462,7 @@ internal sealed partial class WorldRender
 		foreach ( var model in loaded )
 		{
 			if ( !modelWaiters.Remove( model, out var waiters ) ) continue;
-			foreach ( var sceneObject in waiters )
-			{
-				if ( !sceneObject.IsValid() || !Added( sceneObject, out var obj ) ) continue;
-				if ( obj is MeshObject { Mesh: null } or InstancedMeshObject { Mesh: null } ) Later( sceneObject, SceneObjectChange.Model );
-				else if ( obj is null && (sceneObject is SceneAggregateObject || sceneObject.GetType() == typeof( SceneObject )) ) remake.Add( sceneObject );
-			}
+			foreach ( var sceneObject in waiters ) ApplyAgain( sceneObject );
 		}
 
 		foreach ( var sceneObject in remake )
@@ -459,6 +484,25 @@ internal sealed partial class WorldRender
 	/// </summary>
 	void CheckReloads()
 	{
+		// Failures that went whatever reloaded: only what waited for them is applied again
+		if ( retryFailed.Count > 0 )
+		{
+			foreach ( var model in retryFailed )
+			{
+				if ( !failedWaiters.Remove( model, out var waiters ) ) continue;
+				foreach ( var sceneObject in waiters ) ApplyAgain( sceneObject );
+			}
+
+			retryFailed.Clear();
+			foreach ( var sceneObject in remake )
+			{
+				Remove( sceneObject );
+				Made( sceneObject );
+			}
+
+			remake.Clear();
+		}
+
 		var reloads = Resource.Reloads;
 		if ( reloads == seenReloads ) return;
 		seenReloads = reloads;
@@ -473,7 +517,11 @@ internal sealed partial class WorldRender
 
 		foreach ( var cached in stale )
 		{
-			if ( cached.Mesh is null ) staleFailed.Add( cached.Model );
+			if ( cached.Mesh is null )
+			{
+				staleFailed.Add( cached.Model );
+				failedWaiters.Remove( cached.Model );
+			}
 			else staleMeshes.Add( cached.Mesh );
 
 			foreach ( var (_, list) in cached.Variants )
@@ -493,18 +541,24 @@ internal sealed partial class WorldRender
 
 		foreach ( var sceneObject in reloadCheck )
 		{
+			var failed = staleFailed.Count > 0 && sceneObject.IsValid()
+				&& staleFailed.Contains( sceneObject is SceneAggregateObject aggregateSource ? aggregateSource.AggregateModel : sceneObject.Model ?? sceneObject.BufferObjectModel );
 			switch ( Find( sceneObject ) )
 			{
-				case MeshObject mesh when mesh.Mesh is { } drawn ? staleMeshes.Contains( drawn ) : staleFailed.Count > 0 && sceneObject.IsValid() && staleFailed.Contains( sceneObject.Model ):
+				case MeshObject mesh when mesh.Mesh is { } drawn ? staleMeshes.Contains( drawn ) : failed:
 					Later( sceneObject, SceneObjectChange.Model );
 					break;
 
-				case InstancedMeshObject instanced when instanced.Mesh is { } drawn ? staleMeshes.Contains( drawn ) : staleFailed.Count > 0 && sceneObject.IsValid() && staleFailed.Contains( sceneObject.Model ):
+				case InstancedMeshObject instanced when instanced.Mesh is { } drawn ? staleMeshes.Contains( drawn ) : failed:
 					Later( sceneObject, SceneObjectChange.Model );
 					break;
 
 				// An aggregate's mesh is fixed when it's made: make it again
 				case AggregateObject aggregate when staleMeshes.Contains( aggregate.Mesh ):
+					remake.Add( sceneObject );
+					break;
+
+				case null when failed && sceneObject.OwnsRenderObject && undrawn.Contains( sceneObject ):
 					remake.Add( sceneObject );
 					break;
 			}

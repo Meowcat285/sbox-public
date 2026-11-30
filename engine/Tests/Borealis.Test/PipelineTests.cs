@@ -363,6 +363,49 @@ public class PipelineTests
 	}
 
 	/// <summary>
+	/// An orthographic view culls by projected size, which doesn't depend on depth: two identical boxes at different depths are
+	/// kept or culled together, by the view's width against the threshold. A width or threshold that isn't positive culls nothing.
+	/// </summary>
+	[TestMethod]
+	public void OrthographicSizeCullingIgnoresDepth()
+	{
+		var world = new RenderWorld();
+		world.Add( new MeshObject( null, new Transform( new Vector3( 100, 0, 0 ) ) ) { LocalBounds = UnitBox } );
+		world.Add( new MeshObject( null, new Transform( new Vector3( 10000, 0, 0 ) ) ) { LocalBounds = UnitBox } );
+
+		// A unit box's bounding radius is sqrt(3), culled under 0.25% of half the width: a width of about 1386
+		var view = LookingDownX();
+		view.Orthographic = true;
+		view.ZFar = 100000;
+		using var system = new RenderSystem();
+
+		int Visible( float width )
+		{
+			view.OrthoSize = new Vector2( width, width );
+			view.Update();
+			var stats = new RenderStats();
+			system.Collect( world, view, ref stats );
+			Assert.AreEqual( 2, stats.ObjectsVisible + stats.ObjectsSizeCulled, $"width {width}: both in the view" );
+			return stats.ObjectsVisible;
+		}
+
+		Assert.AreEqual( 2, Visible( 1300 ), "under the threshold's width, near and far are both kept" );
+		Assert.AreEqual( 0, Visible( 1500 ), "over it, near and far are both culled" );
+
+		view.SizeCullThreshold = 0;
+		Assert.AreEqual( 2, Visible( 1500 ), "nothing culled with the threshold off" );
+
+		foreach ( var (width, threshold) in new[] { (0f, 0.0025f), (-10f, 0.0025f), (float.NaN, 0.0025f), (1500f, -0.0025f), (float.PositiveInfinity, 0.0025f) } )
+		{
+			view.OrthoSize = new Vector2( width, width );
+			view.SizeCullThreshold = threshold;
+			var size = new Borealis.Culling.SizeCull( view );
+			Assert.IsFalse( size.Enabled, $"width {width}, threshold {threshold}: no size cull" );
+			Assert.IsFalse( size.Culls( Vector3.Zero, new Vector3( 0.001f ) ), $"width {width}, threshold {threshold}: nothing culled" );
+		}
+	}
+
+	/// <summary>
 	/// Native's LOD metric: 50 over the screen width of a half unit sphere, against switch distances
 	/// scaled by the object's scale - every distance walked, the result clamped to the model's LODs.
 	/// </summary>

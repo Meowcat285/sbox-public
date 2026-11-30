@@ -27,6 +27,7 @@ public sealed class MeshObject : RenderObject
 		get => mesh;
 		set
 		{
+			if ( !ReferenceEquals( mesh, value ) ) ShadowChanged();
 			mesh = value;
 			LocalBounds = value?.Bounds ?? default;
 			WantsFrameBufferCopy = MaterialOverride is { } material ? RenderMesh.ReadsFrameBuffer( material ) : value?.ReadsFrameBufferCopy ?? false;
@@ -334,6 +335,7 @@ public sealed class MeshObject : RenderObject
 		{
 			if ( field == value ) return;
 			field = value;
+			ShadowChanged();
 			DrawChanged();
 		}
 	} = -1;
