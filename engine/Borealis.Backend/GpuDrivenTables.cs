@@ -968,7 +968,8 @@ internal sealed class GpuDrivenTables : IDisposable
 
 	public const int FragmentStride = FragmentRecord.Size;
 
-	readonly ConditionalWeakTable<object, System.Collections.Concurrent.ConcurrentDictionary<OwnerRecordKey, uint>> ownerFragments = new();
+	readonly record struct FragmentEntry( uint First, bool ColorLodsRequested );
+	readonly ConditionalWeakTable<object, System.Collections.Concurrent.ConcurrentDictionary<OwnerRecordKey, FragmentEntry>> ownerFragments = new();
 
 	/// <summary>
 	/// The first of an owner's fragment records for one geometry and pair of material records, made once by
@@ -976,25 +977,33 @@ internal sealed class GpuDrivenTables : IDisposable
 	/// fragments' bounds, draw records and indices, which culling on the GPU reads every frame. A
 	/// <paramref name="releasable"/> owner's runs are a power of two records long, and <see cref="ReleaseFragments"/> gives
 	/// them back for another owner's.
+	/// <paramref name="requestColorLods"/> is called on the first colour request, even for records already used by depth.
 	/// </summary>
-	public uint FragmentsOf<T>( object owner, uint geometry, uint vertexMaterial, uint pixelMaterial, uint flags, int count, T state, Action<T, Span<byte>> write, bool releasable = false, int indexPage = -1 )
+	public uint FragmentsOf<T>( object owner, uint geometry, uint vertexMaterial, uint pixelMaterial, uint flags, int count, T state, Action<T, Span<byte>> write, bool releasable = false, int indexPage = -1, Action<T> requestColorLods = null )
 	{
 		// Found without a lock: the views recording on other workers draw the same owners. Written rarely (under the lock
 		// below, and when runs are released), so one lock and room for the few keys an owner has: the default's lock per
 		// processor and 31 buckets, for each owner a changed overlay group or new mesh made, were most of what recording allocated
 		var key = new OwnerRecordKey( geometry, vertexMaterial, pixelMaterial, flags, indexPage );
 		var byKey = ownerFragments.GetValue( owner, static _ => new( concurrencyLevel: 1, capacity: 4 ) );
-		if ( byKey.TryGetValue( key, out var known ) ) return known;
-
-		// Written outside the lock: writing makes draw records, under the draw table's lock
-		var sizeClass = releasable ? SizeClass( count ) : -1;
-		var records = new byte[(releasable ? 1 << sizeClass : count) * FragmentStride];
-		write( state, records.AsSpan( 0, count * FragmentStride ) );
-		lock ( byKey )
+		if ( !byKey.TryGetValue( key, out var entry ) )
 		{
-			if ( byKey.TryGetValue( key, out var first ) ) return first;
-			return byKey[key] = releasable ? AppendReleasable( records, sizeClass, key, byKey ) : fragments.Append( records ) / FragmentStride;
+			// Written outside the lock: writing makes draw records, under the draw table's lock
+			var sizeClass = releasable ? SizeClass( count ) : -1;
+			var records = new byte[(releasable ? 1 << sizeClass : count) * FragmentStride];
+			write( state, records.AsSpan( 0, count * FragmentStride ) );
+			lock ( byKey )
+			{
+				if ( !byKey.TryGetValue( key, out entry ) )
+				{
+					var first = releasable ? AppendReleasable( records, sizeClass, key, byKey ) : fragments.Append( records ) / FragmentStride;
+					byKey[key] = entry = new( first, false );
+				}
+			}
 		}
+
+		if ( requestColorLods is not null && !entry.ColorLodsRequested && byKey.TryUpdate( key, entry with { ColorLodsRequested = true }, entry ) ) requestColorLods( state );
+		return entry.First;
 	}
 
 	/// <summary>Size classes of releasable fragment runs: <c>1 &lt;&lt; class</c> records each.</summary>
@@ -1002,7 +1011,7 @@ internal sealed class GpuDrivenTables : IDisposable
 
 	/// <summary>Released runs that no frame can read any more, by size class; and live releasable runs, by first record.</summary>
 	readonly Stack<uint>[] freeFragments = new Stack<uint>[32];
-	readonly record struct FragmentRun( int SizeClass, OwnerRecordKey Key, System.Collections.Concurrent.ConcurrentDictionary<OwnerRecordKey, uint> Cache );
+	readonly record struct FragmentRun( int SizeClass, OwnerRecordKey Key, System.Collections.Concurrent.ConcurrentDictionary<OwnerRecordKey, FragmentEntry> Cache );
 	readonly Dictionary<uint, FragmentRun> releasableFragments = new();
 
 	/// <summary>Runs released, by the frame they were released in: reused once the frames that could read them are done.</summary>
@@ -1013,7 +1022,7 @@ internal sealed class GpuDrivenTables : IDisposable
 	internal int FragmentRunsReused { get; private set; }
 	internal int FragmentRunsReleased { get; private set; }
 
-	uint AppendReleasable( byte[] records, int sizeClass, OwnerRecordKey key, System.Collections.Concurrent.ConcurrentDictionary<OwnerRecordKey, uint> cache )
+	uint AppendReleasable( byte[] records, int sizeClass, OwnerRecordKey key, System.Collections.Concurrent.ConcurrentDictionary<OwnerRecordKey, FragmentEntry> cache )
 	{
 		lock ( releasableFragments )
 		{
@@ -1044,9 +1053,9 @@ internal sealed class GpuDrivenTables : IDisposable
 		ownerFragments.Remove( owner );
 		lock ( releasableFragments )
 		{
-			foreach ( var (_, first) in byKey )
+			foreach ( var (_, entry) in byKey )
 			{
-				if ( releasableFragments.TryGetValue( first, out var run ) ) RetireFragmentRun( first, run.SizeClass );
+				if ( releasableFragments.TryGetValue( entry.First, out var run ) ) RetireFragmentRun( entry.First, run.SizeClass );
 			}
 		}
 	}

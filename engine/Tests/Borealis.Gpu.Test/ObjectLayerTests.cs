@@ -31,4 +31,20 @@ public class ObjectLayerTests
 		} );
 		Assert.AreSame( second, key );
 	}
+
+	/// <summary>
+	/// An object's combos changed in place (the same layer, a new key) join the same lighting layer's again: the joined
+	/// key follows the object's combos, not only the lighting's.
+	/// </summary>
+	[TestMethod]
+	public void AChangedLayerJoinsTheSameLightingAgain()
+	{
+		var layer = new ObjectLayer { Combos = string.Intern( "7=1;" ) };
+		var lighting = string.Intern( "3=1;" );
+		Assert.AreEqual( "7=1;|3=1;", layer.JoinedWith( lighting ) );
+		Assert.AreSame( layer.JoinedWith( lighting ), layer.JoinedWith( lighting ), "joined once" );
+
+		layer.Combos = string.Intern( "7=2;" );
+		Assert.AreEqual( "7=2;|3=1;", layer.JoinedWith( lighting ), "the layer's new combos" );
+	}
 }

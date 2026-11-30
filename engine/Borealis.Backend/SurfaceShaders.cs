@@ -799,7 +799,10 @@ public sealed partial class SurfaceShaders : IDisposable
 		if ( program is null ) return known is { Released: false } && ReferenceEquals( known.Device, device ) && IsCompiling( material.Shader ) ? known : null;
 		if ( program.LayoutHash != material.LayoutHash || program.Compiled.Material.Size != material.RecordSize )
 		{
-			if ( program.Mismatched.Add( material.GetType() ) ) Error?.Invoke( $"{material.Shader}: {material.GetType().Name} was generated for another layout of {program.Compiled.Material.Type}; regenerate it" );
+			var type = material.GetType();
+			bool report;
+			lock ( program.Mismatched ) report = program.Mismatched.Add( type );
+			if ( report ) Error?.Invoke( $"{material.Shader}: {type.Name} was generated for another layout of {program.Compiled.Material.Type}; regenerate it" );
 			return null;
 		}
 

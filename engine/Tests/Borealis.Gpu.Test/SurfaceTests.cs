@@ -1510,6 +1510,63 @@ public class SurfaceTests : GpuTest
 		}
 	}
 
+	/// <summary>A material class generated for another layout of rock than the one compiled.</summary>
+	sealed class StaleRock() : SurfaceMaterial( "rock_lit.shader", 16, 0x5EA1u );
+
+	/// <summary>
+	/// A material class generated for another layout of its surface draws nothing and is told once, also when many threads
+	/// draw it at once (recording workers): the first to find it reports it.
+	/// </summary>
+	[TestMethod]
+	[DoNotParallelize]
+	public void ALayoutMismatchIsToldOnceUnderConcurrentDraws()
+	{
+		Compiler();
+		var folder = Path.Combine( Path.GetTempPath(), "borealis-surface-mismatch-test-" + Guid.NewGuid().ToString( "N" ) );
+		Directory.CreateDirectory( folder );
+		try
+		{
+			using var backend = new BackendDevice( Device );
+			backend.Surfaces.CacheFolder = Path.Combine( folder, "cache" );
+			backend.Surfaces.AddFolder( Surfaces );
+			backend.Surfaces.UseOffline = false;
+			backend.Surfaces.CompileInBackground = false;
+			var errors = new System.Collections.Concurrent.ConcurrentQueue<string>();
+			backend.Surfaces.Error = message =>
+			{
+				if ( message.Contains( "was generated for another layout", StringComparison.Ordinal ) ) errors.Enqueue( message );
+			};
+			using var rock = new Rock();
+			Assert.IsNotNull( backend.Surfaces.For( rock ), "rock compiles" );
+			Assert.AreNotEqual( rock.LayoutHash, 0x5EA1u );
+
+			for ( int round = 0; round < 20; round++ )
+			{
+				using var stale = new StaleRock();
+				using var start = new System.Threading.Barrier( 8 );
+				var drawn = 0;
+				var threads = Enumerable.Range( 0, 8 ).Select( _ => new System.Threading.Thread( () =>
+				{
+					start.SignalAndWait();
+					for ( int i = 0; i < 50; i++ )
+					{
+						if ( backend.Surfaces.For( stale ) is not null ) System.Threading.Interlocked.Increment( ref drawn );
+					}
+				} ) ).ToList();
+				threads.ForEach( t => t.Start() );
+				threads.ForEach( t => t.Join() );
+				Assert.AreEqual( 0, drawn, "it draws nothing" );
+				Assert.IsTrue( errors.Count <= 1, $"told {errors.Count} times: {string.Join( "; ", errors )}" );
+			}
+
+			Assert.AreEqual( 1, errors.Count, $"told once for its class: {string.Join( "; ", errors )}" );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
 	/// <summary>
 	/// An engine draw of a surface that's redrawn every frame (a custom object's, <see cref="RedrawnEveryFrame"/>: a terrain's
 	/// grass) doesn't make its pipeline where it's asked for: the device's workers make it and its draws are skipped meanwhile.

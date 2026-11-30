@@ -529,11 +529,41 @@ internal sealed class ConstantVariant( long[] offsets, int[] sizes )
 {
 	public readonly long[] Offsets = offsets;
 	public readonly int[] Sizes = sizes;
-	public long LastUsed;
-	public volatile bool Dead;
+	// The last frame anything bound it, or -1 while it's claimed (being written for another key, or retired)
+	long lastUsed = -1;
+	ulong key;
 
-	/// <summary>The key it holds the constants of now: a variant idle long enough is written again for another key.</summary>
-	public ulong Key;
+	/// <summary>
+	/// Mark it used in <paramref name="frame"/> if it still holds <paramref name="expected"/>'s constants and nothing has
+	/// claimed it; false otherwise, and it isn't to be bound.
+	/// </summary>
+	public bool TryTouch( ulong expected, long frame )
+	{
+		long last;
+		do
+		{
+			last = Volatile.Read( ref lastUsed );
+			if ( last < 0 || key != expected ) return false;
+			if ( last >= frame ) return true;
+		}
+		while ( Interlocked.CompareExchange( ref lastUsed, frame, last ) != last );
+		return true;
+	}
+
+	// Claim before rewriting or freeing: a racing draw either touches the old contents first or cannot use them.
+	public bool TryClaim( long before )
+	{
+		if ( before == long.MaxValue ) return Interlocked.Exchange( ref lastUsed, -1 ) >= 0;
+		var last = Volatile.Read( ref lastUsed );
+		return last >= 0 && last < before && Interlocked.CompareExchange( ref lastUsed, -1, last ) == last;
+	}
+
+	/// <summary>It holds <paramref name="value"/>'s constants from now, used in <paramref name="frame"/>.</summary>
+	public void Publish( ulong value, long frame )
+	{
+		key = value;
+		Volatile.Write( ref lastUsed, frame );
+	}
 }
 
 /// <summary>
@@ -768,7 +798,8 @@ internal sealed class MaterialObject
 		var structure = pass.Structure;
 		var state = structure >= 0 ? node.ForStructure( structure, material is null ? Resolved.ImmediateLeaves : Resolved.Leaves ) : node;
 		var values = pass.AttributesEpoch;
-		var current = structure >= 0 && state.Structure == structure && state.MaterialVersion == materialVersion && !AnyDead( state );
+		var frame = cache.Frame;
+		var current = structure >= 0 && state.Structure == structure && state.MaterialVersion == materialVersion && !AnyDead( state ) && ConstantsKept( state, frame );
 		if ( !current || (state.Values != values && !Layout.Refreshable) )
 		{
 			Resolve( state, cache.NextEpoch(), pass );
@@ -780,7 +811,6 @@ internal sealed class MaterialObject
 			state.Values = values;
 		}
 
-		var frame = cache.Frame;
 		for ( int set = 0; set < state.Bound.Length; set++ )
 		{
 			if ( state.Bound[set] is not { } entry ) continue;
@@ -788,6 +818,10 @@ internal sealed class MaterialObject
 			list.SetBindingSet( set, entry.Handle, state.Offsets[set] );
 		}
 	}
+
+	// The constant buffers a state's sets point at, touched as its sets are when they're bound again without resolving: false
+	// when they've been taken to be written for other values or retired since, so the state resolves again
+	static bool ConstantsKept( Resolved state, long frame ) => state.LastConstants is not { } constants || constants.TryTouch( state.LastConstantsKey, frame );
 
 	static bool AnyDead( Resolved state )
 	{
@@ -898,27 +932,21 @@ internal sealed class MaterialObject
 	/// </summary>
 	ConstantVariant ConstantVariantFor( Resolved state, ulong key, PassBindings pass, long frame )
 	{
-		if ( state.LastConstants is { Dead: false } last && key == state.LastConstantsKey && last.Key == key )
-		{
-			last.LastUsed = frame;
-			return last;
-		}
+		if ( key == state.LastConstantsKey && state.LastConstants is { } last && last.TryTouch( key, frame ) ) return last;
 
-		ConstantVariant variant;
 		lock ( constantVariants )
 		{
-			if ( !constantVariants.TryGetValue( key, out variant ) || variant.Dead )
+			if ( !constantVariants.TryGetValue( key, out var variant ) || !variant.TryTouch( key, frame ) )
 			{
 				variant = ReuseConstantVariant( key, pass, frame ) ?? MakeConstantVariant( pass );
-				variant.Key = key;
+				variant.Publish( key, frame );
 				constantVariants[key] = variant;
 			}
-		}
 
-		variant.LastUsed = frame;
-		state.LastConstantsKey = key;
-		state.LastConstants = variant;
-		return variant;
+			state.LastConstantsKey = key;
+			state.LastConstants = variant;
+			return variant;
+		}
 	}
 
 	// Under the variants' lock: the pass a variant's constants are written for, read through one delegate made once
@@ -955,10 +983,10 @@ internal sealed class MaterialObject
 	/// </summary>
 	ConstantVariant ReuseConstantVariant( ulong key, PassBindings pass, long frame )
 	{
-		var idle = frame - cache.Gpu.FramesInFlight - 1;
+		var before = frame - cache.Gpu.FramesInFlight;
 		foreach ( var (oldKey, old) in constantVariants )
 		{
-			if ( old.Dead || old.LastUsed > idle || oldKey == key ) continue;
+			if ( oldKey == key || !old.TryClaim( before ) ) continue;
 			constantVariants.Remove( oldKey );
 			WriteConstants( old, pass );
 			return old;
@@ -1008,8 +1036,7 @@ internal sealed class MaterialObject
 		{
 			foreach ( var (key, variant) in constantVariants )
 			{
-				if ( variant.LastUsed >= before ) continue;
-				variant.Dead = true;
+				if ( !variant.TryClaim( before ) ) continue;
 				retireConstants( variant );
 				constantVariants.Remove( key );
 			}

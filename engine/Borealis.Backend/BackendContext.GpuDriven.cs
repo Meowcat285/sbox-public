@@ -364,6 +364,7 @@ internal sealed partial class BackendContext
 			var lastLighting = 0u;
 			var lastKey = 0L;
 			var inOrder = GpuDrivenInOrder && !cull.HasValue && plan is null;
+			var pendingPrefix = false;
 			var stopped = false;
 			var commandsBefore = 0;
 			for ( int i = plan is null ? 0 : prefix; i < batches.Length; i++ )
@@ -474,7 +475,8 @@ internal sealed partial class BackendContext
 
 				comboLookup ??= name => LookupCombo( Token( name ) );
 				specializationLookup ??= name => Integer( Lookup( Token( name ) ) );
-				var variant = m.GpuDrivenVariant( device.Shaders, mode, ComboKey( m, mode ), comboLookup, specializationLookup );
+				var variant = m.GpuDrivenVariant( device.Shaders, mode, ComboKey( m, mode ), comboLookup, specializationLookup, out var pending );
+				pendingPrefix |= pending && i < prefix;
 				if ( variant?.Vertex?.Bytecode is null )
 				{
 					LeftClassic( shader, mode, "no variant" );
@@ -533,7 +535,7 @@ internal sealed partial class BackendContext
 
 			if ( gpuCull )
 			{
-				DrawGpuCulled( shaderMode, batches, transforms, cull.Value, totalFragments, color, depth, samples, depthBias, slopeScaledDepthBias, resolver, drawn, plan, prefix, prefixBuckets, totalCommands );
+				DrawGpuCulled( shaderMode, batches, transforms, cull.Value, totalFragments, color, depth, samples, depthBias, slopeScaledDepthBias, resolver, drawn, plan, prefix, pendingPrefix ? 0 : prefixBuckets, totalCommands );
 				if ( CountsOnDevice( cull.Value ) ) GpuCountedBatches += batches.Length;
 				TimeGpuDriven( start, drawn, totalFragments );
 				return true;
@@ -1159,15 +1161,18 @@ internal sealed partial class BackendContext
 						{
 							var used = positions && ReadsOnlyPositions( bucket.Classic, geometry.Layout ) ? pooled with { GeometryRecord = pooled.PositionsRecord } : pooled;
 							var (vertexMaterial, pixelMaterial) = Records( tables, bucket, material, geometry.UncompressedTangentFrame, vertexAttributes, pixelAttributes );
+							var lods = material.PlacesVertices != true && batch.Mesh.Geometry is BackendModel { GeneratesLevels: true } ? device.LodStore : null;
+							var lodColor = lods is not null && r.Color is not null && !bucket.DepthOnly;
 							var fragmentRecords = tables.FragmentsOf( aggregate, used.GeometryRecord, vertexMaterial, pixelMaterial, flags, fragmentCount,
 								(Tables: tables, Aggregate: aggregate, Pooled: used, Vertex: vertexMaterial, Pixel: pixelMaterial, Flags: flags, Meshlets: device.MeshletStore, Model: batch.Mesh.Geometry as BackendModel, batch.Draw.Mesh, batch.Draw.DrawCall,
-									Lods: material.PlacesVertices != true && batch.Mesh.Geometry is BackendModel { GeneratesLevels: true } ? device.LodStore : null, Color: r.Color is not null && !bucket.DepthOnly),
+									Lods: lods, Color: lodColor),
 								static ( s, bytes ) =>
 								{
 									WriteFragments( s.Tables, s.Aggregate, s.Pooled, s.Vertex, s.Pixel, s.Flags, bytes );
 									if ( s.Meshlets is not null && s.Model is not null ) RequestMeshlets( s.Meshlets, s.Aggregate, s.Pooled, s.Model, s.Mesh, s.DrawCall );
-									if ( s.Lods is not null && s.Model is not null ) RequestLods( s.Lods, s.Aggregate, s.Pooled, s.Model, s.Mesh, s.DrawCall, s.Color );
-								}, releasable: true, indexPage: used.IndexPageSlot );
+									if ( s.Lods is not null && !s.Color ) RequestLods( s.Lods, s.Aggregate, s.Pooled, s.Model, s.Mesh, s.DrawCall, color: false );
+								}, releasable: true, indexPage: used.IndexPageSlot,
+								requestColorLods: lodColor ? static s => RequestLods( s.Lods, s.Aggregate, s.Pooled, s.Model, s.Mesh, s.DrawCall, color: true ) : null );
 							var (first, firstVertex) = visible ? tables.Visibility( aggregate, fragmentCount, pooled.VertexCount ) : (GpuDrivenTables.NoVisibility, GpuDrivenTables.NoVisibility);
 							kept = new GpuDrivenRecordMemo.Slot
 							{

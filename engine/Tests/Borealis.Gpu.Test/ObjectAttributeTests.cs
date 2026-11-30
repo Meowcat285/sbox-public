@@ -912,4 +912,40 @@ public class ObjectAttributeTests : RenderGpuTest
 
 		return count;
 	}
+
+	/// <summary>
+	/// The variant key of a shader that specializes on an object attribute, for successive objects in one pass state: an
+	/// object that doesn't set it, one that sets it to zero (which the shader may default otherwise) and one that sets it to
+	/// three each key their own variant, and the first object's key is found again.
+	/// </summary>
+	[TestMethod]
+	public void SuccessiveObjectsKeyTheirOwnSpecialization()
+	{
+		using var backend = new BackendDevice( Device, Fixtures.WithCompiledShaders() );
+		if ( backend.Shaders.Load( "shaders/unlit.shader" ) is not { } shader ) { Missing.Content( "unlit isn't compiled" ); return; }
+		using var context = (BackendContext)backend.CreateContext();
+		var inputs = new BackendMaterial.ShaderInputs( shader, ["TestSpecialized"] );
+
+		var unset = new BackendParameters();
+		var zero = new BackendParameters();
+		zero.Set( BackendContext.Token( "TestSpecialized" ), 0 );
+		var three = new BackendParameters();
+		three.Set( BackendContext.Token( "TestSpecialized" ), 3 );
+
+		string Key( BackendParameters attributes )
+		{
+			context.SetObjectAttributes( attributes );
+			return context.ComboKey( inputs, "Default" );
+		}
+
+		var none = Key( unset );
+		var off = Key( zero );
+		var on = Key( three );
+		Assert.AreNotEqual( none, off, "zero isn't unset" );
+		Assert.AreNotEqual( off, on );
+		Assert.AreNotEqual( none, on );
+		Assert.AreEqual( none, Key( unset ), "the first object's again" );
+		Assert.AreEqual( on, Key( three ) );
+		Device.WaitIdle();
+	}
 }

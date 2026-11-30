@@ -215,6 +215,7 @@ internal sealed partial class BackendContext
 	BackendMaterial lastMaterial;
 	uint lastMode;
 	long lastEpoch = -1;
+	long lastSpecializationLayer;
 	string lastLayerCombos = "";
 	ShaderVariant lastVariant;
 	bool lastTwoSided;
@@ -222,7 +223,7 @@ internal sealed partial class BackendContext
 	MaterialObject lastObject;
 	readonly Dictionary<(ShaderFile Shader, uint Mode), string> modeNames = new();
 	Func<string, int?> comboLookup, specializationLookup;
-	readonly Dictionary<BackendMaterial.ShaderInputs, (long Epoch, string Layer, string Key)> comboKeys = new( ReferenceEqualityComparer.Instance );
+	readonly Dictionary<BackendMaterial.ShaderInputs, (long Epoch, string Layer, long SpecializationLayer, string Key)> comboKeys = new( ReferenceEqualityComparer.Instance );
 
 	/// <summary>An attribute's texture for a pass binding, readable where this context records, else the default.</summary>
 	Binding AttributeTexture( in ShaderResource resource, StringToken token )
@@ -274,8 +275,9 @@ internal sealed partial class BackendContext
 
 		resolver.Begin( passEpoch );
 
+		var specializationLayer = SpecializationLayer( m.Inputs );
 		ShaderVariant variant;
-		if ( ReferenceEquals( m, lastMaterial ) && shaderMode.Value == lastMode && passEpoch == lastEpoch && ReferenceEquals( layerCombos, lastLayerCombos ) && TwoSided == lastTwoSided )
+		if ( ReferenceEquals( m, lastMaterial ) && shaderMode.Value == lastMode && passEpoch == lastEpoch && ReferenceEquals( layerCombos, lastLayerCombos ) && specializationLayer == lastSpecializationLayer && TwoSided == lastTwoSided )
 		{
 			variant = lastVariant;
 		}
@@ -285,8 +287,10 @@ internal sealed partial class BackendContext
 			if ( mode is null ) return false;
 			comboLookup ??= name => LookupCombo( Token( name ) );
 			specializationLookup ??= name => Integer( Lookup( Token( name ) ) );
-			variant = VariantFor( m, mode, ComboKey( m, mode ) );
-			(lastMaterial, lastMode, lastEpoch, lastLayerCombos, lastVariant, lastTwoSided) = (m, shaderMode.Value, passEpoch, layerCombos, variant, TwoSided);
+			variant = m.Variant( device.Shaders, mode, ComboKey( m.Inputs, mode, specializationLayer ), comboLookup, specializationLookup, out var pending );
+			if ( TwoSided ) variant = variant?.TwoSided;
+			if ( !pending && variant is not null )
+				(lastMaterial, lastMode, lastEpoch, lastLayerCombos, lastSpecializationLayer, lastVariant, lastTwoSided) = (m, shaderMode.Value, passEpoch, layerCombos, specializationLayer, variant, TwoSided);
 		}
 
 		if ( variant?.Vertex?.Bytecode is null ) return false;
@@ -361,19 +365,25 @@ internal sealed partial class BackendContext
 		return modeNames[(shader, mode.Value)] = ModeName( shader, mode );
 	}
 
-	/// <summary>The variant key <see cref="Variant"/> builds, made once per shader, pass state and object combos.</summary>
-	string ComboKey( BackendMaterial material, string mode )
+	long SpecializationLayer( BackendMaterial.ShaderInputs inputs ) => inputs.Specialization.Length == 0 ? 0 : layerEpoch;
+
+	/// <summary>The variant key <see cref="Variant"/> builds, made once per shader, pass state and object variant inputs.</summary>
+	string ComboKey( BackendMaterial material, string mode ) => ComboKey( material.Inputs, mode );
+
+	/// <summary>The variant key for a shader's inputs as the draw now would ask, with the object attributes set now.</summary>
+	internal string ComboKey( BackendMaterial.ShaderInputs inputs, string mode ) => ComboKey( inputs, mode, SpecializationLayer( inputs ) );
+
+	string ComboKey( BackendMaterial.ShaderInputs inputs, string mode, long specializationLayer )
 	{
-		var inputs = material.Inputs;
-		if ( comboKeys.TryGetValue( inputs, out var cached ) && cached.Epoch == passEpoch && ReferenceEquals( cached.Layer, layerCombos ) && cached.Key.StartsWith( mode, StringComparison.Ordinal ) && (cached.Key.Length == mode.Length || cached.Key[mode.Length] == ';') ) return cached.Key;
+		if ( comboKeys.TryGetValue( inputs, out var cached ) && cached.Epoch == passEpoch && ReferenceEquals( cached.Layer, layerCombos ) && cached.SpecializationLayer == specializationLayer && cached.Key.StartsWith( mode, StringComparison.Ordinal ) && (cached.Key.Length == mode.Length || cached.Key[mode.Length] == ';') ) return cached.Key;
 
 		var made = ComboKeyByValue( inputs, mode );
-		comboKeys[inputs] = (passEpoch, layerCombos, made);
+		comboKeys[inputs] = (passEpoch, layerCombos, specializationLayer, made);
 		return made;
 	}
 
 	/// <summary>
-	/// <see cref="ComboKey"/> from the values as they are now: values seen before (another pass, an earlier frame) give the
+	/// <see cref="ComboKey(BackendMaterial.ShaderInputs, string, long)"/> from the values as they are now: values seen before (another pass, an earlier frame) give the
 	/// key made then, so it isn't built again.
 	/// </summary>
 	string ComboKeyByValue( BackendMaterial.ShaderInputs inputs, string mode )
@@ -411,9 +421,10 @@ internal sealed partial class BackendContext
 		shift = 0;
 		foreach ( var (_, token) in inputs.Specialization )
 		{
-			var value = Integer( Lookup( token ) ) ?? 0;
-			if ( shift == 64 || (uint)value > byte.MaxValue ) return false;
-			specialization |= (ulong)value << shift;
+			var value = Integer( Lookup( token ) );
+			var packed = value.HasValue ? (ulong)(uint)value.Value + 1 : 0;
+			if ( shift == 64 || packed > byte.MaxValue ) return false;
+			specialization |= packed << shift;
 			shift += 8;
 		}
 
@@ -429,7 +440,7 @@ internal sealed partial class BackendContext
 		}
 		foreach ( var (name, token) in inputs.Specialization )
 		{
-			if ( Integer( Lookup( token ) ) is int value && value != 0 ) key.Append( ";#" ).Append( name ).Append( '=' ).Append( value );
+			if ( Integer( Lookup( token ) ) is int value ) key.Append( ";#" ).Append( name ).Append( '=' ).Append( value );
 		}
 		return key.ToString();
 	}

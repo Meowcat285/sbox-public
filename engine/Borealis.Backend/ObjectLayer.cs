@@ -135,14 +135,14 @@ internal sealed class ObjectLayer
 	[ThreadStatic] static char[] scratchChars;
 
 	// The last key joined with a lighting layer's (BackendContext.SetObjectAttributes), so drawing the same pair again joins nothing
-	(string Lighting, string Joined) joined;
+	(string Own, string Lighting, string Joined) joined;
 
 	/// <summary>This layer's combos then <paramref name="lighting"/>'s, as one interned key.</summary>
 	public string JoinedWith( string lighting )
 	{
 		lock ( this )
 		{
-			if ( !ReferenceEquals( joined.Lighting, lighting ) || joined.Joined is null ) joined = (lighting, string.Intern( Combos + "|" + lighting ));
+			if ( !ReferenceEquals( joined.Own, Combos ) || !ReferenceEquals( joined.Lighting, lighting ) ) joined = (Combos, lighting, string.Intern( Combos + "|" + lighting ));
 			return joined.Joined;
 		}
 	}

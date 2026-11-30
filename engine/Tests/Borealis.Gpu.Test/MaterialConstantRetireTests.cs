@@ -121,4 +121,174 @@ public class MaterialConstantRetireTests
 			Assert.AreEqual( 0, errors.Length, string.Join( "\n", errors ) );
 		}
 	}
+
+	/// <summary>
+	/// Constant variants drawn on several threads while another takes idle ones to write for other values (the recycling
+	/// a material whose values change every frame does): a draw that touched one finds its own constants in it for the rest
+	/// of its frame, one being written for other values isn't touched until it holds them, and the hot one, drawn every
+	/// frame, is never taken.
+	/// </summary>
+	[TestMethod]
+	[Timeout( 60_000 )]
+	public void HotAndColdConstantVariantsAreNeverRewrittenUnderADraw()
+	{
+		const int variants = 4, frames = 3000, drawers = 4;
+		var all = new ConstantVariant[variants];
+		var keys = new ulong[variants];
+		var contents = new long[variants];
+		var claims = new int[variants];
+		for ( int i = 0; i < variants; i++ )
+		{
+			all[i] = new ConstantVariant( [], [] );
+			keys[i] = (ulong)i + 1;
+			contents[i] = i + 1;
+			all[i].Publish( keys[i], 1 );
+		}
+
+		long frame = 1;
+		var wrong = 0;
+		var touched = 0;
+		var nextKey = (ulong)variants;
+		using var start = new System.Threading.Barrier( drawers + 1, _ => frame++ );
+		var threads = new List<System.Threading.Thread>();
+		for ( int d = 0; d < drawers; d++ )
+		{
+			var drawer = d;
+			threads.Add( new System.Threading.Thread( () =>
+			{
+				for ( int f = 0; f < frames; f++ )
+				{
+					start.SignalAndWait();
+					var now = System.Threading.Volatile.Read( ref frame );
+
+					// Variant 0 every frame; the others now and then, each drawer its own
+					for ( int v = 0; v < variants; v++ )
+					{
+						if ( v > 0 && (f + drawer + v) % 7 != 0 ) continue;
+						var expected = System.Threading.Volatile.Read( ref keys[v] );
+						if ( !all[v].TryTouch( expected, now ) ) continue;
+						System.Threading.Interlocked.Increment( ref touched );
+						for ( int read = 0; read < 16; read++ )
+						{
+							if ( System.Threading.Volatile.Read( ref contents[v] ) != (long)expected ) System.Threading.Interlocked.Increment( ref wrong );
+						}
+					}
+				}
+			} ) );
+		}
+
+		threads.Add( new System.Threading.Thread( () =>
+		{
+			for ( int f = 0; f < frames; f++ )
+			{
+				start.SignalAndWait();
+				var now = System.Threading.Volatile.Read( ref frame );
+
+				// What nothing drew last frame is taken for new values, racing this frame's draws
+				for ( int v = 0; v < variants; v++ )
+				{
+					if ( !all[v].TryClaim( now - 1 ) ) continue;
+					claims[v]++;
+					System.Threading.Volatile.Write( ref contents[v], -1 );
+					var key = ++nextKey;
+					System.Threading.Volatile.Write( ref contents[v], (long)key );
+					System.Threading.Volatile.Write( ref keys[v], key );
+					all[v].Publish( key, now );
+				}
+			}
+		} ) );
+
+		threads.ForEach( t => t.Start() );
+		threads.ForEach( t => t.Join() );
+		Assert.AreEqual( 0, wrong, "a touched variant was rewritten under its draw" );
+		Assert.AreEqual( 0, claims[0], "the hot variant was taken" );
+		Assert.IsTrue( claims.Skip( 1 ).Sum() > 0, "cold variants were taken" );
+		Assert.IsTrue( touched > frames, "variants were drawn" );
+	}
+
+	const string StoresValues = """
+		#include "sbox/pass.slangh"
+		Mode( Default );
+		#include "sbox/system.slangh"
+		#if ( PROGRAM == VFX_PROGRAM_CS )
+		RWByteAddressBuffer Output < Attribute( "Output" ); >;
+		int Value < Attribute( "Value" ); >;
+		int Slot < Attribute( "Slot" ); >;
+		[numthreads( 1, 1, 1 )]
+		[shader( "compute" )] void MainCs( uint3 id : SV_DispatchThreadID )
+		{
+			Output.Store( Slot * 4, Value );
+		}
+		#endif
+		""";
+
+	/// <summary>
+	/// An immediate dispatch (a material object with no material, <c>ShaderDrawer</c>'s) with the same values every frame,
+	/// next to one whose values change every frame, for longer than what nothing binds is kept
+	/// (<see cref="MaterialObjectCache.EvictAfterFrames"/>): each reads its own values every frame, its sets and constants
+	/// bound again without resolving kept, not evicted or taken for the other's.
+	/// </summary>
+	[TestMethod]
+	[Timeout( 180_000 )]
+	public void ImmediateDispatchesKeepTheirValuesPastEviction()
+	{
+		var messages = new List<DeviceMessage>();
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-immediate-values-{Guid.NewGuid():N}" );
+		System.IO.Directory.CreateDirectory( System.IO.Path.Combine( folder, "shaders" ) );
+		try
+		{
+			using var device = FourFramesInFlight( messages );
+			System.IO.File.WriteAllText( System.IO.Path.Combine( folder, "shaders", "stores_values_test.shader" ), StoresValues );
+			using var backend = new BackendDevice( device );
+			backend.Passes.CacheFolder = System.IO.Path.Combine( folder, "cache" );
+			backend.Passes.UseOffline = false;
+			backend.Content.Add( folder );
+			using var drawer = new ShaderDrawer( backend );
+			var shader = backend.Shaders.Load( "shaders/stores_values_test.shader" );
+			Assert.IsNotNull( shader, "the test module loads" );
+
+			var output = device.CreateBuffer( new BufferInfo { Size = 64, Usage = BufferUsage.Storage | BufferUsage.CopySource | BufferUsage.CopyDestination, Name = "Output" } );
+			var readback = device.CreateBuffer( new BufferInfo { Size = 64, Memory = MemoryLocation.Readback, Name = "Output readback" } );
+			for ( int frame = 0; frame < MaterialObjectCache.EvictAfterFrames * 2; frame++ )
+			{
+				device.BeginFrame();
+				backend.MaterialCache.NextEpoch();
+				var list = device.BeginCommandList( QueueType.Graphics, "Stores values" );
+				var context = new GraphicsContext( device, drawer, list );
+				Store( context, 0, 7 );
+				Store( context, 1, 1000 + frame );
+				context.CopyToReadback( output, 0, readback, 64 );
+				device.Wait( device.Submit( list ) );
+				context.Release();
+
+				var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, int>( device.Map( readback ).ToArray() ).ToArray();
+				Assert.AreEqual( 7, words[0], $"frame {frame}: the dispatch with the same values" );
+				Assert.AreEqual( 1000 + frame, words[1], $"frame {frame}: the dispatch with new values" );
+			}
+
+			Assert.IsTrue( backend.MaterialCache.Frame > MaterialObjectCache.EvictAfterFrames, "past the eviction age" );
+			device.WaitIdle();
+			device.Destroy( readback );
+			device.Destroy( output );
+
+			void Store( GraphicsContext context, int slot, int value )
+			{
+				var attributes = new ShaderAttributes();
+				attributes.Set( "Output", output );
+				attributes.Set( "Value", value );
+				attributes.Set( "Slot", slot );
+				Assert.IsTrue( context.Dispatch( shader, attributes, 1, 1, 1 ) );
+			}
+		}
+		finally
+		{
+			System.IO.Directory.Delete( folder, true );
+		}
+
+		lock ( messages )
+		{
+			var errors = messages.Where( m => m.Severity == MessageSeverity.Error ).Select( m => m.Text ).ToArray();
+			Assert.AreEqual( 0, errors.Length, string.Join( "\n", errors ) );
+		}
+	}
 }
