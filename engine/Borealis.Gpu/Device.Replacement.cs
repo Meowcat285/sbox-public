@@ -30,8 +30,9 @@ public sealed unsafe partial class Device
 	/// <inheritdoc cref="TexturesReplaced"/>
 	public long ReplacementWaits { get; private set; }
 
-	// New images by the texture they're for, until BeginFrame swaps them in
-	readonly Dictionary<TextureHandle, TextureHandle> replacements = new();
+	// New images by the texture they're for, until BeginFrame swaps them in, with their video bytes and the live image's as
+	// they were queued: whoever takes one out (the swap, a withdrawal, the texture destroyed) counts them without looking either up
+	readonly Dictionary<TextureHandle, (TextureHandle Image, long ImageBytes, long LiveBytes)> replacements = new();
 	readonly List<(TextureHandle Live, TextureHandle Image)> replacing = new();
 
 	// What decides whether a waiting replacement may still be swapped in (ReplaceWhile's publish), by texture, and those it held back
@@ -99,54 +100,62 @@ public sealed unsafe partial class Device
 
 		var bytes = VideoBytes( next.Memory );
 		var leaving = VideoBytes( live.Memory );
-		TextureHandle superseded;
+		(TextureHandle Image, long ImageBytes, long LiveBytes) superseded;
 		var had = false;
 		lock ( replacements )
 		{
 			had = replacements.Remove( texture, out superseded );
-			if ( had ) replaceBytes -= VideoBytes( Get( superseded ).Memory );
+			if ( had ) replaceBytes -= superseded.ImageBytes;
 			else
 			{
 				if ( replacements.Count == 0 ) (replaceSince, replaceSinceTicks) = (FrameNumber, System.Diagnostics.Stopwatch.GetTimestamp());
 				replacedBytes += leaving;
 			}
 
-			replacements[texture] = image;
+			replacements[texture] = (image, bytes, had ? superseded.LiveBytes : leaving);
 			replaceBytes += bytes;
 			if ( publish is not null ) replacementChecks[texture] = publish;
 			else replacementChecks.Remove( texture );
 		}
 
-		if ( had ) Destroy( superseded );
+		if ( had ) Destroy( superseded.Image );
 	}
 
 	// A texture destroyed with a replacement waiting (its memory, live): the replacement's forgotten, and its image, which
 	// the caller destroys, returned
-	TextureHandle CancelReplacement( TextureHandle texture, in Memory.Allocation live )
+	TextureHandle CancelReplacement( TextureHandle texture )
 	{
 		lock ( replacements )
 		{
-			if ( replacements.Count == 0 || !replacements.Remove( texture, out var image ) ) return default;
+			if ( replacements.Count == 0 || !replacements.Remove( texture, out var waiting ) ) return default;
 			replacementChecks.Remove( texture );
-			replaceBytes -= VideoBytes( Get( image ).Memory );
-			replacedBytes -= VideoBytes( live );
-			return image;
+			replaceBytes -= waiting.ImageBytes;
+			replacedBytes -= waiting.LiveBytes;
+			return waiting.Image;
 		}
 	}
 
-	/// <summary>
-	/// Take back a replacement still waiting for <paramref name="texture"/> (<see cref="Replace"/>):
-	/// it keeps its image, and the new one is destroyed. False when there's none, as it's been swapped in.
-	/// </summary>
-	public bool Withdraw( TextureHandle texture )
+	/// <summary>Whether <paramref name="image"/> is the new image waiting for <paramref name="texture"/> (<see cref="Replace"/>).</summary>
+	public bool IsReplacingWith( TextureHandle texture, TextureHandle image )
 	{
-		TextureHandle image;
+		lock ( replacements ) return replacements.TryGetValue( texture, out var waiting ) && waiting.Image == image;
+	}
+
+	/// <summary>
+	/// Take back <paramref name="image"/> while it's still the replacement waiting for <paramref name="texture"/>
+	/// (<see cref="Replace"/>): the texture keeps its image, and the new one is destroyed. False when it isn't (swapped in,
+	/// taken back already, or another image waits now), when nothing changes. Safe while the texture is being destroyed:
+	/// whichever takes the replacement out counts it.
+	/// </summary>
+	public bool Withdraw( TextureHandle texture, TextureHandle image )
+	{
 		lock ( replacements )
 		{
-			if ( replacements.Count == 0 || !replacements.Remove( texture, out image ) ) return false;
+			if ( replacements.Count == 0 || !replacements.TryGetValue( texture, out var waiting ) || waiting.Image != image ) return false;
+			replacements.Remove( texture );
 			replacementChecks.Remove( texture );
-			replaceBytes -= VideoBytes( Get( image ).Memory );
-			replacedBytes -= VideoBytes( Get( texture ).Memory );
+			replaceBytes -= waiting.ImageBytes;
+			replacedBytes -= waiting.LiveBytes;
 		}
 
 		Destroy( image );
@@ -195,16 +204,16 @@ public sealed unsafe partial class Device
 			// that can't be made leaves every replacement waiting
 			lock ( replacements )
 			{
-				foreach ( var (live, image) in replacements )
+				foreach ( var (live, waiting) in replacements )
 				{
 					if ( Withheld( live ) ) withheld.Add( live );
-					else if ( Textures.IsAlive( live.Index, live.Generation ) ) takingImageOf[live] = image;
+					else if ( Textures.IsAlive( live.Index, live.Generation ) ) takingImageOf[live] = waiting.Image;
 				}
 
 				MakeViewsAhead();
-				foreach ( var (live, image) in replacements )
+				foreach ( var (live, waiting) in replacements )
 				{
-					if ( !withheld.Contains( live ) ) replacing.Add( (live, image) );
+					if ( !withheld.Contains( live ) ) replacing.Add( (live, waiting.Image) );
 				}
 
 				if ( withheld.Count == 0 )
@@ -218,11 +227,11 @@ public sealed unsafe partial class Device
 				else
 				{
 					// Those held back stay waiting, their bytes with them
-					foreach ( var (live, image) in replacing )
+					foreach ( var (live, _) in replacing )
 					{
-						replaceBytes -= VideoBytes( Get( image ).Memory );
-						if ( Textures.IsAlive( live.Index, live.Generation ) ) replacedBytes -= VideoBytes( Get( live ).Memory );
-						replacements.Remove( live );
+						replacements.Remove( live, out var waiting );
+						replaceBytes -= waiting.ImageBytes;
+						replacedBytes -= waiting.LiveBytes;
 						replacementChecks.Remove( live );
 					}
 

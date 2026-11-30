@@ -1530,7 +1530,7 @@ public sealed unsafe partial class Device
 		Defer( new Garbage( record ) );
 
 		// A new image waiting to be swapped in goes with it, counted once: as retiring, not as replacing or replaced too
-		if ( CancelReplacement( texture, record.Memory ) is { IsValid: true } waiting ) Destroy( waiting );
+		if ( CancelReplacement( texture ) is { IsValid: true } waiting ) Destroy( waiting );
 	}
 
 	void FreeTexture( in TextureRecord record )

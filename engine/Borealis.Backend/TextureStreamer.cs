@@ -514,7 +514,7 @@ internal sealed class TextureStreamer
 	}
 
 	// Textures whose new images wait to be swapped in (Device.Replace), with the mips, bytes and hash they held before
-	readonly Dictionary<StreamedTexture, (int Top, long Bytes, long Hash)> unpublished = new();
+	readonly Dictionary<StreamedTexture, (TextureHandle Image, int Top, long Bytes, long Hash)> unpublished = new();
 	readonly List<StreamedTexture> published = new();
 
 	/// <summary>Replacements finer than a new cap taken back before they were swapped in (<see cref="WithdrawCapped"/>), for tests.</summary>
@@ -534,16 +534,18 @@ internal sealed class TextureStreamer
 		var gpu = device.Gpu;
 		foreach ( var (texture, before) in unpublished )
 		{
+			// Only the image the snapshot was taken for: once it's swapped in or another waits (a copy moving the texture out
+			// of a draining block), the snapshot is of nothing live
 			var handle = texture.Texture.Handle;
-			if ( !texture.Texture.IsValid || !gpu.IsReplacing( handle ) )
+			if ( !texture.Texture.IsValid || !gpu.IsReplacingWith( handle, before.Image ) )
 			{
 				published.Add( texture );
 				continue;
 			}
 
-			if ( !capped || texture.Pinned || texture.ResidentTop >= texture.Coarsest || !gpu.Withdraw( handle ) ) continue;
+			if ( !capped || texture.Pinned || texture.ResidentTop >= texture.Coarsest || !gpu.Withdraw( handle, before.Image ) ) continue;
 			ResidentBytes += before.Bytes - texture.ResidentBytes;
-			(texture.ResidentTop, texture.ResidentBytes, texture.ResidentHash) = before;
+			(texture.ResidentTop, texture.ResidentBytes, texture.ResidentHash) = (before.Top, before.Bytes, before.Hash);
 			touched.Add( texture );
 			published.Add( texture );
 			CappedWithdrawn++;
@@ -986,10 +988,13 @@ internal sealed class TextureStreamer
 			// Every mip written with the frame's next submission, ahead of anything that samples it; the writes copied them
 			file.Release();
 			DecodedBytes += file.DecodedBytes;
-			// Swapped in with a coming device frame: what it holds until then is kept, to go back to if the cap falls below it
-			// first (WithdrawCapped), and the device holds it back meanwhile unless it's pinned
-			if ( !gpu.IsReplacing( texture.Texture.Handle ) || !unpublished.ContainsKey( texture ) )
-				unpublished[texture] = (texture.ResidentTop, texture.ResidentBytes, texture.ResidentHash);
+			// Swapped in with a coming device frame: what it holds until then is kept with the image, to go back to if the cap
+			// falls below it first (WithdrawCapped), and the device holds it back meanwhile unless it's pinned. A build swapped in
+			// over one of its own still waiting keeps that one's snapshot of what's live
+			var handle = texture.Texture.Handle;
+			unpublished[texture] = unpublished.TryGetValue( texture, out var waiting ) && gpu.IsReplacingWith( handle, waiting.Image )
+				? waiting with { Image = build.Image }
+				: (build.Image, texture.ResidentTop, texture.ResidentBytes, texture.ResidentHash);
 			ResidentBytes += build.Bytes - texture.ResidentBytes;
 			build.LetGo();
 			texture.Texture.Swap( build.Image, PublishFor( texture, build.Top ) );
@@ -1341,24 +1346,44 @@ internal sealed class TextureStreamer
 			long ahead = 0;
 			foreach ( var build in builds ) ahead += build.Bytes;
 
-			foreach ( var texture in candidates )
-			{
-				// Its whole image is new memory until the swap; the budget is charged what it adds to the resident bytes
-				var top = FinestAffordable( texture.MipBytes, texture.Reachable, texture.ResidentTop, texture.ResidentBytes, videoGrow, budgetGrow, out var bytes );
-				if ( top < 0 ) continue;
-				var grow = bytes - texture.ResidentBytes;
-				waiting++;
-				if ( builds.Count >= BuildsAtOnce || (builds.Count > 0 && ahead >= UploadBytes * FramesAhead) ) continue;
-				videoGrow -= bytes;
-				budgetGrow -= grow;
-				ahead += bytes;
-				StartBuild( texture, top, bytes );
-			}
-
+			waiting = AdmitGrowth( candidates, ref videoGrow, ref budgetGrow, builds.Count, BuildsAtOnce, ref ahead, UploadBytes * FramesAhead, admitted );
+			foreach ( var (texture, top, bytes) in admitted ) StartBuild( texture, top, bytes );
+			admitted.Clear();
 			PeakAheadBytes = Math.Max( PeakAheadBytes, ahead );
 		}
 
 		Waiting = waiting + builds.Count;
+	}
+
+	// The growths one admission pass starts (AdmitGrowth)
+	readonly List<(StreamedTexture Texture, int Top, long Bytes)> admitted = new();
+
+	/// <summary>
+	/// One admission pass over textures that want finer mips, in order: each grows to the finest mip both rooms afford
+	/// (<see cref="FinestAffordable"/>), and what it's admitted takes its whole new image from <paramref name="videoGrow"/> and
+	/// what that adds to the resident bytes from <paramref name="budgetGrow"/>, before the next is looked at. Admitted while
+	/// fewer than <paramref name="buildsAtOnce"/> builds run (<paramref name="builds"/> already) and, past the first, the mips
+	/// in flight (<paramref name="ahead"/>) are under <paramref name="aheadMost"/>. Returns how many could grow.
+	/// </summary>
+	internal static int AdmitGrowth( List<StreamedTexture> candidates, ref long videoGrow, ref long budgetGrow, int builds, int buildsAtOnce, ref long ahead, long aheadMost,
+		List<(StreamedTexture Texture, int Top, long Bytes)> admitted )
+	{
+		var waiting = 0;
+		foreach ( var texture in candidates )
+		{
+			// Its whole image is new memory until the swap; the budget is charged what it adds to the resident bytes
+			var top = FinestAffordable( texture.MipBytes, texture.Reachable, texture.ResidentTop, texture.ResidentBytes, videoGrow, budgetGrow, out var bytes );
+			if ( top < 0 ) continue;
+			waiting++;
+			var running = builds + admitted.Count;
+			if ( running >= buildsAtOnce || (running > 0 && ahead >= aheadMost) ) continue;
+			videoGrow -= bytes;
+			budgetGrow -= bytes - texture.ResidentBytes;
+			ahead += bytes;
+			admitted.Add( (texture, top, bytes) );
+		}
+
+		return waiting;
 	}
 
 	/// <summary>
