@@ -853,6 +853,78 @@ public class GraphicsContextTests : GpuTest
 	}
 
 	/// <summary>
+	/// A set cleared and filled again with the same names every frame, as a command list's is, with a binding left unset and
+	/// values that change from frame to frame (a buffer, constant bytes): checked as it first was, each mistake said once, then
+	/// each frame costs lookups and allocates nothing. The misspelling search ran again on every such draw (the physgun's
+	/// sprites, outline and screen: ~0.3 ms of the render thread a frame). A name added later is still looked at.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void ASetFilledAgainEachFrameIsCheckedOnce()
+	{
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-binding-checks-{Guid.NewGuid():N}" );
+		System.IO.Directory.CreateDirectory( System.IO.Path.Combine( folder, "shaders" ) );
+		try
+		{
+			System.IO.File.WriteAllText( System.IO.Path.Combine( folder, "shaders", "checked_bindings_test.shader" ), CheckedBindings );
+			using var compiling = new BackendDevice( Device );
+			compiling.Passes.CacheFolder = System.IO.Path.Combine( folder, "cache" );
+			compiling.Passes.UseOffline = false;
+			compiling.Content.Add( folder );
+			using var compute = new ShaderDrawer( compiling ) { CheckBindings = true };
+			var said = new List<string>();
+			compute.Checks.Report = said.Add;
+			var shader = compiling.Shaders.Load( "shaders/checked_bindings_test.shader" );
+			Assert.IsNotNull( shader, "the test module loads" );
+
+			// Output given a buffer (a storage texture binding), Items never set, Settings new bytes each frame
+			var buffers = new[]
+			{
+				Device.CreateBuffer( new BufferInfo { Size = 64, Usage = BufferUsage.Storage, Name = "Even frames", Stride = 32 } ),
+				Device.CreateBuffer( new BufferInfo { Size = 64, Usage = BufferUsage.Storage, Name = "Odd frames", Stride = 32 } ),
+			};
+			var settings = new[] { new byte[32], new byte[32] };
+			var attributes = new ShaderAttributes();
+			void Fill( int frame )
+			{
+				attributes.Clear();
+				attributes.Set( "Output", buffers[frame % 2] );
+				attributes.SetData( "Settings", settings[frame % 2] );
+			}
+
+			Fill( 0 );
+			var variant = compute.Variant( shader, attributes );
+			for ( int frame = 0; frame < 4; frame++ )
+			{
+				Fill( frame );
+				compute.Checks.Check( variant, attributes );
+			}
+
+			var before = GC.GetAllocatedBytesForCurrentThread();
+			for ( int frame = 0; frame < 100; frame++ )
+			{
+				Fill( frame );
+				compute.Checks.Check( variant, attributes );
+			}
+
+			Assert.AreEqual( 0, GC.GetAllocatedBytesForCurrentThread() - before, "checking a set filled again with the same names allocated" );
+			Assert.AreEqual( 1, said.Count( s => s.Contains( "'Output' is a storage texture and was given a buffer", StringComparison.Ordinal ) ), string.Join( "\n", said ) );
+			Assert.IsFalse( said.Any( s => s.Contains( "'Items' was given nothing", StringComparison.Ordinal ) ), "no near name yet: " + string.Join( "\n", said ) );
+
+			// A misspelling the set gains later is still found
+			attributes.Set( "Itemz", buffers[0] );
+			compute.Checks.Check( variant, attributes );
+			Assert.IsTrue( said.Any( s => s.Contains( "'Items' was given nothing", StringComparison.Ordinal ) && s.Contains( "'Itemz'", StringComparison.Ordinal ) ), string.Join( "\n", said ) );
+
+			foreach ( var buffer in buffers ) Device.Destroy( buffer );
+		}
+		finally
+		{
+			System.IO.Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
 	/// Reflection says which bindless arrays a compute variant reaches, as only what its code uses is reflected: screen-space
 	/// reflections' intersect pass samples last frame's colour by bindless index, and its other textures are bound.
 	/// </summary>

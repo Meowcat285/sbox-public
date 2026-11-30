@@ -199,6 +199,27 @@ public sealed class ShaderAttributes
 	internal bool Own( int id ) => (uint)id < (uint)stamps.Length && stamps[id] == generation;
 
 	/// <summary>
+	/// A hash of the names set, this set's and those under it shows through, whatever their values and order: the same for a
+	/// set cleared and filled again with the same names (a command list's, each frame), where <see cref="Revision"/> moves.
+	/// </summary>
+	internal int NamesSignature()
+	{
+		var signature = 0;
+		foreach ( var id in set ) signature += Mix( id );
+		if ( under is not null )
+		{
+			foreach ( var id in under.set )
+			{
+				if ( !Own( id ) ) signature += Mix( id );
+			}
+		}
+
+		return signature;
+
+		static int Mix( int id ) => (int)(((uint)id + 1) * 2654435761u ^ ((uint)id * 40503u));
+	}
+
+	/// <summary>
 	/// A set whose values and combos show through where this one has none of the same name, until <see cref="Clear"/>: the
 	/// engine's block attributes under each draw's, shared rather than copied. It must not change while this set is used,
 	/// and has none under it itself.

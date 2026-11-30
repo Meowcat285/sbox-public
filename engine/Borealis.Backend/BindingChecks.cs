@@ -77,22 +77,20 @@ public sealed class BindingChecks
 	{
 		if ( variant is null || attributes is null ) return;
 		var resources = variant.ResourceSpan;
-		Seen seen;
+		Seen last;
 		lock ( lastValues )
 		{
-			if ( !lastValues.TryGetValue( (variant, attributes), out seen ) )
+			if ( !lastValues.TryGetValue( (variant, attributes), out last ) )
 			{
 				if ( lastValues.Count >= CheckedKept ) lastValues.Clear();
-				lastValues[(variant, attributes)] = seen = new Seen( resources.Length );
+				lastValues[(variant, attributes)] = last = new Seen( resources.Length );
 			}
 		}
 
-		var last = seen.Values;
-
-		// A name added or taken away (here or in the set under) may be what a missing binding's misspelling is
-		var revision = attributes.Revision;
-		var namesChanged = seen.Revision != revision;
-		if ( namesChanged ) seen.Revision = revision;
+		// A name added or taken away (here or in the set under) may be what a missing binding's misspelling is. By the names
+		// themselves: a set cleared and filled again with the same names each frame (a command list's) hasn't changed them
+		int? names = null;
+		int Names() => names ??= attributes.NamesSignature();
 
 		var shader = variant.Shader?.Name ?? "a shader";
 		for ( int i = 0; i < resources.Length; i++ )
@@ -106,31 +104,37 @@ public sealed class BindingChecks
 			if ( resource.Kind is ShaderResourceKind.MaterialConstants or ShaderResourceKind.Counter ) continue;
 			var value = attributes.Get( variable.BindingId );
 			var type = value is byte[] bytes ? DescriptionOf( bytes ) : null;
-			if ( ReferenceEquals( last[i].Value, value ) && last[i].Type == type && !(value is null && namesChanged) ) continue;
-			last[i] = (value, type);
+			if ( ReferenceEquals( last.Values[i].Value, value ) && last.Values[i].Type == type && !(value is null && last.Names != Names()) ) continue;
+			last.Values[i] = (value, type);
 
+			// Each check once for what decides it, whatever set or draw it's in: draws whose values change every frame (a
+			// command list's buffers, a sprite batch's constants) pay a lookup, not the check again
 			var where = new Where( shader, resource.Set, resource.Binding, resource.Name );
 			if ( value is null )
 			{
-				if ( NearName( resource.Name, attributes, variant ) is { } near ) Say( $"{where} was given nothing, so it reads a placeholder; the attributes have '{near}': misspelled?" );
+				if ( FirstTime( variant, i, CheckKind.Near, Names() ) && NearName( resource.Name, attributes, variant ) is { } near )
+					Say( $"{where} was given nothing, so it reads a placeholder; the attributes have '{near}': misspelled?" );
 				continue;
 			}
 
 			if ( !Fits( resource.Kind, value ) )
 			{
-				Say( $"{where} is a {KindName( resource.Kind )} and was given {DescribeValue( value )}, which it can't bind; it reads a placeholder" );
+				if ( FirstTime( variant, i, CheckKind.Fits, 0, value.GetType() ) )
+					Say( $"{where} is a {KindName( resource.Kind )} and was given {DescribeValue( value )}, which it can't bind; it reads a placeholder" );
 				continue;
 			}
 
-			if ( resource.Kind == ShaderResourceKind.Buffer && value is BufferHandle buffer ) CheckStride( variant, resource, buffer, where );
-			if ( resource.Kind == ShaderResourceKind.ConstantBuffer && value is byte[] data ) CheckConstants( variant, resource, data, where );
+			if ( resource.Kind == ShaderResourceKind.Buffer && value is BufferHandle buffer && gpu.StrideOf( buffer ) is var stride and not 0 && FirstTime( variant, i, CheckKind.Stride, stride ) )
+				CheckStride( variant, resource, buffer, stride, where );
+			if ( resource.Kind == ShaderResourceKind.ConstantBuffer && value is byte[] data && FirstTime( variant, i, CheckKind.Constants, data.Length, type ) )
+				CheckConstants( variant, resource, data, where );
 		}
 
-		// The view set's names, again whenever the set's values change
-		if ( !variant.UsesViewSet ) return;
-		var version = attributes.ValuesVersion;
-		if ( seen.Version == version ) return;
-		seen.Version = version;
+		if ( last.Names != Names() ) last.Names = Names();
+
+		// The view set's names, again whenever the draw's own names change
+		if ( !variant.UsesViewSet || last.ViewChecked && last.ViewNames == Names() ) return;
+		(last.ViewChecked, last.ViewNames) = (true, Names());
 		CheckViewOwned( shader, attributes );
 	}
 
@@ -148,8 +152,8 @@ public sealed class BindingChecks
 	static readonly object Unchecked = new();
 
 	/// <summary>
-	/// What a variant and attribute set last had at each binding, the set's revision its names were last looked at in, and
-	/// its version as its view-owned names were checked: kept as numbers, so a check boxes nothing as they move.
+	/// What a variant and attribute set last had at each binding, the names it had then (<see cref="ShaderAttributes.NamesSignature"/>),
+	/// and the names its view-owned names were last checked with: kept as numbers, so a check boxes nothing as they move.
 	/// </summary>
 	sealed class Seen
 	{
@@ -160,15 +164,29 @@ public sealed class BindingChecks
 		}
 
 		public readonly (object Value, Type Type)[] Values;
-
-		// Out of an int's range until seen
-		public long Revision = long.MinValue, Version = long.MinValue;
+		public int Names;
+		public bool ViewChecked;
+		public int ViewNames;
 	}
 
-	void CheckStride( ShaderVariant variant, in ShaderResource resource, BufferHandle buffer, Where where )
+	enum CheckKind { Near, Fits, Stride, Constants }
+
+	// The checks made, by variant, binding and what decides each: the names around a missing binding, the kind of value given,
+	// a buffer's stride, a constant buffer's size and struct. Forgotten wholesale past a bound
+	readonly HashSet<(ShaderVariant Variant, int Binding, CheckKind Kind, int Key, Type Type)> made = new();
+	const int MadeKept = 16384;
+
+	bool FirstTime( ShaderVariant variant, int binding, CheckKind kind, int key, Type type = null )
 	{
-		var given = gpu.StrideOf( buffer );
-		if ( given == 0 ) return;
+		lock ( made )
+		{
+			if ( made.Count >= MadeKept ) made.Clear();
+			return made.Add( (variant, binding, kind, key, type) );
+		}
+	}
+
+	void CheckStride( ShaderVariant variant, in ShaderResource resource, BufferHandle buffer, int given, Where where )
+	{
 		for ( int s = 0; s < StageCount; s++ )
 		{
 			if ( StageAt( variant, s ) is not { } stage ) continue;
@@ -361,8 +379,8 @@ public sealed class BindingChecks
 
 	/// <summary>A name among the attributes a letter or two from <paramref name="name"/>, ignoring case and underscores; null if none.</summary>
 	/// <remarks>
-	/// It runs for each binding given nothing whenever its set's names change, which a set rebuilt every frame does every
-	/// frame: it allocates nothing.
+	/// It runs once for each variant, binding given nothing and set of names around it (<see cref="Check"/>), and allocates
+	/// nothing.
 	/// </remarks>
 	static string NearName( string name, ShaderAttributes attributes, ShaderVariant variant )
 	{

@@ -244,6 +244,25 @@ public class StagePlanTests
 	}
 
 	/// <summary>
+	/// A draw of geometry with a material (a painter's batch: the HUD's crosshair) reads what can't be told, but depth as its
+	/// material's draws have shown, as a blit does: a HUD painted over a multisampled frame made it resolve its depth every frame.
+	/// </summary>
+	[TestMethod]
+	public void AGeometryDrawsDepthUseFollowsItsMaterial()
+	{
+		var material = Fake();
+		var list = new CommandList( "hud" );
+		list.DrawIndexedInstanced( null, material, 1 );
+		Assert.AreEqual( StageInputs.Unknown, list.Inputs & StageInputs.Unknown, "until its material has drawn, it may test depth" );
+
+		MaterialDepthUse.Observe( material, false );
+		Assert.AreEqual( StageInputs.Color | StageInputs.Normals, list.Inputs, "its material's draws don't use depth" );
+
+		MaterialDepthUse.Observe( material, true );
+		Assert.AreEqual( StageInputs.Unknown, list.Inputs & StageInputs.Unknown, "and once one does, it reads depth again" );
+	}
+
+	/// <summary>
 	/// A colour-only effect doesn't make the frame resolve depth: the frame block's inputs (which decide a multisampled frame's
 	/// depth resolve) leave it out once its blit's material is known not to use depth; an effect that draws geometry keeps it.
 	/// AfterTransparent and AfterViewmodel run inside the scene, not in the frame block.

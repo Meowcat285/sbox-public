@@ -100,6 +100,18 @@ internal sealed partial class BorealisGpuRenderBackend
 		// Vertices from buffers hold plain normals and tangents, as a native view tells its draws
 		var lowered = LoweredForPending( pendingAttributes );
 
+		// As a blit's (DrawVertices): a frame block whose depth is left to the draws that need it binds it for one that tests or
+		// writes depth, and a stage's draw tells the plan whether its material uses depth (a command list's draws are planned by it)
+		if ( DeferredDepth is { } deferred && !context.Depth.IsValid && deferred.DrawsIntoFrame() )
+		{
+			var uses = surface is not null ? surface.RenderState.DepthTest || surface.RenderState.DepthWrite : context.WouldUseDepth( shader, lowered );
+			if ( uses )
+			{
+				DeferredDepth = null;
+				deferred.BindDepthNow();
+			}
+		}
+
 		// Indirect draws index g_TransformBuffer by instance ids counting from the command's first instance, as a model's do, not by the custom object's transform slot
 		var lent = drawer.InstanceIds;
 		if ( draw.Arguments.IsValid && TransformBufferLength() is > 0 and var transformCount )
@@ -114,6 +126,8 @@ internal sealed partial class BorealisGpuRenderBackend
 		{
 			drawer.InstanceIds = lent;
 		}
+
+		NoteDepthUse( pendingMaterial );
 	}
 
 	int TransformBufferLength()

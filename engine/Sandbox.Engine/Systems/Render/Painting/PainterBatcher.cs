@@ -215,6 +215,10 @@ internal partial class PainterBatcher
 		attributes.Set( "InstanceOffset", offset );
 		attributes.SetCombo( "D_BLENDMODE", (int)_blendMode );
 		attributes.SetCombo( "D_WORLDPANEL", target.WorldPanelCombo );
+
+		// Screen-space boxes sit at the near plane, in front of whatever depth is bound: a test that always passes, but one that
+		// made a HUD painted over a multisampled frame resolve its depth for it every frame
+		attributes.SetCombo( "D_NO_ZTEST", target.WorldPanelCombo == 0 ? 1 : 0 );
 		attributes.SetCombo( "D_PAINTER_SCREENPIXELS", target.MapScreenPixels );
 		_commands.DrawIndexedInstanced( (GpuBuffer)_quadIndexBuffer, Material.UI.BatchedBox, count, attributes );
 	}

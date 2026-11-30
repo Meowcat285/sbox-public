@@ -357,6 +357,24 @@ public sealed unsafe partial class CommandList
 		}
 	}
 
+	/// <summary>
+	/// Add a draw of geometry with <paramref name="material"/> (an instanced or indirect draw, a painter's batch): what it reads
+	/// as anything that can't be told (<see cref="StageInputs.Unknown"/>), but depth as its material's draws have shown, as a
+	/// blit's (<see cref="AddMaterialEntry"/>): a HUD's painting doesn't make a multisampled frame resolve its depth for it.
+	/// </summary>
+	void AddDrawEntry( delegate*< ref Entry, CommandList, void > execute, Entry data, Material material )
+	{
+		data.Execute = execute;
+
+		lock ( _lock )
+		{
+			Writing();
+			_recorded.Entries.Add( data );
+			_recorded.Inputs |= StageInputs.Unknown & ~StageInputs.Depth;
+			(_recorded.Materials ??= new List<Material>( 2 )).Add( material );
+		}
+	}
+
 	// Read while the entry executes, from the set being replayed
 	T ReadPayload<T>( in Entry entry ) where T : unmanaged => MemoryMarshal.Read<T>( (_playing ?? _recorded).Payload.AsSpan( entry.Count ) );
 
@@ -825,7 +843,7 @@ public sealed unsafe partial class CommandList
 			Graphics.Draw( (GpuBuffer<T>)entry.Object1, (Material)entry.Object2, entry.Ints.X, entry.Ints.Y, (RenderAttributes)entry.Object3, (Graphics.PrimitiveType)entry.Ints.Z );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = vertexBuffer, Object2 = material, Ints = (startVertex, vertexCount, (int)primitiveType, 0), Object3 = attributes } );
+		AddDrawEntry( &Execute, new Entry { Object1 = vertexBuffer, Object2 = material, Ints = (startVertex, vertexCount, (int)primitiveType, 0), Object3 = attributes }, material );
 	}
 
 	/// <summary>
@@ -846,7 +864,7 @@ public sealed unsafe partial class CommandList
 			Graphics.Draw( (GpuBuffer<T>)entry.Object1, (GpuBuffer)entry.Object2, (Material)entry.Object3, entry.Ints.X, entry.Ints.Y, (RenderAttributes)entry.Object4, (Graphics.PrimitiveType)entry.Ints.Z );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = vertexBuffer, Object2 = indexBuffer, Object3 = material, Ints = (startIndex, indexCount, (int)primitiveType, 0), Object4 = attributes } );
+		AddDrawEntry( &Execute, new Entry { Object1 = vertexBuffer, Object2 = indexBuffer, Object3 = material, Ints = (startIndex, indexCount, (int)primitiveType, 0), Object4 = attributes }, material );
 	}
 
 	/// <summary>
@@ -882,7 +900,7 @@ public sealed unsafe partial class CommandList
 			Graphics.DrawInstancedIndirect( (GpuBuffer<T>)entry.Object1, (Material)entry.Object2, (GpuBuffer)entry.Object3, offset, (RenderAttributes)entry.Object4, (Graphics.PrimitiveType)primitive, count, stride );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = vertexBuffer, Object2 = material, Object3 = indirectBuffer, UInts = (bufferOffset, (uint)primitiveType, drawCount, stride), Object4 = attributes } );
+		AddDrawEntry( &Execute, new Entry { Object1 = vertexBuffer, Object2 = material, Object3 = indirectBuffer, UInts = (bufferOffset, (uint)primitiveType, drawCount, stride), Object4 = attributes }, material );
 	}
 
 	/// <summary>
@@ -920,7 +938,7 @@ public sealed unsafe partial class CommandList
 			Graphics.DrawInstancedIndirect( (Material)entry.Object1, (GpuBuffer)entry.Object2, offset, (RenderAttributes)entry.Object3, (Graphics.PrimitiveType)primitive, count, stride );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = material, Object2 = indirectBuffer, UInts = (bufferOffset, (uint)primitiveType, drawCount, stride), Object3 = attributes } );
+		AddDrawEntry( &Execute, new Entry { Object1 = material, Object2 = indirectBuffer, UInts = (bufferOffset, (uint)primitiveType, drawCount, stride), Object3 = attributes }, material );
 	}
 
 	/// <summary>
@@ -958,7 +976,7 @@ public sealed unsafe partial class CommandList
 			Graphics.DrawIndexedInstancedIndirect( (GpuBuffer<T>)entry.Object1, (GpuBuffer)entry.Object2, (Material)entry.Object3, (GpuBuffer)entry.Object4, offset, (RenderAttributes)entry.Object5, (Graphics.PrimitiveType)primitive, count, stride );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = vertexBuffer, Object2 = indexBuffer, Object3 = material, Object4 = indirectBuffer, UInts = (bufferOffset, (uint)primitiveType, drawCount, stride), Object5 = attributes } );
+		AddDrawEntry( &Execute, new Entry { Object1 = vertexBuffer, Object2 = indexBuffer, Object3 = material, Object4 = indirectBuffer, UInts = (bufferOffset, (uint)primitiveType, drawCount, stride), Object5 = attributes }, material );
 	}
 
 	/// <summary>
@@ -998,7 +1016,7 @@ public sealed unsafe partial class CommandList
 			Graphics.DrawIndexedInstancedIndirect( (GpuBuffer)entry.Object1, (Material)entry.Object2, (GpuBuffer)entry.Object3, offset, (RenderAttributes)entry.Object4, (Graphics.PrimitiveType)primitive, count, stride );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = indexBuffer, Object2 = material, Object3 = indirectBuffer, UInts = (bufferOffset, (uint)primitiveType, drawCount, stride), Object4 = attributes } );
+		AddDrawEntry( &Execute, new Entry { Object1 = indexBuffer, Object2 = material, Object3 = indirectBuffer, UInts = (bufferOffset, (uint)primitiveType, drawCount, stride), Object4 = attributes }, material );
 	}
 
 	/// <summary>
@@ -1011,7 +1029,7 @@ public sealed unsafe partial class CommandList
 			Graphics.DrawIndexedInstanced( (GpuBuffer)entry.Object1, (Material)entry.Object2, entry.Ints.X, (RenderAttributes)entry.Object3, (Graphics.PrimitiveType)entry.Ints.Y );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = indexBuffer, Object2 = material, Ints = (instanceCount, (int)primitiveType, 0, 0), Object3 = attributes } );
+		AddDrawEntry( &Execute, new Entry { Object1 = indexBuffer, Object2 = material, Ints = (instanceCount, (int)primitiveType, 0, 0), Object3 = attributes }, material );
 	}
 
 	/// <summary>

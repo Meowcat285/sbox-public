@@ -46,7 +46,7 @@ public sealed partial class CommandList
 			Graphics.DrawIndexedInstanced( (GpuBuffer)entry.Object1, (Material)entry.Object2, entry.Count,
 				((AttributeAccess)entry.Object3)._get() );
 		}
-		AddEntry( &Execute, new Entry { Object1 = indices, Object2 = material, Object3 = attributes, Count = count } );
+		AddDrawEntry( &Execute, new Entry { Object1 = indices, Object2 = material, Object3 = attributes, Count = count }, material );
 	}
 
 	public unsafe partial class AttributeAccess

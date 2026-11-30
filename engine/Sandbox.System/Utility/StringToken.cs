@@ -68,8 +68,9 @@ public struct StringToken : IEquatable<StringToken>
 	public static StringToken Literal( string value, uint token )
 	{
 		// Development builds keep the spelling, so a name nothing else registered (a misspelled attribute) can still be
-		// named by what reads it: the renderer's binding checks
-		if ( KeepLiteralNames && value is not null ) CacheReverse.TryAdd( token, value );
+		// named by what reads it: the renderer's binding checks. Looked up first: an add takes a lock even when the token is
+		// there, and literals are made on every draw
+		if ( KeepLiteralNames && value is not null && !CacheReverse.ContainsKey( token ) ) CacheReverse.TryAdd( token, value );
 		return new StringToken( token );
 	}
 
