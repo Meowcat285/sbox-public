@@ -862,7 +862,9 @@ public sealed partial class PassModules : IShaderModules
 		{
 			bool first;
 			lock ( reported ) first = reported.Add( $"{module.Path}|{e.Errors}" );
-			if ( first && gpuDriven ) Error?.Invoke( $"{Path.GetFileName( module.Path )}'s GPU-driven form doesn't compile, so {Path.GetFileName( shader.Name )}'s GPU-driven draws stay classic: {e.Errors}" );
+			// One made from a package's embedded source says why its draws stay classic (what it can't express), as information
+			if ( first && gpuDriven && EmbeddedGpuDriven.Generates( module.Text ) ) Info?.Invoke( $"Borealis.Gpu: {Path.GetFileName( shader.Name )} draws classic: its GPU-driven form doesn't compile: {e.Errors}" );
+			else if ( first && gpuDriven ) Error?.Invoke( $"{Path.GetFileName( module.Path )}'s GPU-driven form doesn't compile, so {Path.GetFileName( shader.Name )}'s GPU-driven draws stay classic: {e.Errors}" );
 			else if ( first ) Error?.Invoke( $"{Path.GetFileName( module.Path )} doesn't compile, so {Path.GetFileName( shader.Name )} {(shader.Outdated is null ? "draws from its compiled programs" : "draws the error shader")}: {e.Errors}" );
 			return null;
 		}
@@ -1199,6 +1201,7 @@ public sealed partial class PassModules : IShaderModules
 		ConstantBuffers = stage.ConstantBuffers,
 		RenderStates = renderStates ?? stage.RenderStates,
 		GpuDriven = stage.GpuDriven,
+		RecordTextures = stage.RecordTextures,
 	};
 
 	/// <summary>A compiled stage as a shader file's tables would say it: each binding's variable, the <c>$Globals</c> members' sources.</summary>
@@ -1210,9 +1213,17 @@ public sealed partial class PassModules : IShaderModules
 		int? Value( string name ) => values.TryGetValue( name, out var value ) ? value : null;
 		var buffers = new List<ConstantBufferLayout>();
 		(int, int, int) globals = (-1, -1, 0);
+		var recordTextures = new List<(ShaderVariable, int)>();
 		foreach ( var b in stage.Bindings )
 		{
 			if ( b.Set >= ShaderAbi.BindlessSet ) continue;
+
+			// A generated GPU-driven form's material textures are slots in its material record, at their words past the register
+			if ( gpuDriven && b.Kind == BindingKind.Texture && b.Binding >= EmbeddedGpuDriven.TextureRegister )
+			{
+				recordTextures.Add( (Variable( b, TextureType( b.Shape ), RegisterType.Texture ), (b.Binding - EmbeddedGpuDriven.TextureRegister) * 4) );
+				continue;
+			}
 			switch ( b.Kind )
 			{
 				case BindingKind.Globals:
@@ -1242,17 +1253,13 @@ public sealed partial class PassModules : IShaderModules
 					resources.Add( new ModuleResource( b.Set, b.Binding, Variable( b, VariableType.RWTexture2D, RegisterType.Uav ) ) );
 					continue;
 				default:
-					resources.Add( new ModuleResource( b.Set, b.Binding, Variable( b, b.Shape switch
-					{
-						TextureShape.Cube => VariableType.TextureCube,
-						TextureShape.CubeArray => VariableType.TextureCubeArray,
-						TextureShape.Texture3D => VariableType.Texture3D,
-						TextureShape.Texture2DArray => VariableType.Texture2DArray,
-						_ => VariableType.Texture2D,
-					}, RegisterType.Texture ) ) );
+					resources.Add( new ModuleResource( b.Set, b.Binding, Variable( b, TextureType( b.Shape ), RegisterType.Texture ) ) );
 					continue;
 			}
 		}
+
+		// Its material record's constants: the classic layout, which no binding of its own has (EmbeddedGpuDriven.Describe)
+		if ( gpuDriven && globals.Item1 < 0 && stage.Globals is { Size: > 0 } record ) globals = (record.Set, record.Binding, record.Size);
 
 		var members = new List<(ShaderVariable, int)>();
 		foreach ( var member in stage.Globals?.Members ?? [] )
@@ -1316,8 +1323,18 @@ public sealed partial class PassModules : IShaderModules
 			GlobalMembers = members,
 			ConstantBuffers = buffers,
 			GpuDriven = gpuDriven,
+			RecordTextures = recordTextures,
 		};
 	}
+
+	static VariableType TextureType( TextureShape shape ) => shape switch
+	{
+		TextureShape.Cube => VariableType.TextureCube,
+		TextureShape.CubeArray => VariableType.TextureCubeArray,
+		TextureShape.Texture3D => VariableType.Texture3D,
+		TextureShape.Texture2DArray => VariableType.Texture2DArray,
+		_ => VariableType.Texture2D,
+	};
 
 	/// <summary>Whether a sampler's state depends on values (a conditional in its filter or address modes).</summary>
 	static bool Conditional( Annotations a ) => a is not null && ((a.Filter?.Contains( '?' ) ?? false) || (a.AddressU?.Contains( '?' ) ?? false) || (a.AddressV?.Contains( '?' ) ?? false) || (a.AddressW?.Contains( '?' ) ?? false));

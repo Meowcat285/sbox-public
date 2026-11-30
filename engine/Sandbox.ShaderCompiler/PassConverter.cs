@@ -191,6 +191,9 @@ public static partial class PassConverter
 			if ( programs.ContainsKey( "VFX_PROGRAM_" + program ) ) text.Append( DroppedNote( program ) );
 		}
 
+		// A mesh material's vertex and pixel programs also have a GPU-driven form, made from their own code (EmbeddedGpuDriven)
+		var gpuDriven = EmbeddedGpuDriven.Refuse( programs ) is null;
+
 		// A post-processing pixel stage with no vertex stage (pp_caustics): its file has none to draw with, so nothing drew
 		// it. It reads only what a screen quad's vertex stage gives, so it gets Graphics.Blit's
 		if ( PostQuadVertexStage( programs ) is { } quad ) programs = new Dictionary<string, string>( programs ) { ["VFX_PROGRAM_VS"] = quad };
@@ -199,6 +202,7 @@ public static partial class PassConverter
 		{
 			if ( !programs.TryGetValue( key, out var source ) ) continue;
 			text.Append( "\n#if ( PROGRAM == " ).Append( key ).Append( " )\n" );
+			if ( gpuDriven && program is "VS" or "PS" ) text.Append( EmbeddedGpuDriven.Line ).Append( '\n' );
 			// #line names the .shader, which isn't here: includes are found from the module's folder, and the lines stay
 			var body = LineDirective().Replace( source.Replace( "\r\n", "\n" ), "" );
 			text.Append( Entries( EmbeddedCompatibility.Apply( body, found ), program ) );

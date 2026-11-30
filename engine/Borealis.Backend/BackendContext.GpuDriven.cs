@@ -632,7 +632,8 @@ internal sealed partial class BackendContext
 								draw = entry.Draw;
 							}
 
-							instances[written] = new InstanceRecord { Transform = (uint)transforms.InstanceSlot( batch.FirstInstance + (int)arg.FirstInstance ), Draw = draw };
+							var instance = batch.FirstInstance + (int)arg.FirstInstance;
+							instances[written] = new InstanceRecord { Transform = (uint)(batch.DirectSlots ? instance : transforms.InstanceSlot( instance )), Draw = draw };
 							commands[written] = new GpuBuffer.IndirectDrawIndexedArguments
 							{
 								IndexCount = arg.IndexCount,
@@ -1087,14 +1088,14 @@ internal sealed partial class BackendContext
 							var center = bounds.Center;
 							var extents = bounds.Size * 0.5f;
 							var box = transformSlots.Slice( slotsWritten, InstanceBoxWords );
-							var deforms = batch.Skinned || batch.VertexCache;
+							var deforms = batch.Skinned || batch.VertexCache || batch.DirectSlots;
 							(box[0], box[1], box[2], box[3]) = (BitConverter.SingleToUInt32Bits( center.x ), BitConverter.SingleToUInt32Bits( center.y ), BitConverter.SingleToUInt32Bits( center.z ), deforms ? 1u : 0u);
 							(box[4], box[5], box[6], box[7]) = (BitConverter.SingleToUInt32Bits( extents.x ), BitConverter.SingleToUInt32Bits( extents.y ), BitConverter.SingleToUInt32Bits( extents.z ), 0);
 							slotsWritten += InstanceBoxWords;
 						}
 
 						cullBatch.Transform = (uint)(frameOffset + transformSlotsOffset + slotsWritten * 4);
-						for ( int k = 0; k < fragmentCount; k++ ) transformSlots[slotsWritten++] = (uint)transforms.InstanceSlot( batch.FirstInstance + k );
+						for ( int k = 0; k < fragmentCount; k++ ) transformSlots[slotsWritten++] = (uint)(batch.DirectSlots ? batch.FirstInstance + k : transforms.InstanceSlot( batch.FirstInstance + k ));
 
 						var stride = (uint)pooled.VertexCount;
 						(visibilityFirst, vertexBase) = visibility is not null && stride < MaxBatchStride

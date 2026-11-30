@@ -78,6 +78,7 @@ internal static class BorealisGpuCustomDraw
 		// The object's transform, as its run bound it (MeshRenderFeature binds instance ids before a custom object renders)
 		var (transforms, ids, offset) = ((BackendContext)context).LentInstances;
 		backend.LendInstances( transforms, ids, offset );
+		backend.CensusContext = context.Census ? (BackendContext)context : null;
 		// Into depth alone (shadow maps, the prepass) its instanced draws are culled: there the cull's break in the pass costs
 		// less than the vertices it saves, in a multisampled colour pass more
 		backend.CullView = depthAlone ? camera : null;
@@ -102,6 +103,7 @@ internal static class BorealisGpuCustomDraw
 			drawer.OverlayStencil = OverlayStencil.None;
 			view.LightingWorld = null;
 			backend.LendInstances( default, default, 0 );
+			backend.CensusContext = null;
 			backend.CullView = null;
 			backend.DrawMode = null;
 			backend.DepthBias = default;

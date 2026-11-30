@@ -32,10 +32,7 @@ public sealed partial class SlangCompiler
 			CheckIncludes( m.Path, m.Text );
 			return includesChecked;
 		} );
-		var defines = new SortedDictionary<string, string>( StringComparer.Ordinal );
-		foreach ( var (name, value) in values ) defines[name] = value.ToString( System.Globalization.CultureInfo.InvariantCulture );
-
-		var key = $"{stage}|{Path.GetFileName( module.Path ).ToLowerInvariant()}|{string.Join( ';', defines.Select( d => $"{d.Key}={d.Value}" ) )}";
+		var key = StageKey( module, stage, values, out var defines );
 		using ( Zone( CompilePhase.CacheLoad ) )
 		{
 			if ( PassCache.Load( ReadsCache ? CacheFolder : null, Offline( module.Path ), Paths( module.Path ), slangDirectory, key, module ) is { } cached )
@@ -52,6 +49,31 @@ public sealed partial class SlangCompiler
 		var cause = Compiled is null ? default : MissCause( module.Path, module.Text, PassCache.Key( slangDirectory, key, module ) );
 
 		return SlangWorkers.Run( () => Reported( what, module.Path, cause, () => CompilePassStage( module, stage, values, defines, key ) ), priority );
+	}
+
+	/// <summary>A stage's cache key (the stage, the module's file name and the values) and the values as defines.</summary>
+	static string StageKey( PassModule module, StageKind stage, IReadOnlyDictionary<string, int> values, out SortedDictionary<string, string> defines )
+	{
+		defines = new SortedDictionary<string, string>( StringComparer.Ordinal );
+		foreach ( var (name, value) in values ) defines[name] = value.ToString( System.Globalization.CultureInfo.InvariantCulture );
+		return $"{stage}|{Path.GetFileName( module.Path ).ToLowerInvariant()}|{string.Join( ';', defines.Select( d => $"{d.Key}={d.Value}" ) )}";
+	}
+
+	/// <summary>
+	/// The classic stage a generated GPU-driven form (<see cref="EmbeddedGpuDriven"/>) is made from: the same values with
+	/// the GPU-driven define 0, from the cache, else compiled here (on this compile thread: waiting for another could
+	/// wait behind this one) and kept as any stage is.
+	/// </summary>
+	CompiledStage ClassicStage( PassModule module, StageKind stage, IReadOnlyDictionary<string, int> values )
+	{
+		var classic = new Dictionary<string, int>( values, StringComparer.Ordinal ) { [PassModule.GpuDrivenCombo] = 0 };
+		var key = StageKey( module, stage, classic, out var defines );
+		using ( Zone( CompilePhase.CacheLoad ) )
+		{
+			if ( PassCache.Load( ReadsCache ? CacheFolder : null, Offline( module.Path ), Paths( module.Path ), slangDirectory, key, module ) is { } cached ) return cached.Stage;
+		}
+
+		return CompilePassStage( module, stage, classic, defines, key ).Stage;
 	}
 
 	/// <summary>
@@ -108,9 +130,24 @@ public sealed partial class SlangCompiler
 		var directory = Path.GetDirectoryName( module.Path );
 		var read = new ReadFiles( module.Path, keepTexts: true );
 		var validate = Unvalidated?.Invoke( module.Path ) != true;
-		using var request = Request( stage, [directory], read, defines, Legacy( module.Path, module.Text ), validate, PackageFolders( module.Path ) );
+
+		// A module made from a package's embedded source has its GPU-driven form made from its classic stage's code and layout;
+		// it reads the lightmap's and probe volume's constants from the draw's lighting record as a GPU-driven surface pass does
+		EmbeddedGpuDriven.Plan plan = null;
+		if ( values.GetValueOrDefault( PassModule.GpuDrivenCombo ) == 1 && stage is StageKind.Vertex or StageKind.Pixel && EmbeddedGpuDriven.Generates( module.Text ) )
+		{
+			plan = EmbeddedGpuDriven.For( ClassicStage( module, stage, values ) );
+			defines = new Dictionary<string, string>( defines ) { ["SURFACE_GPU_DRIVEN"] = "1", [EmbeddedGpuDriven.Define] = "1" };
+		}
+
+		var depth = values.GetValueOrDefault( "S_MODE_DEPTH" ) != 0;
+		using var request = Request( stage, [directory], read, defines, Legacy( module.Path, module.Text ), validate, PackageFolders( module.Path ), plan is null ? null : text => EmbeddedGpuDriven.Declarations( text, plan ) );
 		var source = VfxIncludes.Rewrite( module.Text, request.Annotations );
-		if ( stage == StageKind.Pixel ) source = ForwardNormalsEntry( source );
+		if ( plan is not null ) source = EmbeddedGpuDriven.Declarations( source, plan );
+		// A Depth mode's GPU-driven pixel stage writes ids at target 1 rather than the normals
+		if ( stage == StageKind.Pixel && !(plan is not null && depth) ) source = ForwardNormalsEntry( source );
+		if ( plan is not null ) source = EmbeddedGpuDriven.Entry( source, stage, plan, depth, module.Path );
+		if ( plan is not null ) EmbeddedGpuDriven.Dump( module.Path, stage, values, source );
 
 		// Unchecked, Slang leaves asDynamicUniform's marker in the code and its SPIR-V emitter refuses it: the identity it
 		// stands for, defined before anything is included
@@ -134,10 +171,13 @@ public sealed partial class SlangCompiler
 
 		var spirv = request.Code() ?? throw new ShaderCompileException( module.Path, $"{entry}: Slang returned no code. {request.Diagnostics}" );
 		using ( Zone( CompilePhase.Optimize ) ) spirv = SpirvOptimizer.Optimize( slangDirectory, spirv, out _ );
+		if ( plan is not null ) spirv = EmbeddedGpuDriven.MoveHeap( spirv );
 		if ( stage == StageKind.Pixel ) spirv = Spirv.MoveSet( spirv, 0, 1 );
 		CompiledStage compiled;
 		using ( Zone( CompilePhase.Describe ) ) compiled = StageReflection.Describe( stage, entry, spirv, request.ReflectionJson(), request.Annotations );
-		return (AppendBuffers( compiled, request.Annotations ), read.Sorted());
+		compiled = AppendBuffers( compiled, request.Annotations );
+		if ( plan is not null ) compiled = EmbeddedGpuDriven.Describe( compiled, plan, stage, module.Path );
+		return (compiled, read.Sorted());
 	}
 
 	/// <summary>A module's source compiled without the uniformity check: <c>asDynamicUniform</c> as the identity.</summary>

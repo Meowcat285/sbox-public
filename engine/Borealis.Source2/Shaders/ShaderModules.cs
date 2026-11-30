@@ -146,6 +146,12 @@ public sealed class ModuleStage
 	/// by index, the draw and vertex bit passed on, ids at target 1.
 	/// </summary>
 	public bool GpuDriven { get; init; }
+
+	/// <summary>
+	/// A GPU-driven form's material textures (one made from a package's embedded source): each one's bindless slot goes in the
+	/// material record at this byte offset, after its constants (<see cref="ShaderStage.RecordTextures"/>). Empty otherwise.
+	/// </summary>
+	public IReadOnlyList<(ShaderVariable Variable, int Offset)> RecordTextures { get; init; } = [];
 }
 
 /// <summary>What a vertex stage that expands primitives takes each instance of its draw from.</summary>

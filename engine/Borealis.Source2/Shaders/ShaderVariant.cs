@@ -521,7 +521,7 @@ public sealed class ShaderStage
 		RenderStates = stage.RenderStates;
 		Expansion = stage.Expansion;
 		gpuDrivenModule = stage.GpuDriven;
-		RecordTextures = [];
+		RecordTextures = stage.RecordTextures;
 		MaterialBuffer = stage.Globals.Set >= 0 && stage.Globals.Size > 0 ? stage.Globals : (-1, -1, 0);
 	}
 

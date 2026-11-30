@@ -1525,6 +1525,114 @@ public class GpuDrivenTests : RenderGpuTest
 	}
 
 	/// <summary>
+	/// Materials of a package's shader that the old compiler made (surface_test_rock as a package ships it: another ABI, its
+	/// source embedded) draw GPU-driven, from the form made from the module of that source (EmbeddedGpuDriven): two materials
+	/// of it in one forward bucket, no classic draw, each one's tint and colour texture read from its material record, and the
+	/// classic path's pixels.
+	/// </summary>
+	[TestMethod]
+	public void EmbeddedSourceMaterialsDrawGpuDriven()
+	{
+		var source = Path.Combine( Fixtures.VfxSourceRoot ?? "", "surface_test_rock.shader" );
+		if ( !File.Exists( source ) ) { Missing.Content( "surface_test_rock's source isn't there" ); return; }
+		var current = ShaderFileTests.Files.Read( "shaders/surface_test_rock.shader" );
+		var folder = Path.Combine( Path.GetTempPath(), $"borealis-embedded-gpudriven-{Guid.NewGuid():N}" );
+		Directory.CreateDirectory( Path.Combine( folder, "shaders" ) );
+		File.WriteAllBytes( Path.Combine( folder, "shaders", "package_rock.shader_c" ), EmbeddedSourceTests.Outdated( current, EmbeddedSourceTests.Embedded( File.ReadAllText( source ) ) ) );
+
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, GpuDrivenMeshes = false };
+		backend.Content.Add( folder );
+		backend.Passes.EmbeddedFolder = Path.Combine( folder, "embedded" );
+		backend.Passes.CacheFolder = Path.Combine( folder, "passes" );
+		backend.Passes.CompileInBackground = false;
+		var messages = new List<string>();
+		backend.Passes.Error = messages.Add;
+		backend.Passes.Info = messages.Add;
+		RequireGpuDrivenDepth( backend );
+
+		var previousHost = RenderHost.Current;
+		RenderHost.Current = new BackendRenderHost( backend );
+		try
+		{
+			var shader = backend.Shaders.Load( "shaders/package_rock.shader" );
+			Assert.IsNotNull( shader?.Outdated, "read as an outdated file" );
+			Assert.IsNotNull( backend.Shaders.GpuDriven( shader ), "its module has a GPU-driven form" );
+			if ( backend.Content.Find( Fixtures.Rope.Color ) is null ) { Missing.Content( "The rope's textures aren't built" ); return; }
+			var color = (BackendTexture)backend.LoadTexture( Fixtures.Rope.Color );
+
+			using var system = new RenderSystem { ParallelRecording = false };
+			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Embedded GPU-driven test" );
+			var world = new RenderWorld();
+			world.Lighting.SunDirection = new Vector3( 0.5f, 0.35f, -0.8f ).Normal;
+			world.Lighting.SunColor = new Color( 1.25f, 1.15f, 1.0f );
+			world.Lighting.AmbientColor = new Color( 0.12f, 0.15f, 0.2f, 1 );
+			world.Lighting.SunShadowCascades = 0;
+
+			// Two materials of the shader, each its own tint (a texture missing reads black in both paths, but its alpha differs)
+			var materials = new List<BackendMaterial>();
+			float[][] tints = [[1.0f, 0.5f, 0.3f], [0.4f, 0.8f, 1.0f]];
+			for ( int row = 0; row < 2; row++ )
+			{
+				var material = new BackendMaterial( $"Package rock {row}", shader, null, null );
+				material.Set( "g_vTint", tints[row] );
+				material.SetTexture( "g_tColor", color );
+				materials.Add( material );
+				var (mesh, fragments) = Boxes( backend, material, row * 120 - 60 );
+				world.Add( new AggregateObject( mesh, fragments ) );
+			}
+
+			var view = new RenderView { Name = "Embedded GPU-driven", FieldOfView = 70, ZNear = 4, ZFar = 4000, ClearColor = new Color( 0.3f, 0.4f, 0.5f ), Viewport = new Rect( 0, 0, Width, Height ) };
+			view.Position = new Vector3( -500, -300, 300 );
+			view.Rotation = Rotation.LookAt( -view.Position.WithZ( view.Position.z - 40 ) );
+
+			byte[] Frame( bool gpuDriven, DrawCensus census = null )
+			{
+				backend.GpuDriven = gpuDriven;
+				backend.BeginFrame();
+				RenderHost.Current.NextFrame();
+				backend.Census = census;
+				try
+				{
+					system.Render( world, view, target );
+				}
+				finally
+				{
+					backend.Census = null;
+				}
+
+				Device.WaitIdle();
+				var (texture, layout) = BackendDevice.Unwrap( target.Color );
+				var pixels = ReadBack( texture, layout );
+				BackendDevice.SetLayout( target.Color, ImageLayout.CopySource );
+				return pixels;
+			}
+
+			var classic = Frame( false );
+			// The view's first GPU-driven frame draws without ids; the second is the one counted
+			Frame( true );
+			var census = new DrawCensus();
+			var driven = Frame( true, census );
+			census.Resolve( Device );
+
+			Assert.AreEqual( 0, Device.ValidationErrors, "no validation errors" );
+			Assert.IsFalse( messages.Any( m => m.Contains( "GPU-driven form doesn't compile", StringComparison.Ordinal ) ), string.Join( "\n", messages.Where( m => m.Contains( "GPU-driven", StringComparison.Ordinal ) ) ) );
+			var names = materials.Select( m => m.Name ).ToHashSet();
+			var classicDraws = census.Draws.Where( d => d.Path == DrawCensus.Path.Classic && names.Contains( d.Material ) ).ToArray();
+			Assert.AreEqual( 0, classicDraws.Length, $"no classic draw of its materials ({string.Join( ", ", classicDraws.Select( d => $"{d.Pass}: {d.Kind}" ).Distinct() )})" );
+			var forward = census.Draws.Where( d => d.Path == DrawCensus.Path.Bucket && d.Pass.EndsWith( "Opaque Forward", StringComparison.Ordinal ) ).ToArray();
+			Assert.AreEqual( 1, forward.Select( d => d.Bucket ).Distinct().Count(), $"one forward bucket ({string.Join( ", ", forward.Select( d => d.Shader ).Distinct() )})" );
+			Assert.AreEqual( 2, forward[0].BucketMaterials, "of both materials" );
+			Assert.AreEqual( 0, Different( classic, driven ), "GPU-driven draws the classic pixels" );
+		}
+		finally
+		{
+			Device.WaitIdle();
+			RenderHost.Current = previousHost;
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
 	/// Occlusion culling asked for on a device drawing meshes GPU-driven leaves the CPU occlusion culler off, whose culled runs
 	/// drew the classic way: every mesh draws GPU-driven (the Hi-Z culls them) and the frame is the one drawn without it.
 	/// </summary>
@@ -1804,6 +1912,104 @@ public class GpuDrivenTests : RenderGpuTest
 	}
 
 	/// <summary>
+	/// A custom object drawing its mesh as a GPU-driven batch with <see cref="GpuContext.GpuDrivenBatch.DirectSlots"/>: its
+	/// instance is slot 2 of a transform buffer of its own, given as its batch's <c>g_TransformBuffer</c>.
+	/// </summary>
+	sealed class DirectSlotsBox( BackendDevice backend, RenderMesh mesh ) : CustomObject
+	{
+		GpuBuffer<TransformBuffer.Entry> transforms;
+		ShaderParameters attributes;
+		public int Drawn, Asked;
+
+		internal override void Render( GpuContext context, ViewPass view, MeshLayer layer ) { }
+
+		internal override void RenderRun( GpuContext context, ViewPass view, MeshLayer layer, ReadOnlySpan<CustomDraw> run )
+		{
+			if ( transforms is null )
+			{
+				transforms = new GpuBuffer<TransformBuffer.Entry>( 4, GpuBuffer.UsageFlags.Structured, "Direct slots test transforms" );
+				var entry = TransformBuffer.MakeEntry( Matrix.Identity, Color.White );
+				transforms.SetData( (TransformBuffer.Entry[])[default, default, entry, default] );
+				attributes = backend.CreateParameters();
+				attributes.Set( "g_TransformBuffer", transforms );
+			}
+
+			var draw = mesh.Draws[0];
+			GpuContext.GpuDrivenBatch[] batch = [new( draw.Material, mesh, draw, null, layer.Depth, -1, 1, 2, draw.IndexCount / 3, null, Instances: true, OwnAttributes: attributes, DirectSlots: true )];
+			Span<bool> drawn = stackalloc bool[1];
+			context.DrawGpuDriven( layer.ShaderMode, batch, default, null, 0, 0, drawn );
+			Asked++;
+			if ( drawn[0] ) Drawn++;
+		}
+	}
+
+	/// <summary>
+	/// A mesh draw whose instances are slots of a transform buffer of its own (<see cref="GpuContext.GpuDrivenBatch.DirectSlots"/>,
+	/// as game code's draws upload their transforms) draws GPU-driven, and as the same mesh drawn the classic way at that
+	/// transform does.
+	/// </summary>
+	[TestMethod]
+	public void DirectSlotBatchesDrawAsClassic()
+	{
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, GpuDrivenMeshes = true };
+		RequireGpuDrivenDepth( backend );
+
+		var previousHost = RenderHost.Current;
+		RenderHost.Current = new BackendRenderHost( backend );
+		try
+		{
+			using var system = new RenderSystem { ParallelRecording = false };
+			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Direct slots test" );
+
+			var world = new RenderWorld();
+			world.Lighting.SunDirection = new Vector3( 0.5f, 0.35f, -0.8f ).Normal;
+			world.Lighting.SunColor = new Color( 1.25f, 1.15f, 1.0f );
+			world.Lighting.AmbientColor = new Color( 0.12f, 0.15f, 0.2f, 1 );
+			world.Lighting.SunShadowCascades = 0;
+
+			var (boxes, _) = Boxes( backend, backend.CreateMaterial( "Direct slot boxes", new Color( 0.8f, 0.6f, 0.4f ) ), 0 );
+			var classic = new DepthBox( boxes ) { Transform = Transform.Zero, LocalBounds = boxes.Bounds, IsOpaque = true };
+			var direct = new DirectSlotsBox( backend, boxes ) { Transform = Transform.Zero, LocalBounds = boxes.Bounds, IsOpaque = true };
+
+			var view = new RenderView { Name = "Direct slots", FieldOfView = 70, ZNear = 4, ZFar = 4000, ClearColor = new Color( 0.3f, 0.4f, 0.5f ), Viewport = new Rect( 0, 0, Width, Height ) };
+			view.Position = new Vector3( -500, -300, 300 );
+			view.Rotation = Rotation.LookAt( -view.Position.WithZ( view.Position.z - 40 ) );
+
+			byte[] Frame()
+			{
+				backend.BeginFrame();
+				RenderHost.Current.NextFrame();
+				system.Render( world, view, target );
+				Device.WaitIdle();
+				var (texture, layout) = BackendDevice.Unwrap( target.Color );
+				var pixels = ReadBack( texture, layout );
+				BackendDevice.SetLayout( target.Color, ImageLayout.CopySource );
+				return pixels;
+			}
+
+			for ( int i = 0; i < 2; i++ ) Frame();
+			var empty = Frame();
+			world.Add( classic );
+			for ( int i = 0; i < 3; i++ ) Frame();
+			var classicFrame = Frame();
+			world.Remove( classic );
+			world.Add( direct );
+			for ( int i = 0; i < 3; i++ ) Frame();
+			var directFrame = Frame();
+
+			Assert.AreEqual( 0, Device.ValidationErrors, "no validation errors" );
+			Assert.IsTrue( direct.Asked > 0 && direct.Drawn == direct.Asked, $"every call drew it GPU-driven ({direct.Drawn} of {direct.Asked})" );
+			Assert.IsTrue( Different( empty, classicFrame ) > 0, "the classic box drew" );
+			Assert.AreEqual( 0, Different( classicFrame, directFrame ), "and the GPU-driven one as it, at that transform" );
+		}
+		finally
+		{
+			Device.WaitIdle();
+			RenderHost.Current = previousHost;
+		}
+	}
+
+	/// <summary>
 	/// A skinned mesh whose block of the vertex cache reaches past <see cref="BackendDevice.MaxVertexIds"/> vertices gets a
 	/// geometry record for its draws from the cache (it drew classic, and its classic draw read past the ids): the ids widen
 	/// to the next power of two, for both paths, and records made before keep the narrower ids they read.
@@ -1830,7 +2036,58 @@ public class GpuDrivenTests : RenderGpuTest
 		Assert.AreEqual( BackendDevice.MaxVertexIds * 2, backend.VertexIdCount, "the classic ids widen to the next power of two" );
 		Assert.AreEqual( ids, backend.VertexIds, "and are what classic draws bind" );
 		Assert.AreEqual( 0u, tables.VertexCacheGeometry( slot, offset, layout, 16, 0, BackendDevice.VertexIdLimit ), "past what floats count, none" );
+		Assert.AreEqual( 0u, tables.VertexCacheGeometry( slot, offset, layout, 16, BackendDevice.VertexIdLimit - 8, 0 ), "nor from a first vertex whose vertices pass it" );
+
+		// The second of two draws over one 100,000-vertex buffer: its TEXCOORD14 ids start at 100,000 and run its every vertex,
+		// so the stream is as long as both (its first id only would leave the last 68,928 vertices reading zeros)
+		var shared = tables.VertexCacheGeometry( slot, offset, layout, 100_000, 100_000, 0 );
+		Assert.AreNotEqual( 0u, shared );
+		Assert.IsTrue( tables.VertexIdCount >= 200_000, $"the ids reach the draw's last vertex ({tables.VertexIdCount})" );
+		var record = new byte[32 + 3 * 16];
+		tables.ReadGeometry( shared, record );
+		var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>( record.AsSpan( 32 ) );
+		Assert.AreEqual( 100_000u, words[4 + 3] >> 1, "TEXCOORD14 streams every vertex of the draw" );
+		Assert.AreEqual( 100_000u, words[8 + 3] >> 1, "and TEXCOORD15 too" );
 		Device.WaitIdle();
+	}
+
+	/// <summary>
+	/// Repeated loads past the limit of what vertex ids can number reuse the one buffer at the limit, rather than making
+	/// (and keeping) another 64 MiB each time.
+	/// </summary>
+	[TestMethod]
+	public void VertexIdsAtTheLimitAreMadeOnce()
+	{
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
+		var first = backend.VertexIdsFor( BackendDevice.VertexIdLimit + 1000 );
+		Assert.AreEqual( BackendDevice.VertexIdLimit, backend.VertexIdCount );
+		Assert.AreEqual( first, backend.VertexIdsFor( BackendDevice.VertexIdLimit + 5000 ), "the same buffer" );
+		Assert.AreEqual( first, backend.VertexIdsFor( int.MaxValue ) );
+		Device.WaitIdle();
+	}
+
+	/// <summary>
+	/// The vertex ids a skinned mesh's vertex-cache draws reach, as its model loads them (<see cref="BackendModel.VertexCacheIds"/>):
+	/// two draws over halves of one 131,072-vertex buffer, the second with base vertex 65,536 and first vertex id 65,536,
+	/// reach the second's id start plus every vertex the buffer has (its indices plus its base vertex can fetch any), and a
+	/// draw of a second buffer starts its cache ids where the first buffer's block ends.
+	/// </summary>
+	[TestMethod]
+	public void VertexCacheIdsReachEveryVertexADrawCanFetch()
+	{
+		static Borealis.Source2.Models.MeshDrawCall Call( int buffer, int baseVertex ) => new() { VertexBuffers = [(buffer, 0)], BaseVertex = baseVertex, VertexCount = 65_536, IndexCount = 3 };
+		var position = new Borealis.Source2.Models.VertexField( "POSITION", 0, Borealis.Source2.Models.ColorFormat.R32G32B32_FLOAT, 0, 0, false, 0 );
+		var mesh = new Borealis.Source2.Models.ModelMesh
+		{
+			VertexBuffers = [new Borealis.Source2.Models.MeshVertexBuffer( 131_072, 12, [position], [] ), new Borealis.Source2.Models.MeshVertexBuffer( 1000, 12, [position], [] )],
+			DrawCalls = [Call( 0, 0 ), Call( 0, 65_536 ), new() { VertexBuffers = [(0, 0)], VertexCount = 7 }, Call( 1, 0 )],
+		};
+
+		var ids = BackendModel.VertexCacheIds( mesh );
+		Assert.AreEqual( (0, 0, 131_072L), ids[0] );
+		Assert.AreEqual( (65_536, 0, 65_536L + 131_072), ids[1], "the second half's ids from its first, over the whole buffer" );
+		Assert.AreEqual( 0L, ids[2].IdReach, "a draw of nothing reaches none" );
+		Assert.AreEqual( (65_536 * 2 + 7, 131_072, 65_536L * 2 + 7 + 1000), ids[3], "the second buffer's draw: cache ids from the first buffer's end" );
 	}
 
 	/// <summary>

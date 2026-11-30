@@ -27,7 +27,9 @@ public static class PassCombinations
 	{
 		if ( !module.Has( stage ) ) return [];
 		var declared = module.Combos( stage );
-		var combos = declared.Select( c => (c.Name, c.Min, Max: Math.Max( c.Min, c.Max )) ).ToList();
+		// A GPU-driven form made from embedded source (EmbeddedGpuDriven) isn't the module's to check: where it doesn't compile, draws stay classic
+		var generated = EmbeddedGpuDriven.Generates( module.Text );
+		var combos = declared.Select( c => (c.Name, c.Min, Max: generated && c.Name == PassModule.GpuDrivenCombo ? c.Min : Math.Max( c.Min, c.Max )) ).ToList();
 		bool Usable( Dictionary<string, int> values ) => !SlangCompiler.OtherModes( declared, values ) && module.AllowsStatic( stage, values ) && module.Allows( stage, values ) && module.Has( stage, values );
 		return ToCheck( combos, Usable, everyUpTo, unchecked_ );
 	}

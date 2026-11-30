@@ -219,6 +219,33 @@ internal static class Spirv
 		return copy;
 	}
 
+	/// <summary>The variables bound at (<paramref name="set"/>, <paramref name="binding"/>) bound at (<paramref name="toSet"/>, <paramref name="toBinding"/>) instead.</summary>
+	public static byte[] MoveBinding( byte[] spirv, int set, int binding, int toSet, int toBinding )
+	{
+		var copy = (byte[])spirv.Clone();
+		var words = Words( copy );
+		var sets = new Dictionary<uint, int>();
+		var bindings = new Dictionary<uint, int>();
+		for ( int i = 5; i < words.Length; )
+		{
+			var op = (int)(words[i] & 0xFFFF);
+			var count = (int)(words[i] >> 16);
+			if ( count == 0 ) break;
+			if ( op == OpDecorate && count >= 4 && words[i + 2] == DecorationDescriptorSet ) sets[words[i + 1]] = i + 3;
+			if ( op == OpDecorate && count >= 4 && words[i + 2] == DecorationBinding ) bindings[words[i + 1]] = i + 3;
+			i += count;
+		}
+
+		foreach ( var (id, at) in sets )
+		{
+			if ( words[at] != set || !bindings.TryGetValue( id, out var bindingAt ) || words[bindingAt] != binding ) continue;
+			BinaryPrimitives.WriteUInt32LittleEndian( copy.AsSpan( at * 4 ), (uint)toSet );
+			BinaryPrimitives.WriteUInt32LittleEndian( copy.AsSpan( bindingAt * 4 ), (uint)toBinding );
+		}
+
+		return copy;
+	}
+
 	static uint[] Words( ReadOnlySpan<byte> spirv )
 	{
 		if ( spirv.Length < 20 || BinaryPrimitives.ReadUInt32LittleEndian( spirv ) != 0x07230203 ) throw new InvalidDataException( "Not SPIR-V" );

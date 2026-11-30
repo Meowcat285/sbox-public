@@ -5422,8 +5422,10 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	{
 		lock ( vertexCacheLock )
 		{
+			// As many as it can number: a request past the limit is the limit's, so one at the limit makes no other buffer
+			count = Math.Clamp( count, 1, VertexIdLimit );
 			if ( vertexIds.IsValid && count <= vertexIdCount ) return vertexIds;
-			var size = (int)Math.Min( Math.Max( System.Numerics.BitOperations.RoundUpToPowerOf2( (uint)Math.Max( count, 1 ) ), MaxVertexIds ), VertexIdLimit );
+			var size = (int)Math.Max( System.Numerics.BitOperations.RoundUpToPowerOf2( (uint)count ), MaxVertexIds );
 			var ids = new float[size];
 			for ( int i = 0; i < ids.Length; i++ ) ids[i] = i;
 			var buffer = Gpu.CreateBuffer( new BufferInfo { Size = ids.Length * sizeof( float ), Usage = BufferUsage.Vertex, Name = "Borealis vertex ids" } );

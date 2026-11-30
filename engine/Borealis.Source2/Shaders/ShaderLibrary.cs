@@ -521,8 +521,8 @@ public sealed class ShaderLibrary : IDisposable
 		if ( shader is null ) return null;
 
 		// A shader with only a module has its GPU-driven form there, if any (a .gpudriven.shader_c beside it is Source 2's
-		// compile's, unread like its .shader_c)
-		if ( shader.ModuleOnly ) return Modules?.HasGpuDriven( shader ) == true ? shader : null;
+		// compile's, unread like its .shader_c); so does an outdated one, from the module made from its embedded source
+		if ( shader.ModuleOnly || shader.Outdated is not null ) return Modules?.HasGpuDriven( shader ) == true ? shader : null;
 
 		var generation = FilesGeneration;
 		lock ( gpuDriven )
@@ -648,19 +648,18 @@ public sealed class ShaderLibrary : IDisposable
 		}
 
 		// An outdated shader's programs follow other bindings: one whose module made from its embedded source doesn't compile
-		// here (or with modules off) draws the error shader, and has no GPU-driven form
-		if ( shader.Outdated is not null )
+		// here (or with modules off) draws the error shader. Its GPU-driven form is that module's (EmbeddedGpuDriven), as a
+		// shader with only a module has its GPU-driven form there; that one has no programs to fall back to (modules off,
+		// or its module doesn't compile)
+		if ( shader.Outdated is not null && !gpuDriven )
 		{
-			if ( gpuDriven ) return null;
 			NotLoaded( shader.Name, $"{shader.Outdated}, and the module made from its embedded source doesn't compile here" );
 			return ErrorVariant( dynamicCombos, attributes, requested );
 		}
 
-		// A shader with only a module has no programs to fall back to (modules off, or its module doesn't compile); its
-		// GPU-driven form is the module's
-		if ( shader.ModuleOnly )
+		if ( shader.ModuleOnly || shader.Outdated is not null )
 		{
-			if ( !gpuDriven || Modules is not { } own || !own.HasGpuDriven( shader ) ) return null;
+			if ( !gpuDriven || Modules is not { } own || (CompiledFirst && !shader.ModuleOnly) || !own.HasGpuDriven( shader ) ) return null;
 			var form = own.CompileGpuDriven( shader, drawMode, selectedFeatures, dynamicCombos, attributes );
 			if ( ReferenceEquals( form, ModuleProgram.Pending ) )
 			{

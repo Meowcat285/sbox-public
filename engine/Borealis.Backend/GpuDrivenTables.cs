@@ -723,6 +723,18 @@ internal sealed class GpuDrivenTables : IDisposable
 	readonly Dictionary<(int Page, long Offset, VertexLayout Layout, int Count, int FirstVertexId, int FirstCacheVertex), uint> cacheGeometryRecords = new();
 	(int Slot, long Offset, int Count) vertexIds = (-1, 0, 0);
 
+	/// <summary>How many vertex ids the widest stream made so far numbers (<see cref="VertexIds"/>); 0 before the first.</summary>
+	internal int VertexIdCount
+	{
+		get
+		{
+			lock ( pagesLock ) return vertexIds.Count;
+		}
+	}
+
+	/// <summary>A geometry record's bytes at <paramref name="offset"/>, as the GPU reads them (for tests).</summary>
+	internal void ReadGeometry( uint offset, Span<byte> record ) => geometry.Read( offset, record );
+
 	/// <summary>
 	/// 0, 1, 2 ... as floats, at least <paramref name="count"/> of them (<see cref="BackendDevice.MaxVertexIds"/> at first,
 	/// then the next power of two up to <see cref="BackendDevice.VertexIdLimit"/>), in a vertex page, made the first time
@@ -752,9 +764,10 @@ internal sealed class GpuDrivenTables : IDisposable
 	/// </summary>
 	public uint VertexCacheGeometry( int slot, long offset, VertexLayout layout, int count, int firstVertexId, int firstCacheVertex )
 	{
-		var limit = BackendDevice.VertexIdLimit;
-		if ( firstVertexId < 0 || firstCacheVertex < 0 || count < 0 || firstVertexId >= limit || (long)firstCacheVertex + count > limit ) return 0;
-		var ids = VertexIds( Math.Max( firstCacheVertex + count, firstVertexId + 1 ) );
+		// Both streams' every vertex: each starts at its own place and is read at the draw's vertices (index plus base vertex)
+		var reach = (long)Math.Max( firstVertexId, firstCacheVertex ) + count;
+		if ( firstVertexId < 0 || firstCacheVertex < 0 || count < 0 || reach > BackendDevice.VertexIdLimit ) return 0;
+		var ids = VertexIds( (int)reach );
 		var max = ids.Count;
 		lock ( cacheGeometryRecords )
 		{

@@ -41,6 +41,36 @@ internal sealed partial class BackendContext
 		CensusNote = null;
 	}
 
+	/// <summary>Where this context's list is, for <see cref="CensusGameDraw"/>: before game code's draw records into it.</summary>
+	internal PassTimer.Recorded CensusMark() => recording?.List is { } list ? PassTimer.Recorded.Of( list ) : default;
+
+	/// <summary>
+	/// Game code's model draw recorded on this context's lent list since <paramref name="before"/> (a custom object's or an
+	/// object's callbacks', through the engine's graphics context, which this context doesn't record): counted as a classic
+	/// draw of <paramref name="kind"/>, so a census sees it. Nothing when it recorded no draw call.
+	/// </summary>
+	internal void CensusGameDraw( PassTimer.Recorded before, string kind, string shader, string material, int instances, long triangles, bool indirect )
+	{
+		if ( device.Census is not { } census || recording?.List is not { } list ) return;
+		var recorded = PassTimer.Recorded.Of( list ).Since( before );
+		if ( recorded.Draws == 0 ) return;
+		census.Add( new DrawCensus.Draw
+		{
+			Pass = CensusPass,
+			Path = DrawCensus.Path.Classic,
+			Kind = kind,
+			Shader = shader,
+			Material = material,
+			Calls = recorded.Draws,
+			Pipelines = recorded.Pipelines,
+			Sets = recorded.Sets,
+			Instances = instances,
+			MaxCommands = 1,
+			Commands = indirect ? -1 : 1,
+			Triangles = indirect ? -1 : triangles,
+		} );
+	}
+
 	/// <summary>A model draw, counted: what it bound and drew, its variant and what the feature drawing it said it is.</summary>
 	bool DrawCounted( GpuMaterial material, StringToken shaderMode, RenderMesh mesh, in RenderMesh.Draw draw, int firstInstance, int instances, int depthBias, float slopeScaledDepthBias, bool stripPixelShader, bool skinned, in IndirectDraws indirect )
 	{

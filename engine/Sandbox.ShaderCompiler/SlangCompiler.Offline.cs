@@ -111,12 +111,14 @@ public sealed partial class SlangCompiler
 				{
 					// A mode sets its own S_MODE_ combo, one at a time; then what the rules allow and has an entry point
 					if ( OtherModes( module.Combos( stage ), values ) || !module.Allows( stage, values ) || !module.Has( stage, values ) ) continue;
-					jobs.Add( Report( offline.CompilePassAsync( module, stage, values, CompilePriority.Background() ), $"{Path.GetFileName( source )} {stage} {string.Join( ' ', values.Select( v => $"{v.Key}={v.Value}" ) )}" ) );
+					// A GPU-driven form made from embedded source that doesn't compile leaves its draws classic: the module still compiles
+					var optional = values.GetValueOrDefault( PassModule.GpuDrivenCombo ) == 1 && EmbeddedGpuDriven.Generates( module.Text );
+					jobs.Add( Report( offline.CompilePassAsync( module, stage, values, CompilePriority.Background() ), $"{Path.GetFileName( source )} {stage} {string.Join( ' ', values.Select( v => $"{v.Key}={v.Value}" ) )}", optional ) );
 					if ( stage != StageKind.Vertex ) continue;
 					foreach ( var define in vertexDefines )
 					{
 						var with = new Dictionary<string, int>( values ) { [define] = 1 };
-						jobs.Add( Report( offline.CompilePassAsync( module, stage, with, CompilePriority.Background() ), $"{Path.GetFileName( source )} {stage} {string.Join( ' ', with.Select( v => $"{v.Key}={v.Value}" ) )}" ) );
+						jobs.Add( Report( offline.CompilePassAsync( module, stage, with, CompilePriority.Background() ), $"{Path.GetFileName( source )} {stage} {string.Join( ' ', with.Select( v => $"{v.Key}={v.Value}" ) )}", optional ) );
 					}
 				}
 			}
@@ -142,7 +144,7 @@ public sealed partial class SlangCompiler
 		SlangOutput.Write( output, identity, text, failed == 0, read.Keys, entries, module?.Declarations(), EmbeddedSources( source, text, paths, read.Keys.Select( k => k.Item1 ) ) );
 		return failed > 0 ? OfflineResult.Failed : OfflineResult.Compiled;
 
-		async Task Report<T>( Task<T> job, string what )
+		async Task Report<T>( Task<T> job, string what, bool optional = false )
 		{
 			try
 			{
@@ -150,7 +152,7 @@ public sealed partial class SlangCompiler
 			}
 			catch ( ShaderCompileException e )
 			{
-				System.Threading.Interlocked.Increment( ref failed );
+				if ( !optional ) System.Threading.Interlocked.Increment( ref failed );
 				log?.Invoke( $"{what}: {e.Errors}" );
 			}
 		}

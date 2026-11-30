@@ -402,12 +402,14 @@ internal sealed partial class BorealisGpuRenderBackend
 
 		var lent = drawer.InstanceIds;
 		if ( ids.Buffer.IsValid ) drawer.InstanceIds = ids;
+		var census = CensusContext;
 		try
 		{
 			foreach ( var draw in geometry.Draws )
 			{
 				if ( draw.Material is null ) continue;
 
+				var before = census?.CensusMark() ?? default;
 				var (shader, surface) = PrepareDraw( draw.Material );
 				var lowered = LoweredForModel( attributes, transforms, draw.Uncompressed );
 				var drawn = draw.Geometry with
@@ -419,6 +421,7 @@ internal sealed partial class BorealisGpuRenderBackend
 				};
 				if ( surface is not null ) context.DrawSurface( surface, lowered, drawn );
 				else context.Draw( shader, lowered, drawn );
+				census?.CensusGameDraw( before, GameDrawKind( geometry, arguments ), surface is not null ? $"{surface.Name} (surface)" : shader?.Name, draw.Material.Name, instances, (long)(draw.Geometry.Count / 3) * instances, arguments.IsValid );
 			}
 		}
 		finally
@@ -426,6 +429,10 @@ internal sealed partial class BorealisGpuRenderBackend
 			drawer.InstanceIds = lent;
 		}
 	}
+
+	/// <summary>What a draw census calls game code's model draw: all draw the classic way, through the graphics context.</summary>
+	static string GameDrawKind( ModelGeometry geometry, BufferHandle arguments ) => geometry.Source is null ? "game draw: a model made in code (read back)"
+		: arguments.IsValid ? "game draw: a model with indirect arguments" : "game draw: a model (custom object or command list)";
 
 	static readonly int TransformBufferId = AttributeIds.Of( "g_TransformBuffer" );
 	static readonly int UncompressedTangentFrameId = AttributeIds.Of( UncompressedTangentFrame );

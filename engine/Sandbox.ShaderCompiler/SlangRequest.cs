@@ -90,6 +90,8 @@ internal sealed unsafe class SlangRequest : IDisposable
 		if ( !validateUniformity ) args.Remove( "-validate-uniformity" );
 		if ( optimizeAfter ) args.Add( "-O0" );
 		if ( vertex ) args.Add( "-fvk-invert-y" );
+		// A generated GPU-driven form's texture handles read Slang's bindless heap, kept apart from every set used (EmbeddedGpuDriven.MoveHeap)
+		if ( defines.ContainsKey( EmbeddedGpuDriven.Define ) ) args.AddRange( ["-bindless-space-index", EmbeddedGpuDriven.HeapSet.ToString( System.Globalization.CultureInfo.InvariantCulture )] );
 		foreach ( var path in searchPaths ) args.AddRange( ["-I", path] );
 		foreach ( var (name, value) in defines ) args.Add( $"-D{name}={value}" );
 		return args;

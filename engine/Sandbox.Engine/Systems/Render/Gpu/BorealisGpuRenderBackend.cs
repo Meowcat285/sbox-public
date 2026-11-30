@@ -1053,6 +1053,12 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	}
 
 	/// <summary>
+	/// The context whose lent list a custom object's block records into while a draw census runs, so its model draws are
+	/// counted there (<see cref="BackendContext.CensusGameDraw"/>); null otherwise.
+	/// </summary>
+	internal BackendContext CensusContext { get; set; }
+
+	/// <summary>
 	/// Draw with a lent frame's transform buffer as <c>g_TransformBuffer</c> (under the draws' own attributes) and its instance
 	/// ids at <paramref name="offset"/> bytes (<see cref="ShaderDrawer.InstanceIds"/>), as a custom object inside Borealis's
 	/// frame draws on Source 2. Default handles stop.

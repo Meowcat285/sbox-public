@@ -557,7 +557,7 @@ public sealed partial class SlangCompiler
 	sealed record SourceFile( string Hash, string Text, string Rewritten, KeyValuePair<string, Annotations>[] Annotations );
 	static readonly Dictionary<string, SourceFile> sources = new( StringComparer.OrdinalIgnoreCase );
 
-	SlangRequest Request( StageKind stage, IReadOnlyList<string> extraSearchPaths, ReadFiles read, IReadOnlyDictionary<string, string> extraDefines = null, bool legacy = false, bool validateUniformity = true, IReadOnlyList<string> packageFolders = null )
+	SlangRequest Request( StageKind stage, IReadOnlyList<string> extraSearchPaths, ReadFiles read, IReadOnlyDictionary<string, string> extraDefines = null, bool legacy = false, bool validateUniformity = true, IReadOnlyList<string> packageFolders = null, Func<string, string> transform = null )
 	{
 		Dictionary<string, Annotations> annotations = null;
 		var defines = Defines( stage );
@@ -573,7 +573,8 @@ public sealed partial class SlangCompiler
 			read?.Add( path, file.Text );
 			// In load order, as the rewrite added them: a later file's global of the same name wins
 			foreach ( var (name, annotation) in file.Annotations ) annotations[name] = annotation;
-			return file.Rewritten;
+			// A compile's own rewrite of what it reads (a generated GPU-driven form's declarations), after the shared one
+			return transform is null ? file.Rewritten : transform( file.Rewritten );
 		}, validateUniformity );
 		annotations = request.Annotations;
 		if ( Warning is not null )
