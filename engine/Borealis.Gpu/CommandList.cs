@@ -1119,11 +1119,8 @@ public sealed unsafe class CommandList
 		{
 			ref readonly var color = ref colors[i];
 			ref var record = ref device.Get( color.Texture );
-			if ( i == 0 )
-			{
-				width = (uint)Math.Max( record.Info.Width >> color.Mip, 1 );
-				height = (uint)Math.Max( record.Info.Height >> color.Mip, 1 );
-			}
+			var (colorWidth, colorHeight) = ((uint)Math.Max( record.Info.Width >> color.Mip, 1 ), (uint)Math.Max( record.Info.Height >> color.Mip, 1 ));
+			(width, height) = i == 0 ? (colorWidth, colorHeight) : (Math.Min( width, colorWidth ), Math.Min( height, colorHeight ));
 
 			attachments[i] = new VkRenderingAttachmentInfo
 			{
@@ -1162,11 +1159,11 @@ public sealed unsafe class CommandList
 		{
 			ref var record = ref device.Get( depth.Texture );
 			hasStencil = record.Info.Format.HasStencil();
-			if ( colors.Length == 0 )
-			{
-				width = (uint)Math.Max( record.Info.Width >> depth.Mip, 1 );
-				height = (uint)Math.Max( record.Info.Height >> depth.Mip, 1 );
-			}
+
+			// The render area is the smallest attachment's: a depth target left a size behind its colour target (a view being
+			// resized) mustn't be drawn past its end
+			var (depthWidth, depthHeight) = ((uint)Math.Max( record.Info.Width >> depth.Mip, 1 ), (uint)Math.Max( record.Info.Height >> depth.Mip, 1 ));
+			(width, height) = colors.Length == 0 ? (depthWidth, depthHeight) : (Math.Min( width, depthWidth ), Math.Min( height, depthHeight ));
 
 			depthAttachment = new VkRenderingAttachmentInfo
 			{
@@ -1305,10 +1302,17 @@ public sealed unsafe class CommandList
 		fixed ( VkViewport* viewport = &lastViewport ) vk.vkCmdSetViewport( Handle, 0, 1, viewport );
 	}
 
-	/// <summary>Set the scissor rectangle.</summary>
+	/// <summary>Set the scissor rectangle. While rendering it's kept inside the render area, which can be smaller than the target a caller sized it from.</summary>
 	public void SetScissor( int x, int y, int width, int height )
 	{
-		var rect = new VkRect2D { offset = new VkOffset2D { x = Math.Max( x, 0 ), y = Math.Max( y, 0 ) }, extent = new VkExtent2D { width = (uint)Math.Max( width, 0 ), height = (uint)Math.Max( height, 0 ) } };
+		(x, y) = (Math.Max( x, 0 ), Math.Max( y, 0 ));
+		if ( rendering )
+		{
+			(x, y) = (Math.Min( x, RenderSize.Width ), Math.Min( y, RenderSize.Height ));
+			(width, height) = (Math.Min( width, RenderSize.Width - x ), Math.Min( height, RenderSize.Height - y ));
+		}
+
+		var rect = new VkRect2D { offset = new VkOffset2D { x = x, y = y }, extent = new VkExtent2D { width = (uint)Math.Max( width, 0 ), height = (uint)Math.Max( height, 0 ) } };
 		if ( scissorSet && lastScissor.offset.x == rect.offset.x && lastScissor.offset.y == rect.offset.y && lastScissor.extent.width == rect.extent.width && lastScissor.extent.height == rect.extent.height ) return;
 
 		lastScissor = rect;
