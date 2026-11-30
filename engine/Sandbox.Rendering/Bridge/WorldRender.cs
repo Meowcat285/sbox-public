@@ -212,6 +212,10 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 		}
 
 		PrepareFrame();
+
+		// On the render thread the lighting the frame's sync point wrote is the frame's (Sync): the game changes the scene
+		// meanwhile. One the sync point didn't write (a tool's world, one it had nothing to prepare in) is written here
+		if ( ThreadSafe.IsRenderThread && lightingSync == RenderSync.Syncs ) return;
 		using ( Borealis.Zones.WorldLighting.Start() ) UpdateLighting();
 	}
 
@@ -282,6 +286,9 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 	// The frame the sync point last wrote the world in (Sync)
 	ulong syncedFrame;
 
+	// The sync point that last wrote the world's lighting for a frame handed over (RenderSync.Syncs), or -1
+	long lightingSync = -1;
+
 	// Whether anything waits for the world's next frame: objects made, gone or changed since, lights deleted in an earlier frame
 	bool Waiting
 	{
@@ -309,6 +316,14 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 
 		PrepareFrame();
 		syncedFrame = Application.FrameCount;
+
+		// The frame handed over draws on the render thread while the game changes the scene: its lighting is copied here,
+		// with the objects. Serially, each view's prepare writes it as it draws
+		if ( RenderSync.Overlapping )
+		{
+			using ( Borealis.Zones.WorldLighting.Start() ) UpdateLighting();
+			lightingSync = RenderSync.Syncs;
+		}
 	}
 
 	/// <summary>
@@ -1181,8 +1196,8 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 	/// </summary>
 	void UpdateFogVolumes()
 	{
-		if ( source.FogVolumesVersion == fogVolumesVersion ) return;
-		fogVolumesVersion = source.FogVolumesVersion;
+		var version = source.FogVolumesVersion;
+		if ( version == fogVolumesVersion ) return;
 
 		var volumes = World.FogVolumes;
 		volumes.Clear();
@@ -1198,6 +1213,8 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 			to.Spherical = false;
 			volumes.Add( to );
 		}
+
+		fogVolumesVersion = version;
 	}
 
 	int cullingBoxesVersion = -1;

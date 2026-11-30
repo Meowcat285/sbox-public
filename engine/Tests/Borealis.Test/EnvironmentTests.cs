@@ -106,6 +106,49 @@ public class EnvironmentTests
 	}
 
 	/// <summary>
+	/// A switched off probe (<c>SceneCubemap.RenderingEnabled</c>) isn't ranked: the highest priority one, switched off, takes
+	/// no place under the cap and isn't counted as dropped, with more probes on than the cap; switched on it's packed first,
+	/// and off again it's left out again.
+	/// </summary>
+	[TestMethod]
+	public void ASwitchedOffProbeTakesNoPlaceUnderTheCap()
+	{
+		var world = new RenderWorld();
+		var bounds = new BBox( new Vector3( -50 ), new Vector3( 50 ) );
+		for ( int i = 0; i < 300; i++ )
+			world.Add( new EnvMapObject( null, bounds, new Transform( new Vector3( 200, i % 20 * 5 - 50, i / 20 * 5 - 35 ) ) ) );
+
+		var next = new EnvMapObject( null, bounds, new Transform( new Vector3( 200, 0, 0 ) ) ) { Priority = 4 };
+		var off = new EnvMapObject( null, bounds, new Transform( new Vector3( 200, 0, 0 ) ) ) { Priority = 5, Visible = false };
+		world.Add( next );
+		world.Add( off );
+
+		var view = new RenderView { FieldOfView = 90, ZNear = 1, ZFar = 1000, Viewport = new Rect( 0, 0, 1000, 1000 ) };
+		view.Update();
+		using var system = new RenderSystem();
+		var binner = system.GetFeature<LightBinnerFeature>();
+
+		void Pack( EnvMapObject first, bool packsOff, int dropped, string what )
+		{
+			var stats = new RenderStats();
+			system.Collect( world, view, ref stats );
+			system.Prepare( world, view );
+			var packed = binner.PackedEnvMaps.ToArray();
+			Assert.AreEqual( 256, packed.Length, what );
+			Assert.AreSame( first, packed[0], what );
+			Assert.AreEqual( packsOff, packed.Contains( off ), what );
+			Assert.IsTrue( packed.Contains( next ), what );
+			Assert.AreEqual( dropped, binner.EnvMapsDropped, what );
+		}
+
+		Pack( next, false, 301 - 256, "switched off: the next highest is packed first, and the off one isn't dropped" );
+		off.Visible = true;
+		Pack( off, true, 302 - 256, "switched on: packed first" );
+		off.Visible = false;
+		Pack( next, false, 301 - 256, "and off again" );
+	}
+
+	/// <summary>
 	/// A probe's projection (<c>SceneCubemap.Projection</c>) goes in its record's flags word, as the shaders'
 	/// <c>EnvMapFlags</c> number it: box 0, sphere 1.
 	/// </summary>

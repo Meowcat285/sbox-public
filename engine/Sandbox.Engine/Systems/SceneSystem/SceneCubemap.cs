@@ -186,6 +186,9 @@ public sealed class SceneCubemap : SceneLight
 		if ( (change & Rendering.SceneObjectChange.Transform) != 0 )
 			envMap.Transform = Transform;
 
+		if ( (change & Rendering.SceneObjectChange.Visibility) != 0 )
+			envMap.Visible = RenderingEnabled;
+
 		if ( (change & Rendering.SceneObjectChange.Settings) != 0 )
 		{
 			envMap.Cubemap = render.ProbeCube( this );

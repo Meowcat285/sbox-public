@@ -92,8 +92,13 @@ internal sealed partial class SceneBridge : ISceneRenderer
 		}
 
 		public bool Available( ulong frame ) => LastFrame != frame && !Rendering && !System.IsUnfinished;
-		public bool CanFree( ulong frame ) => !Rendering && !System.IsUnfinished
-			&& (IsOrphaned || CaptureIdlePolicy.Expired( frame, LastFrame, LastTicks ));
+		public bool CanFree( ulong frame ) => Freeable( Rendering || System.IsUnfinished, IsOrphaned, DestinationGone, frame, LastFrame, LastTicks );
+
+		/// <summary>
+		/// Whether it rendered into a destination that has since been collected or disposed (a resized panel's old texture, a
+		/// bitmap render's bitmap), with the depth it published gone too.
+		/// </summary>
+		public bool DestinationGone => destination is not null && Gone( Destination, CaptureDepth );
 
 		/// <summary>The engine frame this view last rendered in, and when.</summary>
 		public ulong LastFrame;
@@ -567,6 +572,22 @@ internal sealed partial class SceneBridge : ISceneRenderer
 	CameraState StateFor( SceneCamera camera, int hash ) => StatesFor( camera, hash ).Main ??= new( camera );
 
 	/// <summary>
+	/// Whether a view's targets can be released: none while it records or a child of it is unfinished; one whose camera went,
+	/// one idle past <see cref="CaptureIdlePolicy"/>, or one whose destination went (<see cref="Gone"/>) and that didn't render
+	/// in this frame or the last, whose drawing may still read it. A last frame after this one (another thread's) isn't past.
+	/// </summary>
+	internal static bool Freeable( bool busy, bool orphaned, bool destinationGone, ulong frame, ulong lastFrame, long lastTicks )
+		=> !busy && (orphaned || destinationGone && frame > lastFrame && frame - lastFrame > 1 || CaptureIdlePolicy.Expired( frame, lastFrame, lastTicks ));
+
+	/// <summary>
+	/// Whether what a view rendered into is gone, collected or disposed: its colour destination, and the depth target it
+	/// published, which draws still read its depth through (<see cref="MirrorContent.SetCapture"/>) while that target lives.
+	/// </summary>
+	internal static bool Gone( object destination, object depth ) => Released( destination ) && Released( depth );
+
+	static bool Released( object target ) => target is null or Texture { IsValid: false } or Bitmap { IsValid: false };
+
+	/// <summary>
 	/// Reserve one state per destination use in the frame, preferring the same destination for its temporal history.
 	/// An aliased capture may only replace a state whose old output is no longer sampled.
 	/// </summary>
@@ -583,6 +604,8 @@ internal sealed partial class SceneBridge : ISceneRenderer
 			if ( ReferenceEquals( old, destination ) && ReferenceEquals( oldDepth, depth ) ) return state;
 			if ( directCapture && reusable is null && CanReplace( old, destination ) && CanReplace( oldDepth, depth ) )
 				reusable = state;
+			else if ( !directCapture && reusable is null && state.DestinationGone )
+				reusable = state;
 		}
 
 		if ( reusable is null )
@@ -594,7 +617,7 @@ internal sealed partial class SceneBridge : ISceneRenderer
 		return reusable;
 
 		static bool CanReplace( object old, object next )
-			=> old is null || ReferenceEquals( old, next ) || old is Texture texture && (!texture.IsValid || !texture.DrawnByView);
+			=> old is null || ReferenceEquals( old, next ) || old is Texture texture && (!texture.IsValid || !texture.DrawnByView) || old is Bitmap { IsValid: false };
 	}
 
 	/// <summary>

@@ -76,6 +76,9 @@ internal sealed partial class LightBinnerFeature
 				continue;
 			}
 
+			// A disabled probe (SceneCubemap.RenderingEnabled off) isn't ranked, so it takes no place under the cap
+			if ( !envMap.Visible ) continue;
+
 			// Ranked, then cut: the arrays grow past the cap to hold every visible probe
 			if ( found == envMapObjects.Length )
 			{

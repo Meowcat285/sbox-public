@@ -1,0 +1,168 @@
+using Sandbox.Rendering;
+using Sandbox.Rendering.Bridge;
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+namespace BorealisTests;
+
+/// <summary>
+/// A world's lighting with a render thread (docs/reference/borealis-render-thread.md): the sync point copies it with the
+/// world's objects, so the frame handed over draws with the lighting the game left there however the game changes the
+/// scene meanwhile. A world the sync point doesn't write (a tool's, written by its views) is lit where it's drawn, and
+/// serially every view's prepare writes it as before.
+/// </summary>
+[TestClass, DoNotParallelize]
+public class WorldLightingSyncTests
+{
+	[UnmanagedCallersOnly]
+	static void NoWind( IntPtr strength, IntPtr direction ) { }
+
+	/// <summary>Lighting reads the world's wind from native's settings: none here.</summary>
+	internal static unsafe void WithoutNativeWind()
+	{
+		if ( NativeEngine.RenderTools.__N.RenderTools_GetWorldWind == null ) NativeEngine.RenderTools.__N.RenderTools_GetWorldWind = &NoWind;
+	}
+
+	/// <summary>Run <paramref name="action"/> on a thread marked as the render thread, as the frame handed over draws.</summary>
+	internal static void OnRenderThread( Action action )
+	{
+		Exception error = null;
+		var thread = new Thread( () =>
+		{
+			ThreadSafe.MarkRenderThread();
+			try { action(); }
+			catch ( Exception e ) { error = e; }
+		} );
+		thread.Start();
+		thread.Join();
+		if ( error is not null ) throw new AggregateException( error );
+	}
+
+	bool deferred, overlapping;
+
+	[TestInitialize]
+	public void Begin()
+	{
+		ThreadSafe.MarkMainThread();
+		WithoutNativeWind();
+		deferred = RenderSync.DeferWrites;
+		overlapping = RenderSync.Overlapping;
+	}
+
+	[TestCleanup]
+	public void End()
+	{
+		RenderSync.DeferWrites = deferred;
+		RenderSync.Overlapping = overlapping;
+	}
+
+	/// <summary>
+	/// From the first frame: the sync point writes the lighting, and a change the game makes right after it is the next
+	/// frame's, not the one drawing on the render thread.
+	/// </summary>
+	[TestMethod]
+	public void TheFrameHandedOverKeepsItsSyncPointsLighting()
+	{
+		RenderSync.DeferWrites = true;
+		RenderSync.Overlapping = true;
+		var world = new SceneWorld { AmbientLightColor = Color.Red };
+		var render = new WorldRender( world );
+		try
+		{
+			// Something made, so the first frame's sync point prepares the world
+			_ = new SceneDynamicObject( world );
+			Assert.IsFalse( render.HasPrepared, "the world's first frame" );
+
+			RenderSync.Run();
+			Assert.IsTrue( render.HasPrepared );
+			Assert.AreEqual( Color.Red, render.World.Lighting.AmbientColor, "written at the first frame's sync point" );
+
+			world.AmbientLightColor = Color.Blue;
+			OnRenderThread( render.Prepare );
+			Assert.AreEqual( Color.Red, render.World.Lighting.AmbientColor, "the frame handed over keeps its sync point's lighting" );
+
+			RenderSync.Run();
+			Assert.AreEqual( Color.Blue, render.World.Lighting.AmbientColor, "the next sync point copies the change" );
+			world.AmbientLightColor = Color.Green;
+			OnRenderThread( render.Prepare );
+			Assert.AreEqual( Color.Blue, render.World.Lighting.AmbientColor, "and that frame keeps it" );
+		}
+		finally
+		{
+			render.Dispose();
+			world.Delete();
+		}
+	}
+
+	/// <summary>
+	/// A tool's world (<see cref="SceneWorld.WrittenByItsViews"/>) isn't written at the sync point, its lighting neither: the
+	/// view drawing it lights it, on whichever thread it draws.
+	/// </summary>
+	[TestMethod]
+	public void AViewOwnedWorldIsLitWhereItsDrawn()
+	{
+		var world = new SceneWorld { WrittenByItsViews = true, AmbientLightColor = Color.Red };
+		var render = new WorldRender( world );
+		try
+		{
+			render.Prepare();
+			Assert.AreEqual( Color.Red, render.World.Lighting.AmbientColor, "its view lit it" );
+
+			RenderSync.DeferWrites = true;
+			RenderSync.Overlapping = true;
+			world.AmbientLightColor = Color.Blue;
+			RenderSync.Run();
+			Assert.AreEqual( Color.Red, render.World.Lighting.AmbientColor, "not at the sync point" );
+
+			render.Prepare();
+			Assert.AreEqual( Color.Blue, render.World.Lighting.AmbientColor, "its view on the main thread lights it" );
+
+			world.AmbientLightColor = Color.Green;
+			RenderSync.Run();
+			OnRenderThread( render.Prepare );
+			Assert.AreEqual( Color.Green, render.World.Lighting.AmbientColor, "one the sync point didn't light is lit where it's drawn" );
+		}
+		finally
+		{
+			render.Dispose();
+			world.Delete();
+		}
+	}
+
+	/// <summary>
+	/// Serially (no frame drawing on another thread) the sync point leaves lighting to the views, and a prepare outside any
+	/// sync point (a view drawn before it, a tool's render) writes what changed.
+	/// </summary>
+	[TestMethod]
+	public void SeriallyEveryPrepareLights()
+	{
+		RenderSync.DeferWrites = true;
+		RenderSync.Overlapping = false;
+		var world = new SceneWorld { AmbientLightColor = Color.Red };
+		var render = new WorldRender( world );
+		try
+		{
+			_ = new SceneDynamicObject( world );
+			render.Prepare();
+			Assert.AreEqual( Color.Red, render.World.Lighting.AmbientColor, "the first view lit it" );
+
+			world.AmbientLightColor = Color.Blue;
+			_ = new SceneDynamicObject( world );
+			RenderSync.Run();
+			Assert.AreEqual( Color.Red, render.World.Lighting.AmbientColor, "the serial sync point leaves lighting to the views" );
+
+			render.Prepare();
+			Assert.AreEqual( Color.Blue, render.World.Lighting.AmbientColor, "the view lights it" );
+
+			world.AmbientLightColor = Color.Green;
+			render.Prepare();
+			Assert.AreEqual( Color.Green, render.World.Lighting.AmbientColor, "a prepare outside a sync point lights it too" );
+		}
+		finally
+		{
+			render.Dispose();
+			world.Delete();
+		}
+	}
+}

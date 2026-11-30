@@ -74,7 +74,15 @@ public class SceneDynamicObject : SceneObject
 
 	public Material Material
 	{
-		set => ForWriting().Material = value;
+		set
+		{
+			var drawn = ForWriting();
+			if ( drawn.Material == value ) return;
+			drawn.Material = value;
+
+			// Whether its view's depth needs a stencil follows the material (WriteRender)
+			NotifyChanged( Rendering.SceneObjectChange.Flags );
+		}
 	}
 
 	public void Clear()

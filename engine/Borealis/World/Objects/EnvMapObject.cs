@@ -61,6 +61,11 @@ public sealed class EnvMapObject : RenderObject
 	public GpuTexture Cubemap { get; set; }
 
 	/// <summary>
+	/// Whether it reflects at all: one hidden by its owner reflects nothing.
+	/// </summary>
+	public bool Visible { get; set; } = true;
+
+	/// <summary>
 	/// Local-space influence and projection bounds.
 	/// </summary>
 	public BBox ProjectionBounds
