@@ -280,7 +280,7 @@ public sealed class UploadBudget
 		const int MiB = 1 << 20;
 		return $"uploaded models {Uploaded( UploadUse.Models ) / MiB} MiB ({FramesAtShare( UploadUse.Models )} frames at share, {FramesOverShare( UploadUse.Models )} over), meshlets {Uploaded( UploadUse.Meshlets ) / MiB} ({FramesAtShare( UploadUse.Meshlets )}, {FramesOverShare( UploadUse.Meshlets )}), "
 			+ $"lods {Uploaded( UploadUse.Lods ) / MiB} ({FramesAtShare( UploadUse.Lods )}, {FramesOverShare( UploadUse.Lods )}), textures {Uploaded( UploadUse.Textures ) / MiB} ({FramesAtShare( UploadUse.Textures )}, {FramesOverShare( UploadUse.Textures )}); "
-			+ $"video used {VideoUsed / MiB} of {VideoBudget / MiB} MiB (peak {PeakVideoUsed / MiB}), room {VideoRoom / MiB}, incoming {IncomingBytes / MiB}, staging {StagingBytes / MiB}, retiring {RetiringBytes / MiB}; "
+			+ $"video used {VideoUsed / MiB} of {VideoBudget / MiB} MiB (peak {PeakVideoUsed / MiB}), room {VideoRoom / MiB}, incoming {IncomingBytes / MiB}, staging {StagingBytes / MiB}, retiring {RetiringBytes / MiB}; held ahead at most {PeakHeldBytes / MiB} MiB, {HoldsRefused} refused; "
 			+ $"queue waits {gpu.QueueWaitTicks * 1000.0 / Stopwatch.Frequency:F1} ms (replacement {Ms( QueueWaitReason.Replacement ):F1}, relocation {Ms( QueueWaitReason.Relocation ):F1}, upload {Ms( QueueWaitReason.Upload ):F1}, caller {Ms( QueueWaitReason.Caller ):F1}, present {Ms( QueueWaitReason.Present ):F1}, drain {Ms( QueueWaitReason.Drain ):F1})";
 	}
 
