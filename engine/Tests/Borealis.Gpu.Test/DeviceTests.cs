@@ -151,6 +151,54 @@ public class DeviceTests : GpuTest
 	}
 
 	/// <summary>
+	/// A scope's render area is the smallest of its targets, resolve targets included (a depth or resolve target a size behind
+	/// its colour target while a view is resized); scissors and depth clears are cut to it at both ends, so a negative origin
+	/// keeps only what's on the target and one wholly outside is empty.
+	/// </summary>
+	[TestMethod]
+	public void TheRenderAreaIsTheSmallestTargetAndScissorsAreCutToIt()
+	{
+		var color = Target( 64, 48 );
+		var depth = Device.CreateTexture( TextureInfo.RenderTarget( 40, 56, Format.D32Float, name: "Smaller depth" ) );
+		var list = Device.BeginCommandList();
+		list.Barrier( TextureBarrier.Transition( color, ImageLayout.Undefined, ImageLayout.ColorTarget, PipelineStage.TopOfPipe, MemoryAccess.None, PipelineStage.ColorTargetOutput, MemoryAccess.ColorTargetWrite ) );
+		list.Barrier( TextureBarrier.Transition( depth, ImageLayout.Undefined, ImageLayout.DepthTarget, PipelineStage.TopOfPipe, MemoryAccess.None, PipelineStage.EarlyFragmentTests | PipelineStage.LateFragmentTests, MemoryAccess.DepthTargetWrite ) );
+		list.BeginRendering( [ColorTarget.Of( color, new Vector4( 1, 0, 0, 1 ) )], new DepthTarget { Texture = depth, Load = LoadOp.Clear, Store = StoreOp.Store } );
+		Assert.AreEqual( (40, 48), list.RenderSize, "the narrower depth and the shorter colour" );
+		Assert.AreEqual( (0, 0, 40u, 48u), list.ScissorForTests );
+
+		list.SetScissor( -10, 5, 20, 100 );
+		Assert.AreEqual( (0, 5, 10u, 43u), list.ScissorForTests, "both ends cut: 10 columns left of the negative origin, rows to the area's end" );
+		list.SetScissor( 50, 60, 8, 8 );
+		Assert.AreEqual( 0u, list.ScissorForTests.Width * list.ScissorForTests.Height, "wholly outside: empty" );
+		list.SetScissor( int.MaxValue - 4, 0, int.MaxValue, 8 );
+		Assert.AreEqual( 0u, list.ScissorForTests.Width, "no overflow past the area" );
+
+		// A depth clear sized from the colour target, and one off its start
+		list.ClearDepthRegion( 0, 0, 64, 48 );
+		list.ClearDepthRegion( -8, -8, 16, 16 );
+		list.ClearDepthRegion( 45, 0, 8, 8 );
+		list.EndRendering();
+		Device.Wait( Device.Submit( list ) );
+
+		// Resolve targets count too
+		var multisampled = Device.CreateTexture( TextureInfo.RenderTarget( 64, 48, Format.RGBA8Unorm, samples: 4, name: "Multisampled" ) );
+		var resolve = Target( 32, 48 );
+		list = Device.BeginCommandList();
+		list.Barrier( TextureBarrier.Transition( multisampled, ImageLayout.Undefined, ImageLayout.ColorTarget, PipelineStage.TopOfPipe, MemoryAccess.None, PipelineStage.ColorTargetOutput, MemoryAccess.ColorTargetWrite ) );
+		list.Barrier( TextureBarrier.Transition( resolve, ImageLayout.Undefined, ImageLayout.ColorTarget, PipelineStage.TopOfPipe, MemoryAccess.None, PipelineStage.ColorTargetOutput, MemoryAccess.ColorTargetWrite ) );
+		list.BeginRendering( [ColorTarget.Of( multisampled, new Vector4( 0, 1, 0, 1 ) ) with { ResolveTarget = resolve }] );
+		Assert.AreEqual( (32, 48), list.RenderSize, "the narrower resolve target" );
+		list.EndRendering();
+		Device.Wait( Device.Submit( list ) );
+
+		Device.Destroy( color );
+		Device.Destroy( depth );
+		Device.Destroy( multisampled );
+		Device.Destroy( resolve );
+	}
+
+	/// <summary>
 	/// A dispatch of a negative count or past the device's group limit throws before it's recorded: Vulkan would read a
 	/// negative count as billions of groups and keep the GPU busy until the device is lost.
 	/// </summary>
