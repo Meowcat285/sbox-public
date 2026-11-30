@@ -68,7 +68,18 @@ public sealed partial class PassModules : IShaderModules
 	/// <summary>Stages whose samplers a material's features choose (<see cref="WithFeatureSamplers"/>), by stage key and those features' values.</summary>
 	readonly Dictionary<string, ModuleStage> featured = new( StringComparer.Ordinal );
 	readonly HashSet<string> reported = new( StringComparer.Ordinal );
-	readonly Dictionary<string, ShaderCompileException> failed = new( StringComparer.Ordinal );
+	// Stages that didn't compile, with the shader files' generation their compile started in: a file written since (the
+	// .slang or .slangh one imported or included and didn't find) makes them compile again when next asked for
+	readonly Dictionary<string, (ShaderCompileException Error, long Generation)> failed = new( StringComparer.Ordinal );
+
+	/// <summary>Why the stage at <paramref name="key"/> didn't compile, if it didn't since the last shader file write; under the stages lock.</summary>
+	ShaderCompileException Failure( string key )
+	{
+		if ( !failed.TryGetValue( key, out var known ) ) return null;
+		if ( known.Generation == FilesGeneration ) return known.Error;
+		failed.Remove( key );
+		return null;
+	}
 	readonly Dictionary<string, Task<CompiledPassStage>> running = new( StringComparer.Ordinal );
 
 	// The shader files' generation each running stage started in
@@ -85,6 +96,15 @@ public sealed partial class PassModules : IShaderModules
 
 	/// <summary>Defined (1) for vertex stages on devices without wave operations there (<see cref="DeviceCapabilities.VertexWaveOps"/>).</summary>
 	internal const string NoVertexWaves = "BOREALIS_NO_VERTEX_WAVES";
+
+	/// <summary>Whether vertex stages may use wave operations: the device's (<see cref="DeviceCapabilities.VertexWaveOps"/>) unless set, for tests.</summary>
+	internal bool VertexWaves
+	{
+		get => vertexWaves ?? device.Gpu.Capabilities.VertexWaveOps;
+		set => vertexWaves = value;
+	}
+
+	bool? vertexWaves;
 
 	/// <summary>
 	/// Told once for each module and combo values that don't compile, with the compiler's messages; the console's error
@@ -249,7 +269,9 @@ public sealed partial class PassModules : IShaderModules
 				return null;
 			}
 
-			if ( modules.TryGetValue( path, out var known ) && known.Time == info.LastWriteTimeUtc )
+			// Unchanged by its time; a file that was no module is read again once a shader file was written whatever its time
+			// says (an editor that keeps the time of a file it fills in)
+			if ( modules.TryGetValue( path, out var known ) && known.Time == info.LastWriteTimeUtc && (known.Module is not null || known.Generation == generation) )
 			{
 				modules[path] = known with { Checked = now, Generation = generation };
 				return known.Module;
@@ -544,7 +566,8 @@ public sealed partial class PassModules : IShaderModules
 		Directory.CreateDirectory( folder );
 		var path = Path.Combine( folder, name );
 		if ( !File.Exists( path ) ) File.WriteAllText( path, text );
-		return await compiler.CompileOfflineAsync( path, log: log ).ConfigureAwait( false );
+		// Every vertex stage also as a device without vertex wave operations asks for it (NoVertexWaves), so either reads it
+		return await compiler.CompileOfflineAsync( path, null, log, [NoVertexWaves] ).ConfigureAwait( false );
 	}
 
 	/// <summary>Whether an include is in one of <paramref name="folders"/>; null (nothing is) without any.</summary>
@@ -716,7 +739,7 @@ public sealed partial class PassModules : IShaderModules
 
 			// A device without wave operations in vertex shaders (Lavapipe) rejects vertex modules that use them: modules
 			// leave them out where this is set
-			if ( kind == StageKind.Vertex && !device.Gpu.Capabilities.VertexWaveOps ) values[NoVertexWaves] = 1;
+			if ( kind == StageKind.Vertex && !VertexWaves ) values[NoVertexWaves] = 1;
 			if ( start )
 			{
 				waiting |= Start( module, kind, values ) is { IsCompleted: false };
@@ -894,7 +917,7 @@ public sealed partial class PassModules : IShaderModules
 		var generation = FilesGeneration;
 		lock ( stages )
 		{
-			if ( stages.ContainsKey( key ) || failed.ContainsKey( key ) ) return null;
+			if ( stages.ContainsKey( key ) || Failure( key ) is not null ) return null;
 			if ( running.TryGetValue( key, out var known ) )
 			{
 				// One that failed before a shader file was written (a stage started beside another that failed first, never
@@ -977,15 +1000,16 @@ public sealed partial class PassModules : IShaderModules
 	{
 		featureKey = null;
 		var key = StageKey( module, kind, values );
+		var generation = FilesGeneration;
 		(ModuleStage Stage, IReadOnlyList<SpecializationSlot> Slots, (int Resource, Annotations Annotations)[] FeatureSamplers) entry;
 		ShaderCompileException failure;
 		lock ( stages )
 		{
 			stages.TryGetValue( key, out entry );
-			failed.TryGetValue( key, out failure );
+			failure = Failure( key );
 		}
 
-		// Not compiled again each time it's asked for: a changed module is another key
+		// Not compiled again each time it's asked for: a changed module is another key, and a shader file written is a retry
 		if ( failure is not null ) throw failure;
 		if ( entry.Stage is null )
 		{
@@ -1005,7 +1029,7 @@ public sealed partial class PassModules : IShaderModules
 			{
 				lock ( stages )
 				{
-					failed[key] = e;
+					failed[key] = (e, generation);
 					running.Remove( key );
 					runningSince.Remove( key );
 				}
@@ -1020,7 +1044,7 @@ public sealed partial class PassModules : IShaderModules
 				if ( compiled is null )
 				{
 					// Another caller recorded it meanwhile
-					if ( failed.TryGetValue( key, out failure ) ) throw failure;
+					if ( Failure( key ) is { } recorded ) throw recorded;
 					entry = stages[key];
 				}
 				else if ( stages.TryGetValue( key, out var made ) )

@@ -38,7 +38,7 @@ public sealed partial class SlangCompiler
 		var key = $"{stage}|{Path.GetFileName( module.Path ).ToLowerInvariant()}|{string.Join( ';', defines.Select( d => $"{d.Key}={d.Value}" ) )}";
 		using ( Zone( CompilePhase.CacheLoad ) )
 		{
-			if ( PassCache.Load( CacheFolder, Offline( module.Path ), Paths( module.Path ), slangDirectory, key, module ) is { } cached )
+			if ( PassCache.Load( ReadsCache ? CacheFolder : null, Offline( module.Path ), Paths( module.Path ), slangDirectory, key, module ) is { } cached )
 			{
 				System.Threading.Interlocked.Increment( ref cachedStages );
 				if ( saved is { } collect && PassCache.Entry( Paths( module.Path ), slangDirectory, key, module, cached ) is var (entryKey, bytes, dependencies) ) collect( entryKey, bytes, dependencies );

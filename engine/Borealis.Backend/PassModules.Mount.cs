@@ -68,6 +68,7 @@ public sealed partial class PassModules
 	internal Task<MountedShaders> CompileMounted( string package, IReadOnlyList<string> compiledFiles, Func<IEnumerable<MaterialFile>> materials )
 	{
 		var start = System.Diagnostics.Stopwatch.GetTimestamp();
+		var generation = FilesGeneration;
 		return Task.Run( async () =>
 		{
 			// Each shader's feature combinations, by the name its materials give it, with how many materials use each
@@ -108,7 +109,7 @@ public sealed partial class PassModules
 				var offset = materialsOf is { Count: > 0 } ? 0 : MaxMountFeatureSets;
 				for ( int set = 0; set < sets.Count; set++ )
 				{
-					foreach ( var (rank, kind, values) in MountStages( module, shader, device.Gpu.Capabilities.VertexWaveOps, sets[set] ) )
+					foreach ( var (rank, kind, values) in MountStages( module, shader, VertexWaves, sets[set] ) )
 					{
 						// A stage two combinations or modes share keeps the earliest place either gives it
 						var key = StageKey( module, kind, values );
@@ -143,7 +144,7 @@ public sealed partial class PassModules
 					failedStages++;
 					lock ( stages )
 					{
-						failed[key] = e;
+						failed[key] = (e, generation);
 						running.Remove( key );
 						runningSince.Remove( key );
 					}

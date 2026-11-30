@@ -15,9 +15,9 @@ public class OfflineUniformityTests
 {
 	static string Core => ContentFiles.FindGame().Roots.First( r => File.Exists( Path.Combine( r, "shaders", "sbox", "pass.slangh" ) ) );
 
-	static SlangCompiler Compiler( bool? check, List<string> warnings = null ) => new( EngineFolders.NativeIn( Path.GetDirectoryName( Core ) ), [Path.Combine( Core, "shaders" )] )
+	static SlangCompiler Compiler( bool? check, List<string> warnings = null, string cache = null ) => new( EngineFolders.NativeIn( Path.GetDirectoryName( Core ) ), [Path.Combine( Core, "shaders" )] )
 	{
-		CacheFolder = null,
+		CacheFolder = cache,
 		UseOffline = false,
 		Unvalidated = check is { } c ? _ => !c : null,
 		Warning = warnings is null ? null : message => { lock ( warnings ) warnings.Add( message ); },
@@ -67,9 +67,8 @@ public class OfflineUniformityTests
 		var folder = Folder();
 		try
 		{
-			const string varying = "\tUniformIndex nonUniform;\n\tnonUniform.index = int( i.vTexCoord.x * 64.0 );\n\to.vColor *= Bindless::GetTexture2D( nonUniform ).Sample( g_sAniso, i.vTexCoord.xy );\n";
 			var source = Path.Combine( folder, "uniformity_test.shader" );
-			File.WriteAllText( source, Module( varying ) );
+			File.WriteAllText( source, Module( Varying ) );
 
 			var log = new List<string>();
 			var unchecked_ = new List<string>();
@@ -81,6 +80,36 @@ public class OfflineUniformityTests
 			var found = warnings.Where( w => w.Contains( "warning E41201", StringComparison.Ordinal ) ).ToList();
 			Assert.IsTrue( found.Count > 0, $"the check's warning is told: {string.Join( "\n", warnings )}" );
 			Assert.IsTrue( found.Any( w => w.Contains( "uniformity_test.shader(", StringComparison.OrdinalIgnoreCase ) ), $"with where: {string.Join( "\n", found )}" );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	const string Varying = "\tUniformIndex nonUniform;\n\tnonUniform.index = int( i.vTexCoord.x * 64.0 );\n\to.vColor *= Bindless::GetTexture2D( nonUniform ).Sample( g_sAniso, i.vTexCoord.xy );\n";
+
+	/// <summary>
+	/// A checked offline compile sharing a stage cache with an unchecked one before it doesn't take the unchecked stages
+	/// (their cache entries don't say the check didn't run): the check runs, and what it finds is told.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void CheckedCompileDoesntTakeUncheckedCachedStages()
+	{
+		var folder = Folder();
+		try
+		{
+			var source = Path.Combine( folder, "shared_cache_uniformity_test.shader" );
+			File.WriteAllText( source, Module( Varying ) );
+			var cache = Path.Combine( folder, "cache" );
+			var log = new List<string>();
+			Assert.AreEqual( OfflineResult.Compiled, Compiler( false, cache: cache ).CompileOfflineAsync( source, Path.Combine( folder, "out.shader_c" ), log.Add ).GetAwaiter().GetResult(), string.Join( "\n", log ) );
+
+			var warnings = new List<string>();
+			Assert.AreEqual( OfflineResult.Compiled, Compiler( true, warnings, cache ).CompileOfflineAsync( source, Path.Combine( folder, "out.shader_c" ), log.Add ).GetAwaiter().GetResult(), string.Join( "\n", log ) );
+			Assert.IsTrue( warnings.Any( w => w.Contains( "warning E41201", StringComparison.Ordinal ) && w.Contains( "shared_cache_uniformity_test.shader(", StringComparison.OrdinalIgnoreCase ) ), $"the check ran: {string.Join( "\n", warnings )}" );
+			Assert.AreEqual( OfflineResult.UpToDate, Compiler( true, cache: cache ).CompileOfflineAsync( source, Path.Combine( folder, "out.shader_c" ), log.Add ).GetAwaiter().GetResult() );
 		}
 		finally
 		{

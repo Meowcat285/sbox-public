@@ -51,15 +51,7 @@ internal static partial class GameShaders
 			var folder = Path.GetDirectoryName( slangPath );
 			Directory.CreateDirectory( folder );
 			if ( File.Exists( slangPath + "_c" ) && !ShaderFormat.IsSlangCompiledFile( slangPath + "_c" ) ) File.Delete( slangPath + "_c" );
-			foreach ( var (name, data) in siblings )
-			{
-				var file = Path.Combine( folder, name );
-				Directory.CreateDirectory( Path.GetDirectoryName( file ) );
-				if ( !File.Exists( file ) || !File.ReadAllBytes( file ).AsSpan().SequenceEqual( data ) ) await File.WriteAllBytesAsync( file, data, cancel );
-			}
-
-			// Unchanged text isn't written again: its compile beside it stays current
-			if ( !File.Exists( slangPath ) || await File.ReadAllTextAsync( slangPath, cancel ) != source ) await File.WriteAllTextAsync( slangPath, source, cancel );
+			var wrote = await WriteSlangSources( slangPath, source, siblings, cancel );
 
 			var errors = new List<string>();
 			var game = Path.GetFullPath( EngineFileSystem.Root.GetFullPath( "/" ) );
@@ -73,11 +65,13 @@ internal static partial class GameShaders
 				throw new ShaderCompileException( relativePath, [e.Message] );
 			}
 
+			// Nothing watches this folder: what was looked for in it and not found (Borealis.Gpu's shaders) looks again, when a
+			// source was written or the compile wrote its output (a failed one writes what did compile); an up-to-date compile
+			// of the same text writes nothing, and nothing looks again
+			if ( wrote || result is OfflineResult.Compiled or OfflineResult.Failed ) BaseFileSystem.Wrote( slangPath + "_c" );
+
 			if ( result == OfflineResult.Skipped ) throw new ShaderCompileException( relativePath, ["Slang source that declares no [Material] surface or raw module, and doesn't include sbox/pass.slangh"] );
 			if ( result == OfflineResult.Failed ) throw new ShaderCompileException( relativePath, errors.Count > 0 ? errors : ["Didn't compile"] );
-
-			// Nothing watches this folder: what was looked for in it and not found (Borealis.Gpu's shaders) looks again
-			BaseFileSystem.Wrote( slangPath + "_c" );
 			return true;
 		} );
 
@@ -86,6 +80,29 @@ internal static partial class GameShaders
 		// The .shader on GAME too, so native's material system reads it as Slang (a shader a module describes), not a missing one
 		if ( slangLinks.Add( resourceName ) ) NativeEngine.FullFileSystem.AddSymLink( resourceName, "GAME", slangPath );
 		return Shader.Load( resourceName );
+	}
+
+	/// <summary>
+	/// Write a Slang shader's <paramref name="source"/> to <paramref name="slangPath"/> and its <paramref name="siblings"/>
+	/// beside it, each only where it differs from what's there (unchanged text isn't written again: its compile beside it
+	/// stays current); whether anything was written.
+	/// </summary>
+	internal static async Task<bool> WriteSlangSources( string slangPath, string source, IReadOnlyList<(string Name, byte[] Data)> siblings, CancellationToken cancel )
+	{
+		var folder = Path.GetDirectoryName( slangPath );
+		var wrote = false;
+		foreach ( var (name, data) in siblings )
+		{
+			var file = Path.Combine( folder, name );
+			Directory.CreateDirectory( Path.GetDirectoryName( file ) );
+			if ( File.Exists( file ) && File.ReadAllBytes( file ).AsSpan().SequenceEqual( data ) ) continue;
+			await File.WriteAllBytesAsync( file, data, cancel );
+			wrote = true;
+		}
+
+		if ( File.Exists( slangPath ) && await File.ReadAllTextAsync( slangPath, cancel ) == source ) return wrote;
+		await File.WriteAllTextAsync( slangPath, source, cancel );
+		return true;
 	}
 
 	/// <summary>The Slang files beside <paramref name="relativePath"/> in <paramref name="fileSystem"/>, and under its folder, for its imports.</summary>

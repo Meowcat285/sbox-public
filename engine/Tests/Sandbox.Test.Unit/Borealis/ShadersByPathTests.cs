@@ -64,6 +64,27 @@ public class ShadersByPathTests
 	}
 
 	/// <summary>
+	/// A path not found is looked for again once a package mounts, with no shader file written: the package may have it.
+	/// </summary>
+	[TestMethod]
+	public void AMaterialsMissIsResolvedAgainOnceAPackageMounts()
+	{
+		var packaged = ShaderFile.FromModule( "shaders/packaged.shader", [], [], [] );
+		var shaders = new ShadersByPath();
+		var material = new Material();
+		ShaderFile available = null;
+
+		Assert.IsNull( material.Resolve( shaders, 0, "shaders/packaged.shader", () => available, mounts: 1 ) );
+		Assert.IsNull( material.Resolve( shaders, 0, "shaders/packaged.shader", () => available, mounts: 1 ) );
+		Assert.AreEqual( 1, material.Loads, "the miss is kept while nothing mounts" );
+
+		// The package mounts: the files' version moves, nothing is written
+		available = packaged;
+		Assert.AreSame( packaged, material.Resolve( shaders, 0, "shaders/packaged.shader", () => available, mounts: 2, mountDependent: true ), "the same material resolves again" );
+		Assert.AreEqual( 2, material.Loads );
+	}
+
+	/// <summary>
 	/// A shader found in a mount (or where one may shadow it) is looked for again once the mounts change or a shader file is
 	/// written, so a package mounted later, or one unmounted, changes what its materials draw; one found in a root is kept.
 	/// </summary>

@@ -723,7 +723,7 @@ public class ShaderDrawTests : GpuTest
 			Assert.IsNull( backend.Shaders.Load( "shaders/appear_miss_test.shader" ) );
 			Assert.AreEqual( looked, lookups, "a miss is kept" );
 
-			System.IO.File.WriteAllBytes( compiled, CoreUnlit() );
+			System.IO.File.WriteAllBytes( compiled, VfxUnlit() );
 			backend.Shaders.FileWritten( "/materials/rock.vmat_c" );
 			backend.Shaders.FileWritten( "/textures/rock_color.vtex_c" );
 			Assert.IsNull( backend.Shaders.Load( "shaders/appear_miss_test.shader" ), "an unrelated file doesn't drop the miss" );
@@ -791,7 +791,7 @@ public class ShaderDrawTests : GpuTest
 			var before = System.Threading.Tasks.Task.Run( () => backend.Shaders.Load( "shaders/appear_inflight_test.shader" ) );
 			Assert.IsTrue( looking.Wait( TimeSpan.FromSeconds( 20 ) ), "the first look started" );
 
-			System.IO.File.WriteAllBytes( compiled, CoreUnlit() );
+			System.IO.File.WriteAllBytes( compiled, VfxUnlit() );
 			backend.Shaders.FileWritten( "/shaders/appear_inflight_test.shader_c" );
 			var after = System.Threading.Tasks.Task.Run( () => backend.Shaders.Load( "shaders/appear_inflight_test.shader" ) );
 			var finished = after.Wait( TimeSpan.FromSeconds( 10 ) );
@@ -846,7 +846,7 @@ public class ShaderDrawTests : GpuTest
 
 	/// <summary>
 	/// A .shader created empty, looked for (and not a module yet), then finished: the write that finishes it is told too,
-	/// and the finished shader loads.
+	/// and the finished shader loads, even when the writer keeps the file's time as it was.
 	/// </summary>
 	[TestMethod]
 	public void ShaderWrittenInTwoStepsLoadsOnceFinished()
@@ -860,13 +860,53 @@ public class ShaderDrawTests : GpuTest
 			backend.Content.Add( folder );
 			var path = System.IO.Path.Combine( shaders, "two_step_test.shader" );
 			System.IO.File.WriteAllText( path, "" );
+			var time = System.IO.File.GetLastWriteTimeUtc( path );
 			backend.Shaders.FileWritten( path );
 			Assert.IsNull( backend.Shaders.Load( "shaders/two_step_test.shader" ), "empty: no module yet" );
 
 			System.IO.File.WriteAllText( path, PassModuleText() );
-			System.IO.File.SetLastWriteTimeUtc( path, DateTime.UtcNow.AddSeconds( 2 ) );
+			System.IO.File.SetLastWriteTimeUtc( path, time );
 			backend.Shaders.FileWritten( path );
 			Assert.IsNotNull( backend.Shaders.Load( "shaders/two_step_test.shader" ), "finished: loads" );
+		}
+		finally
+		{
+			System.IO.Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// A pass module whose stage includes a header that isn't there doesn't compile; once the header is written (and told),
+	/// the same stage compiles: the failure isn't kept past the write.
+	/// </summary>
+	[TestMethod]
+	public void StageMissingAHeaderCompilesOnceItsWritten()
+	{
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-missing-header-{Guid.NewGuid():N}" );
+		var shaders = System.IO.Path.Combine( folder, "shaders" );
+		System.IO.Directory.CreateDirectory( shaders );
+		try
+		{
+			using var backend = new Borealis.Backend.BackendDevice( Device );
+			backend.Content.Add( folder );
+			backend.Passes.CacheFolder = System.IO.Path.Combine( folder, "passes" );
+			backend.Passes.CompileInBackground = false;
+			var errors = new List<string>();
+			backend.Passes.Error = errors.Add;
+
+			var text = PassModuleText()
+				.Replace( "#include \"sbox/pass.slangh\"", "#include \"sbox/pass.slangh\"\n#include \"missing_header_test.slangh\"", StringComparison.Ordinal )
+				.Replace( "\treturn UI_CommonProcessing_Post(", "\to.vColor *= MissingHeaderTint();\n\treturn UI_CommonProcessing_Post(", StringComparison.Ordinal );
+			System.IO.File.WriteAllText( System.IO.Path.Combine( shaders, "missing_header_test.shader" ), text );
+			var shader = backend.Shaders.Load( "shaders/missing_header_test.shader" );
+			Assert.IsNotNull( shader, "described without compiling" );
+			Assert.IsFalse( backend.Shaders.Variant( shader, "Default", [] ) is { FromModule: true }, "doesn't compile without its header" );
+			Assert.IsFalse( backend.Shaders.Variant( shader, "Default", [] ) is { FromModule: true }, "nor when asked again" );
+
+			var header = System.IO.Path.Combine( shaders, "missing_header_test.slangh" );
+			System.IO.File.WriteAllText( header, "float4 MissingHeaderTint() { return float4( 1, 1, 1, 1 ); }\n" );
+			backend.Shaders.FileWritten( header );
+			Assert.IsTrue( backend.Shaders.Variant( shader, "Default", [] ) is { FromModule: true }, $"compiles once its header is written ({string.Join( "; ", errors )})" );
 		}
 		finally
 		{
@@ -881,7 +921,7 @@ public class ShaderDrawTests : GpuTest
 		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-gpudriven-written-{Guid.NewGuid():N}" );
 		System.IO.Directory.CreateDirectory( folder );
 		var compiled = System.IO.Path.Combine( folder, "gpudriven_written_test.shader_c" );
-		System.IO.File.WriteAllBytes( compiled, CoreUnlit() );
+		System.IO.File.WriteAllBytes( compiled, VfxUnlit() );
 		try
 		{
 			using var backend = new Borealis.Backend.BackendDevice( Device );
@@ -891,7 +931,7 @@ public class ShaderDrawTests : GpuTest
 			Assert.IsNull( backend.Shaders.GpuDriven( shader ) );
 
 			var sibling = System.IO.Path.Combine( folder, "gpudriven_written_test.gpudriven.shader_c" );
-			System.IO.File.WriteAllBytes( sibling, CoreUnlit() );
+			System.IO.File.WriteAllBytes( sibling, VfxUnlit() );
 			Assert.IsNull( backend.Shaders.GpuDriven( shader ), "not looked for again before it's told" );
 			backend.Shaders.FileWritten( sibling );
 			Assert.IsNotNull( backend.Shaders.GpuDriven( shader ), "found once told" );
@@ -902,7 +942,10 @@ public class ShaderDrawTests : GpuTest
 		}
 	}
 
-	/// <summary>A compiled vfx shader: the engine's own unlit (the game's core, not the test content, which may be an LFS pointer).</summary>
+	/// <summary>A compiled vfx shader: the test content's unlit (the game's own may be a Slang compile).</summary>
+	static byte[] VfxUnlit() => ShaderFileTests.Files.Read( "shaders/unlit.shader" );
+
+	// The game's unlit, whatever its format here
 	static byte[] CoreUnlit() => ContentFiles.FindGame().Read( "shaders/unlit.shader" );
 
 	static Vector4 Half4( byte[] pixels, int x, int y )

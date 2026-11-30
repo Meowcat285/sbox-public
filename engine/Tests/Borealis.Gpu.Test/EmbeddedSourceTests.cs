@@ -611,13 +611,16 @@ public class EmbeddedSourceTests : GpuTest
 	/// A package shader compiled offline from its <c>.shader_c</c> (<see cref="PassModules.CompileEmbeddedOfflineAsync"/>, as
 	/// publishing or a backend job could for every package): the module made from its embedded source and its offline compile
 	/// beside it, in the device's embedded folder, are read like any <c>_c</c>: the package mounts and draws with no compile at
-	/// run time, whether the offline compile checked uniformity (<c>-package-precompile</c>) or not (the device's own compiles).
+	/// run time, whether the offline compile checked uniformity (<c>-package-precompile</c>) or not (the device's own compiles),
+	/// on a device with wave operations in vertex shaders or without (whose vertex stages are asked for with NoVertexWaves).
 	/// </summary>
 	[TestMethod]
 	[TestCategory( "Slow" )]
-	[DataRow( true )]
-	[DataRow( false )]
-	public void EmbeddedModuleReadsAnOfflineCompileBesideIt( bool checkUniformity )
+	[DataRow( true, true )]
+	[DataRow( true, false )]
+	[DataRow( false, true )]
+	[DataRow( false, false )]
+	public void EmbeddedModuleReadsAnOfflineCompileBesideIt( bool checkUniformity, bool vertexWaves )
 	{
 		var folder = Folder();
 		try
@@ -632,6 +635,7 @@ public class EmbeddedSourceTests : GpuTest
 
 			using var backend = Backend( folder, out _ );
 			backend.Passes.CacheFolder = Path.Combine( folder, "passes2" );
+			backend.Passes.VertexWaves = vertexWaves;
 			var compiles = new List<string>();
 			backend.Passes.Info = compiles.Add;
 			var mounted = backend.Passes.CompileMounted( "Test Package", [Path.Combine( folder, "shaders", "package_vignette.shader_c" )] ).GetAwaiter().GetResult();
@@ -678,6 +682,39 @@ public class EmbeddedSourceTests : GpuTest
 			Write( folder, Outdated( current, null ), "package_nosource" );
 			Assert.IsNull( backend.Shaders.Load( "shaders/package_nosource.shader" ) );
 			Assert.AreEqual( 2, unloaded.Count, string.Join( "; ", unloaded ) );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// A compiled file that won't load (an older engine's with no source, stand-ins off) is a miss like any other: a module
+	/// written for its path afterwards (a creator dropping the .shader beside it) loads once it's told written.
+	/// </summary>
+	[TestMethod]
+	public void ShaderThatWontLoadIsFoundOnceAModuleIsWritten()
+	{
+		var folder = Folder();
+		try
+		{
+			using var backend = Backend( folder, out var current );
+			backend.Passes.StandIns = false;
+			var unloaded = new List<string>();
+			backend.Shaders.Unloaded = unloaded.Add;
+			Write( folder, Outdated( current, null ), "package_rejected" );
+			Assert.IsNull( backend.Shaders.Load( "shaders/package_rejected.shader" ) );
+			Assert.IsNull( backend.Shaders.Load( "shaders/package_rejected.shader" ), "kept as not found" );
+			Assert.AreEqual( 1, unloaded.Count, string.Join( "; ", unloaded ) );
+
+			var core = ShaderFileTests.Files.Roots.First( r => File.Exists( Path.Combine( r, "shaders", "sbox", "pass.slangh" ) ) );
+			var module = Path.Combine( folder, "shaders", "package_rejected.shader" );
+			File.WriteAllText( module, File.ReadAllText( Path.Combine( core, "shaders", "ui_basic.shader" ) ) );
+			backend.Shaders.FileWritten( module );
+			var loaded = backend.Shaders.Load( "shaders/package_rejected.shader" );
+			Assert.IsNotNull( loaded, "the module written for it loads" );
+			Assert.IsTrue( loaded.ModuleOnly );
 		}
 		finally
 		{

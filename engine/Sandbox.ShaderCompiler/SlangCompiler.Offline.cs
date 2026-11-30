@@ -29,8 +29,14 @@ public sealed partial class SlangCompiler
 	/// a <c>.shader</c>. Nothing is compiled when the output was made from this source and compiler and every file it read is
 	/// unchanged. <see cref="CacheFolder"/> is used for what's already compiled. Errors go to <paramref name="log"/>.
 	/// </summary>
-	public async Task<OfflineResult> CompileOfflineAsync( string source, string output = null, Action<string> log = null )
+	/// <remarks>
+	/// With <paramref name="vertexDefines"/>, a pass module's vertex stages are also made with each of them set to 1 (as a
+	/// device without wave operations in vertex shaders asks for them: <c>BOREALIS_NO_VERTEX_WAVES</c>), so such a device
+	/// reads them too instead of compiling at run time.
+	/// </remarks>
+	public async Task<OfflineResult> CompileOfflineAsync( string source, string output = null, Action<string> log = null, IReadOnlyList<string> vertexDefines = null )
 	{
+		vertexDefines ??= [];
 		source = Path.GetFullPath( source );
 		output ??= SlangOutput.PathOf( source );
 		// A VFX .shader compiles as the module it converts to; one the converter refuses fails with its reason
@@ -58,12 +64,13 @@ public sealed partial class SlangCompiler
 		// before this was recorded, isn't a checked one, and a checked run compiles it again. One that never sets it (the
 		// engine's own shaders, always checked) keeps the identity it always had
 		var checking = Unvalidated is null ? "" : Unvalidated( source ) ? "|unchecked" : "|checked";
+		var vertexVariants = vertexDefines.Count == 0 ? "" : $"|vertex {string.Join( ',', vertexDefines )}";
 		// A text the compiler read differently before comments and strings stopped counting keeps no compile from then
 		// A surface's offline compile names which passes it holds (SurfaceStages): one made before a change to them is compiled
 		// again by build-shaders and the editor, while its entries (keyed by the compiler's identity alone) still serve players
 		// A pass module with a stage only some combinations have says so: an archive made before those stages were looked
 		// for (one without them, complete) is out of date, while every other module's stays current
-		var identity = $"{CompileCache.Identity( slangDirectory )}|{(pass ? module.HasConditionalStage ? ConditionalStagesKind : "pass" : raw ? "raw" : SurfaceStages)}{checking}{ShaderDeclaration.CacheSalt( declaration )}";
+		var identity = $"{CompileCache.Identity( slangDirectory )}|{(pass ? module.HasConditionalStage ? ConditionalStagesKind : "pass" : raw ? "raw" : SurfaceStages)}{checking}{vertexVariants}{ShaderDeclaration.CacheSalt( declaration )}";
 		if ( SlangOutput.At( output ) is { } existing && existing.Current( identity, text, paths ) )
 		{
 			// Current, but it may embed less than the package's files it read (made before they were embedded by where they
@@ -84,7 +91,9 @@ public sealed partial class SlangCompiler
 		} );
 
 		// One collector per compiler: an offline compile runs one source at a time per compiler
-		var offline = new SlangCompiler( slangDirectory, engineFolders ) { CacheFolder = CacheFolder, UseOffline = false, Warning = Warning, Unvalidated = Unvalidated };
+		// Checked where the caller tells checked from unchecked: a stage cached by an unchecked compile (its key doesn't say)
+		// isn't taken, so the check runs and what it finds is told
+		var offline = new SlangCompiler( slangDirectory, engineFolders ) { CacheFolder = CacheFolder, UseOffline = false, Warning = Warning, Unvalidated = Unvalidated, ReadsCache = checking != "|checked" };
 		offline.saved = collector;
 		var jobs = new List<Task>();
 		if ( pass )
@@ -97,6 +106,12 @@ public sealed partial class SlangCompiler
 					// A mode sets its own S_MODE_ combo, one at a time; then what the rules allow and has an entry point
 					if ( OtherModes( module.Combos( stage ), values ) || !module.Allows( stage, values ) || !module.Has( stage, values ) ) continue;
 					jobs.Add( Report( offline.CompilePassAsync( module, stage, values, CompilePriority.Background() ), $"{Path.GetFileName( source )} {stage} {string.Join( ' ', values.Select( v => $"{v.Key}={v.Value}" ) )}" ) );
+					if ( stage != StageKind.Vertex ) continue;
+					foreach ( var define in vertexDefines )
+					{
+						var with = new Dictionary<string, int>( values ) { [define] = 1 };
+						jobs.Add( Report( offline.CompilePassAsync( module, stage, with, CompilePriority.Background() ), $"{Path.GetFileName( source )} {stage} {string.Join( ' ', with.Select( v => $"{v.Key}={v.Value}" ) )}" ) );
+					}
 				}
 			}
 		}

@@ -140,6 +140,12 @@ public sealed partial class SlangCompiler
 	public string CacheFolder { get; init; }
 
 	/// <summary>
+	/// Whether a pass stage found in <see cref="CacheFolder"/> is used (on); off, every stage compiles and is kept there anew.
+	/// Off for a checked offline compile: a cached stage doesn't say whether the uniformity check ran when it was made.
+	/// </summary>
+	internal bool ReadsCache { get; init; } = true;
+
+	/// <summary>
 	/// What this compiler makes of a source, for the caches' keys in place of this assembly's build, so a build that
 	/// changes nothing here keeps every compiled shader. Raise it with any change to what a compile emits: the options,
 	/// defines and passes, the generated instance and GPU-driven files, the source rewrites, reflection. A change to the
