@@ -132,6 +132,52 @@ public class SlangWorkerTests
 	}
 
 	/// <summary>
+	/// As the process exits (<see cref="SlangWorkers.Close"/>) the compile threads start no more jobs, those queued and any asked
+	/// for later are cancelled, and the running ones finish before it goes on. Outside Windows, <c>exit</c> destroys Slang's own
+	/// globals while other threads keep running: a test host that exited with compiles running read Slang's capability tables
+	/// freed under <c>spCompile</c> (a heap-use-after-free under ASan, a crash at exit without it).
+	/// </summary>
+	[TestMethod]
+	public void ExitingFinishesRunningCompilesAndStartsNoMore()
+	{
+		var core = ContentFiles.FindGame().Roots.FirstOrDefault( r => File.Exists( Path.Combine( r, "shaders", "morph_composite.shader" ) ) );
+		if ( core is null ) Missing.Content( "No core shaders" );
+		var native = EngineFolders.NativeIn( Path.GetDirectoryName( core ) );
+		if ( !File.Exists( Path.Combine( native, EngineFolders.Library( "slang" ) ) ) ) Missing.Content( "The engine's Slang isn't built" );
+
+		var shaders = Path.Combine( core, "shaders" );
+		var compiler = new SlangCompiler( native, [shaders] );
+		var module = PassModule.Read( Path.Combine( shaders, "morph_composite.shader" ), [shaders] );
+		var max = SlangApi.MaxSessions;
+		try
+		{
+			SlangApi.MaxSessions = Math.Max( max, 2 );
+			// Values no other compile has, so each one compiles rather than coming from a cache; more than the threads take at once
+			var salt = Environment.TickCount;
+			var jobs = Enumerable.Range( 0, 8 * SlangApi.MaxSessions ).Select( i => compiler.CompilePassAsync( module, i % 2 == 0 ? StageKind.Vertex : StageKind.Pixel,
+				new Dictionary<string, int> { ["D_COMPOSITETYPE"] = i / 2 % 2, ["BOREALIS_TEST_EXIT"] = salt + i } ) ).ToArray();
+			Assert.IsTrue( Wait( () => SlangWorkers.Running > 0 ), "compiles running" );
+
+			Assert.IsTrue( SlangWorkers.Close( TimeSpan.FromSeconds( 120 ) ), "the running compiles finished" );
+			Assert.AreEqual( 0, SlangWorkers.Running, "none running once closed" );
+			Assert.IsTrue( Task.WaitAll( [.. jobs.Select( j => j.ContinueWith( _ => { } ) )], TimeSpan.FromSeconds( 10 ) ), "every job compiled or was cancelled" );
+			Assert.IsTrue( jobs.Any( j => j.IsCanceled ), "the queued ones were cancelled" );
+			Assert.IsTrue( jobs.All( j => j.IsCanceled || j.Status == TaskStatus.RanToCompletion ), string.Join( "\n", jobs.Where( j => j.IsFaulted ).Select( j => j.Exception.InnerException.Message ).Take( 3 ) ) );
+
+			var late = SlangWorkers.Run( () => 1, null );
+			Assert.IsTrue( late.IsCanceled, "a job asked for once closed is cancelled, never run" );
+		}
+		finally
+		{
+			SlangWorkers.Reopen();
+			SlangApi.MaxSessions = max;
+		}
+
+		// Open again (for the tests after this one): jobs run
+		Assert.AreEqual( 1, SlangWorkers.Run( () => 1, null ).Wait( TimeSpan.FromSeconds( 30 ) ) ? 1 : 0, "jobs run again once reopened" );
+	}
+
+	/// <summary>
 	/// A cold content compile's shape: many threads at once each wait for the <c>[Material]</c> layouts of the core and
 	/// package surface shaders (<see cref="SlangCompiler.ReflectLayout"/>, uncached), in rounds with the compile threads going
 	/// idle between them, so sessions are destroyed and made again while others reflect. Slang resolves reflected types

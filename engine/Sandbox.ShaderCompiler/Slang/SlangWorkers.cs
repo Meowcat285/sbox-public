@@ -10,14 +10,20 @@ namespace Sandbox.ShaderCompiler.Slang;
 /// something waits for, <see cref="CompilePriority"/>) run before background ones (warming), oldest first. Each thread makes
 /// the session it compiles with and keeps it (<see cref="SlangApi.Rent"/>); one with nothing to do for <see cref="IdleTimeout"/>
 /// destroys its session and ends, down to one thread and session, so a game's compiles don't keep every session's memory
-/// for good; the next burst makes them again.
+/// for good; the next burst makes them again. As the process exits, no job starts and those running finish first
+/// (<see cref="Close"/>).
 /// </summary>
 internal static class SlangWorkers
 {
-	static readonly List<(Action Job, CompilePriority Priority)> queue = new();
+	static readonly List<(Action Job, Action Cancel, CompilePriority Priority)> queue = new();
 	static readonly List<Thread> live = new();
-	static int threads, waiting;
-	static bool yields = true;
+	static int threads, waiting, running;
+	static bool yields = true, closed;
+
+	static SlangWorkers() => AppDomain.CurrentDomain.ProcessExit += ( _, _ ) => Close( ExitWait );
+
+	/// <summary>How long an exiting process waits for the compiles still running (<see cref="Close"/>).</summary>
+	static readonly TimeSpan ExitWait = TimeSpan.FromSeconds( 30 );
 
 	/// <summary>
 	/// Whether the compile threads run below normal priority (on, the default), so a game's frames take a processor from them
@@ -78,16 +84,22 @@ internal static class SlangWorkers
 			{
 				done.SetException( e );
 			}
-		}, priority );
+		}, () => done.TrySetCanceled(), priority );
 		return done.Task;
 	}
 
-	static void Enqueue( Action job, CompilePriority priority )
+	static void Enqueue( Action job, Action cancel, CompilePriority priority )
 	{
 		Thread start = null;
 		lock ( queue )
 		{
-			queue.Add( (job, priority) );
+			if ( closed )
+			{
+				cancel();
+				return;
+			}
+
+			queue.Add( (job, cancel, priority) );
 			if ( waiting > 0 ) Monitor.Pulse( queue );
 
 			// More jobs queued than threads waiting for them (a burst after the threads went down to one): another thread
@@ -112,12 +124,19 @@ internal static class SlangWorkers
 			Action job;
 			lock ( queue )
 			{
-				while ( queue.Count == 0 )
+				while ( queue.Count == 0 || closed )
 				{
+					// Closed: this thread starts nothing more, and stays (its session too) until the process ends
+					if ( closed )
+					{
+						Monitor.Wait( queue );
+						continue;
+					}
+
 					waiting++;
 					var woken = Monitor.Wait( queue, IdleTimeout );
 					waiting--;
-					if ( woken || queue.Count > 0 ) continue;
+					if ( woken || queue.Count > 0 || closed ) continue;
 
 					// Nothing to do for a while: this thread's session goes, destroyed on this thread (the one that made it) so
 					// its memory is this thread's to give back as it ends. Not while anything compiles; the last session stays
@@ -133,9 +152,73 @@ internal static class SlangWorkers
 				if ( next < 0 ) next = 0;
 				job = queue[next].Job;
 				queue.RemoveAt( next );
+				running++;
 			}
 
-			job();
+			try
+			{
+				job();
+			}
+			finally
+			{
+				lock ( queue )
+				{
+					running--;
+					if ( closed ) Monitor.PulseAll( queue );
+				}
+			}
+		}
+	}
+
+	/// <summary>
+	/// Start no more jobs (those queued and any asked for later are cancelled) and wait up to <paramref name="wait"/> for the
+	/// running ones to finish; whether they did. As the process exits: outside Windows, other threads keep running while
+	/// <c>exit</c> destroys Slang's own globals (its capability tables), and a compile still running read them freed. Windows
+	/// ends every other thread first.
+	/// </summary>
+	internal static bool Close( TimeSpan wait )
+	{
+		List<Action> cancelled;
+		var finished = true;
+		lock ( queue )
+		{
+			closed = true;
+			cancelled = queue.Select( q => q.Cancel ).ToList();
+			queue.Clear();
+			Monitor.PulseAll( queue );
+
+			var until = DateTime.UtcNow + wait;
+			while ( running > 0 )
+			{
+				var left = until - DateTime.UtcNow;
+				if ( left <= TimeSpan.Zero || !Monitor.Wait( queue, left ) && running > 0 )
+				{
+					finished = false;
+					break;
+				}
+			}
+		}
+
+		foreach ( var cancel in cancelled ) cancel();
+		return finished;
+	}
+
+	/// <summary>Jobs running now, for tests.</summary>
+	internal static int Running
+	{
+		get
+		{
+			lock ( queue ) return running;
+		}
+	}
+
+	/// <summary>Take jobs again after <see cref="Close"/>, for tests.</summary>
+	internal static void Reopen()
+	{
+		lock ( queue )
+		{
+			closed = false;
+			Monitor.PulseAll( queue );
 		}
 	}
 
