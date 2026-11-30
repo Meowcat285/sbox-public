@@ -325,7 +325,9 @@ public sealed unsafe partial class Device : IDisposable
 					&& subgroupSizes.minSubgroupSize <= 32 && subgroupSizes.maxSubgroupSize >= 32,
 			};
 
-			Bindless = new BindlessTable( this, bindlessTextures, bindlessSamplers, bindlessStorage, features.storageBufferUpdateAfterBind );
+			var rawBuffers = RawBuffersFor( StorageBuffersPerLayout );
+			fixedStorageBuffers = rawBuffers + FixedSingleBuffers;
+			Bindless = new BindlessTable( this, bindlessTextures, bindlessSamplers, bindlessStorage, rawBuffers, features.storageBufferUpdateAfterBind );
 			if ( options.PipelineCacheFolder is { } folder ) pipelineCachePath = PipelineCacheFile.PathFor( folder, properties.vendorID, properties.deviceID, properties.driverVersion, new ReadOnlySpan<byte>( properties.pipelineCacheUUID, 16 ) );
 			var cacheData = pipelineCachePath is null ? null : PipelineCacheFile.Load( pipelineCachePath );
 			CreatePipelineCache( cacheData ?? options.PipelineCacheData );
@@ -502,11 +504,33 @@ public sealed unsafe partial class Device : IDisposable
 		return best;
 	}
 
+	/// <summary>The fewest raw buffers the bindless set's array holds (<see cref="RawBuffersFor"/>), what a device must have room for.</summary>
+	internal const int MinRawBuffers = 1024;
+
+	/// <summary>The most raw buffers the bindless set's array holds, on a device with room for them.</summary>
+	internal const int MaxRawBuffers = 16384;
+
+	/// <summary>Storage buffers of a device's per-layout limit left to pipelines' own sets when the raw buffer array is sized from it.</summary>
+	internal const int RawBufferPipelineRoom = 1024;
+
+	/// <summary>The bindless set's two single buffers and the view set's storage buffers (<see cref="ShaderAbi.ViewSetBindings"/>).</summary>
+	static readonly int FixedSingleBuffers = 2 + System.Linq.Enumerable.Count( ShaderAbi.ViewSetBindings, b => b.Type == BindingType.StorageBuffer );
+
 	/// <summary>
-	/// Storage buffers every pipeline layout holds before its own: the bindless set's raw buffer array
-	/// (<see cref="BindlessTable.BufferCount"/>) and its two single buffers, and the view set's (<see cref="ShaderAbi.ViewSetBindings"/>).
+	/// Storage buffers every pipeline layout holds before its own at the least: the bindless set's raw buffer array at
+	/// <see cref="MinRawBuffers"/>, its two single buffers, and the view set's (<see cref="ShaderAbi.ViewSetBindings"/>).
 	/// </summary>
-	internal static readonly int FixedStorageBuffers = BindlessTable.BufferCount + 2 + System.Linq.Enumerable.Count( ShaderAbi.ViewSetBindings, b => b.Type == BindingType.StorageBuffer );
+	internal static readonly int FixedStorageBuffers = MinRawBuffers + FixedSingleBuffers;
+
+	/// <summary>
+	/// The raw buffer array's size on a device binding <paramref name="limit"/> storage buffers in a layout: as many as fit
+	/// beside the other fixed buffers and <see cref="RawBufferPipelineRoom"/>, from <see cref="MinRawBuffers"/> to
+	/// <see cref="MaxRawBuffers"/>, so skinned meshes' vertex buffers (a slot each) don't run out of slots.
+	/// </summary>
+	internal static int RawBuffersFor( uint limit ) => (int)Math.Clamp( (long)limit - FixedSingleBuffers - RawBufferPipelineRoom, MinRawBuffers, MaxRawBuffers );
+
+	/// <summary>Storage buffers this device's pipeline layouts hold before their own: <see cref="FixedStorageBuffers"/> with its raw buffer array's size.</summary>
+	int fixedStorageBuffers = FixedStorageBuffers;
 
 	/// <summary>
 	/// What every pipeline layout's fixed sets need that a device's limits don't allow, or null: the storage buffers of the
@@ -528,10 +552,14 @@ public sealed unsafe partial class Device : IDisposable
 
 	/// <summary>
 	/// Why a pipeline layout whose own sets hold <paramref name="own"/> storage buffers can't be made on a device that binds
-	/// <paramref name="limit"/> in a layout, or null: the room left beside the fixed sets (<see cref="FixedStorageBuffers"/>).
+	/// <paramref name="limit"/> in a layout, or null: the room left beside the fixed sets' <paramref name="fixedBuffers"/>
+	/// (<see cref="FixedStorageBuffers"/> when not given).
 	/// </summary>
-	internal static string PipelineStorageBufferProblem( int own, uint limit ) =>
-		FixedStorageBuffers + own > limit ? $"its sets bind {own} storage buffers, and the device has room for {Math.Max( (long)limit - FixedStorageBuffers, 0 )} beside the bindless and view sets' {FixedStorageBuffers}" : null;
+	internal static string PipelineStorageBufferProblem( int own, uint limit, int fixedBuffers = -1 )
+	{
+		if ( fixedBuffers < 0 ) fixedBuffers = FixedStorageBuffers;
+		return fixedBuffers + own > limit ? $"its sets bind {own} storage buffers, and the device has room for {Math.Max( (long)limit - fixedBuffers, 0 )} beside the bindless and view sets' {fixedBuffers}" : null;
+	}
 
 	/// <summary>Storage buffers a pipeline layout may hold on this device, the fixed sets' included.</summary>
 	internal uint StorageBuffersPerLayout { get; private set; } = uint.MaxValue;

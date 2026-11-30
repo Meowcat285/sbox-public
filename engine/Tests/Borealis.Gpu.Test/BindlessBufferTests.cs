@@ -196,6 +196,26 @@ public class BindlessBufferTests
 		// A pipeline's own storage buffers, in the room left beside them
 		Assert.IsNull( Device.PipelineStorageBufferProblem( 8, 1045 ), "exactly enough" );
 		StringAssert.Contains( Device.PipelineStorageBufferProblem( 9, 1045 ), "room for 8" );
+		Assert.IsNull( Device.PipelineStorageBufferProblem( 8, 16397 + 8, 16397 ), "beside a larger raw buffer array" );
+		StringAssert.Contains( Device.PipelineStorageBufferProblem( 9, 16397 + 8, 16397 ), "room for 8" );
+	}
+
+	/// <summary>
+	/// The raw buffer array is as large as the device's limits allow, up to <see cref="Device.MaxRawBuffers"/>, leaving
+	/// pipelines' own sets <see cref="Device.RawBufferPipelineRoom"/>: skinned meshes' vertex buffers (a slot each) ran a
+	/// fixed 1,024 out and drew classic. A device with room for only the fewest keeps those.
+	/// </summary>
+	[TestMethod]
+	public void RawBufferArrayIsSizedFromTheDevicesLimits()
+	{
+		Assert.AreEqual( Device.MinRawBuffers, Device.RawBuffersFor( (uint)Device.FixedStorageBuffers ), "the fewest at the least limit" );
+		Assert.AreEqual( Device.MinRawBuffers, Device.RawBuffersFor( 2000 ) );
+		Assert.AreEqual( 4000, Device.RawBuffersFor( (uint)(4000 + Device.FixedStorageBuffers - Device.MinRawBuffers + Device.RawBufferPipelineRoom) ), "what fits beside the rest and the pipelines' room" );
+		Assert.AreEqual( Device.MaxRawBuffers, Device.RawBuffersFor( uint.MaxValue ), "up to the most" );
+
+		using var device = Create( true, new List<DeviceMessage>() );
+		Assert.AreEqual( Device.RawBuffersFor( device.StorageBuffersPerLayout ), device.RawBufferSlots, $"this device's array (its layouts bind {device.StorageBuffersPerLayout} storage buffers)" );
+		Assert.IsTrue( device.RawBufferSlots >= Device.MinRawBuffers );
 	}
 
 	static Device Create( bool updateAfterBind, List<DeviceMessage> messages )

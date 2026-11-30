@@ -26,8 +26,8 @@ internal sealed unsafe class BindlessTable : IDisposable
 	readonly SlotAllocator storage;
 	readonly SlotAllocator buffers;
 
-	/// <summary>How many raw buffers binding 63 holds.</summary>
-	public const int BufferCount = 1024;
+	/// <summary>How many raw buffers binding 63 holds (<see cref="Device.RawBuffersFor"/>).</summary>
+	public int BufferCount { get; }
 
 	public ulong SetLayout { get; }
 	public ulong Set { get; }
@@ -79,9 +79,10 @@ internal sealed unsafe class BindlessTable : IDisposable
 		}
 	}
 
-	public BindlessTable( Device device, int textureCount, int samplerCount, int storageCount, bool storageBufferUpdateAfterBind )
+	public BindlessTable( Device device, int textureCount, int samplerCount, int storageCount, int bufferCount, bool storageBufferUpdateAfterBind )
 	{
 		this.device = device;
+		BufferCount = bufferCount;
 		vk = device.Vk;
 		buffersUpdateAfterBind = storageBufferUpdateAfterBind;
 		textures = new SlotAllocator( textureCount, 2, "texture", first: 2 );
@@ -96,7 +97,7 @@ internal sealed unsafe class BindlessTable : IDisposable
 		bindings[2] = new VkDescriptorSetLayoutBinding { binding = ShaderAbi.BindlessPipelineTextures, descriptorType = VkDescriptorType.StorageBuffer, descriptorCount = 1, stageFlags = all };
 		bindings[3] = new VkDescriptorSetLayoutBinding { binding = ShaderAbi.BindlessTextures, descriptorType = VkDescriptorType.SampledImage, descriptorCount = (uint)textureCount, stageFlags = all };
 		bindings[4] = new VkDescriptorSetLayoutBinding { binding = ShaderAbi.BindlessStorageTextures, descriptorType = VkDescriptorType.StorageImage, descriptorCount = (uint)storageCount, stageFlags = Vulkan.Vk.StageCompute };
-		bindings[5] = new VkDescriptorSetLayoutBinding { binding = ShaderAbi.BindlessBuffers, descriptorType = VkDescriptorType.StorageBuffer, descriptorCount = BufferCount, stageFlags = all };
+		bindings[5] = new VkDescriptorSetLayoutBinding { binding = ShaderAbi.BindlessBuffers, descriptorType = VkDescriptorType.StorageBuffer, descriptorCount = (uint)BufferCount, stageFlags = all };
 
 		// Picked as the device is made: without update-after-bind for storage buffers (the device admits none it lacks the
 		// rest for), the buffer bindings still update while unused, which descriptorBindingUpdateUnusedWhilePending (required)
@@ -123,7 +124,7 @@ internal sealed unsafe class BindlessTable : IDisposable
 
 		var sizes = stackalloc VkDescriptorPoolSize[4];
 		sizes[0] = new VkDescriptorPoolSize { type = VkDescriptorType.Sampler, descriptorCount = (uint)samplerCount };
-		sizes[1] = new VkDescriptorPoolSize { type = VkDescriptorType.StorageBuffer, descriptorCount = 2 + BufferCount };
+		sizes[1] = new VkDescriptorPoolSize { type = VkDescriptorType.StorageBuffer, descriptorCount = 2 + (uint)BufferCount };
 		sizes[2] = new VkDescriptorPoolSize { type = VkDescriptorType.SampledImage, descriptorCount = (uint)textureCount };
 		sizes[3] = new VkDescriptorPoolSize { type = VkDescriptorType.StorageImage, descriptorCount = (uint)storageCount };
 

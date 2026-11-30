@@ -1090,7 +1090,7 @@ public sealed unsafe partial class Device
 				foreach ( var slot in LiveLayout( sets[set] ).Slots ) if ( slot.Type == BindingType.StorageBuffer ) own += Math.Max( slot.Count, 1 );
 			}
 
-			if ( PipelineStorageBufferProblem( own, StorageBuffersPerLayout ) is { } problem ) throw new GpuException( $"A pipeline layout can't be made: {problem}" );
+			if ( PipelineStorageBufferProblem( own, StorageBuffersPerLayout, fixedStorageBuffers ) is { } problem ) throw new GpuException( $"A pipeline layout can't be made: {problem}" );
 
 			var setLayouts = stackalloc ulong[ShaderAbi.SetCount] { key.Sets.Item1, key.Sets.Item2, key.Sets.Item3, key.Sets.Item4, Bindless.SetLayout, Get( ViewSetLayout ).SetLayout };
 			var push = new VkPushConstantRange { stageFlags = key.PushStages, size = ShaderAbi.PushConstantSize };

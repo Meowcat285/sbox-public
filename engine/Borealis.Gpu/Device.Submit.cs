@@ -1809,7 +1809,7 @@ public sealed unsafe partial class Device
 	/// first time it's asked for and freed with the buffer. Ask before recording work that reads it, at any time: the slot
 	/// is written while no recorded or submitted work reads it, which every device Borealis.Gpu admits allows.
 	/// </summary>
-	public int BindlessIndex( BufferHandle buffer ) => TryBindlessIndex( buffer, out var slot ) ? slot : throw new GpuException( $"The bindless table is out of raw buffer slots ({BindlessTable.BufferCount})" );
+	public int BindlessIndex( BufferHandle buffer ) => TryBindlessIndex( buffer, out var slot ) ? slot : throw new GpuException( $"The bindless table is out of raw buffer slots ({Bindless.BufferCount})" );
 
 	/// <summary>
 	/// Bumped as a raw buffer slot is written on a device without update-after-bind for storage buffers: a list binds the
@@ -1818,7 +1818,7 @@ public sealed unsafe partial class Device
 	internal int BindlessEpoch;
 
 	/// <summary>How many slots the bindless raw buffer array has.</summary>
-	public int RawBufferSlots => BindlessTable.BufferCount;
+	public int RawBufferSlots => Bindless.BufferCount;
 
 	/// <summary>
 	/// As <see cref="BindlessIndex(BufferHandle)"/>, or false when no more than <paramref name="reserve"/> slots of the raw
