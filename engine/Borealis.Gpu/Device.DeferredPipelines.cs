@@ -98,8 +98,8 @@ public sealed unsafe partial class Device
 
 	/// <summary>
 	/// A pipeline made on the builder threads after everything else they make (pipelines draws skip, parts made ahead and
-	/// guessed), the lowest <paramref name="order"/> first, for a draw that may want it later: a stand-in for pipelines that
-	/// aren't made yet. <see cref="IsReady"/> says when it's made; a command list skips draws with it until then, as for
+	/// guessed), and only while no pipeline a draw skips is pending, the lowest <paramref name="order"/> first, for a draw
+	/// that may want it later: a stand-in for pipelines that aren't made yet. <see cref="IsReady"/> says when it's made; a command list skips draws with it until then, as for
 	/// <see cref="GraphicsPipelineInfo.SkipUntilReady"/>, but it isn't one <see cref="DeferredPipelines"/> counts. Not made
 	/// if the device stops first.
 	/// </summary>
@@ -141,6 +141,12 @@ public sealed unsafe partial class Device
 	long aheadTicks;
 
 	int buildingAheadPipelines;
+
+	/// <summary>
+	/// A pipeline made ahead can start: only once no pipeline a draw skips is queued or being made, so they never take
+	/// builders from those (a load's, a new value's). Under the build queue's lock.
+	/// </summary>
+	bool AheadPipelineReady => aheadQueue.Count > 0 && buildQueue.Count == 0 && buildingDeferred == 0;
 
 	/// <summary>Wait until every pipeline asked for ahead so far is made, or the timeout passes; false if it passed. For tests.</summary>
 	public bool WaitForPipelinesAhead( TimeSpan timeout )
@@ -729,7 +735,7 @@ public sealed unsafe partial class Device
 			lock ( buildQueue )
 			{
 				// Parts made ahead never take the last builders: a draw's pipeline asked for meanwhile starts at once
-				while ( (holdBuilders || urgentQueue.Count == 0 && buildQueue.Count == 0 && (prepareQueue.Count == 0 && speculativeQueue.Count == 0 && aheadQueue.Count == 0 || buildingAhead >= AheadLimit)) && !stopBuilding ) Monitor.Wait( buildQueue );
+				while ( (holdBuilders || urgentQueue.Count == 0 && buildQueue.Count == 0 && (prepareQueue.Count == 0 && speculativeQueue.Count == 0 && !AheadPipelineReady || buildingAhead >= AheadLimit)) && !stopBuilding ) Monitor.Wait( buildQueue );
 				if ( stopBuilding ) return;
 
 				// Pipelines draws skip first, in the order asked for, each made by one builder; a fragment part split off for one
