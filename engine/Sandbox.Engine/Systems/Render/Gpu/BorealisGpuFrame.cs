@@ -636,7 +636,15 @@ internal sealed class BorealisGpuFrame : IDisposable
 	/// says (<see cref="Sandbox.Rendering.StageInputs.Depth"/>); the output still resolves it if a step there reads it. A
 	/// single-sampled frame always binds its depth: that costs nothing.
 	/// </summary>
-	public Graphics.Scope Begin( BorealisGpuView view, bool depth )
+	public Graphics.Scope Begin( BorealisGpuView view, bool depth ) => Begin( view, depth, null, null );
+
+	/// <summary>
+	/// <see cref="Begin(BorealisGpuView, bool)"/> for a camera's steps over its frame, as native's hook layers draw in their
+	/// view: <paramref name="cameraAttributes"/> (<c>SceneCamera.Attributes</c>, with what <c>Scene.RenderAttributes</c> set)
+	/// under what the block sets, and the view set <paramref name="frameContext"/> wrote for the frame (the view's environment,
+	/// lights, clusters and shadows) bound, so a post process reads the sun, the fog and the clusters as the scene did.
+	/// </summary>
+	public Graphics.Scope Begin( BorealisGpuView view, bool depth, RenderAttributes cameraAttributes, Borealis.Gpu.GpuContext frameContext )
 	{
 		frameTarget = StageTarget( Color, Multisampled ? null : Depth );
 		if ( view is not null ) view.Target = frameTarget;
@@ -665,7 +673,10 @@ internal sealed class BorealisGpuFrame : IDisposable
 			if ( view is null ) Graphics.RenderTarget = frameTarget;
 			else view.Bind();
 
+			if ( frameContext is BackendContext context ) backend.BindViewSet( context.FrameViewSet );
+
 			var attributes = Graphics.Attributes;
+			cameraAttributes?.MergeTo( attributes );
 			attributes.SetDataShared( ViewConstantsName, constants );
 
 			// What reads the view's depth through Depth::Get; the previous frame's aliases it, as Borealis's does. Borealis's own

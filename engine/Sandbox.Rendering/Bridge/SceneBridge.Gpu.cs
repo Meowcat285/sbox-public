@@ -497,7 +497,7 @@ internal sealed partial class SceneBridge
 		{
 			// The stages' draws tell which of their materials use depth (MaterialDepthUse), which the next frame's plan reads
 			backend.NotesDepthUse = true;
-			using ( frame.Begin( gpuView, depth: false ) )
+			using ( frame.Begin( gpuView, depth: false, camera.Attributes, state.System.FrameContext ) )
 			{
 				// In the block: what draws there follows the view's switches (post processing, debug views)
 				plan.ResolveFrame( new StagePlan.FrameSetup

@@ -995,6 +995,15 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	internal void LendNextBlock( GpuCommandList list ) => lendNext = list;
 
 	/// <summary>
+	/// What the block being recorded draws and dispatches from now on reads <paramref name="viewSet"/> as its view set (the
+	/// view's environment, lights, clusters and shadows), as a frame's lent list has it, rather than the device's empty one.
+	/// </summary>
+	internal void BindViewSet( BindingSetHandle viewSet )
+	{
+		if ( list is not null && viewSet.IsValid ) list.SetViewSet( viewSet );
+	}
+
+	/// <summary>
 	/// Draw with a lent frame's transform buffer as <c>g_TransformBuffer</c> (under the draws' own attributes) and its instance
 	/// ids at <paramref name="offset"/> bytes (<see cref="ShaderDrawer.InstanceIds"/>), as a custom object inside Borealis's
 	/// frame draws on Source 2. Default handles stop.

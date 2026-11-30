@@ -659,6 +659,13 @@ internal sealed partial class BackendContext : GpuContext
 		recording?.List.SetViewSet( viewSet );
 	}
 
+	/// <summary>
+	/// The view set this frame context wrote this frame (<see cref="WriteViewSet"/>), for what draws over the frame after it
+	/// in a list of its own (the camera's post processing): default until it's written. It lives until the frame after next
+	/// writes another.
+	/// </summary>
+	internal BindingSetHandle FrameViewSet => (frame ?? this).viewSet;
+
 	/// <summary>Bind the frame's view set on <paramref name="list"/>, once it has one.</summary>
 	void BindViewSet( CommandList list )
 	{
