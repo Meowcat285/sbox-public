@@ -608,6 +608,9 @@ public sealed class RenderView
 		c.ToneMapScalarGamma = 1.0f;
 
 		c.CameraPositionWs = Position;
+
+		// A view of one eye: its middle eye is the camera, as native fills it (legacy shading measures facing from it)
+		c.MiddleEyePositionWs = Position;
 		c.CameraDirWs = Rotation.Forward;
 		c.CameraUpDirWs = Rotation.Up;
 		c.Time = time;

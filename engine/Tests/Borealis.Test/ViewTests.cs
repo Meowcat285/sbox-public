@@ -36,6 +36,22 @@ public class ViewTests
 	/// jitter (as <c>CFrustum::SetProjectionJitter</c> moves both), and the constants after the upscale have none, at the
 	/// display size.
 	/// </summary>
+	/// <summary>
+	/// A view's middle eye (<c>g_vMiddleEyePositionWs</c>) is its camera, as native fills it for a view of one eye: it read
+	/// the origin, and specular occlusion by facing (<c>PowerSpecularOcclusion</c>) faced every surface from there.
+	/// </summary>
+	[TestMethod]
+	public void TheMiddleEyeIsTheCamera()
+	{
+		var view = LookingDownX();
+		view.Position = new Vector3( 10, -20, 30 );
+		view.Update();
+		var c = new ViewConstants();
+		view.FillConstants( ref c, new Vector2( 64, 64 ), 0 );
+		Assert.AreEqual( new Vector3( 10, -20, 30 ), c.MiddleEyePositionWs );
+		Assert.AreEqual( c.CameraPositionWs, c.MiddleEyePositionWs );
+	}
+
 	[TestMethod]
 	public void JitterOffsetsProjectionAndReprojection()
 	{
