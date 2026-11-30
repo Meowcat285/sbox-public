@@ -1523,8 +1523,8 @@ internal sealed partial class AggregateRenderFeature
 			if ( settles && !member.IsStatic && restlessAggregates.ContainsKey( aggregate ) ) continue;
 
 			// A swaying one never settles, as a swaying mesh doesn't: what's drawn over the cache draws it (its fragments are
-			// one draw, so it sways whole)
-			if ( shadow && LeavesOutAnimating( casters, aggregate ) ) continue;
+			// one draw, so it sways whole). Nor does it cast at all while swaying casters don't (ShadowSettings.AnimatedCasters)
+			if ( shadow && (LeavesOutAnimating( casters, aggregate ) || (aggregate.AnimatesVertices && RenderHost.Current?.Shadows.AnimatedCasters == false)) ) continue;
 
 			var fragments = aggregate.Fragments;
 			long indices = 0;

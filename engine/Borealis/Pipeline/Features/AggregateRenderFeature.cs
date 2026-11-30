@@ -52,7 +52,12 @@ internal sealed partial class AggregateRenderFeature : RenderFeature
 
 	internal override bool DrawsShadows => true;
 
-	internal override bool CastsShadow( RenderObject obj ) => obj.LayerMatch == LayerMatch.None && obj is AggregateObject { CastShadows: true };
+	/// <summary>
+	/// Only enabled casters without an exclusive layer match enter shadow maps, and ones whose material sways only while
+	/// <see cref="Shadows.ShadowSettings.AnimatedCasters"/> is on, as a swaying mesh's.
+	/// </summary>
+	internal override bool CastsShadow( RenderObject obj ) => obj.LayerMatch == LayerMatch.None && obj is AggregateObject { CastShadows: true }
+		&& (!obj.AnimatesVertices || RenderHost.Current?.Shadows.AnimatedCasters != false);
 
 	/// <summary>
 	/// A view's batches, after <see cref="Prepare"/> - for the tests.

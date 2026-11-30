@@ -744,7 +744,7 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 			}
 
 			// The weights the frame morphs with, taken with its pose
-			(mesh.MorphSource as GpuSceneModelMorphs)?.Take();
+			if ( (mesh.MorphSource as GpuSceneModelMorphs)?.Take() == true ) mesh.ShapeChanged();
 
 			// Native bounds include deformation padding.
 			var volumes = MemoryMarshal.Cast<SceneDeformationVolumeData, DeformationVolume>( model.DeformationVolumes );

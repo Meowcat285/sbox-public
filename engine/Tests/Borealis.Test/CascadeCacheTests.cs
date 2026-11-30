@@ -676,6 +676,68 @@ public class CascadeCacheTests
 		Assert.IsTrue( Settled(), "a pose written isn't drawn yet" );
 		box.TakePose();
 		Assert.IsFalse( Settled(), "posed in place: settling again" );
+
+		// Back to whole poses with the pose drawn now: the same, nothing changes; none restores the bind pose, which does.
+		// Moved this often since it settled, it's restless: a long quiet
+		SettledCasters.Tick( time += 0.01f );
+		SettledCasters.Tick( time += SettledCasters.RestlessSeconds + 1 );
+		Assert.IsTrue( Settled(), "settled" );
+		box.SetBones( [new Transform( Vector3.Down )] );
+		Assert.IsTrue( Settled(), "the pose posed in place, set whole: the same pose" );
+		box.PoseBoneMatrices( 1 )[0] = Matrix3x4.From( new Transform( Vector3.Down ) );
+		box.TakePose();
+		box.SetBones( [] );
+		Assert.AreEqual( 0, box.BoneMatrices.Length, "no bones after a pose in place: the bind pose again" );
+		Assert.IsFalse( Settled(), "a new shape: settling again" );
+	}
+
+	/// <summary>
+	/// A skinned caster's shape changes where it stands without its pose changing when its flex weights
+	/// (<see cref="MeshObject.ShapeChanged"/>), deformation volumes or anchors change: one that isn't static starts settling
+	/// again, its old shape drawn out of the far cascade's cache and it drawn over it; the same volumes again change nothing.
+	/// </summary>
+	[TestMethod]
+	public void AShapeChangeWithoutANewPoseUnsettlesACaster()
+	{
+		var world = SunWorld();
+		var bounds = new BBox( new Vector3( -20 ), new Vector3( 20 ) );
+		var prop = new MeshObject( TestSkinnedMesh( 1 ), new Transform( new Vector3( 300, 0, 0 ) ) ) { LocalBounds = bounds };
+		world.Add( prop );
+		var view = LookingDownX();
+		using var system = new RenderSystem();
+		var mesh = system.GetFeature<MeshRenderFeature>();
+		var far = default( ShadowMapper.FarCascade );
+
+		void Settle()
+		{
+			SettledCasters.Reset( settled: true );
+			CollectAndPrepare( system, world, view );
+			far ??= ShadowMapper.FarCaches.Single();
+			far.DrawnAt -= SettledCasters.Seconds;
+			CollectAndPrepare( system, world, view );
+			CollectAndPrepare( system, world, view );
+			Assert.IsFalse( FarView( system ).Visible( mesh ).Contains( prop.Index ), "settled into the cache" );
+		}
+
+		void Changes( string what, Action change )
+		{
+			Settle();
+			change();
+			CollectAndPrepare( system, world, view );
+			Assert.IsTrue( FarView( system ).Visible( mesh ).Contains( prop.Index ), $"{what}: drawn over the cache" );
+			Assert.IsTrue( far.CellsDrawn > 0, $"{what}: its cells drawn again" );
+		}
+
+		SettledCasters.Tick( 1e6f );
+		CollectAndPrepare( system, world, view );
+		Changes( "flex weights", prop.ShapeChanged );
+		Changes( "anchors", () => prop.DeformationAnchors = [new Vector4( 1, 0, 0, 0 )] );
+		Changes( "volumes", () => prop.DeformationVolumes = [default( DeformationVolume )] );
+
+		Settle();
+		prop.DeformationAnchors = [new Vector4( 1, 0, 0, 0 )];
+		CollectAndPrepare( system, world, view );
+		Assert.IsFalse( FarView( system ).Visible( mesh ).Contains( prop.Index ), "the same anchors again: still in the cache" );
 	}
 
 	/// <summary>

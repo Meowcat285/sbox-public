@@ -382,20 +382,20 @@ public sealed class MeshObject : RenderObject
 	/// </summary>
 	public void SetBones( ReadOnlySpan<Transform> worldBones )
 	{
-		var changed = bones.Length != worldBones.Length;
-		if ( changed )
-		{
-			bones = new Transform[worldBones.Length];
-			boneMatrices = new Matrix3x4[worldBones.Length];
-		}
-
+		// The transforms and the drawn matrices sized each on their own: a pose written in place (PoseBoneMatrices) empties
+		// the transforms but leaves its matrices drawn, which is what this pose is compared with. None is the bind pose
+		if ( bones.Length != worldBones.Length ) bones = new Transform[worldBones.Length];
+		var changed = boneMatrices.Length != worldBones.Length;
+		var matrices = changed ? new Matrix3x4[worldBones.Length] : boneMatrices;
 		for ( int i = 0; i < worldBones.Length; i++ )
 		{
 			var matrix = Matrix3x4.From( worldBones[i] );
-			changed |= !SameMatrix( boneMatrices[i], matrix );
+			changed |= !SameMatrix( matrices[i], matrix );
 			bones[i] = worldBones[i];
-			boneMatrices[i] = matrix;
+			matrices[i] = matrix;
 		}
+
+		boneMatrices = matrices;
 
 		// Set whole here: a pose written in place before it isn't taken over this one
 		posePending = false;
@@ -447,6 +447,12 @@ public sealed class MeshObject : RenderObject
 	}
 
 	/// <summary>
+	/// Its shape changed where it stands without its pose changing: new flex weights (<c>SceneModelMorphs.Take</c>), as a new
+	/// pose does (<see cref="Posed"/>). Deformation volumes and anchors say so themselves.
+	/// </summary>
+	internal void ShapeChanged() => Posed();
+
+	/// <summary>
 	/// <see cref="Bones"/> as matrices.
 	/// </summary>
 	internal ReadOnlySpan<Matrix3x4> BoneMatrices => boneMatrices;
@@ -471,8 +477,12 @@ public sealed class MeshObject : RenderObject
 		{
 			// Deformed or not decides how it instances
 			var deformed = field.Length > 0 != value.Length > 0;
+			var shaped = !field.AsSpan().SequenceEqual( value );
 			field = value;
 			if ( deformed ) DrawChanged();
+
+			// They move its vertices where it stands: a settled cache can't keep the old shape
+			if ( shaped ) Posed();
 		}
 	} = [];
 
@@ -480,7 +490,16 @@ public sealed class MeshObject : RenderObject
 	/// A model-space anchor per model bone the volumes move it rigidly by (<c>SceneModel.DeformationAnchors</c>),
 	/// or none to deform it as usual.
 	/// </summary>
-	internal Vector4[] DeformationAnchors { get; set; } = [];
+	internal Vector4[] DeformationAnchors
+	{
+		get;
+		set
+		{
+			var shaped = !field.AsSpan().SequenceEqual( value );
+			field = value;
+			if ( shaped ) Posed();
+		}
+	} = [];
 
 	/// <summary>
 	/// Whether any volumes deform it (<see cref="DeformationVolumes"/>).

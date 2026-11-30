@@ -41,6 +41,12 @@ public class ShadowSettings
 	/// </summary>
 	public virtual int MaxUpdatesPerFrame { get; set; } = 8;
 
+	/// <summary>
+	/// The most megabytes of shadow map textures held before pooled maps are freed and local maps stop growing (they keep the
+	/// size they have); 0 for no cap.
+	/// </summary>
+	public virtual int MaxResidentMegabytes { get; set; } = 512;
+
 	/// <summary>Rasterizer depth bias for shadow views; more negative is stronger.</summary>
 	public virtual int DepthBias { get; set; } = -1;
 

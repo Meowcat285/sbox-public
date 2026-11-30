@@ -341,11 +341,20 @@ internal sealed class ShadowMap : IDisposable
 	/// </summary>
 	public ulong UsedFrame { get; set; }
 
-	public GpuTexture Texture => texture ??= device.CreateTexture( TextureDesc.Target( Resolution, Resolution, Format ) with { Cube = IsCube },
-		IsCube ? "Shadow Cube" : $"ShadowPool_{Resolution}" );
+	public GpuTexture Texture
+	{
+		get
+		{
+			if ( texture is not null ) return texture;
+			texture = device.CreateTexture( TextureDesc.Target( Resolution, Resolution, Format ) with { Cube = IsCube }, IsCube ? "Shadow Cube" : $"ShadowPool_{Resolution}" );
+			System.Threading.Interlocked.Add( ref device.ShadowMapBytes, Bytes );
+			return texture;
+		}
+	}
 
 	public void Dispose()
 	{
+		if ( texture is not null ) System.Threading.Interlocked.Add( ref device.ShadowMapBytes, -Bytes );
 		texture?.Dispose();
 		texture = null;
 		IsDisposed = true;

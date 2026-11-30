@@ -48,6 +48,7 @@ internal readonly struct ShadowLimits
 {
 	public int MaxShadows { get; init; }
 	public int MaxResolution { get; init; }
+	public int MaxResidentMegabytes { get; init; }
 	public int Filter { get; init; }
 	public int MaxCascades { get; init; }
 	public int MaxCascadeResolution { get; init; }
@@ -66,6 +67,7 @@ internal readonly struct ShadowLimits
 	{
 		MaxShadows = settings.MaxShadows,
 		MaxResolution = settings.MaxResolution,
+		MaxResidentMegabytes = settings.MaxResidentMegabytes,
 		Filter = settings.Filter,
 		MaxCascades = settings.MaxCascades,
 		MaxCascadeResolution = settings.MaxCascadeResolution,

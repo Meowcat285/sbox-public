@@ -428,7 +428,6 @@ public sealed partial class RenderSystem : IDisposable
 		using ( Zones.Prepare.Start() ) Prepare( world, view );
 
 		stats.Lights = lightBinner.Count;
-		stats.ShadowResidentBytes = shadows.ResidentBytes;
 		if ( frame.DebugViews != DebugViews.None ) DescribeCulling( world, view, stats );
 
 		var prepared = Stopwatch.GetTimestamp();
@@ -617,6 +616,8 @@ public sealed partial class RenderSystem : IDisposable
 		stats.DrawMs = Stopwatch.GetElapsedTime( prepared, drawn ).TotalMilliseconds;
 		if ( OcclusionActive )
 			stats.ObjectsOcclusionCulled = Occlusion.Culled;
+		// After setup made this frame's shadow textures
+		stats.ShadowResidentBytes = shadows.ResidentBytes;
 		Stats = stats;
 
 		if ( plan is not null )

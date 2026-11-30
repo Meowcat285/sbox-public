@@ -145,6 +145,9 @@ public abstract class GpuDevice
 	/// </summary>
 	internal virtual bool DrawsSettledResident => false;
 
+	/// <summary>The bytes of its shadow maps' textures, as each is made and freed (<see cref="Shadows.ShadowMap.Bytes"/>).</summary>
+	internal long ShadowMapBytes;
+
 	/// <summary>
 	/// Whether a resident mesh's draws with this material can be drawn GPU-driven in every pass (its shader has GPU-driven
 	/// variants): a draw the device leaves would go undrawn, so a mesh with one isn't made resident.

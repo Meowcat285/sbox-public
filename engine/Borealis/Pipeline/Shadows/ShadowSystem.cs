@@ -314,11 +314,21 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 		foreach ( var face in faces )
 			plain &= !DrawsOnTop( face );
 
-		if ( plain && copiedCaches.TryGetValue( map, out var held ) && held == new CopiedCache( source, source.Version, map.Version ) ) return;
+		// Faces left out weren't drawn after all: what the mapper counted for them goes back to the frame's budget
+		if ( plain && copiedCaches.TryGetValue( map, out var held ) && held == new CopiedCache( source, source.Version, map.Version ) )
+		{
+			mapper.Refund( map, faces.Length );
+			return;
+		}
 
 		for ( int i = 0; i < faces.Length; i++ )
 		{
-			if ( i > 0 && !DrawsOnTop( faces[i] ) ) continue;
+			if ( i > 0 && !DrawsOnTop( faces[i] ) )
+			{
+				mapper.Refund( map, 1 );
+				continue;
+			}
+
 			map.Version++;
 			drawn.Add( faces[i] );
 		}
@@ -784,25 +794,11 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 	internal SharedShadowTargets Shared { get; set; }
 
 	/// <summary>
-	/// The bytes of the shadow maps its shadows hold (<see cref="RenderStats.ShadowResidentBytes"/>): its device's cache's, as of
-	/// this frame (<see cref="ShadowCache.ResidentBytes"/>), and the cascade and extra sun targets it draws into.
+	/// The bytes of its device's shadow map textures (<see cref="RenderStats.ShadowResidentBytes"/>, <see cref="ShadowCache.ResidentBytes"/>):
+	/// every renderer's local maps, caches, pool, far caches, cascade and extra sun targets on it.
 	/// </summary>
-	internal long ResidentBytes
-	{
-		get
-		{
-			var bytes = mapper.Cache.ResidentBytes;
-			foreach ( var target in cascadeTargets ) bytes += target?.Bytes ?? 0;
-			foreach ( var target in extraSunTargets ) bytes += target?.Bytes ?? 0;
-			if ( Shared is { } shared )
-			{
-				foreach ( var target in shared.Cascades ) bytes += target?.Bytes ?? 0;
-				foreach ( var target in shared.ExtraSuns ) bytes += target?.Bytes ?? 0;
-			}
+	internal long ResidentBytes => mapper.Cache.ResidentBytes;
 
-			return bytes;
-		}
-	}
 
 	/// <summary>
 	/// The shared targets, unless another system's shadows drawn into them aren't submitted yet: then this frame draws into its own.

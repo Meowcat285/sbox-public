@@ -647,8 +647,8 @@ public class ShadowCacheTests
 			Assert.AreEqual( 12, system.ShadowMaps.Passes.Length, "one light's cache and map" );
 			Assert.AreEqual( 1, StaticCacheViews( system ) / 6 );
 
-			var texels = system.ShadowMaps.Passes.ToArray().Sum( p => (long)p.View.Viewport.Width * (long)p.View.Viewport.Height );
-			Assert.AreEqual( (12, texels), (cache.Spent.Faces, cache.Spent.Texels), "counted as the faces and texels drawn" );
+			var texels = system.ShadowMaps.Drawn.ToArray().Sum( p => (long)p.View.Viewport.Width * (long)p.View.Viewport.Height );
+			Assert.AreEqual( (system.ShadowMaps.Drawn.Length, texels), (cache.Spent.Faces, cache.Spent.Texels), "counted as the faces and texels the GPU draws, the faces left out given back" );
 		}
 		finally
 		{

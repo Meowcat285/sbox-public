@@ -41,16 +41,19 @@ public class AggregateTests
 	[TestMethod]
 	public void SwayingAggregatesStayOutOfLightCaches()
 	{
-		foreach ( var resident in new[] { false, true } )
+		foreach ( var (resident, settled) in new[] { (false, false), (true, false), (true, true) } )
 		{
 			var device = HeadlessRenderHost.Headless;
 			device.ResidentAggregates = resident;
+			device.SettledResident = settled;
 			try
 			{
 				using var sways = new ShadowCacheTests.AnimatingMaterial { Animates = true };
-				AggregateObject Make( GpuMaterial material, float y, bool isStatic ) => new( new RenderMesh( UnitBox, [[new RenderMesh.Draw( 0, 0, 0, 36, 24, 0, material )]] ),
-					[Fragment( 0, new Vector3( 100, y, -20 ), size: 3 )] )
-				{ IsStatic = isStatic };
+				AggregateObject Make( GpuMaterial material, float y, bool isStatic )
+				{
+					var mesh = new RenderMesh( UnitBox, [[new RenderMesh.Draw( 0, 0, 0, 36, 24, 0, material )]] );
+					return new AggregateObject( mesh, [Fragment( 0, new Vector3( 100, y, -20 ), size: 3 )] ) { IsStatic = isStatic };
+				}
 
 				var world = new RenderWorld();
 				world.Lighting.SunColor = Color.Black;
@@ -81,10 +84,32 @@ public class AggregateTests
 				Assert.IsTrue( Cached( plain ), $"resident {resident}: the plain aggregate is in it" );
 				Assert.IsFalse( Cached( staticSway ) || Cached( movingSway ), $"resident {resident}: neither swaying one is" );
 				Assert.IsTrue( Live( staticSway ) && Live( movingSway ), $"resident {resident}: both are drawn over it" );
+				if ( settled )
+				{
+					var fill = system.ShadowMaps.Passes.ToArray().Where( p => p.StaticFilter is StaticFilter.Settled ).ToArray();
+					Assert.IsTrue( fill.Any( p => feature.ResidentFor( p ) is { } list && list.Batches.Any( b => b.Aggregate == plain ) ), "settled resident: the plain one is in the fill's resident list" );
+				}
+
+				// Swaying casters off (foliage shadows on Low): neither swaying one casts at all, live or cached; the plain one does
+				var animated = RenderHost.Current.Shadows.AnimatedCasters;
+				RenderHost.Current.Shadows.AnimatedCasters = false;
+				try
+				{
+					CollectAndPrepare( system, world, view );
+					CollectAndPrepare( system, world, view );
+					bool Casts( AggregateObject a ) => system.ShadowMaps.Passes.ToArray().Any( p => In( p, a ) );
+					Assert.IsFalse( Casts( staticSway ) || Casts( movingSway ), $"resident {resident} settled {settled}: no swaying shadow with the setting off" );
+					Assert.IsTrue( Casts( plain ) || system.ShadowMaps.Passes.ToArray().All( p => p.StaticFilter == StaticFilter.Unsettled ), "the plain one still casts" );
+				}
+				finally
+				{
+					RenderHost.Current.Shadows.AnimatedCasters = animated;
+				}
 			}
 			finally
 			{
 				device.ResidentAggregates = false;
+				device.SettledResident = false;
 			}
 		}
 	}

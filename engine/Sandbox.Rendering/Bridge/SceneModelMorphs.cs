@@ -22,9 +22,9 @@ internal sealed class GpuSceneModelMorphs( SceneModel source, Borealis.Backend.B
 	/// <summary>
 	/// On the main thread where the object's pose is taken (the sync point): the weights the frame handed over morphs with.
 	/// </summary>
-	public void Take()
+	public bool Take()
 	{
-		if ( !Source.IsValid() ) return;
+		if ( !Source.IsValid() ) return false;
 
 		var count = Source.GetFlexControllerWeights( taken );
 		if ( count > taken.Length )
@@ -37,8 +37,17 @@ internal sealed class GpuSceneModelMorphs( SceneModel source, Borealis.Backend.B
 		count = Math.Min( Math.Min( count, taken.Length ), names.Count );
 		if ( takenNames.Length < count ) takenNames = new string[taken.Length];
 		for ( int i = 0; i < count; i++ ) takenNames[i] = taken[i] != 0 ? names.GetName( i ) : null;
+
+		// Whether the weights changed since the last take: a new shape where it stands, which settled shadow caches can't keep
+		var changed = count != takenCount || !taken.AsSpan( 0, count ).SequenceEqual( last.AsSpan( 0, Math.Min( count, last.Length ) ) );
+		if ( last.Length < taken.Length ) last = new float[taken.Length];
+		taken.AsSpan( 0, count ).CopyTo( last );
 		takenCount = count;
+		return changed;
 	}
+
+	// The weights the last take took, to tell a change from the same weights again
+	float[] last = [];
 
 	public int Queue( GpuMesh mesh, int modelMesh )
 	{

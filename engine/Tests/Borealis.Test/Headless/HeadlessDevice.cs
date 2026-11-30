@@ -118,6 +118,14 @@ internal sealed class HeadlessDevice : GpuDevice
 
 	internal override bool DrawsAggregatesGpuDriven => ResidentAggregates;
 
+	/// <summary>
+	/// With <see cref="ResidentAggregates"/>, whether it claims to take a cache's settled casters on the GPU by when each last
+	/// moved (<see cref="GpuDevice.DrawsSettledResident"/>), as the backend does. Off by default.
+	/// </summary>
+	public bool SettledResident { get; set; }
+
+	internal override bool DrawsSettledResident => ResidentAggregates && SettledResident;
+
 	/// <summary>Whether views draw into depth without a stencil until a material needs one (<see cref="GpuDevice.KnowsStencilUse"/>).</summary>
 	public bool StencilUse { get; set; }
 
