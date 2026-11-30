@@ -148,6 +148,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		} );
 
 		gpu.Profiler = new TraceZones();
+		Borealis.Source2.Compression.Meshopt.Profiler = gpu.Profiler;
 
 		// Streamed textures' new images swapped in at most once a second, as each swap waits for the GPU
 		gpu.ReplaceAfterSeconds = 1;

@@ -1,0 +1,65 @@
+using System.IO;
+using System.Runtime.InteropServices;
+
+namespace Borealis.Source2.Compression;
+
+/// <summary>
+/// The engine's <c>meshopt</c> shared library (<c>src/meshopt</c>: <c>meshopt.dll</c>, <c>libmeshopt.so</c> in
+/// <c>game/bin/&lt;platform&gt;</c>), meshoptimizer with its C API exported: found once, for the model decoders here and
+/// Borealis.Backend's meshlet building and simplification. The library is built without its asserts (a failed one would
+/// hang the process on an abort dialog), so callers check their inputs.
+/// </summary>
+internal static class MeshoptLibrary
+{
+	/// <summary>The library's name as <c>DllImport</c> asks for it.</summary>
+	public const string Name = "meshopt";
+
+	static readonly object loadLock = new();
+	static IntPtr handle;
+	static bool tried;
+
+	/// <summary>Where to look first for the library; the engine's native folder beside the application otherwise.</summary>
+	public static string Directory { get; set; }
+
+	/// <summary>Whether the library is there to call.</summary>
+	public static bool Available => Load() != IntPtr.Zero;
+
+	/// <summary>The library's handle, or zero when it isn't found. Looks once.</summary>
+	public static IntPtr Load()
+	{
+		lock ( loadLock )
+		{
+			if ( tried ) return handle;
+			tried = true;
+			var file = OperatingSystem.IsWindows() ? $"{Name}.dll" : OperatingSystem.IsMacOS() ? $"lib{Name}.dylib" : $"lib{Name}.so";
+			foreach ( var directory in Candidates() )
+			{
+				var path = Path.Combine( directory, file );
+				if ( File.Exists( path ) && NativeLibrary.TryLoad( path, out handle ) ) return handle;
+			}
+
+			return handle = IntPtr.Zero;
+		}
+	}
+
+	/// <summary>An export's address; throws when the library or the export isn't there.</summary>
+	public static IntPtr Export( string name )
+	{
+		var library = Load();
+		if ( library == IntPtr.Zero ) throw new DllNotFoundException( $"The engine's {Name} library wasn't found beside {AppContext.BaseDirectory}" );
+		return NativeLibrary.GetExport( library, name );
+	}
+
+	static IEnumerable<string> Candidates()
+	{
+		if ( !string.IsNullOrEmpty( Directory ) ) yield return Directory;
+
+		// game/bin/managed beside game/bin/<platform>, and any game folder above the application (the tests' output)
+		var native = OperatingSystem.IsWindows() ? "win64" : OperatingSystem.IsMacOS() ? "osxarm64" : "linuxsteamrt64";
+		for ( var dir = new DirectoryInfo( AppContext.BaseDirectory ); dir is not null; dir = dir.Parent )
+		{
+			yield return Path.Combine( dir.FullName, native );
+			yield return Path.Combine( dir.FullName, "game", "bin", native );
+		}
+	}
+}
