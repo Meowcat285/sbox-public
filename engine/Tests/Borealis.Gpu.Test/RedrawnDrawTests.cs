@@ -147,6 +147,67 @@ public class RedrawnDrawTests : GpuTest
 	}
 
 	/// <summary>
+	/// With variants made where they're asked for, as the game's <c>-wait-for-shaders</c> sets for tests and captures, a
+	/// dispatch redrawn every frame runs the first time it's asked, its variant made there rather than on a worker.
+	/// </summary>
+	[TestMethod]
+	[DoNotParallelize]
+	public void RedrawnDispatchesRunAtOnceWhenVariantsAreMadeWhereAsked()
+	{
+		var aside = ShaderDrawer.MakeVariantsAside;
+		ShaderDrawer.MakeVariantsAside = false;
+		try
+		{
+			RunRedrawnDispatchAtOnce();
+		}
+		finally
+		{
+			ShaderDrawer.MakeVariantsAside = aside;
+		}
+	}
+
+	void RunRedrawnDispatchAtOnce()
+	{
+		using var backend = new BackendDevice( Device );
+		using var drawer = new ShaderDrawer( backend );
+		var sprite = backend.Shaders.Load( "shaders/sprite/sprite_cs.shader" );
+		if ( sprite is null ) Missing.Content( "sprite_cs isn't compiled" );
+
+		var sprites = Device.CreateBuffer( new BufferInfo { Size = 256, Usage = BufferUsage.Storage, Name = "Sprites" } );
+		var spritesOut = Device.CreateBuffer( new BufferInfo { Size = 256, Usage = BufferUsage.Storage, Name = "Sprites out" } );
+		var distances = Device.CreateBuffer( new BufferInfo { Size = 64, Usage = BufferUsage.Storage, Name = "Distances" } );
+		var counter = Device.CreateBuffer( new BufferInfo { Size = 4, Usage = BufferUsage.Storage, Name = "Counter" } );
+		Device.WriteBuffer<float>( sprites, new float[64] );
+		Device.WriteBuffer<float>( distances, new float[16] );
+		Device.WriteBuffer<uint>( counter, [0] );
+		var attributes = new ShaderAttributes();
+		attributes.SetData( "PerViewConstantBuffer_t", new byte[Borealis.Gpu.ViewConstants.NativeSize] );
+		attributes.Set( "Sprites", sprites );
+		attributes.Set( "SpriteBufferOut", spritesOut );
+		attributes.Set( "DistanceBuffer", distances );
+		attributes.Set( "AtomicCounter", counter );
+		attributes.Set( "SpriteCount", 1 );
+		attributes.Set( "CameraPosition", 0, 0, 0 );
+
+		bool Dispatch()
+		{
+			Device.BeginFrame();
+			var list = Device.BeginCommandList( QueueType.Graphics, "Redrawn dispatch" );
+			bool done;
+			using ( Borealis.RedrawnEveryFrame.Begin() ) done = drawer.Dispatch( list, sprite, attributes, 1, 1, 1 );
+			Device.Wait( Device.Submit( list ) );
+			return done;
+		}
+
+		Assert.IsTrue( Dispatch(), "the variant is made where it's asked for and the dispatch runs" );
+		Assert.IsFalse( drawer.VariantPending );
+		Assert.AreEqual( 0, drawer.VariantsBeingMadeAside, "nothing made on a worker" );
+		Device.WaitIdle();
+
+		foreach ( var buffer in (ReadOnlySpan<BufferHandle>)[sprites, spritesOut, distances, counter] ) Device.Destroy( buffer );
+	}
+
+	/// <summary>
 	/// A shader file written while a variant is made aside for a dispatch redrawn every frame: the drawer lets go of its lookups
 	/// (<see cref="ShaderLibrary.FilesGeneration"/>) but not of the worker, which makes device modules, so disposing it still
 	/// waits for that worker as for the one asked for since.

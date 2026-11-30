@@ -69,9 +69,14 @@ public static partial class Graphics
 			Borealis.Backend.SurfaceShaders.CompileInBackgroundByDefault = !Sandbox.Utility.CommandLine.HasSwitch( "-wait-for-shaders" );
 			_borealisGpu = BorealisGpuStartup.Create( () => BorealisGpuRenderBackend.Create( validation, m => Log.Info( $"Borealis.Gpu: {m.Severity} {m.Text}" ), presentation: true, frames: true, markers: markers, pipelineCacheFolder: pipelineCache, gpuAssisted: gpuAssisted, syncValidation: syncValidation, gpuAssistedDescriptors: gpuAssistedDescriptors, passMarkers: passMarkers, gpuDiagnostics: gpuDiagnostics, crashDumpFolder: EngineFileSystem.Root.GetFullPath( "/" ) ) );
 
-			// With -wait-for-shaders a draw also waits for its pipeline instead of being skipped while workers make it, so the
-			// first frame a test or capture draws is whole
-			if ( Sandbox.Utility.CommandLine.HasSwitch( "-wait-for-shaders" ) ) _borealisGpu.Device.SkipDrawsUntilReady = false;
+			// With -wait-for-shaders a draw also waits for its pipeline instead of being skipped while workers make it, and a draw
+			// redrawn every frame for its shader variant rather than having it made on a worker, so the first frame a test or
+			// capture draws is whole
+			if ( Sandbox.Utility.CommandLine.HasSwitch( "-wait-for-shaders" ) )
+			{
+				_borealisGpu.Device.SkipDrawsUntilReady = false;
+				Borealis.Backend.ShaderDrawer.MakeVariantsAside = false;
+			}
 
 			// Models load in the background, as Source 2 streams them, unless -borealisgpu-syncload
 			_borealisGpu.Services.AsyncModels = !Sandbox.Utility.CommandLine.HasSwitch( "-borealisgpu-syncload" );
