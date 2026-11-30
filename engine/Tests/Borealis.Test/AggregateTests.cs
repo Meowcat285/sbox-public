@@ -49,7 +49,8 @@ public class AggregateTests
 			{
 				using var sways = new ShadowCacheTests.AnimatingMaterial { Animates = true };
 				AggregateObject Make( GpuMaterial material, float y, bool isStatic ) => new( new RenderMesh( UnitBox, [[new RenderMesh.Draw( 0, 0, 0, 36, 24, 0, material )]] ),
-					[Fragment( 0, new Vector3( 100, y, -20 ), size: 3 )] ) { IsStatic = isStatic };
+					[Fragment( 0, new Vector3( 100, y, -20 ), size: 3 )] )
+				{ IsStatic = isStatic };
 
 				var world = new RenderWorld();
 				world.Lighting.SunColor = Color.Black;
