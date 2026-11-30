@@ -30,7 +30,7 @@ public class ResidentSqueezeTests : GpuTest
 
 		(int First, int Count, Func<int, bool> Keep)[] runs =
 		[
-			(0, 150, i => i is >= 64 and < 128 ? i == 100 : (i * 7) % 5 != 0 && i % 9 != 4),
+			(0, 150, i => i is < 64 or >= 128 && (i * 7) % 5 != 0 && i % 9 != 4),
 			(160, 64, i => i >= 32),
 			(240, 65, i => i == 64),
 			(320, 0, i => true),

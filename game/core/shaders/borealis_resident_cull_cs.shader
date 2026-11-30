@@ -306,7 +306,8 @@ void Squeeze( uint nGroup, uint nThread )
 		GroupMemoryBarrierWithGroupSync();
 	}
 
-	if ( nThread == 0 )
+	// Only when it changes: with nothing dropped (an empty run passes no barrier) other lanes may still be reading the count
+	if ( nThread == 0 && nKept != nCount )
 		g_Frame.Store( vRun.x + MultiDraw_Count, nKept );
 }
 
