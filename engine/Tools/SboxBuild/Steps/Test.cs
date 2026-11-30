@@ -102,7 +102,7 @@ internal partial class Test( bool noBuild = true, string filter = null, bool lav
 	/// </summary>
 	private const int SlowestTestCount = 10;
 
-	private record TestResult( TestProject Project, bool Success, TimeSpan Duration, List<string> Output, List<string> FailedTests, List<(string Name, double Ms)> Timings, List<(string Name, string Reason)> Inconclusive );
+	private record TestResult( TestProject Project, bool Success, TimeSpan Duration, List<string> Output, List<string> FailedTests, List<(string Name, double Ms)> Timings, List<(string Name, string Reason)> Inconclusive, List<string> Crashes );
 
 	/// <summary>How many of a project's inconclusive reasons to list after it, most common first.</summary>
 	private const int InconclusiveReasonCount = 10;
@@ -129,6 +129,11 @@ internal partial class Test( bool noBuild = true, string filter = null, bool lav
 			var together = projects.Where( x => !x.Alone ).ToArray();
 			Log.Info( $"Running {together.Length} test processes at the same time{(lavapipe ? $", Borealis.Gpu.Test's on Lavapipe ({icd})" : "")}, then {projects.Length - together.Length} alone..." );
 
+			// Each run's own crash reports only, and how much memory the tests take together (TestMemory)
+			if ( Directory.Exists( CrashFolder( engineDir ) ) ) Directory.Delete( CrashFolder( engineDir ), true );
+			Directory.CreateDirectory( CrashFolder( engineDir ) );
+			using var memory = TestMemory.Start();
+
 			var tasks = together
 				.Select( project => Task.Factory.StartNew( () => RunTestProject( project, engineDir, gameDir, icd ), TaskCreationOptions.LongRunning ) )
 				.ToArray();
@@ -154,6 +159,7 @@ internal partial class Test( bool noBuild = true, string filter = null, bool lav
 
 			Log.Info( "" );
 			Log.Info( "Test summary:" );
+			if ( memory.Describe() is { } usage ) Log.Info( $"  {usage}" );
 			foreach ( var result in results.OrderBy( x => Array.IndexOf( Projects, x.Project ) ) )
 			{
 				Log.Info( $"  {result.Project.DisplayName}: {(result.Success ? "passed" : "FAILED")} in {result.Duration.TotalSeconds:F0}s" );
@@ -231,6 +237,16 @@ internal partial class Test( bool noBuild = true, string filter = null, bool lav
 			environment["LD_LIBRARY_PATH"] = string.IsNullOrEmpty( existing ) ? native : $"{native}:{existing}";
 		}
 
+		// A test host that crashes writes .NET's crash report (every thread's native and managed frames, no dump), which
+		// PrintResult shows, so a crash in native code says where it was rather than only that the host went away
+		var crashName = $"{Regex.Replace( project.DisplayName, "[^A-Za-z0-9.]+", "-" ).Trim( '-' )}.";
+		if ( OperatingSystem.IsLinux() )
+		{
+			environment["DOTNET_DbgEnableMiniDump"] = "1";
+			environment["DOTNET_EnableCrashReportOnly"] = "1";
+			environment["DOTNET_DbgMiniDumpName"] = Path.Combine( CrashFolder( engineDir ), $"{crashName}%p" );
+		}
+
 		var timer = Stopwatch.StartNew();
 		bool success = Utility.RunProcess(
 			"dotnet",
@@ -278,7 +294,8 @@ internal partial class Test( bool noBuild = true, string filter = null, bool lav
 				failedTests.Add( currentFailedTestInfo.ToString().Trim( '\n' ) );
 			}
 
-			return new TestResult( project, success, timer.Elapsed, output, failedTests, timings, ReadInconclusive( trx ) );
+			var crashes = Directory.Exists( CrashFolder( engineDir ) ) ? Directory.GetFiles( CrashFolder( engineDir ), $"{crashName}*.crashreport.json" ).Order().ToList() : [];
+			return new TestResult( project, success, timer.Elapsed, output, failedTests, timings, ReadInconclusive( trx ), crashes );
 		}
 	}
 
@@ -310,6 +327,20 @@ internal partial class Test( bool noBuild = true, string filter = null, bool lav
 
 		// Failures stay outside the collapsed output so they're readable straight away.
 		GitHubActions.EndGroup();
+
+		// The run says only that the host crashed: without a report, .NET never saw it (the OOM killer, see the summary's memory line)
+		if ( !result.Success && result.Crashes.Count == 0 && OperatingSystem.IsLinux() && result.Output.Any( x => x.Contains( "Test host process crashed", StringComparison.Ordinal ) ) )
+		{
+			Log.Info( "" );
+			Log.Info( $"A test host of {project.DisplayName} ended without a crash report: killed rather than crashed (by the OOM killer, if the test summary's memory line counts any)." );
+		}
+
+		foreach ( var report in result.Crashes )
+		{
+			Log.Info( "" );
+			Log.Info( $"Crash report ({project.DisplayName}): {report}" );
+			foreach ( var line in CrashReport.Describe( report ) ) Log.Info( $"  {line}" );
+		}
 
 		if ( result.Inconclusive.Count > 0 )
 		{
