@@ -221,7 +221,9 @@ public class ContentBuilderTests
 
 		static InputFact AnyCase( CompileJob job, string path )
 		{
-			var found = Directory.EnumerateFiles( job.Root.Path, "*", SearchOption.AllDirectories ).FirstOrDefault( x => string.Equals( x, path, StringComparison.OrdinalIgnoreCase ) );
+			// Full paths, so a path named with '/' matches the '\' the enumeration gives on Windows
+			var full = Path.GetFullPath( path );
+			var found = Directory.EnumerateFiles( job.Root.Path, "*", SearchOption.AllDirectories ).FirstOrDefault( x => string.Equals( Path.GetFullPath( x ), full, StringComparison.OrdinalIgnoreCase ) );
 			return new( path, found is not null, found is null ? 0 : Hashing.Checksum( found ) );
 		}
 
