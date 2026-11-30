@@ -88,6 +88,28 @@ public abstract class GpuMaterial : IDisposable
 	internal void Restamp() => System.Threading.Volatile.Write( ref changed, System.Threading.Interlocked.Increment( ref changeStamps ) );
 
 	/// <summary>
+	/// Set once a device let it go (released by its owner, or freed): a draw kept from before that still draws it notes it
+	/// (<see cref="Drawn"/>), so what it makes again for it (GPU-driven records, material objects) is kept while such draws
+	/// last and retired once they stop.
+	/// </summary>
+	internal volatile bool LetGo;
+	volatile bool drawnSinceTaken;
+
+	/// <summary>A draw uses it: noted when it was let go (<see cref="LetGo"/>), nothing otherwise.</summary>
+	internal void Drawn()
+	{
+		if ( LetGo ) drawnSinceTaken = true;
+	}
+
+	/// <summary>Whether a draw used it since this was last asked (<see cref="Drawn"/>), and start again.</summary>
+	internal bool TakeDrawn()
+	{
+		var drawn = drawnSinceTaken;
+		drawnSinceTaken = false;
+		return drawn;
+	}
+
+	/// <summary>
 	/// Whether <see cref="DepthOnlyNow"/> may still change by itself (a surface whose program is still compiling): what is
 	/// made once from it is made again until it settles.
 	/// </summary>

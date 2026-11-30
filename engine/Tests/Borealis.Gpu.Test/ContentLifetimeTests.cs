@@ -277,7 +277,7 @@ public class ContentLifetimeTests : RenderGpuTest
 		Assert.AreEqual( 0, backend.ViewHoldsOn( backend.ErrorTexture ) );
 	}
 
-	static readonly string[] MaterialPaths = ["materials/skybox/skybox_day_01.vmat", "materials/default.vmat", "materials/dev/dev_measuregeneric01.vmat", "materials/dev/reflectivity_30.vmat"];
+	static readonly string[] MaterialPaths = ["materials/skybox/skybox_day_01.vmat", "materials/default/white.vmat", "materials/default.vmat", "materials/dev/dev_measuregeneric01.vmat", "materials/dev/reflectivity_30.vmat"];
 
 	/// <summary>A compiled material that loads as a plain backend material here (not a surface), or null.</summary>
 	static string DevMaterial( BackendDevice backend ) => MaterialPaths.FirstOrDefault( p => backend.Content.TryRead( p ) is not null && backend.LoadMaterial( p, null, null, $"{p} (probe)" ) is BackendMaterial );
@@ -373,21 +373,22 @@ public class ContentLifetimeTests : RenderGpuTest
 	}
 
 	/// <summary>
-	/// A released own material still drawn after it was freed (a draw kept from before) makes its record again, which goes
-	/// again at the next frame's start rather than holding it for good with no owner to give it back; once those draws stop,
-	/// nothing holds it and it's collected.
+	/// A released own material a draw kept from before still draws, frame after frame: its record is made again once and
+	/// reused while the draw goes on (the material table doesn't grow every frame), and goes some frames after the last draw,
+	/// when nothing holds the material any more.
 	/// </summary>
 	[TestMethod]
-	public void ARecordMadeAgainForAReleasedMaterialGoesAgain()
+	public void ARetainedDrawOfAReleasedMaterialReusesItsRecordThenLetsItGo()
 	{
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
 		if ( DevMaterial( backend ) is not { } path ) { Missing.Content( "No compiled dev material" ); return; }
 
-		var weak = ReleaseAndDrawAgain( backend, path );
-		backend.BeginFrame();
-		Assert.IsFalse( HasRecord( backend, weak ), "the record made again went at the next frame's start" );
-		backend.BeginFrame();
+		var weak = DrawReleasedFor( backend, path, 40, out var grown );
+		Assert.AreEqual( 0, grown, "the material table didn't grow while the kept draw went on" );
 
+		for ( int i = 0; i <= BackendDevice.LingerFrames + 1; i++ ) backend.BeginFrame();
+		Assert.AreEqual( 0, backend.Lingering, "retired once undrawn" );
+		Assert.IsFalse( HasRecord( backend, weak ), "its record went after the last draw" );
 		for ( int i = 0; i < 4 && weak.IsAlive; i++ )
 		{
 			GC.Collect();
@@ -398,26 +399,141 @@ public class ContentLifetimeTests : RenderGpuTest
 		Device.WaitIdle();
 	}
 
+	// A material released, then drawn by a kept draw for frames: the material table's growth after the first of them
 	[System.Runtime.CompilerServices.MethodImpl( System.Runtime.CompilerServices.MethodImplOptions.NoInlining )]
-	static WeakReference ReleaseAndDrawAgain( BackendDevice backend, string path )
+	static WeakReference DrawReleasedFor( BackendDevice backend, string path, int frames, out long grown )
 	{
 		var material = backend.LoadMaterial( path, null, null, $"{path} (set in code)" );
 		var key = new GpuDrivenTables.MaterialRecordKey( material, 0, null, false, 0 );
 		backend.GpuDrivenTables.Material( key, 16, 0, static ( _, bytes ) => bytes.Clear() );
 		backend.ReleaseMaterial( material );
 		backend.BeginFrame();
-		Assert.IsFalse( backend.GpuDrivenTables.TryMaterial( key, out _ ) );
+		Assert.IsFalse( backend.GpuDrivenTables.TryMaterial( key, out _ ), "forgotten at the release" );
 
-		// A draw kept from before draws it again: its record is made again, and kept for the frame
 		backend.GpuDrivenTables.Material( key, 16, 0, static ( _, bytes ) => bytes.Clear() );
-		Assert.IsTrue( backend.GpuDrivenTables.TryMaterial( key, out _ ), "made again for the draw" );
+		backend.BeginFrame();
+		var first = backend.GpuDrivenTables.Bytes.Materials;
+		for ( int frame = 0; frame < frames; frame++ )
+		{
+			backend.GpuDrivenTables.Material( key, 16, 0, static ( _, bytes ) => bytes.Clear() );
+			backend.BeginFrame();
+			Assert.IsTrue( backend.GpuDrivenTables.TryMaterial( key, out _ ), "kept while drawn" );
+		}
 
+		Assert.AreEqual( 1, backend.Lingering );
+		grown = backend.GpuDrivenTables.Bytes.Materials - first;
 		return new WeakReference( material );
 	}
 
 	// Out of line, so the key made here doesn't keep the material alive in the caller's frame
 	[System.Runtime.CompilerServices.MethodImpl( System.Runtime.CompilerServices.MethodImplOptions.NoInlining )]
 	static bool HasRecord( BackendDevice backend, WeakReference weak ) => weak.Target is GpuMaterial material && backend.GpuDrivenTables.TryMaterial( new GpuDrivenTables.MaterialRecordKey( material, 0, null, false, 0 ), out _ );
+
+	/// <summary>
+	/// Classic draws (through material objects) of a released material and of a live one, in front of a surface: at the next
+	/// frame's start only the released one's objects are dropped (in one pass), the frame after still draws as before (the
+	/// kept mesh makes the released one's objects again, under a key that holds it), and once its mesh is gone they're
+	/// retired and the material is collected.
+	/// </summary>
+	[TestMethod]
+	public void AReleasedMaterialsObjectsGoAndComeBackOnlyWhileDrawn()
+	{
+		using var backend = new BackendDevice( Device ) { GpuDriven = false, MaterialObjects = true };
+		var previousHost = RenderHost.Current;
+		RenderHost.Current = new BackendRenderHost( backend );
+		try
+		{
+			const string depthOnly = "materials/dev/depth_only.vmat";
+			if ( backend.Content.TryRead( depthOnly ) is null || backend.LoadMaterial( depthOnly, null, null, "Kept" ) is not BackendMaterial kept ) { Assert.Inconclusive( "No classic material here" ); return; }
+			var weak = DrawReleasedAndKept( backend, depthOnly, kept );
+			for ( int i = 0; i < 4 && weak.IsAlive; i++ )
+			{
+				GC.Collect();
+				GC.WaitForPendingFinalizers();
+			}
+
+			Assert.IsFalse( weak.IsAlive, "the released material is collected once its mesh is gone" );
+			Assert.IsTrue( backend.MaterialCache.Materials.Contains( kept ), "the live one's objects stay" );
+		}
+		finally
+		{
+			Device.WaitIdle();
+			RenderHost.Current = previousHost;
+		}
+	}
+
+	[System.Runtime.CompilerServices.MethodImpl( System.Runtime.CompilerServices.MethodImplOptions.NoInlining )]
+	WeakReference DrawReleasedAndKept( BackendDevice backend, string path, GpuMaterial kept )
+	{
+		const int width = 320, height = 160;
+		var released = backend.LoadMaterial( path, null, null, "Released" );
+		var behind = backend.CreateMaterial( "Behind", new Color( 0.9f, 0.3f, 0.2f ) );
+		using var system = new RenderSystem { ParallelRecording = false };
+		using var target = ViewTarget.Create( new Vector2Int( width, height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Released material test" );
+		RenderWorld World( bool withReleased )
+		{
+			var world = new RenderWorld();
+			world.Lighting.SunDirection = new Vector3( 0.5f, 0.35f, -0.8f ).Normal;
+			world.Lighting.SunColor = Color.White;
+			world.Lighting.AmbientColor = new Color( 0.3f, 0.3f, 0.3f, 1 );
+			world.Lighting.SunShadowCascades = 0;
+			world.Add( new MeshObject( ObjectAttributeTests.BoxMesh( backend, kept ), new Transform( new Vector3( 0, 120, 0 ) ) ) );
+			if ( withReleased ) world.Add( new MeshObject( ObjectAttributeTests.BoxMesh( backend, released ), new Transform( new Vector3( 0, -120, 0 ) ) ) );
+
+			// Seen where the released box's depth doesn't hide it
+			world.Add( new MeshObject( ObjectAttributeTests.BoxMesh( backend, behind ), new Transform( new Vector3( 300, -120, 0 ) ) ) );
+			return world;
+		}
+
+		var view = new RenderView { Name = "Released material test", FieldOfView = 60, ZNear = 4, ZFar = 4000, ClearColor = Color.Black, Viewport = new Rect( 0, 0, width, height ) };
+		view.Position = new Vector3( -600, 0, 0 );
+		view.Rotation = Rotation.LookAt( Vector3.Forward );
+
+		byte[] Draw( RenderWorld world )
+		{
+			RenderHost.Current.NextFrame();
+			system.Render( world, view, target );
+			Device.WaitIdle();
+			var (texture, layout) = BackendDevice.Unwrap( target.Color );
+			var pixels = ReadBack( Device, texture, layout );
+			BackendDevice.SetLayout( target.Color, ImageLayout.CopySource );
+			return pixels;
+		}
+
+		var both = World( true );
+		backend.BeginFrame();
+		Draw( both );
+		backend.BeginFrame();
+		var before = Draw( both );
+		Assert.IsTrue( before.Any( b => b != 0 ), "the boxes drew" );
+		Assert.IsTrue( backend.MaterialCache.Materials.Contains( kept ), $"the live one draws through material objects ({string.Join( ", ", backend.MaterialCache.Materials.Select( m => m.Name ) )} there; kept is {kept.GetType().Name} {kept.Name})" );
+		Assert.IsTrue( backend.MaterialCache.Materials.Contains( released ), "the released one draws through material objects" );
+
+		backend.ReleaseMaterial( released );
+		backend.BeginFrame();
+		Assert.IsFalse( backend.MaterialCache.Materials.Contains( released ), "the released one's objects were dropped" );
+		Assert.IsTrue( backend.MaterialCache.Materials.Contains( kept ), "the live one's weren't" );
+		CollectionAssert.AreEqual( before, Draw( both ), "the frame after draws both as before" );
+		Assert.IsTrue( backend.MaterialCache.Materials.Contains( released ), "made again for the kept mesh" );
+
+		for ( int i = 0; i < 4; i++ )
+		{
+			backend.BeginFrame();
+			Draw( both );
+		}
+
+		Assert.IsTrue( backend.MaterialCache.Materials.Contains( released ), "kept while drawn" );
+		var keptOnly = World( false );
+		for ( int i = 0; i <= BackendDevice.LingerFrames + 1; i++ )
+		{
+			backend.BeginFrame();
+			Draw( keptOnly );
+		}
+
+		Assert.IsFalse( backend.MaterialCache.Materials.Contains( released ), "retired once its mesh was gone" );
+		Assert.AreEqual( 0, backend.Lingering );
+		return new WeakReference( released );
+	}
 
 	/// <summary>
 	/// The device disposed with released materials still waiting for a frame's start: its queue is let go, and releases

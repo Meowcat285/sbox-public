@@ -3726,10 +3726,39 @@ public class SurfaceTests : GpuTest
 		using var rock = new Rock();
 		var offset = records.Offset( rock );
 		Assert.AreEqual( 1, records.Materials );
+
+		// Freed, as the device frees it: let go of, its record forgotten
+		rock.LetGo = true;
 		records.Forget( new HashSet<GpuMaterial>( ReferenceEqualityComparer.Instance ) { rock } );
 		Assert.AreEqual( 0, records.Materials, "its record's key went" );
 		Assert.AreEqual( offset, records.Offset( rock ), "a draw kept from before still reads the record it bound" );
 		Assert.AreEqual( 0, records.Materials );
+
+		// Its values change, and the records grow into a new buffer, before it's drawn again: written again, still keyed by nothing
+		rock.Tint = new Vector3( 0.2f, 0.4f, 0.6f );
+		var rewritten = records.Offset( rock );
+		Assert.AreNotEqual( offset, rewritten, "its new values are a new record" );
+		Assert.AreEqual( 0, records.Materials, "rewritten, still not held by a key" );
+		var grows = records.Grows;
+		var others = new List<Rock>();
+		try
+		{
+			while ( records.Grows == grows )
+			{
+				var other = new Rock { Tint = new Vector3( others.Count / 10000f, 0.5f, 0.5f ) };
+				others.Add( other );
+				records.Offset( other );
+			}
+
+			Assert.AreEqual( rewritten, records.Offset( rock ), "found again after the records grew, at the same offset" );
+			Assert.AreEqual( others.Count, records.Materials, "only the live surfaces are held" );
+		}
+		finally
+		{
+			foreach ( var other in others ) other.Dispose();
+		}
+
+		records.Forget( new HashSet<GpuMaterial>( others, ReferenceEqualityComparer.Instance ) );
 		return new WeakReference( rock );
 	}
 

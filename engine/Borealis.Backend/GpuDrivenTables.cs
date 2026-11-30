@@ -1428,19 +1428,11 @@ internal sealed class GpuDrivenTables : IDisposable
 	/// <summary>The fragment table's slot in the raw buffer array.</summary>
 	public int FragmentSlot => fragments.Slot;
 
-	// Materials let go of (released by their owners, or freed): a record made for one after (a draw kept from before it went)
-	// is forgotten again at the next frame's start (TakeRemade), so the table holds it only while such draws last
-	readonly ConditionalWeakTable<GpuMaterial, object> letGo = new();
+	// Materials let go of (GpuMaterial.LetGo) that a record was made for since, by a draw kept from before: the device keeps
+	// the record while such draws use it, and forgets it once they stop
 	readonly System.Collections.Concurrent.ConcurrentQueue<GpuMaterial> remade = new();
-	static readonly object LetGo = new();
 
-	/// <summary><paramref name="materials"/> were let go of (<see cref="ForgetMaterials"/> forgets their records now): records made for them after go again.</summary>
-	public void MarkLetGo( IReadOnlySet<GpuMaterial> materials )
-	{
-		foreach ( var material in materials ) letGo.AddOrUpdate( material, LetGo );
-	}
-
-	/// <summary>Add the materials let go of that records were made for since (<see cref="MarkLetGo"/>) to <paramref name="into"/>.</summary>
+	/// <summary>Add the materials let go of that records were made for since (<see cref="GpuMaterial.LetGo"/>) to <paramref name="into"/>.</summary>
 	public void TakeRemade( ISet<GpuMaterial> into )
 	{
 		while ( remade.TryDequeue( out var material ) ) into.Add( material );
@@ -1455,6 +1447,7 @@ internal sealed class GpuDrivenTables : IDisposable
 	/// </summary>
 	public uint Material<T>( in MaterialRecordKey key, int size, T state, Action<T, Span<byte>> write )
 	{
+		key.Material?.Drawn();
 		if ( TryMaterial( key, out var known ) ) return known;
 
 		// Written outside the lock: writing reads the material's and attributes' values, which take their own locks
@@ -1476,7 +1469,7 @@ internal sealed class GpuDrivenTables : IDisposable
 
 			var made = recordsPerStage.GetOrAdd( stage, static _ => new StageRecords() );
 			var frame = Interlocked.Read( ref frameNumber );
-			if ( key.Material is { } drawn && letGo.TryGetValue( drawn, out _ ) ) remade.Enqueue( drawn );
+			if ( key.Material is { LetGo: true } drawn ) remade.Enqueue( drawn );
 			if ( made.Ring && !made.Classic )
 			{
 				if ( TryFrameCopy( made, frame, key, record, out var copy ) ) return copy;

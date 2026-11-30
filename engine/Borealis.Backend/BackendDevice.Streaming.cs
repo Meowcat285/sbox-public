@@ -703,9 +703,32 @@ public sealed partial class BackendDevice
 				while ( releases.TryDequeue( out var released ) ) freedMaterials.Add( released );
 			}
 
-			// Ones let go of that a draw kept from before drew again since: their records go again, so they're held only while
-			// such draws last
-			gpuDrivenTables?.TakeRemade( freedMaterials );
+			// Ones let go of that a draw kept from before drew again since (records and objects made for them again): kept while
+			// such draws use them, so a record is reused rather than appended again every frame, and retired once they stop
+			gpuDrivenTables?.TakeRemade( remadeNow );
+			materialCache?.TakeRemade( remadeNow );
+			foreach ( var material in remadeNow ) lingering.TryAdd( material, 0 );
+			remadeNow.Clear();
+			if ( lingering.Count > 0 )
+			{
+				foreach ( var (material, undrawn) in lingering )
+				{
+					if ( material.TakeDrawn() ) lingerCounts.Add( (material, 0) );
+					else if ( undrawn + 1 > LingerFrames ) lingerDone.Add( material );
+					else lingerCounts.Add( (material, undrawn + 1) );
+				}
+
+				foreach ( var (material, undrawn) in lingerCounts ) lingering[material] = undrawn;
+				foreach ( var material in lingerDone )
+				{
+					lingering.Remove( material );
+					freedMaterials.Add( material );
+				}
+
+				lingerCounts.Clear();
+				lingerDone.Clear();
+			}
+
 			if ( freedMaterials.Count > 0 )
 			{
 				// A surface's fallback is what the engine's draws take for it: its records go with it
@@ -718,7 +741,7 @@ public sealed partial class BackendDevice
 				freedFallbacks.Clear();
 
 				// Records first, then the objects, which are retired until the frames still on the GPU are done with them
-				gpuDrivenTables?.MarkLetGo( freedMaterials );
+				foreach ( var material in freedMaterials ) material.LetGo = true;
 				gpuDrivenTables?.ForgetMaterials( freedMaterials );
 				surfaces?.Records.Forget( freedMaterials );
 

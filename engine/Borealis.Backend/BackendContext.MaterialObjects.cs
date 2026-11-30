@@ -190,12 +190,14 @@ internal sealed partial class BackendContext
 	/// </summary>
 	bool DrawUntimed( GpuMaterial material, StringToken shaderMode, RenderMesh mesh, in RenderMesh.Draw draw, int firstInstance, int instances, int depthBias, float slopeScaledDepthBias, bool stripPixelShader, bool skinned, in IndirectDraws indirect )
 	{
+		material.Drawn();
 		if ( material is SurfaceMaterial surface )
 		{
 			// Where the surface can't draw (a mode it has no pass for), the .shader it stands in for does
 			if ( DrawSurface( surface, shaderMode, mesh, draw, firstInstance, instances, depthBias, slopeScaledDepthBias, stripPixelShader, indirect ) ) return true;
 			if ( surface.Fallback is not { } fallback ) return false;
 			material = fallback;
+			material.Drawn();
 		}
 
 		BackendMaterial.TakeCompiling();

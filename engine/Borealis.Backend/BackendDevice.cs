@@ -29,6 +29,26 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	System.Collections.Concurrent.ConcurrentQueue<GpuMaterial> releasedMaterials = new();
 	readonly List<GpuMaterial> freedFallbacks = new();
 
+	// Materials let go of that draws kept from before still use (what they made again for them): retired once undrawn for
+	// LingerFrames device frames. Frame thread, under freedMaterials' lock
+	// (each with the frames it's gone undrawn)
+	readonly Dictionary<GpuMaterial, int> lingering = new( ReferenceEqualityComparer.Instance );
+	readonly HashSet<GpuMaterial> remadeNow = new( ReferenceEqualityComparer.Instance );
+	readonly List<GpuMaterial> lingerDone = new();
+	readonly List<(GpuMaterial Material, int Undrawn)> lingerCounts = new();
+
+	/// <summary>Device frames a material let go of stays after the last draw that used it (<see cref="GpuMaterial.Drawn"/>).</summary>
+	internal const int LingerFrames = 8;
+
+	/// <summary>Materials let go of that draws kept from before still use, for the tests.</summary>
+	internal int Lingering
+	{
+		get
+		{
+			lock ( freedMaterials ) return lingering.Count;
+		}
+	}
+
 	/// <summary>Set by tests: every material freed at a frame's start (its records forgotten, its objects retired) is added.</summary>
 	internal List<GpuMaterial> RetiredMaterials { get; set; }
 

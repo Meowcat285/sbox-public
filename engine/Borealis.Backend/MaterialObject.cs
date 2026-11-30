@@ -1335,6 +1335,7 @@ internal sealed class MaterialObjectCache : IDisposable
 	/// </summary>
 	public MaterialObject Get<TState>( in Key key, bool immediate, TState state, Func<TState, MaterialLayout, PipelineHandle> pipeline, bool ownsPipeline = false )
 	{
+		key.Material?.Drawn();
 		if ( objects.TryGetValue( key, out var found ) && !found.Stale ) return found;
 
 		var layout = LayoutOf( key.Variant, immediate );
@@ -1374,7 +1375,18 @@ internal sealed class MaterialObjectCache : IDisposable
 		}
 
 		if ( replaced is not null ) Retire( replaced );
+
+		// Made for one let go of (a draw kept from before): its key holds it, so the device retires it once those draws stop
+		if ( key.Material is { LetGo: true } letGo ) remade.Enqueue( letGo );
 		return made;
+	}
+
+	readonly System.Collections.Concurrent.ConcurrentQueue<GpuMaterial> remade = new();
+
+	/// <summary>Add the materials let go of that objects were made for since (<see cref="GpuMaterial.LetGo"/>) to <paramref name="into"/>.</summary>
+	public void TakeRemade( ISet<GpuMaterial> into )
+	{
+		while ( remade.TryDequeue( out var material ) ) into.Add( material );
 	}
 
 	/// <summary>Drop a material's objects, after it changed: they're made again, with its new values, when it next draws.</summary>

@@ -1906,6 +1906,9 @@ internal sealed class SurfaceRecords( Device gpu ) : IDisposable
 		public int Bytes;
 		public long Frame;
 
+		/// <summary>The records' <see cref="Restarts"/> when it was made: one from before a restart names a buffer gone since.</summary>
+		public int Restart;
+
 		public void Set( int version, uint offset, int generation )
 		{
 			Volatile.Write( ref Sequence, Sequence + 1 );
@@ -1995,7 +1998,11 @@ internal sealed class SurfaceRecords( Device gpu ) : IDisposable
 			if ( asked != 0 ) LockWaitTicks += System.Diagnostics.Stopwatch.GetTimestamp() - asked;
 			LockedLookups++;
 			var version = material.Version;
-			if ( written.TryGetValue( material, out var known ) && known.Version == version )
+
+			// A surface let go of (freed, a draw kept from before still drawing it) keeps its record only on itself, so no key
+			// here holds it however often its record is written again (a change of its values, the records growing)
+			if ( !written.TryGetValue( material, out var known ) && material.LetGo && Volatile.Read( ref material.RecordSlot ) is Written own && own.Owner == identity && own.Restart == Restarts ) known = own;
+			if ( known is not null && known.Version == version )
 			{
 				known.Frame = frame;
 				holder = buffer;
@@ -2018,7 +2025,8 @@ internal sealed class SurfaceRecords( Device gpu ) : IDisposable
 			BytesWritten += bytes;
 			if ( known is null )
 			{
-				known = written[material] = new Written { Owner = identity };
+				known = new Written { Owner = identity, Restart = Restarts };
+				written[material] = known;
 			}
 
 			if ( !ReferenceEquals( Volatile.Read( ref material.RecordSlot ), known ) ) Volatile.Write( ref material.RecordSlot, known );
