@@ -14,11 +14,12 @@ internal static class ResourceLoader
 
 	/// Registers resource paths into PathIndex without loading them, for any file whose
 	/// extension is in <paramref name="extensions"/>. Called during LoadAllGameResource.
-	private static void RegisterPaths( ReadOnlySpan<string> files, IReadOnlySet<string> extensions )
+	private static void RegisterPaths( ReadOnlySpan<string> files, HashSet<string> extensions )
 	{
+		var lookup = extensions.GetAlternateLookup<ReadOnlySpan<char>>();
 		foreach ( var file in files )
 		{
-			if ( !extensions.Contains( System.IO.Path.GetExtension( file ) ) )
+			if ( !lookup.Contains( System.IO.Path.GetExtension( file.AsSpan() ) ) )
 				continue;
 
 			// RegisterPath calls FixPath internally, which strips the _c suffix.
@@ -42,12 +43,11 @@ internal static class ResourceLoader
 		LoadUncompiledResources( fileSystem, allFiles, types, reloadExisting: reloadExisting );
 
 		var allResources = new List<GameResource>();
+		var typesByExtension = types.GetAlternateLookup<ReadOnlySpan<char>>();
 
 		foreach ( var file in allFiles )
 		{
-			var extension = System.IO.Path.GetExtension( file );
-
-			if ( !types.TryGetValue( extension, out var type ) )
+			if ( !typesByExtension.TryGetValue( System.IO.Path.GetExtension( file.AsSpan() ), out var type ) )
 				continue;
 			if ( type.IsUncompiled )
 				continue;
@@ -95,6 +95,7 @@ internal static class ResourceLoader
 
 		var allExtensions = new HashSet<string>( types.Keys, StringComparer.OrdinalIgnoreCase );
 		allExtensions.UnionWith( NativeExtensions );
+		var extensionLookup = allExtensions.GetAlternateLookup<ReadOnlySpan<char>>();
 
 		var allFiles = new List<string>();
 		var enumeratedFiles = preEnumeratedFiles is null ? fileSystem.FindFile( "/", "*", true ) : await preEnumeratedFiles;
@@ -102,7 +103,7 @@ internal static class ResourceLoader
 		{
 			ct.ThrowIfCancellationRequested();
 			allFiles.Add( file );
-			if ( allExtensions.Contains( System.IO.Path.GetExtension( file ) ) )
+			if ( extensionLookup.Contains( System.IO.Path.GetExtension( file.AsSpan() ) ) )
 				Game.Resources.RegisterPath( file );
 			if ( sw.ElapsedMilliseconds > 8 ) { LoadingScreen.Subtitle = System.IO.Path.GetFileName( file ); await Task.Yield(); sw.Restart(); }
 		}
@@ -110,16 +111,16 @@ internal static class ResourceLoader
 		LoadUncompiledResources( fileSystem, allFiles, types, ct, includeExtension, reloadExisting );
 
 		var allResources = new List<GameResource>();
+		var typesByExtension = types.GetAlternateLookup<ReadOnlySpan<char>>();
 
 		for ( int i = 0; i < allFiles.Count; i++ )
 		{
 			var file = allFiles[i];
 			ct.ThrowIfCancellationRequested();
 			LoadProgress.Report( (double)i / allFiles.Count );
-			var extension = System.IO.Path.GetExtension( file );
-			if ( !types.TryGetValue( extension, out var type ) ) continue;
+			if ( !typesByExtension.TryGetValue( System.IO.Path.GetExtension( file.AsSpan() ), out var type ) ) continue;
 			if ( type.IsUncompiled ) continue;
-			if ( includeExtension is not null && !includeExtension( extension ) ) continue;
+			if ( includeExtension is not null && !includeExtension( System.IO.Path.GetExtension( file ) ) ) continue;
 
 			// Skip resources that are already fully loaded - this allows calling this method
 			// multiple times (e.g. once per package) without redundant work.
@@ -157,19 +158,27 @@ internal static class ResourceLoader
 	/// Scripts publish together and execute in path order before other source assets; ordinary resource loads only read their source.
 	/// </summary>
 	private static void LoadUncompiledResources( BaseFileSystem fileSystem, IEnumerable<string> files,
-		IReadOnlyDictionary<string, AssetTypeAttribute> types, CancellationToken cancellationToken = default,
+		Dictionary<string, AssetTypeAttribute> types, CancellationToken cancellationToken = default,
 		Func<string, bool> includeExtension = null, bool reloadExisting = false )
 	{
-		var scripts = new Dictionary<string, string>( StringComparer.Ordinal );
-		var remaining = new List<(AssetTypeAttribute Type, string Path)>();
-		foreach ( var path in files.OrderBy( path => path.EndsWith( ".csx", StringComparison.OrdinalIgnoreCase ) ? 0 : 1 )
-			.ThenBy( path => path, StringComparer.OrdinalIgnoreCase ) )
+		var sourceFiles = new List<(AssetTypeAttribute Type, string Path)>();
+		var extensions = types.GetAlternateLookup<ReadOnlySpan<char>>();
+		foreach ( var path in files )
 		{
 			cancellationToken.ThrowIfCancellationRequested();
-			var extension = System.IO.Path.GetExtension( path );
-			if ( !types.TryGetValue( extension, out var type ) || !type.IsUncompiled )
+			var extension = System.IO.Path.GetExtension( path.AsSpan() );
+			if ( !extensions.TryGetValue( extension, out var type ) || !type.IsUncompiled )
 				continue;
-			if ( includeExtension is not null && !includeExtension( extension ) )
+			sourceFiles.Add( (type, path) );
+		}
+
+		var scripts = new Dictionary<string, string>( StringComparer.Ordinal );
+		var remaining = new List<(AssetTypeAttribute Type, string Path)>();
+		foreach ( var (type, path) in sourceFiles.OrderBy( file => file.Path.EndsWith( ".csx", StringComparison.OrdinalIgnoreCase ) ? 0 : 1 )
+			.ThenBy( file => file.Path, StringComparer.OrdinalIgnoreCase ) )
+		{
+			cancellationToken.ThrowIfCancellationRequested();
+			if ( includeExtension is not null && !includeExtension( System.IO.Path.GetExtension( path ) ) )
 				continue;
 
 			if ( type.TargetType == typeof( ScriptResource ) )

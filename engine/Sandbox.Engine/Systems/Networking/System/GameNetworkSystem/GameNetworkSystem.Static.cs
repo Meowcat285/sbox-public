@@ -471,7 +471,7 @@ internal static class DedicatedServer
 		}
 
 		if ( Application.IsDedicatedServer )
-			Services.Ugc.CancelDownloads();
+			Storage.CancelDownloads();
 
 		SteamNative.GameServer.Shutdown();
 		IsGameServerActive = false;

@@ -111,8 +111,7 @@ sealed class VmdlWriter
 				embeddedPhysics.SetMemberInt( "phys_data_block", physBlock );
 			}
 
-			using var buffer = ctrl.Save();
-			_resource.RegisterAdditionalBlock( RESOURCE_BLOCK_ID_CTRL, buffer.ToArray() );
+			_resource.RegisterAdditionalBlock( RESOURCE_BLOCK_ID_CTRL, ctrl.Save() );
 		}
 		finally
 		{
@@ -142,8 +141,8 @@ sealed class VmdlWriter
 			return _resource.RegisterAdditionalBlock( RESOURCE_BLOCK_ID_MBUF, MeshBuffersBlock( built[meshIndex] ) );
 		}
 
-		using var buffer = MeshGlue.SerializeMeshBuffers( _native, meshIndex );
-		return buffer.IsNull || buffer.TellMaxPut() <= 0 ? -1 : _resource.RegisterAdditionalBlock( RESOURCE_BLOCK_ID_MBUF, buffer.ToArray() );
+		var bytes = MeshGlue.SerializeMeshBuffers( _native, meshIndex );
+		return bytes is not { Length: > 0 } ? -1 : _resource.RegisterAdditionalBlock( RESOURCE_BLOCK_ID_MBUF, bytes );
 	}
 
 	const int BufferDataSize = 24; // RenderMeshBufferData_t
@@ -239,21 +238,21 @@ sealed class VmdlWriter
 
 	int WriteMDATBlock( int meshIndex )
 	{
-		using var buffer = MeshGlue.SerializeMeshData( _native, meshIndex );
-		return buffer.IsNull || buffer.TellMaxPut() <= 0 ? -1 : _resource.RegisterAdditionalBlock( RESOURCE_BLOCK_ID_MDAT, buffer.ToArray() );
+		var bytes = MeshGlue.SerializeMeshData( _native, meshIndex );
+		return bytes is not { Length: > 0 } ? -1 : _resource.RegisterAdditionalBlock( RESOURCE_BLOCK_ID_MDAT, bytes );
 	}
 
 	void WriteDATABlock()
 	{
-		using var buffer = MeshGlue.SerializeModelData( _native );
-		if ( buffer.IsNull || buffer.TellMaxPut() <= 0 ) return;
-		_resource.SetDataBlock( buffer.ToArray() );
+		var bytes = MeshGlue.SerializeModelData( _native );
+		if ( bytes is not { Length: > 0 } ) return;
+		_resource.SetDataBlock( bytes );
 	}
 
 	int WritePHYSBlock()
 	{
-		using var buffer = MeshGlue.SerializePhysicsData( _native );
-		if ( buffer.IsNull || buffer.TellMaxPut() <= 0 ) return -1;
-		return _resource.RegisterAdditionalBlock( RESOURCE_BLOCK_ID_PHYS, buffer.ToArray() );
+		var bytes = MeshGlue.SerializePhysicsData( _native );
+		if ( bytes is not { Length: > 0 } ) return -1;
+		return _resource.RegisterAdditionalBlock( RESOURCE_BLOCK_ID_PHYS, bytes );
 	}
 }

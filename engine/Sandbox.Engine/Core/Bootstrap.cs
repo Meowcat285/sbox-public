@@ -182,7 +182,8 @@ internal static class Bootstrap
 
 			if ( Thread.CurrentThread.CurrentCulture.Name != "en-US" )
 			{
-				var culture = System.Globalization.CultureInfo.CreateSpecificCulture( "en-US" );
+				// Read only, game code reads it too and could otherwise change it in place
+				var culture = System.Globalization.CultureInfo.ReadOnly( System.Globalization.CultureInfo.CreateSpecificCulture( "en-US" ) );
 				Thread.CurrentThread.CurrentCulture = culture;
 				Thread.CurrentThread.CurrentUICulture = culture;
 			}
@@ -378,7 +379,14 @@ internal static class Bootstrap
 			if ( !Application.IsStandalone )
 			{
 				// Know what's subscribed before the menu or a game asks for a package
-				Services.Ugc.InitializeSubscriptions();
+				if ( Application.IsDedicatedServer )
+				{
+					SyncContext.RunBlocking( WorkshopServerItems.InitializeAsync() );
+				}
+				else
+				{
+					Storage.InitializeSubscriptions();
+				}
 			}
 
 			GameWindow.Current?.UpdateStartupProgress( 0.31f, "Loading the menu" );

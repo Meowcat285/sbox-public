@@ -161,7 +161,7 @@ public partial class PartyRoom : ILobby
 			Log.Info( $"Party invite to {steamid} sent" );
 
 			// They'll follow us into the game we're in, private or not
-			Networking.AllowJoin( steamid );
+			if ( IGameInstanceDll.Current?.IsSoloLaunch != true ) Networking.AllowJoin( steamid );
 		}
 		else
 		{
@@ -181,11 +181,17 @@ public partial class PartyRoom : ILobby
 	/// </summary>
 	OwnerJoinState DetermineJoinState()
 	{
+		if ( IGameInstanceDll.Current?.IsSoloLaunch == true && IGameInstance.Current is { IsLoading: false } && !LoadingScreen.IsVisible )
+			return OwnerJoinState.None;
+
 		// Still connecting until the host will let the party in, or they'd race our invites and be kicked from a private game
 		var connecting = Networking.IsConnecting || !(Networking.System?.IsReadyForParty ?? true);
 
-		return DetermineJoinState( IGameInstance.Current?.IsLoading ?? LoadingScreen.IsVisible,
-			connecting, GetGameAddress(), Application.GamePackage is not null && Application.GamePackage is not LocalPackage );
+		// Only wait for a future lobby if the game hasn't declared a one-player limit.
+		var expectsLobby = Application.GamePackage is { } package && package.GetMeta( "MaxPlayers", 0 ) != 1
+			&& (package is not LocalPackage || !Game.IsOnMenu && Game.IsPlaying);
+		return DetermineJoinState( IGameInstance.Current?.IsLoading == true || LoadingScreen.IsVisible,
+			connecting, GetGameAddress(), expectsLobby );
 	}
 
 	internal static OwnerJoinState DetermineJoinState( bool loading, bool connecting, string address, bool hasGame )
@@ -319,10 +325,10 @@ public partial class PartyRoom : ILobby
 
 	internal static async Task<bool> Join( Lobby lobby )
 	{
-		Current?.Leave();
-
 		if ( Application.IsEditor )
 			return false;
+
+		if ( Current?.Id.ValueUnsigned == lobby.Id ) return true;
 
 		var result = await lobby.Join();
 		if ( result != RoomEnter.Success )
@@ -344,6 +350,8 @@ public partial class PartyRoom : ILobby
 			return false;
 		}
 
+		// Steam can keep our current lobby active while it tries the new one.
+		if ( Current?.Id.ValueUnsigned == lobby.Id ) return true;
 		Current?.Leave();
 		Current = new PartyRoom( lobby );
 
@@ -365,6 +373,8 @@ public partial class PartyRoom : ILobby
 	/// The current party leader.
 	/// </summary>
 	public Friend Owner { get; private set; }
+
+	internal int OwnerRevision { get; private set; }
 
 	/// <summary>
 	/// Find open parties with space for another member.
@@ -467,7 +477,10 @@ public partial class PartyRoom : ILobby
 
 	void UpdateLobbyData()
 	{
-		Owner = steamLobby.Owner;
+		var owner = steamLobby.Owner;
+		if ( Owner == owner ) return;
+		Owner = owner;
+		OwnerRevision++;
 	}
 
 

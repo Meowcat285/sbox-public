@@ -109,11 +109,11 @@ internal partial class NetworkSystem
 						return;
 					}
 
-					var ours = Workshop.GetInstalledVersion( msg.GameWorkshopId );
+					var ours = Storage.GetInstalledVersion( msg.GameWorkshopId );
 
 					if ( msg.GameWorkshopVersion != 0 && ours != 0 && msg.GameWorkshopVersion != ours )
 					{
-						IGameInstanceDll.Current.Disconnect( Workshop.GetVersionMismatchMessage( [Application.GamePackage.Title] ) );
+						IGameInstanceDll.Current.Disconnect( WorkshopItems.GetVersionMismatchMessage( [Application.GamePackage.Title] ) );
 						Networking.Disconnect();
 						return;
 					}
@@ -325,6 +325,9 @@ internal partial class NetworkSystem
 		GameSystem?.OnConnected( source );
 
 		source.SendMessage( output );
+
+		// Now, so everyone knows them before anything they send is passed on
+		SendTableUpdates();
 	}
 
 	async Task On_Handshake_Welcome( Welcome msg, Connection source, Guid msgId )

@@ -8,15 +8,16 @@ public static class Protocol
 	/// <summary>
 	/// We cannot play packages with an Api version higher than this.
 	/// </summary>
-	public static int Api => 33;
+	public static int Api => 34;
 
 	/// <summary>
 	/// We cannot talk to servers or clients with a network protocol different to this.
 	/// </summary>
-	public static int Network => 1125;
+	public static int Network => 1126;
 }
 
 // Api Versions
+// 34. 28 November 2026 - Security hardening: packages are recompiled under the tighter access rules
 // 33. 29 October 2026 - AG2 adds the Sandbox.Animation namespace; AssetType.AnimationGraph now selects .ag, use LegacyAnimationGraph for .vanmgrph
 // 32. 22 October 2026 - ModelPhysics bodies and joints use NetList
 // 31. 17 October 2026 - Network stuff
@@ -34,6 +35,7 @@ public static class Protocol
 
 
 // Network Versions
+// 1126. 29 November 2026 - Shot claims carry the hit bone and the host relays bullet damage and impulses to prop owners
 // 1125. 24 November 2026 - User commands pack named actions, controller axes, aim angles, mouse movement and wheel deltas
 // 1121. 23 November 2026 - ServerInfo says whether the host is a dedicated server
 // 1120. 22 November 2026 - Object create and refresh messages carry their JSON as UTF-8 bytes

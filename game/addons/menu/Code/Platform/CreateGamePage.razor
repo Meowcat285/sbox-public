@@ -196,7 +196,7 @@
             MapTile.Style.BackgroundImage = Setup?.MapThumb;
     }
 
-    WorkshopDownload? download;
+    (string Title, float Fraction)? download;
     bool busy;
 
     int request;
@@ -212,7 +212,8 @@
     /// <summary>
     /// Handed back rather than started, nobody's held back from it
     /// </summary>
-    string WhyNot => Pages?.OnSetUp is not null ? null : PlatformMenu.WhyCantStart( Setup?.Package );
+    string WhyNot => Pages?.OnSetUp is not null ? null
+        : PlatformMenu.WhyCantStart( Setup?.Package ) ?? (MenuUtility.IsGameLaunchInProgress ? "#menu.games.launch_in_progress" : null);
 
     bool CanStart => Setup is not null && !busy && WhyNot is null;
 
@@ -259,10 +260,10 @@
             if ( !IsValid || mine != request ) return;
             if ( full is null ) throw new InvalidOperationException( Language.GetPhrase( "menu.games.couldn_t_load_game_settings_cancel_and_try_again" ) );
 
-            await MenuUtility.InstallWorkshopItemAsync( full, x =>
+            await MenuUtility.InstallWorkshopItemAsync( full, fraction =>
             {
                 if ( !IsValid || mine != request ) return;
-                download = x;
+                download = (full.Title, fraction);
                 StateHasChanged();
             }, token );
 
@@ -308,7 +309,6 @@
         }
         catch ( Exception e )
         {
-            LoadingScreen.IsVisible = false;
             if ( IsValid ) Error = e.Message;
         }
         finally

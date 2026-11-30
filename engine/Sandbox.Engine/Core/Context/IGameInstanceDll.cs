@@ -30,7 +30,8 @@ internal unsafe interface IGameInstanceDll
 	//
 	// Game Menu Shit
 	//
-	public Task<bool> LoadGamePackageAsync( string ident, GameLoadingFlags flags, CancellationToken ct );
+	public Task<bool> LoadGamePackageAsync( string ident, GameLoadingFlags flags, CancellationToken ct, bool solo = false );
+	public bool IsSoloLaunch => false;
 
 	//
 	// Scene

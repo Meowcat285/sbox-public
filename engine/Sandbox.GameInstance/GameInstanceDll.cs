@@ -648,11 +648,13 @@ internal partial class GameInstanceDll : Engine.IGameInstanceDll
 		_loadGameCts = null;
 	}
 
+	public bool IsSoloLaunch => gameInstance?.IsSoloLaunch == true;
+
 	/// <summary>
 	/// Loads the game asynchronously. Only one game loads at a time: any load still in
 	/// flight is cancelled, and this one waits for it to finish tearing down before it starts.
 	/// </summary>
-	public async Task<bool> LoadGamePackageAsync( string ident, GameLoadingFlags flags, CancellationToken ct )
+	public async Task<bool> LoadGamePackageAsync( string ident, GameLoadingFlags flags, CancellationToken ct, bool solo = false )
 	{
 		ThreadSafe.AssertIsMainThread();
 
@@ -661,14 +663,14 @@ internal partial class GameInstanceDll : Engine.IGameInstanceDll
 		CancelLoad();
 		_loadGameCts = CancellationTokenSource.CreateLinkedTokenSource( ct );
 
-		_loadGameTask = LoadGamePackageInternalAsync( previous, ident, flags, _loadGameCts.Token );
+		_loadGameTask = LoadGamePackageInternalAsync( previous, ident, flags, solo, _loadGameCts.Token );
 		return await _loadGameTask;
 	}
 
 	/// <summary>
 	/// Waits for any previous load to finish tearing down, then runs the load and handles its failure.
 	/// </summary>
-	private async Task<bool> LoadGamePackageInternalAsync( Task previous, string ident, GameLoadingFlags flags, CancellationToken token )
+	private async Task<bool> LoadGamePackageInternalAsync( Task previous, string ident, GameLoadingFlags flags, bool solo, CancellationToken token )
 	{
 		if ( previous is { IsCompleted: false } )
 		{
@@ -693,13 +695,8 @@ internal partial class GameInstanceDll : Engine.IGameInstanceDll
 
 		try
 		{
-			await DoLoadGamePackageAsync( ident, flags, token );
-
-			if ( token.IsCancellationRequested )
-			{
-				launch.End( "cancel" );
-				return false;
-			}
+			await DoLoadGamePackageAsync( ident, flags, solo, token );
+			token.ThrowIfCancellationRequested();
 
 			// Hosts finish when the startup scene has loaded, clients when the server lets them in
 			launch.Stage( flags.Contains( GameLoadingFlags.Host ) ? "scene" : "join" );
@@ -718,8 +715,12 @@ internal partial class GameInstanceDll : Engine.IGameInstanceDll
 
 			launch.End( cancelled ? "cancel" : "fail", message );
 
-			ResetEnvironment();
+			// A new package load waits for this one, but a replacement connection can already be joining.
+			var joiningReplacement = cancelled && flags.Contains( GameLoadingFlags.Host ) && Networking.IsJoining;
+			if ( cancelled ) LeaveGame( disconnect: !flags.Contains( GameLoadingFlags.Remote ) && !joiningReplacement );
+			if ( joiningReplacement ) return false;
 
+			ResetEnvironment();
 			if ( !cancelled )
 			{
 				using ( IMenuDll.Current?.PushScope() )
@@ -743,7 +744,7 @@ internal partial class GameInstanceDll : Engine.IGameInstanceDll
 		return false;
 	}
 
-	private async Task DoLoadGamePackageAsync( string ident, GameLoadingFlags flags, CancellationToken ct )
+	private async Task DoLoadGamePackageAsync( string ident, GameLoadingFlags flags, bool solo, CancellationToken ct )
 	{
 		//
 		// We might not need to reload if this is the same package.
@@ -785,7 +786,7 @@ internal partial class GameInstanceDll : Engine.IGameInstanceDll
 			// Let the loading screen and the game's art come in before the main thread starts blocking
 			if ( !Application.IsEditor )
 			{
-				if ( await Package.FetchAsync( ident, false ) is { TypeName: "game" } package && !ct.IsCancellationRequested )
+				if ( await Package.FetchAsync( ident, false ).WaitAsync( ct ) is { TypeName: "game" } package && !ct.IsCancellationRequested )
 				{
 					LoadingScreen.Media = package.LoadingScreen.MediaUrl;
 					LoadingScreen.Package = package;
@@ -802,11 +803,11 @@ internal partial class GameInstanceDll : Engine.IGameInstanceDll
 		{
 			if ( Application.IsStandalone )
 			{
-				newInstance = new StandaloneGameInstance( ident, flags );
+				newInstance = new StandaloneGameInstance( ident, flags, solo );
 			}
 			else
 			{
-				newInstance = new GameInstance( ident, flags );
+				newInstance = new GameInstance( ident, flags, solo );
 			}
 
 			using var _ = GlobalContext.GameScope();
@@ -840,6 +841,7 @@ internal partial class GameInstanceDll : Engine.IGameInstanceDll
 			await Task.Yield();
 			GC.Collect( GC.MaxGeneration, GCCollectionMode.Optimized, false, false );
 			await Task.Yield();
+			ct.ThrowIfCancellationRequested();
 
 			if ( Package.TryParseIdentParts( ident, out var parsed ) )
 			{
@@ -881,6 +883,7 @@ internal partial class GameInstanceDll : Engine.IGameInstanceDll
 				// The scene loads synchronously, so the title shown until it returns is whatever the last frame drew
 				LoadingScreen.Title = "Loading Scene";
 				await Task.Yield();
+				ct.ThrowIfCancellationRequested();
 
 				if ( !gameInstance.OpenStartupScene() )
 				{

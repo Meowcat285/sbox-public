@@ -43,7 +43,7 @@ internal class TerrainMaterialCompiler : ResourceCompiler
 			await childContext.CompileAsync();
 		}
 
-		Context.Data.Write( jsonString );
+		Context.Data.WriteUtf8( jsonString );
 		return true;
 
 		/*

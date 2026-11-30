@@ -515,6 +515,112 @@ namespace CompilingTests
 			return processedTree.GetText().ToString();
 		}
 
+		[DataTestMethod]
+		[DataRow( false )]
+		[DataRow( true )]
+		public void StringWriterIsRedirectedForAddons( bool asSourceGenerator )
+		{
+			const string Source = """
+	using System.IO;
+
+	public static class StringWriterConsumer
+	{
+		public static string Build()
+		{
+			StringWriter writer = new StringWriter();
+			System.IO.StringWriter other = new System.IO.StringWriter( writer.GetStringBuilder() );
+			other.Write( "Hello" );
+			return writer.ToString();
+		}
+	}
+	""";
+
+			var compiler = BuildString(
+				Source,
+				assemblyName: "stringwriter_test",
+				asSourceGenerator: asSourceGenerator,
+				configureProcessor: processor => processor.EnableCorelibPolyfills = !asSourceGenerator );
+
+			var rewritten = compiler.SyntaxTrees.First( x => x.FilePath == InputSyntaxTreePath ).GetText().ToString();
+			var stripped = rewritten.Replace( "global::Sandbox.Internal.SafeStringWriter", "" );
+
+			Assert.AreEqual( !asSourceGenerator, rewritten.Contains( "global::Sandbox.Internal.SafeStringWriter" ) );
+			Assert.AreEqual( asSourceGenerator, stripped.Contains( "StringWriter(" ), "Every StringWriter reference should be rewritten in addon mode only" );
+		}
+
+		[DataTestMethod]
+		[DataRow( false )]
+		[DataRow( true )]
+		public void StreamBaseIsRedirectedForAddons( bool asSourceGenerator )
+		{
+			const string Source = """
+	using System.IO;
+
+	public abstract class Direct : Stream { }
+	public abstract class Qualified : System.IO.Stream, System.IDisposable { }
+	public abstract class Derived : MemoryStream { }
+
+	public class StreamConsumer<T> where T : Stream
+	{
+		public Stream Field;
+		public System.IO.Stream Run( Stream stream ) => (Stream)stream ?? Stream.Null;
+	}
+	""";
+
+			var compiler = BuildString(
+				Source,
+				assemblyName: "stream_test",
+				asSourceGenerator: asSourceGenerator,
+				configureProcessor: processor => processor.EnableCorelibPolyfills = !asSourceGenerator );
+
+			var rewritten = compiler.SyntaxTrees.First( x => x.FilePath == InputSyntaxTreePath ).GetText().ToString();
+
+			Assert.AreEqual( asSourceGenerator, rewritten.Contains( "Direct : Stream" ) );
+			Assert.AreEqual( !asSourceGenerator, rewritten.Contains( "Direct : global::Sandbox.Internal.SafeStream" ) );
+			Assert.AreEqual( !asSourceGenerator, rewritten.Contains( "Qualified : global::Sandbox.Internal.SafeStream, System.IDisposable" ) );
+			Assert.AreEqual( asSourceGenerator ? 0 : 2, rewritten.Split( "SafeStream" ).Length - 1, "Only a Stream base class should be rewritten" );
+		}
+
+		[DataTestMethod]
+		[DataRow( false )]
+		[DataRow( true )]
+		public void LinqPooledCopiesAreRedirectedForAddons( bool asSourceGenerator )
+		{
+			const string Source = """
+	using System.Collections.Generic;
+	using System.Linq;
+
+	public static class LinqConsumer
+	{
+		public static byte[] Build( IEnumerable<byte[]> chunks, List<byte> tail )
+		{
+			var flat = chunks.SelectMany( x => x ).Concat( tail );
+			var indexed = chunks.SelectMany( ( x, i ) => x );
+			return Enumerable.Concat( flat, indexed )?.Concat<byte>( tail ).ToArray();
+		}
+	}
+	""";
+
+			var compiler = BuildString(
+				Source,
+				assemblyName: "linq_test",
+				asSourceGenerator: asSourceGenerator,
+				configureProcessor: processor => processor.EnableCorelibPolyfills = !asSourceGenerator,
+				additionalReferences: [MetadataReference.CreateFromFile( typeof( Enumerable ).Assembly.Location )] );
+
+			var rewritten = compiler.SyntaxTrees.First( x => x.FilePath == InputSyntaxTreePath ).GetText().ToString();
+
+			if ( asSourceGenerator )
+			{
+				Assert.IsFalse( rewritten.Contains( "Safe" ), "Engine generators leave LINQ alone" );
+				return;
+			}
+
+			Assert.IsTrue( rewritten.Contains( "chunks.SafeSelectMany( x => x ).SafeConcat( tail )" ), rewritten );
+			Assert.IsTrue( rewritten.Contains( "chunks.SelectMany( ( x, i ) => x )" ), "Only the single selector overload is redirected" );
+			Assert.IsTrue( rewritten.Contains( "global::SafeLinqExtensions.SafeConcat( flat, indexed )?.SafeConcat<byte>( tail )" ), rewritten );
+		}
+
 		[TestMethod]
 		public void StringBuilderUnaffectedForEngineGenerators()
 		{

@@ -1,18 +1,18 @@
 ﻿
 #include "rendersystem/sheet.h"
 
-native struct CTextureDesc is NativeEngine.CTextureDesc;
-native enum RenderDeviceAPI_t is NativeEngine.RenderDeviceAPI_t;
+native struct CTextureDesc as NativeEngine.CTextureDesc;
+native enum RenderDeviceAPI_t as NativeEngine.RenderDeviceAPI_t;
 native pointer SwapChainHandle_t;
-native pointer RenderBufferHandle_t is NativeEngine.RenderBufferHandle_t;
-native pointer RenderDescriptorSetHandle_t is NativeEngine.RenderDescriptorSetHandle_t;
-native pointer RenderInputLayout_t is NativeEngine.RenderInputLayout_t;
-native struct BufferDesc_t is NativeEngine.BufferDesc;
-native enum RenderBufferType_t is NativeEngine.RenderBufferType;
-native enum RenderBufferFlags_t is NativeEngine.RenderBufferFlags;
-native enum DeviceSpecificInfo_t is NativeEngine.DeviceSpecificInfo_t;
-native struct VulkanDeviceSpecificTexture_t is NativeEngine.VulkanDeviceSpecificTexture_t;
-native struct CSamplerStateDesc is NativeEngine.CSamplerStateDesc;
+native pointer RenderBufferHandle_t as NativeEngine.RenderBufferHandle_t;
+native pointer RenderDescriptorSetHandle_t as NativeEngine.RenderDescriptorSetHandle_t;
+native pointer RenderInputLayout_t as NativeEngine.RenderInputLayout_t;
+native struct BufferDesc_t as NativeEngine.BufferDesc;
+native enum RenderBufferType_t as NativeEngine.RenderBufferType;
+native enum RenderBufferFlags_t as NativeEngine.RenderBufferFlags;
+native enum DeviceSpecificInfo_t as NativeEngine.DeviceSpecificInfo_t;
+native struct VulkanDeviceSpecificTexture_t as NativeEngine.VulkanDeviceSpecificTexture_t;
+native struct CSamplerStateDesc as NativeEngine.CSamplerStateDesc;
 
 native static class ImageLoader as NativeEngine.ImageLoader
 {

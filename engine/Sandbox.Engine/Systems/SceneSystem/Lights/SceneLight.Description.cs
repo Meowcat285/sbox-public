@@ -139,7 +139,8 @@ public partial class SceneLight
 				break;
 		}
 
-		d.BakeLightIndex = data.BakeLightIndex;
+		// Map data isn't range checked, and the light mapping only holds indices up to 254
+		d.BakeLightIndex = data.BakeLightIndex is < -1 or > 254 ? -1 : data.BakeLightIndex;
 		d.BakeLightIndexScale = data.BakeLightIndexScale;
 		d.UsesIndexedBakedLighting = data.BakedLightIndexing ? 1 : 0;
 		d.FogContributionStrength = data.FogContributionStrength;

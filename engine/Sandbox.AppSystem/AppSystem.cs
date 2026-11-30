@@ -83,6 +83,9 @@ public class AppSystem
 			culture.DateTimeFormat.Calendar = new GregorianCalendar();
 		}
 
+		// Read only, game code reads it too and could otherwise change it in place
+		culture = CultureInfo.ReadOnly( culture );
+
 		CultureInfo.DefaultThreadCurrentCulture = culture;
 		CultureInfo.DefaultThreadCurrentUICulture = culture;
 	}
@@ -354,6 +357,8 @@ public class AppSystem
 		Graphics.Shutdown();
 		WindowInput.Shutdown();
 		SdlGamepads.Shutdown();
+
+		AsyncResourceLoader.Shutdown();
 
 		// No task continuation runs from here on: one left queued (a menu's Workshop query, say) would run in a later
 		// wait on this thread, the runtime's own at exit included, after the native dlls are unloaded

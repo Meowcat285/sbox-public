@@ -40,7 +40,14 @@ public class ShutdownTest
 				: "Not on Linux yet: after the re-init materials and models no longer load, failing later tests" );
 		}
 
+		using var manifest = AsyncResourceLoader.Load( "textures/particles/spark_white.vtex" );
+		Assert.IsNotNull( manifest );
+
 		TestInit.TestAppSystem.Shutdown();
 		Reinit();
+
+		// A caller can still hold a loader across an engine restart.
+		manifest.Dispose();
+		NativeEngine.g_pResourceSystem.UpdateSimple();
 	}
 }

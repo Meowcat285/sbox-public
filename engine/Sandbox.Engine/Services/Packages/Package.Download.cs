@@ -1,4 +1,4 @@
-﻿using Sandbox.Engine;
+using Sandbox.Engine;
 using Sandbox.Menu;
 using Sentry;
 using System.Collections.Concurrent;
@@ -44,9 +44,10 @@ public partial class Package
 
 		if ( InstallsFromWorkshop )
 		{
-			var state = Workshop.GetState( WorkshopId );
-			if ( state.IsInstalled && !state.NeedsUpdate ) return 0;
-			return state.Total > 0 ? state.Total - state.Downloaded : -1;
+			var item = Storage.GetInstallInfo( WorkshopId );
+			if ( item is not null && !item.NeedsDownload() ) return 0;
+
+			return item is { BytesTotal: > 0 } ? (long)item.BytesTotal - (long)item.BytesDownloaded : -1;
 		}
 
 		await rev.DownloadManifestAsync( token );
@@ -69,7 +70,16 @@ public partial class Package
 		if ( InstallsFromWorkshop ) return await DownloadWorkshopFiles( token, options );
 
 		var fs = new PackageFileSystem();
-		return await DownloadFiles( fs, token, options ) ? fs : null;
+		var downloaded = false;
+		try
+		{
+			downloaded = await DownloadFiles( fs, token, options );
+			return downloaded ? fs : null;
+		}
+		finally
+		{
+			if ( !downloaded ) fs.Dispose();
+		}
 	}
 
 	/// <summary>
@@ -155,8 +165,8 @@ public partial class Package
 		// nothing to download
 		if ( downloadQueue.Count <= 0 )
 		{
+			if ( fs is not null ) await RememberForOfflineAsync();
 			if ( tracked is not null ) tracked.IsComplete = true;
-			if ( fs is not null ) RememberForOffline();
 
 			LogTextureStreaming();
 			options.Loading?.LoadingProgress( new LoadingProgress { Title = $"Download '{Title}' Complete", Fraction = 1 } );
@@ -318,15 +328,15 @@ public partial class Package
 		if ( hasError )
 			return false;
 
+		if ( fs is not null ) MountDownloaded();
+		if ( fs is not null ) await RememberForOfflineAsync();
+
 		if ( tracked is not null )
 		{
 			tracked.TotalSize = totalSize;
 			tracked.Downloaded = totalSize;
 			tracked.IsComplete = true;
 		}
-
-		if ( fs is not null ) MountDownloaded();
-		if ( fs is not null ) RememberForOffline();
 
 		progress.Title = $"Download '{Title}' Complete";
 		progress.TotalSize = totalSize;

@@ -9,7 +9,7 @@ delegate SboxAnimGraph2ControllerCreatedCallback;
 
 native class IAnimParameterInstance as NativeEngine.IAnimParameterInstance
 {
-	CUtlString GetName();
+	string GetName();
 	NativeEngine.AnimVariant GetValue();
 	NativeEngine.AnimParamType GetParameterType();
 

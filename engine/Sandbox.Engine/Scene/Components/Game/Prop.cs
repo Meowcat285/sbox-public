@@ -418,6 +418,13 @@ public class Prop : Component, Component.ExecuteInEditor, Component.IDamageable
 	[Sync]
 	public GameObject LastAttacker { get; set; }
 
+	bool Component.IDamageable.OnTraceAttack( in DamageInfo hit )
+	{
+		if ( IsProxy ) return false;
+		OnDamage( hit );
+		return true;
+	}
+
 	public void OnDamage( in DamageInfo damage )
 	{
 		LastAttacker = damage.Attacker;
@@ -501,6 +508,9 @@ public class Prop : Component, Component.ExecuteInEditor, Component.IDamageable
 	public void Kill( DamageInfo damage = null )
 	{
 		OnBreak( damage );
+		// Destroy is deferred. Clear the broken prop from subsequent traces this frame.
+		foreach ( var collider in GetComponentsInChildren<Collider>() )
+			collider.Enabled = false;
 		GameObject.Destroy();
 	}
 
@@ -522,16 +532,16 @@ public class Prop : Component, Component.ExecuteInEditor, Component.IDamageable
 
 	public void CreateExplosion()
 	{
-		if ( Model?.Data.Explosive == false )
+		if ( Model?.Data is not { Explosive: true } data )
 			return;
 
-		var radius = Model.Data.ExplosionRadius;
+		var radius = data.ExplosionRadius;
 		if ( radius <= 0 ) radius = 256;
 
-		var damage = Model.Data.ExplosionDamage;
+		var damage = data.ExplosionDamage;
 		if ( damage <= 0 ) damage = 80;
 
-		var force = Model.Data.ExplosionForce;
+		var force = data.ExplosionForce;
 		if ( force <= 0 ) force = 1;
 
 		CreateScorchDecal();

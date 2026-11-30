@@ -25,6 +25,9 @@ internal static partial class Rules
 
 		"System.Private.CoreLib/System.Math*",
 		"System.Private.CoreLib/System.Globalization*",
+		// The ambient culture formats and loads resources for the engine and the menu too
+		"!System.Private.CoreLib/System.Globalization.CultureInfo.set_Current*",
+		"!System.Private.CoreLib/System.Globalization.CultureInfo.set_DefaultThreadCurrent*",
 
 		"System.Linq/*",
 
@@ -90,6 +93,10 @@ internal static partial class Rules
 		"System.Private.CoreLib/System.IO.SeekOrigin",
 
 		"System.Private.CoreLib/System.Text.*",
+		// A registered provider decodes text for the whole process from then on
+		"!System.Private.CoreLib/System.Text.Encoding.RegisterProvider(*",
+		"!System.Private.CoreLib/System.Text.EncodingProvider*",
+		"!System.Private.CoreLib/System.Text.StringBuilder*", // not thread safe, packages get SafeStringBuilder
 		"System.Text.RegularExpressions/System.Text.RegularExpressions.*",
 
 		"System.Private.CoreLib/System.Buffers.ArrayPool*",
@@ -307,6 +314,8 @@ internal static partial class Rules
 
 		"System.Private.CoreLib/System.Net.WebUtility*",
 		"System.Private.Uri/System.Uri*",
+		// A registered parser is called for every Uri the process parses from then on
+		"!System.Private.Uri/System.UriParser.Register(*",
 
 		"System.Threading.Channels/System.Threading.Channels.*",
 		"System.ComponentModel.Primitives/System.ComponentModel.*",
@@ -345,8 +354,6 @@ internal static partial class Rules
 		"System.Private.CoreLib/System.IO.TextReader*",
 
 		"System.Private.CoreLib/System.IO.TextWriter*",
-
-		"System.Private.CoreLib/System.IO.StringWriter*",
 
 		"System.Private.CoreLib/System.Buffers.Binary.BinaryPrimitives*",
 

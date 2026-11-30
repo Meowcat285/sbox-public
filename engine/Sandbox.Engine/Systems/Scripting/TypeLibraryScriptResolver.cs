@@ -100,13 +100,9 @@ internal sealed partial class TypeLibraryScriptResolver( TypeLibrary library ) :
 			return exact;
 		}
 
-		// Aliases belong to mutable descriptions, not immutable CLR names. Read them live so metadata
-		// refreshes and changes to an alias array cannot leave stale names in the index.
-		var registered = catalog.Where( type => incomingAssemblyNames.Count == 0
-			|| !incomingAssemblyNames.Contains( type.TargetType.Assembly.GetName().Name ) );
-		if ( registered.FirstOrDefault( type => type.IsNamed( name ) ) is { } alias )
+		if ( names.FindCatalogName( name ) is { } alias )
 		{
-			return alias.TargetType;
+			return alias;
 		}
 
 		// Match the addon compiler's redirect only while the safe wrapper is registered.
@@ -122,8 +118,7 @@ internal sealed partial class TypeLibraryScriptResolver( TypeLibrary library ) :
 		for ( var separator = name.LastIndexOf( '.' ); separator > 0; separator = name.LastIndexOf( '.', separator - 1 ) )
 		{
 			var outerName = name[..separator];
-			var owner = names.Find( outerName )
-				?? registered.FirstOrDefault( type => type.IsNamed( outerName ) )?.TargetType;
+			var owner = names.Find( outerName ) ?? names.FindCatalogName( outerName );
 			if ( owner is null )
 			{
 				continue;
@@ -401,32 +396,10 @@ internal sealed partial class TypeLibraryScriptResolver( TypeLibrary library ) :
 			_ => false
 		}, member.MemberType);
 
-	// Breen can reuse argument temporaries, so nothing may hand a script a ref that outlives the call.
-	static bool IsScriptSafe( MemberInfo member ) => member switch
-	{
-		// Scripts must await native work instead of blocking the thread that completes it.
-		MethodInfo method when method.DeclaringType == typeof( TaskSource ) && method.Name is nameof( TaskSource.WaitAll ) or nameof( TaskSource.WaitAny ) => false,
-		// A stack-only value returned by value cannot refer to a call temporary when the method takes no
-		// by-reference or stack-only arguments and is not called on a value-type receiver. A generic
-		// parameter that allows ref structs counts as stack-only: the result could hold the argument.
-		// Property accessors stay excluded: a stack-only property usually exposes the receiver's own
-		// storage. So do callbacks, whose target is unknown.
-		MethodInfo method when IsRefStruct( method.ReturnType ) && !method.ReturnType.IsByRef
-			=> !method.IsSpecialName && (method.IsStatic || !method.DeclaringType.IsValueType)
-				&& !typeof( Delegate ).IsAssignableFrom( method.DeclaringType )
-				&& method.GetParameters().All( p => !p.ParameterType.IsByRef && !IsRefStruct( p.ParameterType ) && !AllowsRefStruct( p.ParameterType ) ),
-		MethodBase method => (method is not MethodInfo info || !IsRefLike( info.ReturnType ))
-			&& method.GetParameters().All( p => !IsRefStruct( p.ParameterType ) ),
-		PropertyInfo property => !IsRefLike( property.PropertyType )
-			&& property.GetIndexParameters().All( p => !IsRefStruct( p.ParameterType ) ),
-		FieldInfo field => !IsRefLike( field.FieldType ),
-		_ => true
-	};
+	static bool IsScriptSafe( MemberInfo member ) => !IsBlockingWait( member ) && ScriptSafety.IsScriptSafe( member );
 
-	static bool IsRefLike( Type type ) => type.IsByRef || IsRefStruct( type );
-
-	static bool IsRefStruct( Type type ) => (type.IsByRef ? type.GetElementType() : type).IsByRefLike;
-
-	static bool AllowsRefStruct( Type type ) => type.IsGenericParameter
-		&& type.GenericParameterAttributes.HasFlag( GenericParameterAttributes.AllowByRefLike );
+	// Scripts must await native work instead of blocking the thread that completes it.
+	static bool IsBlockingWait( MemberInfo member ) => member is MethodInfo method
+		&& method.DeclaringType == typeof( TaskSource )
+		&& method.Name is nameof( TaskSource.WaitAll ) or nameof( TaskSource.WaitAny );
 }

@@ -300,11 +300,11 @@ public partial class SoundHandle : IValid, IDisposable
 		int pending = System.Threading.Interlocked.Exchange( ref _pendingSeekSample, -1 );
 		if ( pending >= 0 ) s.SamplePosition = pending;
 
-		s.Sample( pitch );
+		var samplePosition = s.Sample( pitch );
 
 		if ( System.Threading.Volatile.Read( ref _pendingSeekSample ) < 0 )
 		{
-			System.Threading.Volatile.Write( ref _lastSamplePosition, s.SamplePosition );
+			System.Threading.Volatile.Write( ref _lastSamplePosition, samplePosition );
 		}
 	}
 
@@ -616,15 +616,16 @@ public partial class SoundHandle : IValid, IDisposable
 		{
 			_motion.Update( Position, RealTime.NowDouble );
 
-			// Off with the rest of the sound simulation, the player's setting.
-			float dopplerScale = SoundSimulationSystem.snd_simulation_enable ? DopplerScale * (GetEffectiveMixer()?.Doppler ?? 1f) : 0f;
-
-			// Not before the sound's speed is known: a new sound moving with the listener would start off pitch
-			foreach ( var listener in _motion.Known ? snap.Listeners : [] )
+			// Wait until the sound has a velocity so a new sound moving with the listener starts on pitch.
+			if ( _motion.Known )
 			{
-				if ( listener.Scene != Scene ) continue;
-				pitch *= Audio.Doppler.Factor( Position, _motion.Velocity, listener.MixTransform.Position, listener.Listener.Motion.Velocity, dopplerScale );
-				break;
+				float dopplerScale = SoundSimulationSystem.snd_simulation_enable ? DopplerScale * (GetEffectiveMixer()?.Doppler ?? 1f) : 0f;
+				foreach ( var listener in snap.Listeners )
+				{
+					if ( listener.Scene != Scene ) continue;
+					pitch *= Audio.Doppler.Factor( Position, _motion.Velocity, listener.MixTransform.Position, listener.Listener.Motion.Velocity, dopplerScale );
+					break;
+				}
 			}
 		}
 
