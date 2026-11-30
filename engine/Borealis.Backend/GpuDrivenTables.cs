@@ -1516,7 +1516,7 @@ internal sealed class GpuDrivenTables : IDisposable
 			{
 				if ( TryFrameCopy( made, frame, key, record, out var copy ) ) return copy;
 
-				// More values in a frame than its copies hold: it draws classic, and this one record is kept as any other
+				// A copy of another size than its others: it draws classic from now on, and this one record is kept as any other
 				made.Classic = true;
 				Interlocked.Increment( ref churning );
 			}
@@ -1549,7 +1549,8 @@ internal sealed class GpuDrivenTables : IDisposable
 	/// This frame's copy of a ringing stage's record for <paramref name="key"/>: the next of the copies its frame slot has
 	/// (made the first time a frame needs that many), written with <paramref name="record"/>. A frame slot's copies are
 	/// rewritten only <see cref="FrameSlots"/> frames on, once the frame that last read them is done, as the frame chunks
-	/// are reused. False past <see cref="MaxCopiesPerFrame"/> in a frame, or for a record of another size. Under materialRecords' lock.
+	/// are reused. Past <see cref="MaxCopiesPerFrame"/> in a frame the stage is full for the frame (<see cref="Churns"/>), but draws
+	/// already admitted still get copies. False for a record of another size. Under materialRecords' lock.
 	/// </summary>
 	bool TryFrameCopy( StageRecords made, long frame, in MaterialRecordKey key, ReadOnlySpan<byte> record, out uint copy )
 	{
@@ -1571,15 +1572,16 @@ internal sealed class GpuDrivenTables : IDisposable
 			made.CopiesUsed = 0;
 		}
 
-		if ( made.CopiesUsed >= MaxCopiesPerFrame ) return false;
 		if ( made.CopySize == 0 ) made.CopySize = record.Length;
 		else if ( made.CopySize != record.Length ) return false;
 
-		// Its last copy this frame: the frame's later draws of it go classic (Churns), this frame only
-		if ( made.CopiesUsed == MaxCopiesPerFrame - 1 && made.FullFrame != frame )
+		// Its last copy this frame: draws that ask whether it churns from now on go classic (Churns), this frame only. Draws a
+		// call admitted before that (a call's batches are bucketed before their records are made, on several threads) still
+		// get copies of their own past it, so one crowded call never sends the stage classic for good
+		if ( made.CopiesUsed >= MaxCopiesPerFrame - 1 && made.FullFrame != frame )
 		{
 			made.FullFrame = frame;
-			Interlocked.Increment( ref churning );
+			Volatile.Write( ref lastFullFrame, frame );
 		}
 
 		var copies = made.Copies[(int)(frame % FrameSlots)] ??= new();
@@ -1625,7 +1627,7 @@ internal sealed class GpuDrivenTables : IDisposable
 	/// Values a ringing stage may read in one frame (passes, and objects' own attributes: a per-object value set every frame,
 	/// a transform among them), a copy each in each frame slot, made as frames first need them: four times the records it may
 	/// make (<see cref="MaxRecordsPerStage"/>), so objects with values of their own keep drawing GPU-driven, each frame's in
-	/// slots written again rather than appended. Past it the stage draws classic (<see cref="Churns"/>).
+	/// slots written again rather than appended. Past it, draws not yet admitted draw classic for the rest of the frame (<see cref="Churns"/>).
 	/// </summary>
 	public const int MaxCopiesPerFrame = 4 * MaxRecordsPerStage;
 
@@ -1677,7 +1679,13 @@ internal sealed class GpuDrivenTables : IDisposable
 	/// copies (<see cref="MaxCopiesPerFrame"/>: more objects with values of their own than that), so the frame's later draws
 	/// of it go classic and the next frame starts again; or, for good, a copy of another size was asked for.
 	/// </summary>
-	public bool Churns( GpuMaterial material, ShaderStage stage ) => Volatile.Read( ref churning ) > 0 && recordsPerStage.TryGetValue( (material, stage), out var made ) && (made.Classic || Volatile.Read( ref made.FullFrame ) == Interlocked.Read( ref frameNumber ));
+	public bool Churns( GpuMaterial material, ShaderStage stage )
+	{
+		// Nothing looked up unless a stage draws classic for good or one filled its copies this frame
+		var full = Volatile.Read( ref lastFullFrame ) == Interlocked.Read( ref frameNumber );
+		if ( Volatile.Read( ref churning ) == 0 && !full ) return false;
+		return recordsPerStage.TryGetValue( (material, stage), out var made ) && (made.Classic || full && Volatile.Read( ref made.FullFrame ) == Interlocked.Read( ref frameNumber ));
+	}
 
 	/// <summary>
 	/// Whether one of a material's stages rings: what it reads changes all the time (an attribute a game sets each frame,
@@ -1695,6 +1703,9 @@ internal sealed class GpuDrivenTables : IDisposable
 
 	// Stages that draw classic, and stages that ring: none, mostly, and then nothing is looked up per draw
 	int churning, ringing;
+
+	// The last frame a stage used all its copies in (StageRecords.FullFrame): past it, Churns looks nothing up for it
+	long lastFullFrame = -1;
 
 	/// <summary>Draw records forgotten for naming stale material records (<see cref="ForgetStale"/>), for tests and reports.</summary>
 	public long DrawRecordsForgotten { get; private set; }

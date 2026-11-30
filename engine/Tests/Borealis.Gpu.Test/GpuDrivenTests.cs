@@ -2576,6 +2576,8 @@ public class GpuDrivenTests : RenderGpuTest
 		Assert.IsFalse( tables.Churns( material, variant.Pixel ), "one value short of its copies in a frame" );
 		Record( material, variant.Pixel, 1000 + GpuDrivenTables.MaxCopiesPerFrame );
 		Assert.IsTrue( tables.Churns( material, variant.Pixel ), "its last copy: the frame's later draws go classic" );
+		for ( int i = 0; i < 100; i++ ) Record( material, variant.Pixel, 3000 + i );
+		Assert.IsTrue( tables.Rings( material, variant.Pixel ), "draws admitted before it filled still get copies, and it doesn't go classic for good" );
 		tables.BeginFrame();
 		Assert.IsFalse( tables.Churns( material, variant.Pixel ), "the next frame, with one object in view, is GPU-driven again" );
 		Record( material, variant.Pixel, 5000 );
@@ -2641,7 +2643,52 @@ public class GpuDrivenTests : RenderGpuTest
 		Assert.AreNotEqual( Of( (object)null ), Of( 0 ), "unset against 0" );
 		Assert.AreNotEqual( Of( (object)null ), Of( false ), "unset against false" );
 		Assert.AreNotEqual( Of( 1f, null ), Of( 1f, 0f ), "the second of two" );
+		Assert.AreNotEqual( Of( -1 ), Of( uint.MaxValue ), "an int and a uint whose boxed hashes agree (written as -1 and 4.29e9)" );
+		Assert.AreNotEqual( Of( 1 ), Of( 1f ), "an int and a float" );
 		Assert.AreEqual( Of( 0f ), Of( 0f ), "the same value keys the same record" );
+	}
+
+	/// <summary>
+	/// One call admits its batches before their records are made (and calls record on several threads), so a crowded call can
+	/// ask a ringing stage for more values than its copies in a frame. Those draws get copies of their own; the stage is full
+	/// only for the rest of that frame, and the next frame, with one object in view, draws GPU-driven. Repeated, the crowded
+	/// frames reuse the same copies rather than adding records.
+	/// </summary>
+	[TestMethod]
+	public void OneCrowdedCallDoesntSendTheStageClassic()
+	{
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
+		var tables = backend.GpuDrivenTables;
+		var material = backend.CreateMaterial( "Crowded call", Color.White );
+		var shader = backend.Shaders.Load( "shaders/line.shader" );
+		var variant = shader is null ? null : backend.Shaders.Variant( shader, "Forward", default );
+		if ( variant?.Pixel is null ) Missing.Content( "line.shader isn't compiled" );
+		uint Record( int value ) =>
+			tables.Material( new GpuDrivenTables.MaterialRecordKey( material, 0, variant.Pixel, false, value ), 64, value, static ( v, bytes ) => BitConverter.TryWriteBytes( bytes, v ) );
+
+		for ( int i = 0; i < GpuDrivenTables.MaxRecordsPerStage; i++ ) Record( i );
+		Assert.IsTrue( tables.Rings( material, variant.Pixel ), "it rings" );
+
+		// One call's batches, all admitted before the first record is made: more than its copies
+		const int Crowd = GpuDrivenTables.MaxCopiesPerFrame + 25;
+		long settled = 0;
+		for ( int frame = 0; frame < 3 * tables.FrameSlots; frame++ )
+		{
+			tables.BeginFrame();
+			Assert.IsFalse( tables.Churns( material, variant.Pixel ), $"frame {frame} starts GPU-driven" );
+			for ( int i = 0; i < Crowd; i++ ) Record( 10_000 + frame * Crowd + i );
+			Assert.IsTrue( tables.Churns( material, variant.Pixel ), "full for the rest of the crowded frame" );
+			Assert.IsTrue( tables.Rings( material, variant.Pixel ), "but not classic for good" );
+			if ( frame == tables.FrameSlots ) settled = tables.Bytes.Materials;
+		}
+
+		Assert.AreEqual( settled, tables.Bytes.Materials, "crowded frames reuse their slots' copies" );
+
+		tables.BeginFrame();
+		Assert.IsFalse( tables.Churns( material, variant.Pixel ), "the next frame, one object in view, draws GPU-driven" );
+		Record( 1 );
+		Assert.IsTrue( tables.Rings( material, variant.Pixel ), "and still rings" );
+		Device.WaitIdle();
 	}
 
 	/// <summary>

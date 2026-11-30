@@ -3440,12 +3440,14 @@ internal sealed partial class BackendContext
 	}
 
 	/// <summary>
-	/// Add an attribute's value to a stage's attribute hash, and whether it's set: an unset one (null, the shader's default in
-	/// the record) and one set to zero hash differently, where both hashed as 0 and shared a record.
+	/// Add an attribute's value to a stage's attribute hash, with its type, which also says whether it's set: an unset one (null,
+	/// the shader's default in the record) and one set to zero hash differently, where both hashed as 0 and shared a record,
+	/// and so do values of different types whose hashes agree (an int -1 and a uint 0xFFFFFFFF, written as -1 and 4.29e9).
+	/// One type's 32-bit values hash to themselves; only composite values (vectors, matrices) can still meet by chance.
 	/// </summary>
 	internal static void AddAttributeValue( ref HashCode hash, object value )
 	{
-		hash.Add( value is not null );
+		hash.Add( value?.GetType() );
 		hash.Add( value );
 	}
 
