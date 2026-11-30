@@ -332,7 +332,7 @@ internal sealed class MeshletStore : IDisposable
 	/// On the build worker: the bytes a built range's upload copies (<see cref="Entry.Staging"/>), its indices and local
 	/// vertices narrowed to the range's index size.
 	/// </summary>
-	void Stage( Entry entry )
+	bool Stage( Entry entry )
 	{
 		var set = entry.Set;
 		var wide = entry.Source.Format == IndexFormat.UInt32;
@@ -345,8 +345,18 @@ internal sealed class MeshletStore : IDisposable
 		var vertexBytes = local is null ? 0 : (local.Vertices.Length * (wide ? 4L : 2L) + 3) & ~3L;
 		var tableBytes = entry.Corners is { } firstCorners ? firstCorners.Words.Length * 4L : 0;
 		var stagingBytes = Math.Max( indexBytes + recordBytes + triangleBytes + vertexBytes + tableBytes, 4 );
-		var staging = gpu.CreateBuffer( new BufferInfo { Size = stagingBytes, Usage = BufferUsage.CopySource, Memory = MemoryLocation.Upload, Name = "Borealis meshlet staging" } );
-		Uploads?.Hold( stagingBytes, 0 );
+		if ( Uploads is not null && !Uploads.TryHold( stagingBytes, 0 ) ) return false;
+		BufferHandle staging;
+		try
+		{
+			staging = gpu.CreateBuffer( new BufferInfo { Size = stagingBytes, Usage = BufferUsage.CopySource, Memory = MemoryLocation.Upload, Name = "Borealis meshlet staging" } );
+		}
+		catch
+		{
+			Uploads?.Release( stagingBytes, 0 );
+			throw;
+		}
+
 		entry.StagingBytes = stagingBytes;
 		var mapped = gpu.Map( staging );
 		if ( !set.InPlace ) Write( mapped, set.IndexSpan, wide );
@@ -365,6 +375,7 @@ internal sealed class MeshletStore : IDisposable
 		entry.LocalTrianglesAt = indexBytes + recordBytes;
 		entry.LocalVerticesAt = indexBytes + recordBytes + triangleBytes;
 		entry.LocalVertexBytes = vertexBytes;
+		return true;
 
 		static void Write( Span<byte> into, ReadOnlySpan<uint> values, bool wide )
 		{
@@ -458,12 +469,9 @@ internal sealed class MeshletStore : IDisposable
 			if ( LocalData && entry.Set is not null ) entry.Local = entry.Set.Local();
 			if ( CornerData && entry.Set is not null && entry.Set.Corners() is { } table && table.Words.Length * 4L <= DataPageBytes ) entry.Corners = table;
 			if ( entry.Set is not null ) (entry.CornerLow, entry.CornerSpan) = entry.Set.FirstCorners();
-			if ( StageOnWorkers && entry.Set is not null )
-			{
-				// Staged, the indices aren't read again: a cached range's pooled array goes back for the next
-				Stage( entry );
-				entry.Set.DropIndices();
-			}
+			// Staged, the indices aren't read again: a cached range's pooled array goes back for the next. Without room for
+			// its staging (UploadBudget.TryHold), it's uploaded from them
+			if ( StageOnWorkers && entry.Set is not null && Stage( entry ) ) entry.Set.DropIndices();
 
 			Finish( entry );
 		}
@@ -826,10 +834,12 @@ internal sealed class MeshletStore : IDisposable
 				continue;
 			}
 
-			// A range goes whole: one that doesn't fit what's left of the frame's bytes waits for the next frame, unless it's the
-			// frame's first, so a range larger than a frame's bytes still goes
-			var estimate = entry.StagingBytes > 0 ? entry.StagingBytes : (set.InPlace ? 0 : set.IndexCount * 4L) + set.Meshlets.Length * (long)MeshletSet.RecordBytes;
-			if ( bytes > 0 && bytes + estimate > most )
+			// A range goes whole: one that doesn't fit what's left of the frame's bytes waits for the next frame, unless it's
+			// bigger than the meshlets' whole share and nothing has uploaded in the frame yet (UploadBudget.Admits)
+			// What it writes: its staging (or indices and records) and, with local data, each meshlet's local record besides
+			var estimate = (entry.StagingBytes > 0 ? entry.StagingBytes : (set.InPlace ? 0 : set.IndexCount * 4L) + set.Meshlets.Length * (long)MeshletSet.RecordBytes)
+				+ (entry.Local is not null ? set.Meshlets.Length * (long)LocalRecordBytes : 0);
+			if ( uploads is not null ? !uploads.Admits( UploadUse.Meshlets, bytes, estimate ) : bytes > 0 && bytes + estimate > most )
 			{
 				waiting = entry;
 				break;

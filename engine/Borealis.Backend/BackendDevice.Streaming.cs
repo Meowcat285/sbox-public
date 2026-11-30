@@ -50,13 +50,10 @@ public sealed partial class BackendDevice
 		while ( ReadAheadBytes >= max && !workItems.IsClosed && Stopwatch.GetElapsedTime( start ).TotalMilliseconds < ReadAheadWaitMs ) Thread.Sleep( 1 );
 	}
 
-	// A texture read ahead joins readTextures (sign 1) or leaves it (-1), under loadedTextures' lock: its pooled mips, and the
-	// image and staging buffer its worker made, which the upload budget counts until it's made or dropped
+	// A texture read ahead joins readTextures (sign 1) or leaves it (-1), under loadedTextures' lock: its pooled mips (the image
+	// and staging its worker made are held in the upload budget from before they're made until they're used or destroyed)
 	void CountAhead( in (TextureFile File, Borealis.Gpu.TextureHandle Image, Borealis.Gpu.BufferHandle Staged, long ReadAt) ahead, int sign )
 	{
-		var image = ahead.Image.IsValid ? Gpu.MemorySizeOf( ahead.Image ) : 0;
-		var staged = ahead.Staged.IsValid ? Gpu.SizeOf( ahead.Staged ) : 0;
-		Uploads.Hold( sign * staged, sign * image );
 		if ( ahead.File is not { } file ) return;
 		var bytes = readAheadBytes + sign * file.HeldBytes;
 		Volatile.Write( ref readAheadBytes, bytes );
@@ -777,8 +774,9 @@ public sealed partial class BackendDevice
 			if ( sharedMaterials.ContainsKey( path ) ) return ModelMaterial( path );
 		}
 
+		// Read, it's made within the frame's budget as a model is: with the models' share spent it waits for the next frame
 		var read = materialReads.GetOrAdd( path, static ( path, device ) => device.StartMaterialRead( path ), this );
-		if ( !read.IsCompleted )
+		if ( !read.IsCompleted || !WithinBudget() )
 		{
 			pending = true;
 			pendingFrame = loadFrame;
@@ -961,8 +959,18 @@ public sealed partial class BackendDevice
 			var bytes = TextureStreamer.Bytes( texture, 0 );
 			if ( ImageAheadBytes > 0 && texture.TopMip == 0 && texture.Format != Borealis.Gpu.Format.Unknown && bytes >= ImageAheadBytes )
 			{
-				ahead.Image = CreateAhead( texture, path );
-				if ( ahead.Image.IsValid && StageAheadBytes > 0 && bytes >= StageAheadBytes && texture.Dimension != Borealis.Gpu.TextureDimension.Texture3D ) ahead.Staged = Stage( texture );
+				// Each made only with room for it among what workers hold (UploadBudget.TryHold); without, made by the frame
+				if ( Uploads.TryHold( 0, bytes ) )
+				{
+					ahead.Image = CreateAhead( texture, path );
+					Uploads.Hold( 0, (ahead.Image.IsValid ? Gpu.MemorySizeOf( ahead.Image ) : 0) - bytes );
+				}
+
+				if ( ahead.Image.IsValid && StageAheadBytes > 0 && bytes >= StageAheadBytes && texture.Dimension != Borealis.Gpu.TextureDimension.Texture3D && Uploads.TryHold( texture.StagedBytes, 0 ) )
+				{
+					ahead.Staged = Stage( texture );
+					Uploads.Hold( (ahead.Staged.IsValid ? Gpu.SizeOf( ahead.Staged ) : 0) - texture.StagedBytes, 0 );
+				}
 
 				// Staged, its mips are copied from there: their arrays go back now rather than wait for it to be made, which
 				// held half a gigabyte of a map's lightmaps and big textures at once through Construct's load
@@ -1025,8 +1033,18 @@ public sealed partial class BackendDevice
 
 	void ReleaseAhead( (TextureFile File, Borealis.Gpu.TextureHandle Image, Borealis.Gpu.BufferHandle Staged, long ReadAt) ahead )
 	{
-		if ( ahead.Image.IsValid ) Gpu.Destroy( ahead.Image );
-		if ( ahead.Staged.IsValid ) Gpu.Destroy( ahead.Staged );
+		if ( ahead.Image.IsValid )
+		{
+			Uploads.Release( 0, Gpu.MemorySizeOf( ahead.Image ) );
+			Gpu.Destroy( ahead.Image );
+		}
+
+		if ( ahead.Staged.IsValid )
+		{
+			Uploads.Release( Gpu.SizeOf( ahead.Staged ), 0 );
+			Gpu.Destroy( ahead.Staged );
+		}
+
 		ahead.File?.Release();
 	}
 }

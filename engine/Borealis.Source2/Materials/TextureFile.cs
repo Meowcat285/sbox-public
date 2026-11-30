@@ -206,7 +206,7 @@ public sealed class TextureFile
 	/// arrays, given back with <see cref="Release"/> once they're written, so streaming makes no garbage. A PNG's mips are
 	/// never pooled.
 	/// </summary>
-	public static TextureFile Read( ReadOnlySpan<byte> data, int top, bool pooled ) => Read( data, top, pooled, default, int.MaxValue );
+	public static TextureFile Read( ReadOnlySpan<byte> data, int top, bool pooled ) => Read( data, top, pooled, default, int.MaxValue, hash: false );
 
 	/// <summary>
 	/// As <see cref="Read(ReadOnlySpan{byte}, int, bool)"/> pooled, from a <see cref="ContentBuffers"/> piece of the file's
@@ -215,18 +215,11 @@ public sealed class TextureFile
 	/// ones in it too, for <see cref="Stage"/> to decode straight into its upload buffer (or <see cref="Decode"/>, or
 	/// <see cref="Mip"/> as it's asked for).
 	/// </summary>
-	public static TextureFile ReadPooled( ContentBuffer file, int top, bool decode = true ) => ReadPooledUndecodedFrom( file, top, decode ? int.MaxValue : 0 );
-
-	/// <summary>
-	/// As <see cref="ReadPooled(ContentBuffer, int, bool)"/>, decoding only the mips finer than <paramref name="undecodedFrom"/>:
-	/// those from it on are left in the file, decoded if they're asked for (<see cref="Mip"/>). A streamed texture's growth
-	/// copies the mips it holds on the GPU and needs only the finer ones decoded.
-	/// </summary>
-	public static TextureFile ReadPooledUndecodedFrom( ContentBuffer file, int top, int undecodedFrom )
+	public static TextureFile ReadPooled( ContentBuffer file, int top, bool decode = true )
 	{
 		try
 		{
-			return Read( file.Span, top, true, file, undecodedFrom );
+			return Read( file.Span, top, true, file, decode ? int.MaxValue : 0, hash: false );
 		}
 		catch
 		{
@@ -235,7 +228,27 @@ public sealed class TextureFile
 		}
 	}
 
-	static TextureFile Read( ReadOnlySpan<byte> data, int top, bool pooled, ContentBuffer owned, int undecodedFrom )
+	/// <summary>
+	/// As <see cref="ReadPooled(ContentBuffer, int, bool)"/>, with each mip's stored bytes hashed (<see cref="ContentHash"/>: a
+	/// streamed texture's reads, which need to know the file stores what an image was made from), decoding only the mips
+	/// finer than <paramref name="undecodedFrom"/>:
+	/// those from it on are left in the file, decoded if they're asked for (<see cref="Mip"/>). A streamed texture's growth
+	/// copies the mips it holds on the GPU and needs only the finer ones decoded.
+	/// </summary>
+	public static TextureFile ReadPooledUndecodedFrom( ContentBuffer file, int top, int undecodedFrom )
+	{
+		try
+		{
+			return Read( file.Span, top, true, file, undecodedFrom, hash: true );
+		}
+		catch
+		{
+			ContentBuffers.Return( file );
+			throw;
+		}
+	}
+
+	static TextureFile Read( ReadOnlySpan<byte> data, int top, bool pooled, ContentBuffer owned, int undecodedFrom, bool hash )
 	{
 		var header = new Header( data );
 		top = Math.Clamp( top < 0 ? header.TailTop : top, 0, header.Mips - 1 );
@@ -288,7 +301,7 @@ public sealed class TextureFile
 					}
 
 					var source = data.Slice( position, stored );
-					hashes[mip] = Hash( source );
+					if ( hash ) hashes[mip] = Hash( source );
 					if ( !owned.IsNull )
 					{
 						positions[mip] = position;
@@ -385,7 +398,7 @@ public sealed class TextureFile
 	/// <summary>
 	/// A hash of what the file stores for the mips from <paramref name="from"/> to the last (each mip's stored bytes, hashed
 	/// as it was read; this process's only): two reads of a texture give the same one for the same mips unless the file
-	/// changed between them. 0 when they weren't all read, or are a PNG's.
+	/// changed between them. 0 when they weren't all read, are a PNG's, or the read didn't hash (only <see cref="ReadPooledUndecodedFrom"/>'s do).
 	/// </summary>
 	public long ContentHash( int from )
 	{
@@ -610,6 +623,21 @@ public sealed class TextureFile
 			Name = name,
 			Content = true,
 		} );
+	}
+
+	/// <summary>Where each mip is stored in a texture's file, how many bytes it's stored in and how many it decodes to; for tests.</summary>
+	internal static (int Position, int Stored, int Size)[] StoredMips( ReadOnlySpan<byte> data )
+	{
+		var header = new Header( data );
+		var mips = new (int, int, int)[header.Mips];
+		var position = header.HeaderBytes;
+		for ( int mip = header.Mips - 1; mip >= 0; mip-- )
+		{
+			mips[mip] = (position, header.Stored( mip ), header.Size( mip ));
+			position += header.Stored( mip );
+		}
+
+		return mips;
 	}
 
 	/// <summary>Block rows of a mip: what <see cref="WriteRows"/> writes a band of.</summary>

@@ -1,3 +1,4 @@
+using Borealis;
 using Borealis.Backend;
 using Borealis.Gpu;
 using Borealis.Source2;
@@ -125,57 +126,70 @@ public class UploadBudgetTests : GpuTest
 		var texture = (BackendTexture)backend.MaterialTextureFile( path );
 		var stream = texture.Stream;
 		var streamer = backend.Streamer;
-		var build = new TextureStreamer.Build { Texture = stream, Top = 0, Bytes = stream.BytesFrom( 0 ), Gpu = Device, Uploads = backend.Uploads, Read = new TaskCompletionSource<TextureFile>().Task };
+
+		// Its read never finishes until the end: the build stays in flight. Cleaned up whatever the assertions find, or the
+		// backend's disposal (Finish) would wait on the read for ever
+		var read = new TaskCompletionSource<TextureFile>();
+		var build = new TextureStreamer.Build { Texture = stream, Top = 0, Bytes = stream.BytesFrom( 0 ), Gpu = Device, Uploads = backend.Uploads, Read = read.Task };
 		streamer.AddBuildForTests( build );
 		var incoming = backend.Uploads.HeldIncomingBytes;
-		streamer.BeforeVideoSample = () =>
+		try
 		{
-			if ( !build.Made ) build.Take( Device.CreateTexture( TextureInfo.Texture2D( texture.Width, texture.Height, Format.RGBA8Unorm, name: "Made meanwhile" ) ) );
-		};
+			streamer.BeforeVideoSample = () =>
+			{
+				if ( !build.Made ) build.Take( Device.CreateTexture( TextureInfo.Texture2D( texture.Width, texture.Height, Format.RGBA8Unorm, name: "Made meanwhile" ) ) );
+			};
 
-		backend.BeginFrame();
-		Assert.IsTrue( build.Made );
-		Assert.AreEqual( build.Bytes, streamer.LastUnmade, "charged as unmade: it had no image when the builds were looked at" );
-		Assert.AreEqual( incoming + Device.MemorySizeOf( build.Image ), backend.Uploads.HeldIncomingBytes, "and counted as incoming once made" );
+			backend.BeginFrame();
+			Assert.IsTrue( build.Made );
+			Assert.AreEqual( build.Bytes, streamer.LastUnmade, "charged as unmade: it had no image when the builds were looked at" );
+			Assert.AreEqual( incoming + Device.MemorySizeOf( build.Image ), backend.Uploads.HeldIncomingBytes, "and counted as incoming once made" );
 
-		streamer.BeforeVideoSample = null;
-		backend.BeginFrame();
-		Assert.AreEqual( 0, streamer.LastUnmade, "the next measure finds it made" );
+			streamer.BeforeVideoSample = null;
+			backend.BeginFrame();
+			Assert.AreEqual( 0, streamer.LastUnmade, "the next measure finds it made" );
+		}
+		finally
+		{
+			streamer.BeforeVideoSample = null;
+			streamer.RemoveBuildForTests( build );
+			build.LetGo();
+			if ( build.Image.IsValid ) Device.Destroy( build.Image );
+			read.TrySetResult( null );
+		}
 
-		streamer.RemoveBuildForTests( build );
-		build.LetGo();
-		Device.Destroy( build.Image );
 		Assert.AreEqual( incoming, backend.Uploads.HeldIncomingBytes );
 		Device.WaitIdle();
 	}
 
 	/// <summary>
-	/// A texture read ahead on a worker (a sky cube here) holds the image and staging it made there in the budget, as incoming and staging,
-	/// until it's made; then they're let go.
+	/// A texture read ahead on a worker (a sky cube here) reserves the image and staging it makes there before it makes them,
+	/// held in the budget as incoming and staging until it's made. Made, its staged copy is charged to the models' share once,
+	/// exactly its staging's bytes; and a second one ready in a frame whose models' share is spent waits for the next.
 	/// </summary>
 	[TestMethod]
 	public void ReadAheadHoldsItsImageUntilMade()
 	{
 		var root = ContentFiles.FindGame().Roots.FirstOrDefault();
 		if ( root is null ) Missing.Content( "No game content" );
-		string path = null;
+		var paths = new List<string>();
 		foreach ( var file in Directory.EnumerateFiles( Path.Combine( root, "materials" ), "*.vtex_c", SearchOption.AllDirectories ).Order( StringComparer.Ordinal ) )
 		{
 			if ( new FileInfo( file ).Length < 1 << 20 ) continue;
 			var read = TextureFile.Load( file );
 			if ( read.Format == Format.Unknown || read.Dimension == TextureDimension.Texture3D || read.MipBytes( 0 ) < 1 << 20 ) continue;
-			path = Path.GetRelativePath( root, file ).Replace( '\\', '/' )[..^2];
-			break;
+			paths.Add( Path.GetRelativePath( root, file ).Replace( '\\', '/' )[..^2] );
+			if ( paths.Count == 2 ) break;
 		}
 
-		if ( path is null ) Missing.Content( "No texture big enough to be made ahead" );
+		if ( paths.Count < 2 ) Missing.Content( "No two textures big enough to be made ahead" );
 
 		// Staged ahead from a 1 MiB top mip, not 4: the core content has none that big
 		var stageAhead = BackendDevice.StageAheadBytes;
 		BackendDevice.StageAheadBytes = 1 << 20;
 		try
 		{
-			ReadAhead( path );
+			ReadAhead( paths[0], paths[1] );
 		}
 		finally
 		{
@@ -183,29 +197,120 @@ public class UploadBudgetTests : GpuTest
 		}
 	}
 
-	void ReadAhead( string path )
+	void ReadAhead( string path, string second )
 	{
 		using var backend = new BackendDevice( Device );
-		var (staging, incoming) = (backend.Uploads.HeldStagingBytes, backend.Uploads.HeldIncomingBytes);
+		var uploads = backend.Uploads;
+		var (staging, incoming) = (uploads.HeldStagingBytes, uploads.HeldIncomingBytes);
 		backend.BeginFrame();
 		Assert.IsNull( backend.LoadTextureAsync( path, out var pending ) );
 		Assert.IsTrue( pending );
-		for ( int i = 0; i < 400 && backend.Uploads.HeldIncomingBytes == incoming; i++ ) Thread.Sleep( 5 );
-		Assert.IsTrue( backend.Uploads.HeldIncomingBytes > incoming, "its image, made on the worker, is incoming" );
-		Assert.IsTrue( backend.Uploads.HeldStagingBytes > staging, "and its staged mips staging" );
-		Assert.IsTrue( backend.Uploads.StagingBytes >= backend.Uploads.HeldStagingBytes );
+		for ( int i = 0; i < 400 && uploads.HeldStagingBytes == staging; i++ ) Thread.Sleep( 5 );
+		Assert.IsTrue( uploads.HeldIncomingBytes > incoming, "its image, made on the worker, is incoming" );
+		Assert.IsTrue( uploads.HeldStagingBytes > staging, "and its staged mips staging" );
+		Assert.IsTrue( uploads.StagingBytes >= uploads.HeldStagingBytes );
+		var staged = uploads.HeldStagingBytes - staging;
 
 		object made = null;
-		for ( int i = 0; i < 100 && made is null; i++ )
+		var models = uploads.Uploaded( UploadUse.Models );
+		for ( int i = 0; i < 400 && made is null; i++ )
 		{
 			backend.BeginFrame();
 			made = backend.LoadTextureAsync( path, out _ );
+			if ( made is null ) Thread.Sleep( 5 );
 		}
 
 		Assert.IsNotNull( made );
-		Assert.AreEqual( incoming, backend.Uploads.HeldIncomingBytes, "made: no longer held" );
-		Assert.AreEqual( staging, backend.Uploads.HeldStagingBytes );
+		Assert.AreEqual( staged, uploads.Uploaded( UploadUse.Models ) - models, "its staged copy is charged once, its staging's bytes" );
+		Assert.AreEqual( incoming, uploads.HeldIncomingBytes, "made: no longer held" );
+		Assert.AreEqual( staging, uploads.HeldStagingBytes );
+
+		// The second, read and ready, in a frame whose models' share is spent: it waits
+		backend.BeginFrame();
+		Assert.IsNull( backend.LoadTextureAsync( second, out pending ) );
+		for ( int i = 0; i < 400 && uploads.HeldStagingBytes == staging; i++ ) Thread.Sleep( 5 );
+		Thread.Sleep( 200 );
+		backend.BeginFrame();
+		uploads.Charge( UploadUse.Models, 1L << 40 );
+		Assert.IsNull( backend.LoadTextureAsync( second, out pending ), "no room: not made" );
+		Assert.IsTrue( pending );
+		backend.BeginFrame();
+		Assert.IsNotNull( backend.LoadTextureAsync( second, out _ ), "made the next frame" );
 		Device.WaitIdle();
+	}
+
+	/// <summary>
+	/// Two workers reserving what they'll make ahead (<see cref="UploadBudget.TryHold"/>) under a limit: the second waits for room
+	/// while the first holds it, gets it once the first lets go, and one alone always gets room, however big.
+	/// </summary>
+	[TestMethod]
+	public void WorkersReserveBeforeTheyMake()
+	{
+		var budget = new UploadBudget( Device ) { HeldLimitBytes = 10 * MiB };
+		Assert.IsTrue( budget.TryHold( 8 * MiB, 0 ), "the first has room" );
+		Assert.IsFalse( budget.TryHold( 0, 4 * MiB ), "the second doesn't while the first holds it" );
+		Assert.AreEqual( 1, budget.HoldsRefused );
+		budget.Release( 8 * MiB, 0 );
+		Assert.IsTrue( budget.TryHold( 0, 4 * MiB ), "and has once it's let go" );
+		budget.Release( 0, 4 * MiB );
+		Assert.IsTrue( budget.TryHold( 64 * MiB, 0 ), "one alone gets room, however big" );
+		budget.Release( 64 * MiB, 0 );
+		Assert.AreEqual( 64 * MiB, budget.PeakHeldBytes );
+		Assert.AreEqual( 0, budget.HeldStagingBytes + budget.HeldIncomingBytes );
+	}
+
+	/// <summary>
+	/// With no room to hold anything ahead, a streamed texture's build makes its image on the frame's thread instead of the
+	/// worker's, and still grows to every mip.
+	/// </summary>
+	[TestMethod]
+	public void WithNoRoomToHoldABuildsImageTheFrameMakesIt()
+	{
+		using var backend = new BackendDevice( Device ) { StreamTextures = true };
+		backend.Uploads.HeldLimitBytes = 0;
+		var blocker = backend.Uploads.TryHold( 1, 0 );
+		Assert.IsTrue( blocker );
+		var texture = (BackendTexture)backend.MaterialTextureFile( AStreamingTexture() );
+		var stream = texture.Stream;
+		using var material = new BackendMaterial( "streamed", null, null, new( StringComparer.OrdinalIgnoreCase ) { ["g_tColor"] = texture } );
+		for ( int frame = 0; frame < 200 && stream.ResidentTop > 0; frame++ )
+		{
+			backend.AskTextures( material, TextureSizes.All );
+			backend.BeginFrame();
+			Thread.Sleep( 5 );
+		}
+
+		Assert.AreEqual( 0, stream.ResidentTop );
+		Assert.IsTrue( backend.Uploads.HoldsRefused > 0, "the worker was refused" );
+		backend.Uploads.Release( 1, 0 );
+		Device.WaitIdle();
+	}
+
+	/// <summary>
+	/// A unit that can't be split (a meshlet range, a LOD chain) goes only if it fits what's left of the frame, shared with
+	/// the other uses: with 1 MiB left after another use's uploads, an 8 MiB chain waits. One bigger than its use's whole
+	/// share goes, alone, in a frame nothing has uploaded in yet, and the frame counts as over the share.
+	/// </summary>
+	[TestMethod]
+	public void UnitsWaitForRoomTheFrameHasLeft()
+	{
+		var budget = new UploadBudget( Device ) { FrameBytes = 17 * MiB };
+		budget.BeginFrame();
+		budget.SetShare( UploadUse.Meshlets, 16 * MiB );
+		budget.SetShare( UploadUse.Lods, 16 * MiB );
+		budget.Charge( UploadUse.Meshlets, 16 * MiB );
+		Assert.AreEqual( 1 * MiB, budget.Room( UploadUse.Lods ) );
+		Assert.IsFalse( budget.Admits( UploadUse.Lods, 0, 8 * MiB ), "an 8 MiB chain waits: 1 MiB of the frame is left" );
+		Assert.IsTrue( budget.Admits( UploadUse.Lods, 0, 1 * MiB ) );
+		Assert.IsFalse( budget.Admits( UploadUse.Lods, 0, 20 * MiB ), "too big for its share, but the frame isn't empty" );
+
+		budget.BeginFrame();
+		Assert.IsTrue( budget.Admits( UploadUse.Lods, 0, 8 * MiB ), "the next frame it fits" );
+		Assert.IsTrue( budget.Admits( UploadUse.Lods, 0, 20 * MiB ), "bigger than the whole share: alone in an empty frame" );
+		Assert.IsFalse( budget.Admits( UploadUse.Lods, 1, 20 * MiB ), "but not after anything else of its own" );
+		budget.Charge( UploadUse.Lods, 20 * MiB );
+		budget.BeginFrame();
+		Assert.AreEqual( 1, budget.FramesOverShare( UploadUse.Lods ) );
 	}
 
 	/// <summary>

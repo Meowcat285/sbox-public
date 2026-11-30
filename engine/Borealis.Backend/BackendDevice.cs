@@ -1484,7 +1484,12 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			}
 
 			var made = Make( path, streamed, ahead.File, ahead.Image, ahead.Staged );
-			if ( made is not null ) ahead.Image = default;
+			if ( made is not null && ahead.Image.IsValid )
+			{
+				// Its image is the texture's now: no longer held ahead
+				Uploads.Release( 0, Gpu.MemorySizeOf( ahead.Image ) );
+				ahead.Image = default;
+			}
 			return made;
 		}
 		finally
@@ -1535,6 +1540,9 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 				else Gpu.Submit( list );
 			}
 
+			// The copy from its staging is its upload: counted in the models' share once, here (it isn't a deferred write, and its
+			// staging stopped being held as it was taken to be made)
+			Uploads.Charge( UploadUse.Models, Gpu.SizeOf( staged ) );
 			StagedTextures++;
 		}
 		else

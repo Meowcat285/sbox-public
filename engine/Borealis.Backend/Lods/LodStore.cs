@@ -129,9 +129,21 @@ internal sealed class LodStore : IDisposable
 			size += (levels[k].Length * (wide ? 4L : 2L) + 3) & ~3L;
 		}
 
-		var staging = gpu.CreateBuffer( new BufferInfo { Size = Math.Max( size, 4 ), Usage = BufferUsage.CopySource, Memory = MemoryLocation.Upload, Name = "Borealis LOD staging" } );
-		Uploads?.Hold( Math.Max( size, 4 ), 0 );
-		entry.StagingBytes = Math.Max( size, 4 );
+		// Without room for its staging (UploadBudget.TryHold), its levels are uploaded from the chain
+		var bytes = Math.Max( size, 4 );
+		if ( Uploads is not null && !Uploads.TryHold( bytes, 0 ) ) return;
+		BufferHandle staging;
+		try
+		{
+			staging = gpu.CreateBuffer( new BufferInfo { Size = bytes, Usage = BufferUsage.CopySource, Memory = MemoryLocation.Upload, Name = "Borealis LOD staging" } );
+		}
+		catch
+		{
+			Uploads?.Release( bytes, 0 );
+			throw;
+		}
+
+		entry.StagingBytes = bytes;
 		var mapped = gpu.Map( staging );
 		for ( int k = 0; k < levels.Length; k++ )
 		{
@@ -720,15 +732,15 @@ internal sealed class LodStore : IDisposable
 				ready.Add( entry );
 			}
 
-			// A chain goes whole: one that doesn't fit what's left of the frame's bytes waits, unless it's the frame's first, so a
-			// chain larger than a frame's bytes still goes
+			// A chain goes whole: one that doesn't fit what's left of the frame's bytes waits, unless it's bigger than the LODs'
+			// whole share and nothing has uploaded in the frame yet (UploadBudget.Admits)
 			for ( int i = 0; i < ready.Count && budget < most; i++ )
 			{
 				var entry = ready[i];
 				if ( !entry.Color ) continue;
 				long chain = 0;
 				foreach ( var level in entry.Chain.Levels ) chain += level.Length * 4L;
-				if ( budget > 0 && budget + chain > most ) break;
+				if ( uploads is not null ? !uploads.Admits( UploadUse.Lods, budget, chain ) : budget > 0 && budget + chain > most ) break;
 				(publish ??= new()).Add( entry );
 				budget += chain;
 				ready.RemoveAt( i-- );

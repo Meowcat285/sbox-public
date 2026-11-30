@@ -805,6 +805,83 @@ public class TextureStreamingTests : GpuTest
 		}
 	}
 
+	/// <summary>
+	/// A texture whose file is rebuilt with a bad compressed mip among those it holds: its growth can't copy them (the file
+	/// no longer stores what the image was made from), the worker decodes them, finds the bad one, and the build fails. The
+	/// frame isn't failed, the texture keeps the image it has, and the build's image is let go.
+	/// </summary>
+	[TestMethod]
+	public void ARebuiltFileWithABadHeldMipFailsTheBuildNotTheFrame()
+	{
+		var game = ContentFiles.FindGame();
+		string path = null;
+		byte[] whole = null;
+		foreach ( var candidate in StreamingTextures( 400 ) )
+		{
+			var bytes = File.ReadAllBytes( game.Find( candidate ) );
+			var file = TextureFile.Read( bytes );
+			var held = TextureFile.StoredMips( bytes )[file.TailTop - 1];
+			if ( held.Stored >= held.Size || held.Stored < 64 ) continue;
+			(path, whole) = (candidate, bytes);
+			break;
+		}
+
+		if ( path is null ) Missing.Content( "No streaming texture with a compressed mip above its tail" );
+		var top = TextureFile.Read( whole ).TailTop - 1;
+		var mip = TextureFile.StoredMips( whole )[top];
+		var corrupt = whole.ToArray();
+		corrupt.AsSpan( mip.Position + 8, mip.Stored - 16 ).Fill( 0xff );
+
+		var folder = Path.Combine( Path.GetTempPath(), $"borealis-badmip-{Guid.NewGuid():N}" );
+		var copy = Path.Combine( folder, path + "_c" );
+		Directory.CreateDirectory( Path.GetDirectoryName( copy ) );
+		Directory.CreateDirectory( Path.Combine( folder, "empty" ) );
+		File.WriteAllBytes( copy, whole );
+		try
+		{
+			var content = new ContentFiles( Path.Combine( folder, "empty" ) ) { Resolve = name => name.EndsWith( ".vtex_c", StringComparison.OrdinalIgnoreCase ) ? Path.Combine( folder, name ) : null };
+			using var backend = new BackendDevice( Device, content ) { StreamTextures = true };
+			var texture = (BackendTexture)backend.MaterialTextureFile( path );
+			var stream = texture.Stream;
+			using var material = new BackendMaterial( "streamed", null, null, new( StringComparer.OrdinalIgnoreCase ) { ["g_tColor"] = texture } );
+
+			// Held: the mip above the tail, swapped in
+			for ( int frame = 0; frame < 200 && stream.ResidentTop > top; frame++ )
+			{
+				backend.AskTextures( material, Math.Max( stream.MaxSide >> top, 1 ) );
+				backend.BeginFrame();
+				Thread.Sleep( 5 );
+			}
+
+			Assert.AreEqual( top, stream.ResidentTop );
+			SettleImage( backend, texture, Math.Max( texture.Width >> top, 1 ) );
+			var width = Device.InfoOf( texture.Handle ).Width;
+			var incoming = backend.Uploads.HeldIncomingBytes;
+
+			// Rebuilt with that mip bad: every frame begins, and the build fails
+			File.WriteAllBytes( copy, corrupt );
+			var failures = backend.Streamer.ReadFailures;
+			for ( int frame = 0; frame < 200 && backend.Streamer.ReadFailures == failures; frame++ )
+			{
+				backend.AskTextures( material, TextureSizes.All );
+				backend.BeginFrame();
+				Thread.Sleep( 5 );
+			}
+
+			Assert.IsTrue( backend.Streamer.ReadFailures > failures, "the build failed" );
+			for ( int frame = 0; frame < 4; frame++ ) backend.BeginFrame();
+			Assert.AreEqual( top, stream.ResidentTop, "it keeps the mips it holds" );
+			Assert.AreEqual( width, Device.InfoOf( texture.Handle ).Width, "and the image it has" );
+			Assert.IsNull( stream.Building );
+			Assert.AreEqual( incoming, backend.Uploads.HeldIncomingBytes, "the build's image is let go" );
+			Device.WaitIdle();
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
 	/// <summary>Copies between mips (<see cref="Device.CopyMips"/>) that Vulkan doesn't allow are refused before anything is recorded: into the texture itself, or with a multisampled end.</summary>
 	[TestMethod]
 	public void CopyMipsRefusesInvalidCopies()

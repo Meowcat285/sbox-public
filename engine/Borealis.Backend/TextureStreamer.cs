@@ -743,12 +743,15 @@ internal sealed class TextureStreamer
 		/// </summary>
 		public bool Made => made;
 
-		/// <summary>Take <paramref name="image"/> as its image, counted as incoming until it's swapped in or dropped.</summary>
-		public void Take( TextureHandle image )
+		/// <summary>
+		/// Take <paramref name="image"/> as its image, counted as incoming until it's swapped in or dropped: in place of the
+		/// <paramref name="reserved"/> bytes a worker reserved for it (<see cref="UploadBudget.TryHold"/>), or on top.
+		/// </summary>
+		public void Take( TextureHandle image, long reserved = 0 )
 		{
 			Image = image;
 			HeldBytes = Gpu.MemorySizeOf( image );
-			Uploads?.Hold( 0, HeldBytes );
+			Uploads?.Hold( 0, HeldBytes - reserved );
 			made = true;
 		}
 
@@ -791,11 +794,30 @@ internal sealed class TextureStreamer
 				if ( file is null || file.TopMip != build.Top ) (build.ReadFrom, build.ReadLength) = (build.Texture.Source, length);
 			}
 
-			if ( file is null || file.TopMip != build.Top || build.Gpu is null ) return file;
+			if ( file is null || file.TopMip != build.Top ) return file;
 
+			// The mips left undecoded for a copy the file no longer allows (rebuilt since the image was made): decoded here, on
+			// the worker, so a bad one fails the read rather than the frame that writes it
+			if ( build.UndecodedFrom < file.Mips && file.ContentHash( build.UndecodedFrom ) != build.Texture.ResidentHash )
+			{
+				try
+				{
+					file.Decode();
+				}
+				catch ( InvalidDataException )
+				{
+					file.Release();
+					return null;
+				}
+			}
+
+			// Its image made here only with room among what workers hold (UploadBudget.TryHold); without, the frame makes it
+			if ( build.Gpu is null || build.Uploads?.TryHold( 0, build.Bytes ) == false ) return file;
+			var reserved = build.Uploads is null ? 0 : build.Bytes;
 			try
 			{
-				build.Take( file.CreateEmpty( build.Gpu, build.Texture.Path ) );
+				build.Take( file.CreateEmpty( build.Gpu, build.Texture.Path ), reserved );
+				reserved = 0;
 			}
 			catch ( GpuException e ) when ( e.Result == OutOfDeviceMemory )
 			{
@@ -804,6 +826,10 @@ internal sealed class TextureStreamer
 			catch ( NotSupportedException )
 			{
 				// Made again on the frame's thread, which reports it
+			}
+			finally
+			{
+				if ( reserved > 0 ) build.Uploads.Release( 0, reserved );
 			}
 
 			return file;
@@ -877,14 +903,35 @@ internal sealed class TextureStreamer
 			// Coarsest first, so a build spread over frames leaves its largest mip for last; a mip larger than what's left of
 			// the frame's bytes goes a band of rows at a time, so the frame stays within them (a row at least, when nothing
 			// else has gone this frame, so a share smaller than a row still gets there)
+			// A mip decoded here (one left for a copy that couldn't be made after all) that turns out bad fails the build, not the
+			// frame: the texture keeps the image it has
+			var bad = false;
 			while ( build.NextMip >= build.Top )
 			{
-				var rows = file.WriteRows( gpu, build.Image, build.NextMip, build.NextRow, most - uploaded, uploaded == 0, out var bytes );
+				int rows;
+				long bytes;
+				try
+				{
+					rows = file.WriteRows( gpu, build.Image, build.NextMip, build.NextRow, most - uploaded, uploaded == 0, out bytes );
+				}
+				catch ( InvalidDataException )
+				{
+					bad = true;
+					break;
+				}
+
 				uploaded += bytes;
 				build.NextRow += rows;
 				if ( build.NextRow < file.MipRows( build.NextMip ) ) break;
 				build.NextRow = 0;
 				build.NextMip--;
+			}
+
+			if ( bad )
+			{
+				Failed( texture, build );
+				Drop( build, i-- );
+				continue;
 			}
 
 			Uploaded = uploaded;

@@ -44,6 +44,7 @@ public sealed class UploadBudget
 	readonly long[] spent = new long[Uses];
 	readonly long[] total = new long[Uses];
 	readonly long[] framesAtShare = new long[Uses];
+	readonly long[] framesOverShare = new long[Uses];
 	readonly long[] staging = new long[StagingFrames];
 	int stagingAt;
 	long frameLimit;
@@ -97,9 +98,10 @@ public sealed class UploadBudget
 	public long HeldIncomingBytes => Interlocked.Read( ref heldIncoming );
 
 	/// <summary>
-	/// A worker made a staging buffer of <paramref name="staging"/> bytes, or an image of <paramref name="incoming"/>, ahead of
-	/// the frame that uploads or swaps it in: counted (<see cref="StagingBytes"/>, <see cref="IncomingBytes"/>) until
-	/// <see cref="Release"/>, when it's uploaded, swapped in or dropped. Any thread.
+	/// A staging buffer of <paramref name="staging"/> bytes, or an image of <paramref name="incoming"/>, made ahead of the
+	/// frame that uploads or swaps it in, counted (<see cref="StagingBytes"/>, <see cref="IncomingBytes"/>) until
+	/// <see cref="Release"/>, without asking for room (what the frame's own thread makes; workers ask first,
+	/// <see cref="TryHold"/>). Negative adjusts a reservation to what was made. Any thread.
 	/// </summary>
 	public void Hold( long staging, long incoming )
 	{
@@ -107,8 +109,48 @@ public sealed class UploadBudget
 		if ( incoming != 0 ) Interlocked.Add( ref heldIncoming, incoming );
 	}
 
-	/// <summary>What <see cref="Hold"/> counted is uploaded, swapped in or dropped.</summary>
+	/// <summary>What <see cref="Hold"/> or <see cref="TryHold"/> counted is uploaded, swapped in or dropped.</summary>
 	public void Release( long staging, long incoming ) => Hold( -staging, -incoming );
+
+	/// <summary>
+	/// The most workers hold at once for uploads to come, staging and images together (<see cref="TryHold"/>): what they make
+	/// ahead of the frames that upload it. Past it they make nothing ahead; the frame makes it as it uploads.
+	/// </summary>
+	public long HeldLimitBytes { get; set; } = 1L << 30;
+
+	/// <summary>Reservations <see cref="TryHold"/> refused so far: work made by the frame instead of ahead of it.</summary>
+	public long HoldsRefused => Interlocked.Read( ref holdsRefused );
+
+	/// <summary>The most workers have held at once (<see cref="HeldStagingBytes"/> and <see cref="HeldIncomingBytes"/> together).</summary>
+	public long PeakHeldBytes => Interlocked.Read( ref peakHeld );
+
+	long holdsRefused, peakHeld;
+	readonly object holding = new();
+
+	/// <summary>
+	/// Before a worker makes a staging buffer of <paramref name="staging"/> bytes or an image of <paramref name="incoming"/>
+	/// ahead of its upload: reserve them, as <see cref="Hold"/> counts them, if what workers hold has room under
+	/// <see cref="HeldLimitBytes"/> (always when they hold nothing, so one always can). False when it hasn't: the worker
+	/// makes nothing ahead, and what it was for is made as it's uploaded. A reservation that's taken is the worker's to
+	/// <see cref="Release"/> (or adjust with <see cref="Hold"/> once the allocation's real size is known) when it's
+	/// uploaded, swapped in or dropped. Any thread.
+	/// </summary>
+	public bool TryHold( long staging, long incoming )
+	{
+		lock ( holding )
+		{
+			var held = HeldStagingBytes + HeldIncomingBytes;
+			if ( held > 0 && held + staging + incoming > HeldLimitBytes )
+			{
+				holdsRefused++;
+				return false;
+			}
+
+			Hold( staging, incoming );
+			if ( held + staging + incoming > peakHeld ) peakHeld = held + staging + incoming;
+			return true;
+		}
+	}
 
 	/// <summary>
 	/// Bytes of memory on its way out: images waiting replacements will replace (<see cref="Device.ReplacedBytes"/>) and
@@ -144,7 +186,9 @@ public sealed class UploadBudget
 		Frames++;
 		for ( int i = 0; i < Uses; i++ )
 		{
-			if ( shares[i] > 0 && Interlocked.Read( ref spent[i] ) >= shares[i] ) framesAtShare[i]++;
+			var was = Interlocked.Read( ref spent[i] );
+			if ( shares[i] > 0 && was >= shares[i] ) framesAtShare[i]++;
+			if ( was > shares[i] ) framesOverShare[i]++;
 			Interlocked.Exchange( ref spent[i], 0 );
 		}
 
@@ -183,6 +227,32 @@ public sealed class UploadBudget
 		return Math.Max( Math.Min( shares[(int)use] - Interlocked.Read( ref spent[(int)use] ), frameLimit - all ), 0 );
 	}
 
+	/// <summary>Bytes every use has uploaded this frame.</summary>
+	public long FrameSpent
+	{
+		get
+		{
+			long all = 0;
+			for ( int i = 0; i < Uses; i++ ) all += Interlocked.Read( ref spent[i] );
+			return all;
+		}
+	}
+
+	/// <summary>
+	/// Whether <paramref name="use"/> may upload a unit of <paramref name="bytes"/> that can't be split (a meshlet range, a LOD
+	/// chain) after <paramref name="pending"/> bytes of its own this frame not charged yet: when it fits what's left of the
+	/// frame (<see cref="Room"/>), or when it's bigger than the use's whole share, so it would never fit, and nothing has
+	/// uploaded in the frame yet. Such a unit then goes alone in its frame; <see cref="FramesOverShare"/> counts them.
+	/// </summary>
+	public bool Admits( UploadUse use, long pending, long bytes )
+	{
+		if ( pending + bytes <= Room( use ) ) return true;
+		return pending == 0 && FrameSpent == 0 && bytes > shares[(int)use];
+	}
+
+	/// <summary>Frames <paramref name="use"/> uploaded more than its share in: a unit too big to fit it, gone alone.</summary>
+	public long FramesOverShare( UploadUse use ) => framesOverShare[(int)use];
+
 	/// <summary>Whether <paramref name="use"/> may upload more this frame.</summary>
 	public bool HasRoom( UploadUse use ) => Room( use ) > 0;
 
@@ -208,8 +278,8 @@ public sealed class UploadBudget
 	public override string ToString()
 	{
 		const int MiB = 1 << 20;
-		return $"uploaded models {Uploaded( UploadUse.Models ) / MiB} MiB ({FramesAtShare( UploadUse.Models )} frames at share), meshlets {Uploaded( UploadUse.Meshlets ) / MiB} ({FramesAtShare( UploadUse.Meshlets )}), "
-			+ $"lods {Uploaded( UploadUse.Lods ) / MiB} ({FramesAtShare( UploadUse.Lods )}), textures {Uploaded( UploadUse.Textures ) / MiB} ({FramesAtShare( UploadUse.Textures )}); "
+		return $"uploaded models {Uploaded( UploadUse.Models ) / MiB} MiB ({FramesAtShare( UploadUse.Models )} frames at share, {FramesOverShare( UploadUse.Models )} over), meshlets {Uploaded( UploadUse.Meshlets ) / MiB} ({FramesAtShare( UploadUse.Meshlets )}, {FramesOverShare( UploadUse.Meshlets )}), "
+			+ $"lods {Uploaded( UploadUse.Lods ) / MiB} ({FramesAtShare( UploadUse.Lods )}, {FramesOverShare( UploadUse.Lods )}), textures {Uploaded( UploadUse.Textures ) / MiB} ({FramesAtShare( UploadUse.Textures )}, {FramesOverShare( UploadUse.Textures )}); "
 			+ $"video used {VideoUsed / MiB} of {VideoBudget / MiB} MiB (peak {PeakVideoUsed / MiB}), room {VideoRoom / MiB}, incoming {IncomingBytes / MiB}, staging {StagingBytes / MiB}, retiring {RetiringBytes / MiB}; "
 			+ $"queue waits {gpu.QueueWaitTicks * 1000.0 / Stopwatch.Frequency:F1} ms (replacement {Ms( QueueWaitReason.Replacement ):F1}, relocation {Ms( QueueWaitReason.Relocation ):F1}, upload {Ms( QueueWaitReason.Upload ):F1}, caller {Ms( QueueWaitReason.Caller ):F1}, present {Ms( QueueWaitReason.Present ):F1}, drain {Ms( QueueWaitReason.Drain ):F1})";
 	}
