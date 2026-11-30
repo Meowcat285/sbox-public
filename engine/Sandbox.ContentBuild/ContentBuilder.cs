@@ -887,13 +887,20 @@ public static class ContentBuilder
 		/// <summary>
 		/// A record of a compile: what it read, stamped as it is now, and the outputs it published.
 		/// </summary>
-		AssetRecord NewRecord( Node node, CompileResult result, Dictionary<string, FileStamp> outputs, List<RecordedPrerequisite> prerequisites ) => new()
+		AssetRecord NewRecord( Node node, CompileResult result, Dictionary<string, FileStamp> outputs, List<RecordedPrerequisite> prerequisites )
+		{
+			// Existing inputs as the disk spells them, so a case-sensitive disk finds them again next build
+			var inputs = result.Inputs.Select( x => x.Exists ? x with { Path = DiskCase.Existing( x.Path ) } : x ).ToList();
+			return NewRecord( node, result, inputs, outputs, prerequisites );
+		}
+
+		AssetRecord NewRecord( Node node, CompileResult result, List<InputFact> inputs, Dictionary<string, FileStamp> outputs, List<RecordedPrerequisite> prerequisites ) => new()
 		{
 			Source = node.Source,
 			Job = NewJob(),
 			Outputs = outputs,
-			Inputs = result.Inputs.Where( x => !x.Game ).DistinctBy( x => x.Path, StringComparer.OrdinalIgnoreCase ).Select( StampInput ).ToList(),
-			ChangedWhileCompiling = node.Launched != default && result.Inputs.Any( x => File.Exists( x.Path ) && File.GetLastWriteTimeUtc( x.Path ) >= node.Launched ),
+			Inputs = inputs.Where( x => !x.Game ).DistinctBy( x => x.Path, StringComparer.OrdinalIgnoreCase ).Select( StampInput ).ToList(),
+			ChangedWhileCompiling = node.Launched != default && inputs.Any( x => File.Exists( x.Path ) && File.GetLastWriteTimeUtc( x.Path ) >= node.Launched ),
 			Special = result.Special.Distinct().ToList(),
 			Arguments = result.Arguments.Distinct().ToDictionary( x => x, x => arguments.GetValueOrDefault( x ) ),
 			Prerequisites = prerequisites,

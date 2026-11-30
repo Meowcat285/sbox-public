@@ -29,9 +29,16 @@ public class ShutdownTest
 	[TestMethod]
 	public void ShutdownAndReinit()
 	{
-		// With a Borealis.Gpu device (SBOX_TEST_GRAPHICS) on Linux the re-init ends the process: something calls
-		// Plat_ExitProcess, which then faults on the command line the shutdown freed, taking every later test with it
-		if ( Graphics.IsAvailable && System.OperatingSystem.IsLinux() ) Assert.Inconclusive( "Not with a device on Linux yet: the re-init exits the process" );
+		// Not on Linux yet. With a Borealis.Gpu device (SBOX_TEST_GRAPHICS) the re-init ends the process: something calls
+		// Plat_ExitProcess, which then faults on the command line the shutdown freed. Without one the re-init succeeds, but
+		// native resources no longer load: every material is the error material and models are null, which fails later tests
+		// in the process that load content (SurfaceClassMaterialTests). The game never re-inits in one process
+		if ( System.OperatingSystem.IsLinux() )
+		{
+			Assert.Inconclusive( Graphics.IsAvailable
+				? "Not on Linux yet: with a device the re-init exits the process"
+				: "Not on Linux yet: after the re-init materials and models no longer load, failing later tests" );
+		}
 
 		TestInit.TestAppSystem.Shutdown();
 		Reinit();

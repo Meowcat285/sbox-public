@@ -6,9 +6,11 @@ namespace BorealisTests;
 
 /// <summary>
 /// The main thread's wait for a worker's segment (a child view submitting its parent's shadow segments first) ends as soon
-/// as the segment is recorded, not a sleep later.
+/// as the segment is recorded, not a sleep later. It times how soon a thread wakes, so it's a Timing test: CI runs those
+/// once the other test processes have finished, as a yield on a full machine can lose the core for milliseconds.
 /// </summary>
 [TestClass]
+[TestCategory( "Timing" )]
 [DoNotParallelize]
 public class RecordWaitTests
 {

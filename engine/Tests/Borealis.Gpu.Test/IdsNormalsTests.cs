@@ -211,13 +211,25 @@ public class IdsNormalsTests : RenderGpuTest
 			Assert.IsTrue( texels.Length > 2000, $"the citizen's pixels know their motion ({texels.Length})" );
 			Assert.IsTrue( texels.All( t => (t.Motion + slide).Length < 0.05f ), "each moved by the slide back" );
 
-			// The highest bone the skins weight: a wrong bone index would move the wrong pixels
-			var head = Enumerable.Range( 0, mesh.ModelMeshCount ).Select( m => mesh.SkinFor( m ) ).Where( s => s is not null ).SelectMany( s => s.MasterBones ).MaxBy( b => bindPose[b].Position.z );
+			// The highest bones the skins weight, at the head: a wrong bone index would move the wrong pixels. Several sit level
+			// there, and which is higher by a hair depends on the compile (some have few vertices), so each is nudged from a
+			// settled frame and the one that moves the most pixels is checked
+			var weighted = Enumerable.Range( 0, mesh.ModelMeshCount ).Select( m => mesh.SkinFor( m ) ).Where( s => s is not null ).SelectMany( s => s.MasterBones ).Distinct().ToArray();
+			var highest = weighted.Max( b => bindPose[b].Position.z );
 			var nudge = new Vector3( 0, 4, 0 );
-			bones[head] = bones[head].WithPosition( bones[head].Position + nudge );
-			citizen.SetBones( bones );
-			texels = Texels( frame() ).Where( t => t.Known ).ToArray();
-			var moved = texels.Where( t => t.Motion.Length >= 0.05f ).ToArray();
+			(int X, int Y, Vector3 Motion, bool Known)[] moved = null;
+			foreach ( var head in weighted.Where( b => bindPose[b].Position.z > highest - 0.5f ).Order() )
+			{
+				citizen.SetBones( bones );
+				frame();
+				var nudged = (Transform[])bones.Clone();
+				nudged[head] = nudged[head].WithPosition( nudged[head].Position + nudge );
+				citizen.SetBones( nudged );
+				var known = Texels( frame() ).Where( t => t.Known ).ToArray();
+				var moving = known.Where( t => t.Motion.Length >= 0.05f ).ToArray();
+				if ( moved is null || moving.Length > moved.Length ) (texels, moved) = (known, moving);
+			}
+
 			var (top, bottom) = (texels.Min( t => t.Y ), texels.Max( t => t.Y ));
 			bool Nudged( Vector3 m )
 			{

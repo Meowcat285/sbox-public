@@ -562,7 +562,8 @@ public class ShaderDrawTests : GpuTest
 	{
 		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-superseded-{Guid.NewGuid():N}" );
 		foreach ( var dir in (string[])["fallback/shaders", "root/shaders", "mounted"] ) System.IO.Directory.CreateDirectory( System.IO.Path.Combine( folder, dir ) );
-		var unlit = CoreUnlit();
+		// A vfx compile: a Slang one loads as a module, which no mount can shadow
+		var unlit = VfxUnlit();
 		System.IO.File.WriteAllBytes( System.IO.Path.Combine( folder, "fallback/shaders/superseded_test.shader_c" ), unlit );
 		System.IO.File.WriteAllBytes( System.IO.Path.Combine( folder, "root/shaders/bare_superseded_test.shader_c" ), unlit );
 		var mountedFile = System.IO.Path.Combine( folder, "mounted", "superseded_test.shader_c" );

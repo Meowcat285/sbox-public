@@ -23,7 +23,8 @@ internal partial class Test( bool noBuild = true, string filter = null, bool lav
 	/// <param name="Isolated">Runs one test at a time, with tiered compilation off.</param>
 	/// <param name="Path">The project or solution to test, relative to engine/, if it isn't under engine/Tests/.</param>
 	/// <param name="Lavapipe">Runs on Lavapipe, Mesa's CPU Vulkan driver, with a GPU required: only with <c>test --lavapipe</c>.</param>
-	private record TestProject( string Name, bool NeedsEngine, string Shard = null, string ShardFilter = null, bool Isolated = false, string Path = null, bool Lavapipe = false )
+	/// <param name="Alone">Runs after the others have finished, with nothing else on the machine (<see cref="TimingTests"/>).</param>
+	private record TestProject( string Name, bool NeedsEngine, string Shard = null, string ShardFilter = null, bool Isolated = false, string Path = null, bool Lavapipe = false, bool Alone = false )
 	{
 		public string DisplayName => Shard is null ? Name : $"{Name} ({Shard})";
 		public string TestPath => Path ?? System.IO.Path.Combine( "Tests", Name, $"{Name}.csproj" );
@@ -36,6 +37,13 @@ internal partial class Test( bool noBuild = true, string filter = null, bool lav
 	/// </summary>
 	private const string AllocationTests = "TestCategory=Allocations";
 	private const string NotAllocationTests = "TestCategory!=Allocations";
+
+	/// <summary>
+	/// Tests that time how soon a thread wakes (<c>[TestCategory( "Timing" )]</c>) run once the other processes have finished:
+	/// with them all running, a thread that yields can wait out whole scheduler slices, which says nothing about the code.
+	/// </summary>
+	private const string TimingTests = "TestCategory=Timing";
+	private const string NotTimingTests = "TestCategory!=Timing";
 
 	/// <summary>
 	/// The Integration tests that compile whole addons (~20s together) or export a standalone game
@@ -58,7 +66,7 @@ internal partial class Test( bool noBuild = true, string filter = null, bool lav
 
 	/// <summary>
 	/// The test projects. They run at the same time, so the whole run takes as long as the slowest one
-	/// (Sandbox.Test.Integration, which is split in two, plus its allocation tests). Sandbox.Test.Unit, Sandbox.Test.Text, Sandbox.Test.Navigation and Borealis.Test run with
+	/// (Sandbox.Test.Integration, which is split in two, plus its allocation tests), then those that run alone (a few seconds). Sandbox.Test.Unit, Sandbox.Test.Text, Sandbox.Test.Navigation and Borealis.Test run with
 	/// FACEPUNCH_ENGINE removed from their environment: those tiers must work without a built native engine, so a test
 	/// that sneaks in a native dependency fails here rather than on someone's bare checkout. Borealis.Test references
 	/// nothing of the engine at all, so Borealis needing an engine type again fails its build.
@@ -75,8 +83,9 @@ internal partial class Test( bool noBuild = true, string filter = null, bool lav
 		new( "Sandbox.Test.Engine", NeedsEngine: true, Shard: "allocations", ShardFilter: AllocationTests, Isolated: true ),
 		new( "Sandbox.Test.Text", NeedsEngine: false ),
 		new( "Sandbox.Test.Navigation", NeedsEngine: false ),
-		new( "Borealis.Test", NeedsEngine: false, ShardFilter: NotAllocationTests ),
+		new( "Borealis.Test", NeedsEngine: false, ShardFilter: $"{NotAllocationTests}&{NotTimingTests}" ),
 		new( "Borealis.Test", NeedsEngine: false, Shard: "allocations", ShardFilter: AllocationTests, Isolated: true ),
+		new( "Borealis.Test", NeedsEngine: false, Shard: "timing", ShardFilter: TimingTests, Isolated: true, Alone: true ),
 		new( "Sandbox.Test.NetSim", NeedsEngine: true ),
 		new( "Addons", NeedsEngine: true, Path: AddonSolution ),
 
@@ -117,9 +126,10 @@ internal partial class Test( bool noBuild = true, string filter = null, bool lav
 			string icd = null;
 			if ( lavapipe && (icd = LavapipeIcd( rootDir )) is null ) return ExitCode.Failure;
 
-			Log.Info( $"Running {projects.Length} test processes at the same time{(lavapipe ? $", Borealis.Gpu.Test's on Lavapipe ({icd})" : "")}..." );
+			var together = projects.Where( x => !x.Alone ).ToArray();
+			Log.Info( $"Running {together.Length} test processes at the same time{(lavapipe ? $", Borealis.Gpu.Test's on Lavapipe ({icd})" : "")}, then {projects.Length - together.Length} alone..." );
 
-			var tasks = projects
+			var tasks = together
 				.Select( project => Task.Factory.StartNew( () => RunTestProject( project, engineDir, gameDir, icd ), TaskCreationOptions.LongRunning ) )
 				.ToArray();
 
@@ -131,6 +141,13 @@ internal partial class Test( bool noBuild = true, string filter = null, bool lav
 				var index = Task.WaitAny( pending.ToArray() );
 				var result = pending[index].Result;
 				pending.RemoveAt( index );
+				results.Add( result );
+				PrintResult( result );
+			}
+
+			foreach ( var project in projects.Where( x => x.Alone ) )
+			{
+				var result = RunTestProject( project, engineDir, gameDir, icd );
 				results.Add( result );
 				PrintResult( result );
 			}
