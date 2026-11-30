@@ -117,6 +117,12 @@ public sealed class ModuleStage
 	/// <summary>Specialization constants to make its pipelines with.</summary>
 	public SpecializationConstant[] Constants { get; init; } = [];
 
+	/// <summary>
+	/// The constants that make its generic form: each <c>SpecializedConstant()</c> slot's baked switch off, so it reads the
+	/// slot from its <c>$Globals</c> member, whatever <see cref="Constants"/> say; null where it has none.
+	/// </summary>
+	public SpecializationConstant[] GenericConstants { get; init; }
+
 	/// <summary>Its bindings in sets 0 to 3 and what each holds.</summary>
 	public IReadOnlyList<ModuleResource> Resources { get; init; } = [];
 

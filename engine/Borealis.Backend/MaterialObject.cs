@@ -591,6 +591,24 @@ internal sealed class MaterialObject
 	/// <summary>Per set, the bindings that never change for this object (pass bindings left default until resolved).</summary>
 	readonly Binding[][] template = new Binding[ShaderAbi.BindlessSet][];
 
+	/// <summary>
+	/// Its pipeline, or while that isn't made (its draws would be skipped) its generic sibling once that is
+	/// (<see cref="MaterialObjectCache.Generic"/>): the same draws, the specialization values read from the material constants.
+	/// </summary>
+	void BindPipeline( CommandList list, ref PipelineHandle bound )
+	{
+		var pipeline = Pipeline;
+		if ( !cache.Generic.IsEmpty && !cache.Gpu.IsReady( pipeline ) && cache.Generic.TryGetValue( pipeline, out var generic ) && cache.Gpu.IsReady( generic ) )
+		{
+			pipeline = generic;
+			System.Threading.Interlocked.Increment( ref cache.GenericBinds );
+		}
+
+		if ( bound == pipeline ) return;
+		list.SetPipeline( pipeline );
+		bound = pipeline;
+	}
+
 	/// <summary>Per set, which binding is the material constant buffer, when the object writes it once per value.</summary>
 	readonly int[] materialSlot = [-1, -1, -1, -1];
 	readonly int[] constantSize = new int[ShaderAbi.BindlessSet];
@@ -765,11 +783,7 @@ internal sealed class MaterialObject
 	/// </summary>
 	public void Bind( CommandList list, ref PipelineHandle bound, long passEpoch, PassBindings pass )
 	{
-		if ( bound != Pipeline )
-		{
-			list.SetPipeline( Pipeline );
-			bound = Pipeline;
-		}
+		if ( bound != Pipeline ) BindPipeline( list, ref bound );
 
 		var state = ContextState( pass.Slot );
 		if ( passEpoch != state.Epoch || pass.LayerEpoch != state.Layer || state.ValuesVersion != ValuesVersion || AnyDead( state ) )
@@ -794,11 +808,7 @@ internal sealed class MaterialObject
 	/// </summary>
 	public void BindImmediate( CommandList list, ref PipelineHandle bound, BackendMaterial material, int materialVersion, PassBindings pass )
 	{
-		if ( bound != Pipeline )
-		{
-			list.SetPipeline( Pipeline );
-			bound = Pipeline;
-		}
+		if ( bound != Pipeline ) BindPipeline( list, ref bound );
 
 		var context = ContextState( pass.Slot );
 		var node = material is null ? context : context.ForMaterial( material );
@@ -1062,6 +1072,12 @@ internal sealed class MaterialObject
 internal sealed class MaterialObjectCache : IDisposable
 {
 	public readonly Device Gpu;
+
+	/// <summary>Pass modules' pipelines' generic siblings (<see cref="BackendDevice"/>'s <c>AheadGeneric</c>), by pipeline.</summary>
+	public readonly System.Collections.Concurrent.ConcurrentDictionary<PipelineHandle, PipelineHandle> Generic = new();
+
+	/// <summary>Binds of a generic sibling in a pipeline's place.</summary>
+	public long GenericBinds;
 	public readonly ShaderDefaults Defaults;
 	internal readonly object Identity = new();
 	readonly Dictionary<string, BindingLayoutHandle> layouts = new();

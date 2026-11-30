@@ -323,6 +323,13 @@ public sealed class ShaderStage
 	/// <summary>Specialization constants: the combo's, then any from <c>SpecializedConstant()</c> attributes.</summary>
 	public SpecializationConstant[] Constants { get; }
 
+	/// <summary>
+	/// A module stage's <c>SpecializedConstant()</c> slots' baked switches off (<see cref="ModuleStage.GenericConstants"/>):
+	/// with them its pipeline reads the slots from the material constants, whatever <see cref="Constants"/> say. Null for a
+	/// compiled file's stage, whose constants buffer doesn't hold them, and for a stage without slots.
+	/// </summary>
+	public SpecializationConstant[] GenericConstants { get; }
+
 	/// <summary>Where the material constant buffer is and how big; set -1 when there's none.</summary>
 	public (int Set, int Binding, int Size) MaterialBuffer { get; }
 
@@ -509,6 +516,7 @@ public sealed class ShaderStage
 		}
 
 		Constants = [.. Bytecode?.Constants ?? []];
+		GenericConstants = stage.GenericConstants;
 		MaterialConstants = stage.GlobalMembers;
 		RenderStates = stage.RenderStates;
 		Expansion = stage.Expansion;

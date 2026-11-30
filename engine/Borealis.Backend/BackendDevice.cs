@@ -3126,6 +3126,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			info.SkipUntilReady = !waits;
 			using ( Zones.PipelineCreate.Start() ) pipeline = Gpu.CreateGraphicsPipeline( info );
 			pipelines[key] = pipeline;
+			if ( !waits ) AheadGeneric( key, variant, info, pipeline );
 			if ( DumpPixelShaders is { } dump && info.FragmentShader.IsValid ) DumpPixelShader( dump, variant, info.FragmentConstants, materialPerDraw );
 			return pipeline;
 		}
@@ -3209,6 +3210,71 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// constants applied, as <c>surface_pass_key.spv</c> with the feature values beside it (<c>.txt</c>), for register counts.
 	/// </summary>
 	internal static readonly string DumpSurfaceShaders = Environment.GetEnvironmentVariable( "BOREALIS_DUMP_SURFACE_SHADERS" );
+
+	// A variant pipeline's generic sibling, shared by the variants that differ only in their stages' specialization values:
+	// the same modules, pipeline key fields and state, with the slots' constants left out
+	readonly record struct GenericPipelineKey( PipelineKey Key, ShaderHandle Vertex, ShaderHandle Fragment, ShaderHandle Mesh, ShaderHandle Task, int State );
+
+	readonly Dictionary<GenericPipelineKey, PipelineHandle> genericPipelines = new();
+
+	/// <summary>
+	/// A pass module's pipeline whose stages read specialization values (<see cref="ShaderStage.GenericConstants"/>): its
+	/// generic sibling, made ahead on the builders after everything else they make (<see cref="Device.CreateGraphicsPipelineAhead"/>),
+	/// one for every value, which <see cref="MaterialObject.Bind"/> draws with while a new value's pipeline is made, as
+	/// surfaces do (<see cref="SurfaceShaders.GenericDraws"/>). Its material constants hold the slots' values: they're
+	/// attribute constants. Under the pipelines' lock.
+	/// </summary>
+	void AheadGeneric( PipelineKey key, ShaderVariant variant, in GraphicsPipelineInfo info, PipelineHandle pipeline )
+	{
+		if ( !Surfaces.GenericDraws ) return;
+		var vertex = info.VertexShader.IsValid ? variant.Vertex?.GenericConstants : null;
+		var fragment = info.FragmentShader.IsValid ? variant.Pixel?.GenericConstants : null;
+		var mesh = info.MeshShader.IsValid ? variant.Mesh?.GenericConstants : null;
+		if ( vertex is null && fragment is null && mesh is null ) return;
+
+		var generic = info with
+		{
+			VertexConstants = Generic( info.VertexConstants, vertex ),
+			FragmentConstants = Generic( info.FragmentConstants, fragment ),
+			MeshConstants = Generic( info.MeshConstants, mesh ),
+			SkipUntilReady = false,
+			Name = $"{info.Name} generic",
+		};
+
+		var state = new HashCode();
+		state.Add( (generic.CullMode, generic.DepthClamp, generic.DepthTest, generic.DepthWrite, generic.DepthCompare, generic.StencilTest, generic.StencilReadMask, generic.StencilWriteMask) );
+		state.Add( (generic.StencilFront, generic.StencilBack, generic.AlphaToCoverage, generic.Topology, generic.FragmentWave32) );
+		foreach ( var blend in generic.Blend ?? [] ) state.Add( blend );
+		foreach ( var set in generic.Sets ?? [] ) state.Add( set );
+		foreach ( var constants in (ReadOnlySpan<SpecializationConstant[]>)[generic.VertexConstants, generic.FragmentConstants, generic.MeshConstants] )
+		{
+			state.Add( constants?.Length ?? -1 );
+			foreach ( var c in constants ?? [] ) state.Add( c );
+		}
+
+		var genericKey = new GenericPipelineKey( key with { Variant = null, StateFrom = null, Sets = null }, generic.VertexShader, generic.FragmentShader, generic.MeshShader, generic.TaskShader, state.ToHashCode() );
+		if ( !genericPipelines.TryGetValue( genericKey, out var made ) )
+		{
+			genericPipelines[genericKey] = made = Gpu.CreateGraphicsPipelineAhead( generic, 1000 );
+			System.Threading.Interlocked.Increment( ref Surfaces.genericMade );
+		}
+
+		MaterialCache.Generic[pipeline] = made;
+
+		// A stage's constants with its slots' left out and their switches off
+		static SpecializationConstant[] Generic( SpecializationConstant[] constants, SpecializationConstant[] switches )
+		{
+			if ( switches is null ) return constants;
+			var kept = new List<SpecializationConstant>();
+			foreach ( var c in constants ?? [] )
+			{
+				if ( !Array.Exists( switches, s => s.Id == c.Id + Sandbox.ShaderCompiler.CompiledStage.BakedSwitchOffset ) ) kept.Add( c );
+			}
+
+			kept.AddRange( switches );
+			return [.. kept];
+		}
+	}
 
 	internal readonly record struct PipelineKey( ShaderVariant Variant, VertexLayout Layout, Format Color, Format Depth, int Samples, bool DepthOnly, BindingLayoutHandle[] Sets = null, bool MaterialPerDraw = false, ShaderVariant StateFrom = null, bool Normals = false, ToolsPass Tools = ToolsPass.None, OverlayStencil Stencil = OverlayStencil.None, bool Waits = false );
 
