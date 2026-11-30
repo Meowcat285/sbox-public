@@ -1817,6 +1817,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	}
 
 	/// <summary><c>PerBatchLightProbeVolumeConstantBuffer_t</c>.</summary>
+	[System.Runtime.InteropServices.StructLayout( System.Runtime.InteropServices.LayoutKind.Sequential, Size = 112 )] // the int4 indices' w is unused
 	struct LightProbeVolumeConstants
 	{
 		public Vector4 Row0, Row1, Row2;

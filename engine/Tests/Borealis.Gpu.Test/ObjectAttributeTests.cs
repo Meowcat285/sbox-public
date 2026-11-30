@@ -916,6 +916,7 @@ public class ObjectAttributeTests : RenderGpuTest
 	}
 
 	/// <summary><c>PerBatchLightProbeVolumeConstantBuffer_t</c>.</summary>
+	[System.Runtime.InteropServices.StructLayout( System.Runtime.InteropServices.LayoutKind.Sequential, Size = 112 )]
 	struct ProbeConstants
 	{
 		public Vector4 Row0, Row1, Row2;
