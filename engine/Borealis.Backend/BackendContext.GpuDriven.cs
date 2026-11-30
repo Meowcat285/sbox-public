@@ -1328,6 +1328,9 @@ internal sealed partial class BackendContext
 		var surfaceVisibility = lists;
 		// The opt-in Hi-Z/figure/whole-ids paths also expose this work to diagnostics.
 		ids &= idsBuckets || region.HiZ || visibility is { Whole: true } || device.Figure is not null;
+		// Only a call that draws them makes the view's ids this frame's: with no id buckets (only cut-outs that bias their depth)
+		// the ids target is left as it was, unwritten on its first frames, so nothing may read it as this frame's
+		if ( ids ) visibility.IdsFrame = device.GpuDrivenFrame;
 		lists &= listBuckets || HiZWritesBits( visibility ) || device.Figure is not null;
 		var meshletPass = computeMeshlets || taskMeshlets;
 

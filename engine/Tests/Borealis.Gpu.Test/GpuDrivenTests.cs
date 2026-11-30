@@ -3199,7 +3199,7 @@ public class GpuDrivenTests : RenderGpuTest
 	/// at partly covered edges too. The wall is red, so the cut-out's own colour marks the samples colour drew it at: in every
 	/// frame they're those its depth covers, and with ids those its ids own. One whose colour biases its depth
 	/// (<c>[DepthBias]</c>, which the prepass doesn't) keeps its authored depth test and draws the same colour with visibility
-	/// on and off, not nothing. Its depth-only bucket draws ids with its variant's pixel shader and has a pixel material record
+	/// on and off, not nothing, and draws no ids, so no frame has ids of its own. Its depth-only bucket draws ids with its variant's pixel shader and has a pixel material record
 	/// for it (record 0 there read another material's words, which lost the device).
 	/// </summary>
 	[TestMethod]
@@ -3290,7 +3290,9 @@ public class GpuDrivenTests : RenderGpuTest
 			int Unlike( SampleReadback.Sample[] a ) => Enumerable.Range( 0, a.Length ).Count( i => a[i].Depth != classic[i].Depth || a[i].R != classic[i].R || a[i].G != classic[i].G );
 			Assert.AreEqual( 0, Device.ValidationErrors, "no validation errors" );
 			Assert.IsFalse( coldIds, "the first frame with visibility draws no ids yet" );
-			Assert.IsTrue( drewIds && drewAgain, "the next frames draw ids" );
+			// One that biases its depth draws no ids (nothing else here does), so no frame has ids to read
+			if ( biased ) Assert.IsFalse( drewIds || drewAgain, "a cut-out that biases its depth draws no ids" );
+			else Assert.IsTrue( drewIds && drewAgain, "the next frames draw ids" );
 			// The cut-out's colour: neither the red wall nor the clear (as a sample nothing drew holds it)
 			var clear = classic.First( c => c.Depth == 0 );
 			bool CutoutColour( SampleReadback.Sample c ) => !(c.G < c.R * 0.05f) && !(c.R == clear.R && c.G == clear.G);

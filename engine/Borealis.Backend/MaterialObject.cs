@@ -425,12 +425,13 @@ internal sealed class MaterialLayout
 				var dynamic = DynamicIndex[set][i];
 				(isMaterial ? material : attributes).Add( (k, i, dynamic) );
 				inputs[k] = new PassInput( resource.Name is { } name ? BackendContext.Token( name ) : default, DeclaredBufferSize( stage, resource ) );
+				// Only constants that aren't dynamic stop an immediate draw's sets being reused across values
 				if ( dynamic >= 0 ) dynamicSlots.Add( (k, i, dynamic, isMaterial) );
+				else if ( resource.Kind is ShaderResourceKind.MaterialConstants or ShaderResourceKind.ConstantBuffer ) refreshable = false;
 
 				// A dynamic constant buffer's bytes go in the pass constants too, at the size the shader compiled it
 				// (ShaderDrawer.ConstantBufferSize): reserved with the material constants', so a bind never finds the region full
 				if ( immediate && dynamic >= 0 && resource.Kind == ShaderResourceKind.ConstantBuffer ) immediateBytes += ShaderDrawer.ReflectedSize( stage, resource.Binding, resource.Name ) + 256;
-				else if ( resource.Kind is ShaderResourceKind.MaterialConstants or ShaderResourceKind.ConstantBuffer ) refreshable = false;
 			}
 
 			DynamicSlots[set] = [.. dynamicSlots];

@@ -5022,15 +5022,12 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// <summary>
 	/// Whether a prepass call may draw ids into a view: its ids target and scratch target (<see cref="VisibilityView.Ids"/>)
 	/// are there. Otherwise the call notes that ids are wanted, and they're made before the view's next frame
-	/// (<see cref="PrepareIdsTargets"/>), so a view whose prepass draws no ids holds none. Notes that this frame draws ids.
+	/// (<see cref="PrepareIdsTargets"/>), so a view whose prepass draws no ids holds none. A call that then draws ids notes
+	/// the frame (<see cref="VisibilityView.IdsFrame"/>); one whose buckets draw none leaves the targets as they were.
 	/// </summary>
 	internal bool IdsTargetsFor( VisibilityView state )
 	{
-		if ( state.IdsReady )
-		{
-			state.IdsFrame = GpuDrivenFrame;
-			return true;
-		}
+		if ( state.IdsReady ) return true;
 
 		state.IdsWanted = true;
 		return false;

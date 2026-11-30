@@ -151,6 +151,59 @@ public class DeviceLostTests : GpuTest
 	}
 
 	/// <summary>
+	/// A device taken as lost on a host timeout alone and disposed while the GPU is still running what was submitted waits for
+	/// it (up to <see cref="Device.HangSeconds"/>) before destroying what it uses: validation finds nothing in use at teardown.
+	/// On Lavapipe, whose queue is threads of the test process, destroying the device under the running work ended the process.
+	/// </summary>
+	[TestMethod]
+	[Timeout( 60_000 )]
+	public unsafe void DisposingAfterAHostTimeoutWaitsForWhatIsStillRunning()
+	{
+		var errors = new List<string>();
+		var device = Device.Create( new DeviceOptions
+		{
+			ApplicationName = "Borealis.Gpu.Test",
+			Validation = true,
+			Presentation = false,
+			Message = m =>
+			{
+				if ( m.Severity == MessageSeverity.Error ) lock ( errors ) errors.Add( m.Id );
+			},
+		} );
+
+		var buffer = device.CreateBuffer( new BufferInfo { Size = 256, Usage = BufferUsage.Storage, Name = "Used by the stalled list" } );
+		device.HangSeconds = 1;
+		if ( Stall( device, buffer ) is not { } stall )
+		{
+			device.Dispose();
+			Assert.Inconclusive( "No separate compute queue" );
+			return;
+		}
+
+		for ( int i = 0; i < device.FramesInFlight; i++ ) device.BeginFrame();
+		Assert.IsTrue( device.IsHung );
+
+		// The GPU gets there a second into the teardown; a teardown that didn't wait is over by then, and nothing is signalled
+		device.HangSeconds = 20;
+		var disposed = false;
+		var signal = System.Threading.Tasks.Task.Run( () =>
+		{
+			System.Threading.Thread.Sleep( 1000 );
+			if ( System.Threading.Volatile.Read( ref disposed ) ) return false;
+			var info = new Borealis.Gpu.Vulkan.VkSemaphoreSignalInfo { sType = Borealis.Gpu.Vulkan.VkStructureType.SemaphoreSignalInfo, semaphore = device.QueueFor( QueueType.Compute ).Timeline, value = stall.Never };
+			return device.Vk.vkSignalSemaphore( device.Vk.Device, &info ) == 0;
+		} );
+
+		var start = System.Diagnostics.Stopwatch.GetTimestamp();
+		device.Dispose();
+		System.Threading.Volatile.Write( ref disposed, true );
+		var seconds = System.Diagnostics.Stopwatch.GetElapsedTime( start ).TotalSeconds;
+
+		Assert.IsTrue( signal.Result, $"the stalled list was signalled during the teardown (it took {seconds:F1} s)" );
+		lock ( errors ) CollectionAssert.AreEqual( new[] { "Borealis.Gpu.DeviceLost" }, errors, string.Join( ", ", errors ) );
+	}
+
+	/// <summary>
 	/// A compute value taken as sent that only the host signals (<see cref="SignalStall"/>), and a graphics list waiting for
 	/// it that fills <paramref name="buffer"/>: work the GPU doesn't finish until then. Null without a separate compute queue.
 	/// </summary>

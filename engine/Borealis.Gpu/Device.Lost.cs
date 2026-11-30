@@ -49,9 +49,20 @@ public sealed partial class Device
 	/// <summary>
 	/// How long a wait for the GPU may go without it reaching the value before the device is taken as lost. A Windows GPU
 	/// timeout resets the device after about 2 s and Linux's after about 10 s; a wait still going well after that is waiting
-	/// for something that will never be signalled.
+	/// for something that will never be signalled. A software rasteriser (Lavapipe) has no GPU timeout, and its queue compiles
+	/// each shader variant the first time it draws with it, sharing the CPU with everything else (a test runner's other
+	/// processes): one submission can take tens of seconds there, so it waits <see cref="SoftwareHangSeconds"/> by default.
 	/// </summary>
-	public double HangSeconds { get; set; } = 20;
+	public double HangSeconds
+	{
+		get => hangSeconds ?? (Adapter?.Software == true ? SoftwareHangSeconds : 20);
+		set => hangSeconds = value;
+	}
+
+	double? hangSeconds;
+
+	/// <summary><see cref="HangSeconds"/> on a software rasteriser unless set.</summary>
+	const double SoftwareHangSeconds = 120;
 
 	/// <summary>How long a wait goes before it's said once in the device's messages, with what was in flight.</summary>
 	const double SlowWaitSeconds = 5;
@@ -135,6 +146,26 @@ public sealed partial class Device
 				said = true;
 				message?.Invoke( new DeviceMessage( MessageSeverity.Warning, "Borealis.Gpu.SlowWait", $"Waited {waited:F0} s for {queue.Type} {value} (completed {queue.CompletedSeen}): {DescribeRecentSubmissions()}" ) );
 			}
+		}
+	}
+
+	/// <summary>
+	/// Before teardown on a device taken as lost on a host timeout alone (<see cref="IsHung"/>), wait once more, up to
+	/// <see cref="HangSeconds"/>, for each queue to finish what was flushed to it: the GPU may still be running it, and on a
+	/// software rasteriser, whose queue is threads of this process, destroying what it runs ended the process. A GPU that still
+	/// doesn't get there is left to its driver.
+	/// </summary>
+	unsafe void WaitHungQueues()
+	{
+		if ( !IsHung ) return;
+		var deadline = Stopwatch.GetTimestamp() + (long)(HangSeconds * Stopwatch.Frequency);
+		foreach ( var queue in computeQueue == graphicsQueue ? [graphicsQueue] : (ReadOnlySpan<DeviceQueue>)[graphicsQueue, computeQueue] )
+		{
+			var semaphore = queue.Timeline;
+			var value = Volatile.Read( ref queue.Flushed );
+			var info = new VkSemaphoreWaitInfo { sType = VkStructureType.SemaphoreWaitInfo, semaphoreCount = 1, pSemaphores = &semaphore, pValues = &value };
+			var left = Math.Max( 0, deadline - Stopwatch.GetTimestamp() ) * 1_000_000_000.0 / Stopwatch.Frequency;
+			if ( Vk.vkWaitSemaphores( Vk.Device, &info, (ulong)left ) != VkResult.Success ) return;
 		}
 	}
 }

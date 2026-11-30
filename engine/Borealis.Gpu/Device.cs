@@ -1142,6 +1142,7 @@ public sealed unsafe partial class Device : IDisposable
 		while ( Volatile.Read( ref makingUploadPages ) != 0 ) Thread.Sleep( 1 );
 
 		// Bounded: a GPU that stopped mustn't hold the process at exit
+		WaitHungQueues();
 		try { WaitFlushed(); }
 		catch ( GpuException ) { }
 		try { spirvLoad?.Wait(); }
