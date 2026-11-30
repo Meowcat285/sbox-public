@@ -216,6 +216,10 @@ public class CrashReportTests
 	{
 		WithDevice( ( device, reporter ) =>
 		{
+			var memory = device.Allocator.MemoryProperties;
+			if ( Enumerable.Range( 0, (int)memory.memoryTypeCount ).All( i => (memory.Type( i ).propertyFlags & Borealis.Gpu.Vulkan.Vk.MemoryDeviceLocal) != 0 ) )
+				Assert.Inconclusive( "Every memory type is device-local (Lavapipe): there's no system memory retry to refuse" );
+
 			device.Allocator.RefuseAllForTests = true;
 			var thrown = Assert.ThrowsException<GpuException>( () => device.CreateBuffer( new BufferInfo { Size = 80 << 20, Usage = BufferUsage.Vertex, Memory = MemoryLocation.Device, Name = "Too big vertices" } ) );
 			Assert.AreEqual( (int)Borealis.Gpu.Vulkan.VkResult.ErrorOutOfHostMemory, thrown.Result );

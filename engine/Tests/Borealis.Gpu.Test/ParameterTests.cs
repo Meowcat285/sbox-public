@@ -27,6 +27,7 @@ public class ParameterTests
 		var stop = 0;
 		var wrong = 0;
 		var found = 0L;
+		var passes = 0L;
 		var readers = new Task[3];
 		for ( int r = 0; r < readers.Length; r++ )
 		{
@@ -46,11 +47,15 @@ public class ParameterTests
 					}
 
 					if ( parameters.Get( new StringToken( 1000u ) ) is not 7 ) Interlocked.Increment( ref wrong );
+					Interlocked.Increment( ref passes );
 				}
 			} );
 		}
 
-		for ( int round = 0; round < 3000; round++ )
+		// The readers start on the thread pool, which a loaded machine (a CI runner's test processes beside Lavapipe) can give
+		// them only after a fixed number of rounds is over: written until they've each read through the names a few times too
+		var clock = System.Diagnostics.Stopwatch.StartNew();
+		for ( int round = 0; round < 3000 || (Interlocked.Read( ref passes ) < readers.Length * 20 && clock.Elapsed < TimeSpan.FromSeconds( 60 )); round++ )
 		{
 			parameters.Clear();
 			var count = (uint)(round % (int)names) + 1;
@@ -65,7 +70,7 @@ public class ParameterTests
 		Task.WaitAll( readers );
 
 		Assert.AreEqual( 0, wrong, "values read were set for the name read" );
-		Assert.IsTrue( found > 0, "readers found values" );
+		Assert.IsTrue( found > 0, $"readers found values ({passes} passes through the names)" );
 	}
 
 	/// <summary>
