@@ -77,21 +77,22 @@ public sealed class BindingChecks
 	{
 		if ( variant is null || attributes is null ) return;
 		var resources = variant.ResourceSpan;
-		(object Value, Type Type)[] last;
+		Seen seen;
 		lock ( lastValues )
 		{
-			if ( !lastValues.TryGetValue( (variant, attributes), out last ) )
+			if ( !lastValues.TryGetValue( (variant, attributes), out seen ) )
 			{
 				if ( lastValues.Count >= CheckedKept ) lastValues.Clear();
-				lastValues[(variant, attributes)] = last = new (object, Type)[resources.Length + 2];
-				Array.Fill( last, (Unchecked, null) );
+				lastValues[(variant, attributes)] = seen = new Seen( resources.Length );
 			}
 		}
 
+		var last = seen.Values;
+
 		// A name added or taken away (here or in the set under) may be what a missing binding's misspelling is
 		var revision = attributes.Revision;
-		var namesChanged = last[^2].Value is not int seenRevision || seenRevision != revision;
-		if ( namesChanged ) last[^2] = (revision, null);
+		var namesChanged = seen.Revision != revision;
+		if ( namesChanged ) seen.Revision = revision;
 
 		var shader = variant.Shader?.Name ?? "a shader";
 		for ( int i = 0; i < resources.Length; i++ )
@@ -127,9 +128,9 @@ public sealed class BindingChecks
 
 		// The view set's names, again whenever the set's values change
 		if ( !variant.UsesViewSet ) return;
-		var version = (object)attributes.ValuesVersion;
-		if ( last[^1].Value is int seen && seen == (int)version ) return;
-		last[^1] = (version, null);
+		var version = attributes.ValuesVersion;
+		if ( seen.Version == version ) return;
+		seen.Version = version;
 		CheckViewOwned( shader, attributes );
 	}
 
@@ -142,9 +143,27 @@ public sealed class BindingChecks
 		public override string ToString() => $"{shader}: binding {set}.{binding} '{name}'";
 	}
 
-	// What each variant and attribute set last had at each binding, and (last) the set's version as its view-owned names were checked
-	readonly Dictionary<(ShaderVariant, ShaderAttributes), (object Value, Type Type)[]> lastValues = new();
+	// What each variant and attribute set last had at each binding
+	readonly Dictionary<(ShaderVariant, ShaderAttributes), Seen> lastValues = new();
 	static readonly object Unchecked = new();
+
+	/// <summary>
+	/// What a variant and attribute set last had at each binding, the set's revision its names were last looked at in, and
+	/// its version as its view-owned names were checked: kept as numbers, so a check boxes nothing as they move.
+	/// </summary>
+	sealed class Seen
+	{
+		public Seen( int bindings )
+		{
+			Values = new (object, Type)[bindings];
+			Array.Fill( Values, (Unchecked, null) );
+		}
+
+		public readonly (object Value, Type Type)[] Values;
+
+		// Out of an int's range until seen
+		public long Revision = long.MinValue, Version = long.MinValue;
+	}
 
 	void CheckStride( ShaderVariant variant, in ShaderResource resource, BufferHandle buffer, Where where )
 	{

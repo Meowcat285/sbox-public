@@ -737,7 +737,7 @@ public class GraphicsContextTests : GpuTest
 
 	// A compute module with each kind of binding the checks look at: a structured buffer, a constant buffer, a storage
 	// texture, and the view set
-	const string CheckedBindings = """
+	internal const string CheckedBindings = """
 		#include "sbox/pass.slangh"
 		Mode( Default );
 		#include "sbox/system.slangh"
