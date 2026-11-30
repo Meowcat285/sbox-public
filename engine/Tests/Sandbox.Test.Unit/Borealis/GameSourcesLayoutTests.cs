@@ -143,6 +143,22 @@ public class GameSourcesLayoutTests
 	}
 
 	/// <summary>
+	/// A header the shader imports rewritten, the shader itself untouched: told written, the next look of the shader lays its
+	/// folder out again, with the new header beside it.
+	/// </summary>
+	[TestMethod]
+	public void AnIncludeRewrittenIsLaidOutAgain()
+	{
+		var before = LayOut( "shaders/rock.shader" );
+		Put( "shaders/common/lighting.slangh", "lighting-hash", "// lighting, rewritten" );
+		File.SetLastWriteTimeUtc( Path.Combine( store, "lighting-hash" ), DateTime.UtcNow.AddMinutes( 1 ) );
+		BorealisGpuRenderBackend.SourceWritten( "/shaders/common/lighting.slangh" );
+		var after = LayOut( "shaders/rock.shader" );
+		Assert.AreNotEqual( before, after );
+		Assert.AreEqual( "// lighting, rewritten", File.ReadAllText( Path.Combine( Path.GetDirectoryName( after ), "common", "lighting.slangh" ) ) );
+	}
+
+	/// <summary>
 	/// A file going while its folder is listed (its package unmounting), or the listing failing, isn't kept as the folder's
 	/// layout: that ask finds nothing, and the next lays the folder out.
 	/// </summary>

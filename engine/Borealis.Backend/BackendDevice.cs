@@ -338,6 +338,27 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		return (reload?.Count ?? 0) + (remake?.Count ?? 0);
 	}
 
+	/// <summary>
+	/// Every material this device made that draws with <paramref name="replaced"/> takes <paramref name="now"/> in its place
+	/// (its path found another shader: a mount changed what it finds, or its file was rewritten). Their files, textures and
+	/// values set in code stay. How many.
+	/// </summary>
+	internal int ReloadMaterialsOfShader( ShaderFile replaced, ShaderFile now )
+	{
+		if ( replaced is null || now is null || ReferenceEquals( replaced, now ) ) return 0;
+		List<BackendMaterial> reload = null;
+		lock ( tracked )
+		{
+			foreach ( var (material, _) in tracked )
+			{
+				if ( ReferenceEquals( material.Shader, replaced ) ) (reload ??= new()).Add( material );
+			}
+		}
+
+		foreach ( var material in reload ?? [] ) material.Reload( now, material.File, material.Textures );
+		return reload?.Count ?? 0;
+	}
+
 	// What a material made from the file at path holds its textures with: the path's when its draws hold the material, its
 	// two-sided copy, or their .shader materials; null for any other
 	ContentLife HeldBy( string path, BackendMaterial material )

@@ -22,7 +22,8 @@ public sealed class ShaderLibrary : IDisposable
 	// what the path finds: such a hit is looked for again once either moved since. One found in a root under its first name is
 	// kept while the roots stay the same (roots are looked in first, and a folder, package or mount added later comes after
 	// them), so mounting a package or a map's VPK doesn't reload every engine shader; once a shader file is written, its
-	// file's stamp (write time and length, taken before it was read) says whether it was the one rewritten
+	// file's stamp (write time and length of the compiled file and of the .shader beside it, which a module is described
+	// from; taken before either was read) says whether it was the one rewritten
 	readonly record struct Found( ShaderFile Shader, bool MountDependent, LookedIn In, int Roots = 0, string File = null, long Stamp = 0 )
 	{
 		public bool IsCurrent( LookedIn now, int roots ) => MountDependent ? In == now : Roots == roots && (In.Written == now.Written || File is null || StampOf( File ) == Stamp);
@@ -32,7 +33,27 @@ public sealed class ShaderLibrary : IDisposable
 	// kept with what it looked in (the next ask then looks again)
 	const int MaxLookAgain = 3;
 
+	// A look's result: the shader, whether a mount or a written file may change it, the file it was read or described from
+	// with its stamp, and whether a mount couldn't be read while it looked (ContentFiles.ResolveFailures): a miss then is
+	// looked for again soon rather than kept
+	readonly record struct Look( ShaderFile Shader, bool MountDependent, string File = null, long Stamp = 0, bool Transient = false );
+
+	// How long a miss is kept when a mount couldn't be read while it looked (a package mounting or unmounting, a source
+	// folder that failed to lay out), in milliseconds
+	const long TransientMissMilliseconds = 1000;
+
+	/// <summary>
+	/// A compiled file's stamp with the <c>.shader</c> beside it (<c>x.shader</c> for <c>x.shader_c</c>), which a module
+	/// describes its shader from: a rewrite of either changes it. -1 when neither is there.
+	/// </summary>
 	static long StampOf( string file )
+	{
+		var compiled = FileStamp( file );
+		var source = file.EndsWith( "_c", StringComparison.OrdinalIgnoreCase ) ? FileStamp( file[..^2] ) : -1;
+		return compiled == -1 && source == -1 ? -1 : HashCode.Combine( compiled, source ) & long.MaxValue;
+	}
+
+	static long FileStamp( string file )
 	{
 		try
 		{
@@ -49,13 +70,14 @@ public sealed class ShaderLibrary : IDisposable
 
 	// Loads in progress, with what each started in, so threads asking for the same shader at once (in the same version) load
 	// (and recompile) it once
-	readonly Dictionary<string, (LookedIn Version, Lazy<(ShaderFile Shader, bool MountDependent, string File, long Stamp)> Load)> loading = new( StringComparer.OrdinalIgnoreCase );
+	readonly Dictionary<string, (LookedIn Version, Lazy<Look> Load)> loading = new( StringComparer.OrdinalIgnoreCase );
 
 	// Shaders not found, with what they weren't found in: asked again with nothing mounted, added or written since, they're
 	// still not there. A surface shader (complex, blendable, static_overlay, glass) has no compiled file or module of its
 	// own, and every material of it looked for one again, through every mounted file system: ~1,800 looks in a Construct
-	// load, a third of its models' make time on the main thread
-	readonly Dictionary<string, LookedIn> missing = new( StringComparer.OrdinalIgnoreCase );
+	// load, a third of its models' make time on the main thread. One missed while a mount couldn't be read is kept only
+	// until RetryAt (Environment.TickCount64)
+	readonly Dictionary<string, (LookedIn In, long RetryAt)> missing = new( StringComparer.OrdinalIgnoreCase );
 	long written;
 
 	/// <summary>
@@ -172,19 +194,27 @@ public sealed class ShaderLibrary : IDisposable
 		=> Load( path, out _ );
 
 	/// <summary>Load a shader and report whether a change to the mounted files may change the result.</summary>
-	public ShaderFile Load( string path, out bool mountDependent )
+	public ShaderFile Load( string path, out bool mountDependent ) => Load( path, out mountDependent, out _ );
+
+	/// <summary>
+	/// <see cref="Load(string, out bool)"/>, and whether a miss came of a mount that couldn't be read while it looked
+	/// (<see cref="ContentFiles.ResolveFailed"/>): what keeps it should ask again soon, not wait for a mount or a write.
+	/// </summary>
+	internal ShaderFile Load( string path, out bool mountDependent, out bool retry )
 	{
 		var key = path.Replace( '\\', '/' );
 		if ( key.EndsWith( "_c", StringComparison.OrdinalIgnoreCase ) ) key = key[..^2];
+		retry = false;
 		for ( var attempt = 0; ; attempt++ )
 		{
-			Lazy<(ShaderFile Shader, bool MountDependent, string File, long Stamp)> load;
+			Lazy<Look> load;
 			// Read before looking: a file that appears after this is counted after it, so what's kept with it is looked at again
 			var version = new LookedIn( Files.Version, FilesGeneration );
 			var roots = Files.Roots.Count;
 			lock ( files )
 			{
-				if ( files.TryGetValue( key, out var cached ) && (added.ContainsKey( key ) || cached.IsCurrent( version, roots )) )
+				var has = files.TryGetValue( key, out var cached );
+				if ( has && (added.ContainsKey( key ) || cached.IsCurrent( version, roots )) )
 				{
 					// Its file wasn't the one written: kept as of now, so it isn't stamped again until the next write
 					if ( cached.In != version && !added.ContainsKey( key ) ) files[key] = cached with { In = version };
@@ -192,34 +222,44 @@ public sealed class ShaderLibrary : IDisposable
 					return cached.Shader;
 				}
 
-				if ( missing.TryGetValue( key, out var lookedIn ) && lookedIn == version )
+				if ( missing.TryGetValue( key, out var miss ) && miss.In == version && Environment.TickCount64 < miss.RetryAt )
 				{
 					mountDependent = true;
+					retry = miss.RetryAt != long.MaxValue;
 					return null;
 				}
 
-				// A load that started in an earlier version may have looked before a mount this one sees: not joined
+				// A load that started in an earlier version may have looked before a mount this one sees: not joined. What was
+				// found before goes with it, so the same file unchanged is the same shader (materials hold the one they drew)
+				var before = has ? cached : default;
 				if ( loading.TryGetValue( key, out var inFlight ) && inFlight.Version == version ) load = inFlight.Load;
-				else loading[key] = (version, load = new( () => LoadUncached( key ) ));
+				else loading[key] = (version, load = new( () => LoadUncached( key, before ) ));
 			}
 
 			try
 			{
-				var (shader, dependent, file, stamp) = load.Value;
-				var found = new Found( shader, dependent, version, roots, file, stamp );
-
-				// What's there now: a mount, an added folder or a write that landed while this looked may change what it finds, so
-				// it's looked for again rather than handed out (a few times at most; then it's kept with what it looked in)
-				var live = new LookedIn( Files.Version, FilesGeneration );
-				var liveRoots = Files.Roots.Count;
-				if ( attempt < MaxLookAgain && (shader is null ? live != version : !found.IsCurrent( live, liveRoots )) ) continue;
+				var look = load.Value;
+				var (shader, dependent) = (look.Shader, look.MountDependent);
+				var found = new Found( shader, dependent, version, roots, look.File, look.Stamp );
+				var again = false;
 				lock ( files )
 				{
-					// A shader added meanwhile, or one a later look found that's still current, wins (one file per path and version)
+					// What's there now, read under the lock that publishes: a mount, an added folder or a write that landed while
+					// this looked may change what it finds. A shader added meanwhile, or one a later look found that's still
+					// current, wins; a look that's no longer current is looked for again (a few times at most), and never
+					// replaces or removes what's kept
+					var live = new LookedIn( Files.Version, FilesGeneration );
+					var liveRoots = Files.Roots.Count;
+					var current = shader is null ? live == version : found.IsCurrent( live, liveRoots );
 					if ( files.TryGetValue( key, out var cached ) && (added.ContainsKey( key ) || cached.IsCurrent( live, liveRoots )) )
 					{
 						(shader, dependent) = (cached.Shader, cached.MountDependent);
+						look = look with { Transient = false };
 					}
+					else if ( !current ) again = attempt < MaxLookAgain;
+
+					// A miss while a mount couldn't be read: looked for again at once, then kept a moment only
+					else if ( shader is null && look.Transient && attempt < MaxLookAgain ) again = true;
 					else if ( shader is not null )
 					{
 						files[key] = found;
@@ -228,12 +268,14 @@ public sealed class ShaderLibrary : IDisposable
 					else
 					{
 						files.Remove( key );
-						missing[key] = version;
+						missing[key] = (version, look.Transient ? Environment.TickCount64 + TransientMissMilliseconds : long.MaxValue);
 					}
 				}
 
+				if ( again ) continue;
 				MakeRecordedModules( shader );
 				mountDependent = dependent;
+				retry = shader is null && look.Transient;
 				return shader;
 			}
 			finally
@@ -276,9 +318,19 @@ public sealed class ShaderLibrary : IDisposable
 		return true;
 	}
 
-	// What a path finds, whether a mount or a written file may change it, and the file it read with its stamp (see Found)
-	(ShaderFile Shader, bool MountDependent, string File, long Stamp) LoadUncached( string key )
+	// What a path finds (see Look). The same file unchanged since before (its path and stamp) is the shader found then, not
+	// read again: a remount that finds what it found keeps the shader its materials hold
+	Look LoadUncached( string key, Found before )
 	{
+		var failures = Files.ResolveFailures;
+		var look = LookUp( key, before );
+		return Files.ResolveFailures != failures ? look with { Transient = true } : look;
+	}
+
+	Look LookUp( string key, Found before )
+	{
+		bool Same( string file, long stamp ) => before.Shader is not null && stamp != -1 && stamp == before.Stamp && string.Equals( file, before.File, StringComparison.OrdinalIgnoreCase );
+
 		// A bare name (downsample_spd), as the engine's Material.FromShader takes one, is a shader under shaders/
 		var bare = !key.Contains( '/' ) && !key.EndsWith( ".shader", StringComparison.OrdinalIgnoreCase );
 		var shaderPath = bare ? $"shaders/{key}.shader" : key;
@@ -306,6 +358,7 @@ public sealed class ShaderLibrary : IDisposable
 		{
 			// Stamped before it's read: a rewrite while it's read stamps it differently, so it's read again
 			var stamp = StampOf( full );
+			if ( Same( full, stamp ) ) return new( before.Shader, !fromRoot, full, stamp );
 
 			// A Slang compile (SLGC, told by content) named .shader_c: its module describes it, never a vfx resource read
 			ShaderFile shader;
@@ -313,27 +366,32 @@ public sealed class ShaderLibrary : IDisposable
 
 			// A standalone module describes its shader itself: the compiled file beside it is only Source 2's renderer's
 			else shader = (!CompiledFirst ? Modules?.DescribeStandalone( full ) : null) ?? LoadCompiled( full );
-			return (shader, shader is null || !fromRoot, full, stamp);
+			return new( shader, shader is null || !fromRoot, full, stamp );
 		}
 
 		// No compiled file: a shader with only a Slang module, where its .shader_c would be. Without a module only (a leftover
 		// check), a compiled file mounted later is found first
-		if ( Modules is not { } modules ) return (null, true, null, 0);
+		if ( Modules is not { } modules ) return new( null, true );
 		foreach ( var root in Files.Roots )
 		{
-			var compiled = Path.Combine( root, shaderPath.TrimStart( '/' ) + "_c" );
+			var compiled = Path.GetFullPath( Path.Combine( root, shaderPath.TrimStart( '/' ) + "_c" ) );
 			var stamp = StampOf( compiled );
-			if ( modules.Describe( Path.GetFullPath( compiled ) ) is { } described ) return (described, !moduleOnly, Path.GetFullPath( compiled ), stamp);
+			if ( Same( compiled, stamp ) ) return new( before.Shader, !moduleOnly, compiled, stamp );
+			if ( modules.Describe( compiled ) is { } described ) return new( described, !moduleOnly, compiled, stamp );
 		}
 
 		// A game's own module (in its files, not a content folder): the .shader itself, Slang or VFX (converted as it's read), as native decides
 		if ( shaderPath.EndsWith( ".shader", StringComparison.OrdinalIgnoreCase )
 			&& Files.FindSource( shaderPath ) is { } source
-			&& !Files.Roots.Any( r => source.StartsWith( r, StringComparison.OrdinalIgnoreCase ) )
-			&& modules.Describe( Path.ChangeExtension( source, ".shader_c" ) ) is { } game )
-			return (game, true, null, 0);
+			&& !Files.Roots.Any( r => source.StartsWith( r, StringComparison.OrdinalIgnoreCase ) ) )
+		{
+			var described = Path.ChangeExtension( source, ".shader_c" );
+			var stamp = StampOf( described );
+			if ( Same( described, stamp ) ) return new( before.Shader, true, described, stamp );
+			if ( modules.Describe( described ) is { } game ) return new( game, true, described, stamp );
+		}
 
-		return (null, true, null, 0);
+		return new( null, true );
 	}
 
 	/// <summary>

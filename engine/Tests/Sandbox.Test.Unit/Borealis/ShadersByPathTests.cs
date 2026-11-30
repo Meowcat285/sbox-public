@@ -56,11 +56,63 @@ public class ShadersByPathTests
 		Assert.AreSame( unlit, other.Resolve( shaders, 1, "shaders/dropped.shader", () => onDisk ), "another of the path finds it kept" );
 		Assert.AreEqual( 2, material.Loads + other.Loads );
 
-		// Found shaders are kept through later writes
+		// Found shaders are asked for again after a later write (the library hands back the same one while its file is
+		// unchanged), and kept while nothing is written
+		Assert.AreSame( unlit, material.Resolve( shaders, 2, "shaders/dropped.shader", () => onDisk ) );
+		Assert.AreEqual( 3, material.Loads + other.Loads );
 		var version = shaders.Version;
 		Assert.AreSame( unlit, material.Resolve( shaders, 2, "shaders/dropped.shader", () => null ) );
-		Assert.AreEqual( version, shaders.Version, "nothing missing: nothing forgotten" );
-		Assert.AreEqual( 2, material.Loads + other.Loads );
+		Assert.AreEqual( version, shaders.Version, "nothing written: nothing forgotten" );
+	}
+
+	/// <summary>
+	/// A shader found in a root under its own name is asked for again once a shader file is written, so a rewrite of it (a
+	/// .shader whose new version adds a mode) reaches the materials that resolved it; the shader it had is told when the path
+	/// finds another, so the materials holding it take the new one, and not when it finds the same.
+	/// </summary>
+	[TestMethod]
+	public void ARootHitIsAskedForAgainOnceAShaderFileIsWritten()
+	{
+		var before = ShaderFile.FromModule( "shaders/rewritten.shader", [], [], [] );
+		var after = ShaderFile.FromModule( "shaders/rewritten.shader", [], [], [] );
+		var shaders = new ShadersByPath();
+		var material = new Material();
+		var onDisk = before;
+		Assert.AreSame( before, material.Resolve( shaders, 0, "shaders/rewritten.shader", () => onDisk ) );
+
+		// Written, unchanged: the same shader, nothing to replace
+		shaders.Observe( (0, 0), 1 );
+		Assert.IsFalse( shaders.TryGet( "shaders/rewritten.shader", out _ ), "asked for again" );
+		Assert.IsNull( shaders.Set( "shaders/rewritten.shader", before, false ) );
+
+		// Rewritten: another shader, and the one it had is told
+		onDisk = after;
+		shaders.Observe( (0, 0), 2 );
+		Assert.IsFalse( shaders.TryGet( "shaders/rewritten.shader", out _ ) );
+		Assert.AreSame( before, shaders.Set( "shaders/rewritten.shader", after, false ), "the materials of the old one take the new" );
+		Assert.AreSame( after, material.Resolve( shaders, 2, "shaders/rewritten.shader", () => onDisk ) );
+	}
+
+	/// <summary>
+	/// A miss of a mount that couldn't be read (a source folder that failed to lay out) is forgotten a moment later, with
+	/// nothing mounted or written: the next look finds what the mount has.
+	/// </summary>
+	[TestMethod]
+	public void AMissOfAnUnreadableMountIsAskedForAgainSoon()
+	{
+		var mounted = ShaderFile.FromModule( "shaders/unreadable.shader", [], [], [] );
+		var shaders = new ShadersByPath();
+		shaders.Observe( (0, 0), 0 );
+		shaders.Set( "shaders/unreadable.shader", null, true, retry: true );
+		shaders.Set( "shaders/kept_miss.shader", null, true );
+		shaders.Observe( (0, 0), 0 );
+		Assert.IsTrue( shaders.TryGet( "shaders/unreadable.shader", out _ ), "kept a moment" );
+		System.Threading.Thread.Sleep( 1100 );
+		shaders.Observe( (0, 0), 0 );
+		Assert.IsFalse( shaders.TryGet( "shaders/unreadable.shader", out _ ), "then asked for again" );
+		Assert.IsNull( shaders.Set( "shaders/unreadable.shader", mounted, true ) );
+		Assert.IsTrue( shaders.TryGet( "shaders/unreadable.shader", out var found ) );
+		Assert.AreSame( mounted, found );
 	}
 
 	/// <summary>

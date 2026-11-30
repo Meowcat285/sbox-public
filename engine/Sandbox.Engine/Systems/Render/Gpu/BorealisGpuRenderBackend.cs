@@ -777,8 +777,12 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	/// Where the game's or the menu's mounted files have a compiled file on disk: a game package's models, materials,
 	/// textures and shaders, which are named by their hash in the download cache.
 	/// </summary>
-	internal static string MountedFile( string path )
+	internal static string MountedFile( string path ) => MountedFile( path, out _ );
+
+	/// <summary><see cref="MountedFile(string)"/>, and whether a mount couldn't be read while it looked: not found this time only.</summary>
+	internal static string MountedFile( string path, out bool failed )
 	{
+		failed = false;
 		foreach ( var context in (Sandbox.Engine.GlobalContext[])[Sandbox.Engine.GlobalContext.Game, Sandbox.Engine.GlobalContext.Menu] )
 		{
 			if ( context?.FileMount is not { } mount ) continue;
@@ -789,6 +793,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 			catch ( System.IO.IOException )
 			{
 				// A package mounting or unmounting while a worker looks: not found this time
+				failed = true;
 			}
 		}
 
@@ -800,8 +805,20 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		this.gpu = gpu;
 		this.ownsDevice = ownsDevice;
 		files = ContentFiles.FindGame();
-		files.Resolve = MountedFile;
-		files.ResolveSource = MountedSource;
+		// A mount that couldn't be read is told, so what wasn't found meanwhile is looked for again soon
+		var content = files;
+		files.Resolve = path =>
+		{
+			var found = MountedFile( path, out var failed );
+			if ( failed ) content.ResolveFailed();
+			return found;
+		};
+		files.ResolveSource = path =>
+		{
+			var found = MountedSource( path, out var failed );
+			if ( failed ) content.ResolveFailed();
+			return found;
+		};
 		files.SourcesVersion = MountsVersion;
 
 		// Slang that game code compiled (Shader.CompileAsync), found by its name under compiled/
@@ -812,7 +829,11 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 
 		// A .shader or Slang file written into a watched folder (the editor, hotload) or the compiled Slang folder: shaders not
 		// found are looked for again
-		shaderFileWritten = services.Shaders.FileWritten;
+		shaderFileWritten = path =>
+		{
+			services.Shaders.FileWritten( path );
+			SourceWritten( path );
+		};
 		BaseFileSystem.FileWritten += shaderFileWritten;
 		services.Passes.Error = message => Log.Warning( $"Borealis.Gpu: {message}" );
 		services.Passes.Info = message => Log.Info( message );
@@ -2384,14 +2405,14 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 
 		// Compute shaders name their path under shaders/ (postprocess/postprocess_bloom_cs). Found under that second name, the
 		// first may still turn up in a mount
-		shader = drawer.Shaders.Load( file, out var mountDependent );
+		shader = drawer.Shaders.Load( file, out var mountDependent, out var retry );
 		if ( shader is null && !file.StartsWith( "shaders/", StringComparison.OrdinalIgnoreCase ) )
 		{
-			shader = drawer.Shaders.Load( "shaders/" + file );
-			mountDependent = true;
+			shader = drawer.Shaders.Load( "shaders/" + file, out _, out var retrySecond );
+			(mountDependent, retry) = (true, retry | retrySecond);
 		}
 
-		shaders.Set( path, shader, mountDependent );
+		Replaced( shaders.Set( path, shader, mountDependent, retry ), shader );
 		if ( shader is not null ) AddNames( shader );
 		(name.Shader, name.Loaded) = (shader, shaders.Version);
 		return shader;
@@ -2401,10 +2422,20 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	{
 		shaders.Observe( files.Version, services.Shaders.FilesGeneration );
 		if ( shaders.TryGet( path, out var shader ) ) return shader;
-		shader = drawer.Shaders.Load( path, out var mountDependent );
+		shader = drawer.Shaders.Load( path, out var mountDependent, out var retry );
 		if ( shader is not null ) AddNames( shader );
-		shaders.Set( path, shader, mountDependent );
+		Replaced( shaders.Set( path, shader, mountDependent, retry ), shader );
 		return shader;
+	}
+
+	/// <summary>
+	/// A path found another shader than it had (a mount changed what it finds, or its file was rewritten): the materials that
+	/// hold the one it had take the new one, their values, textures and features kept, so a draw of them keeps its material's
+	/// values (<see cref="Prepare(Material, ShaderFile)"/> keeps a material's file only when it's on the shader drawn).
+	/// </summary>
+	void Replaced( ShaderFile before, ShaderFile now )
+	{
+		if ( before is not null && now is not null ) services.ReloadMaterialsOfShader( before, now );
 	}
 
 	/// <summary>

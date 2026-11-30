@@ -95,6 +95,17 @@ public sealed class ContentFiles
 		return new ContentFiles();
 	}
 
+	long resolveFailures;
+
+	/// <summary>
+	/// <see cref="Resolve"/> or <see cref="ResolveSource"/> couldn't read a mount just now (a package mounting or unmounting,
+	/// a source folder that failed to lay out): what wasn't found meanwhile is looked for again soon (any thread).
+	/// </summary>
+	internal void ResolveFailed() => Interlocked.Increment( ref resolveFailures );
+
+	/// <summary>How many times <see cref="ResolveFailed"/> was told: a look across which it moved may have missed only for it.</summary>
+	internal long ResolveFailures => Interlocked.Read( ref resolveFailures );
+
 	/// <summary>
 	/// Asked after the folders: where the host's own file system has a compiled file on disk, or null. A game package's
 	/// files are named by their hash on disk, so only the host knows where its paths are.

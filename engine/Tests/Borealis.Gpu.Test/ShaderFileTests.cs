@@ -697,6 +697,177 @@ public class ShaderDrawTests : GpuTest
 	}
 
 	/// <summary>
+	/// A remount that finds the same file unchanged hands back the same shader (materials hold the one they drew, and keep
+	/// their values only while it's the one drawn); one that finds another file gives a new shader, and the device's
+	/// materials holding the old one take it with their values kept.
+	/// </summary>
+	[TestMethod]
+	public void ARemountKeepsAnUnchangedShaderAndMovesMaterialsToAChangedOne()
+	{
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-same-file-{Guid.NewGuid():N}" );
+		System.IO.Directory.CreateDirectory( System.IO.Path.Combine( folder, "a" ) );
+		System.IO.Directory.CreateDirectory( System.IO.Path.Combine( folder, "b" ) );
+		var a = System.IO.Path.Combine( folder, "a", "same_file_test.shader_c" );
+		var b = System.IO.Path.Combine( folder, "b", "same_file_test.shader_c" );
+		System.IO.File.WriteAllBytes( a, CoreUnlit() );
+		System.IO.File.WriteAllBytes( b, CoreUnlit() );
+		try
+		{
+			using var backend = new Borealis.Backend.BackendDevice( Device );
+			long mounts = 0;
+			var current = a;
+			backend.Content.SourcesVersion = () => System.Threading.Interlocked.Read( ref mounts );
+			backend.Content.Resolve = path => path.EndsWith( "same_file_test.shader_c", StringComparison.OrdinalIgnoreCase ) ? current : null;
+			var first = backend.Shaders.Load( "shaders/same_file_test.shader", out var dependent );
+			Assert.IsNotNull( first );
+			Assert.IsTrue( dependent );
+
+			System.Threading.Interlocked.Increment( ref mounts );
+			Assert.AreSame( first, backend.Shaders.Load( "shaders/same_file_test.shader" ), "an unrelated mount: the same file, the same shader" );
+
+			var material = (Borealis.Backend.BackendMaterial)backend.CreateMaterial( "same_file_test", first );
+			material.Set( "g_vSameFileTest", [1, 2, 3, 4] );
+			current = b;
+			System.Threading.Interlocked.Increment( ref mounts );
+			var second = backend.Shaders.Load( "shaders/same_file_test.shader" );
+			Assert.AreNotSame( first, second, "another file" );
+			Assert.AreEqual( 1, backend.ReloadMaterialsOfShader( first, second ) );
+			Assert.AreSame( second, material.Shader, "its material draws the new one" );
+			CollectionAssert.AreEqual( new float[] { 1, 2, 3, 4 }, material.Value( "g_vSameFileTest" ), "with its values" );
+		}
+		finally
+		{
+			System.IO.Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// A root shader that's a module alone (a .shader, no compiled file) rewritten with another mode: told written, its new
+	/// mode is there, though the compiled file its stamp was named for never existed.
+	/// </summary>
+	[TestMethod]
+	public void ARootModuleRewrittenWithAModeHasIt()
+	{
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-module-rewrite-{Guid.NewGuid():N}" );
+		var shaders = System.IO.Path.Combine( folder, "shaders" );
+		System.IO.Directory.CreateDirectory( shaders );
+		try
+		{
+			var text = PassModuleText();
+			if ( !text.Contains( "Mode( Forward );", StringComparison.Ordinal ) ) Assert.Inconclusive( "ui_basic.shader declares its modes differently" );
+			var path = System.IO.Path.Combine( shaders, "module_rewrite_test.shader" );
+			System.IO.File.WriteAllText( path, text );
+			using var backend = new Borealis.Backend.BackendDevice( Device );
+			backend.Content.Add( folder );
+			var before = backend.Shaders.Load( "shaders/module_rewrite_test.shader" );
+			Assert.IsNotNull( before );
+			Assert.IsNull( before.Mode( "Depth" ) );
+
+			System.IO.File.WriteAllText( path, text.Replace( "Mode( Forward );", "Mode( Forward );\nMode( Depth );", StringComparison.Ordinal ) );
+			System.IO.File.SetLastWriteTimeUtc( path, DateTime.UtcNow.AddMinutes( 1 ) );
+			backend.Shaders.FileWritten( path );
+			var after = backend.Shaders.Load( "shaders/module_rewrite_test.shader" );
+			Assert.IsNotNull( after?.Mode( "Depth" ), "the mode the rewrite added" );
+		}
+		finally
+		{
+			System.IO.Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// A look that missed before a mount, and is held between reading what's mounted and publishing, doesn't remove the hit a
+	/// look after the mount published meanwhile: that hit is what's kept.
+	/// </summary>
+	[TestMethod]
+	public void AnOlderMissDoesntRemoveANewerHit()
+	{
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-older-miss-{Guid.NewGuid():N}" );
+		System.IO.Directory.CreateDirectory( folder );
+		var compiled = System.IO.Path.Combine( folder, "older_miss_test.shader_c" );
+		System.IO.File.WriteAllBytes( compiled, CoreUnlit() );
+		using var sampled = new System.Threading.ManualResetEventSlim();
+		using var release = new System.Threading.ManualResetEventSlim();
+		try
+		{
+			using var backend = new Borealis.Backend.BackendDevice( Device );
+			long mounts = 0;
+			var older = -1;
+			var olderCalls = 0;
+			backend.Content.SourcesVersion = () =>
+			{
+				var now = System.Threading.Interlocked.Read( ref mounts );
+				// The older look's second read of what's mounted (the one it publishes by): held while the mount and the
+				// newer look land
+				if ( Environment.CurrentManagedThreadId == System.Threading.Volatile.Read( ref older ) && ++olderCalls == 2 )
+				{
+					sampled.Set();
+					release.Wait( TimeSpan.FromSeconds( 20 ) );
+				}
+
+				return now;
+			};
+			backend.Content.Resolve = path => !path.EndsWith( "older_miss_test.shader_c", StringComparison.OrdinalIgnoreCase ) ? null
+				: Environment.CurrentManagedThreadId == System.Threading.Volatile.Read( ref older ) ? null : compiled;
+
+			var miss = System.Threading.Tasks.Task.Run( () =>
+			{
+				System.Threading.Volatile.Write( ref older, Environment.CurrentManagedThreadId );
+				return backend.Shaders.Load( "shaders/older_miss_test.shader" );
+			} );
+			Assert.IsTrue( sampled.Wait( TimeSpan.FromSeconds( 20 ) ) );
+			System.Threading.Interlocked.Increment( ref mounts );
+			var hit = System.Threading.Tasks.Task.Run( () => backend.Shaders.Load( "shaders/older_miss_test.shader" ) );
+			hit.Wait( TimeSpan.FromSeconds( 2 ) );
+			release.Set();
+			Assert.IsTrue( System.Threading.Tasks.Task.WaitAll( [miss, hit], TimeSpan.FromSeconds( 20 ) ) );
+			Assert.IsNotNull( hit.Result );
+			Assert.AreSame( hit.Result, backend.Shaders.Load( "shaders/older_miss_test.shader" ), "the newer look's hit is kept" );
+		}
+		finally
+		{
+			release.Set();
+			System.IO.Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// A look whose mount couldn't be read once (a source folder that failed to lay out) isn't kept as a miss: it's looked for
+	/// again, and the game's own module is found.
+	/// </summary>
+	[TestMethod]
+	public void AMountThatFailedOnceIsLookedInAgain()
+	{
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-failed-once-{Guid.NewGuid():N}" );
+		var shaders = System.IO.Path.Combine( folder, "shaders" );
+		System.IO.Directory.CreateDirectory( shaders );
+		var source = System.IO.Path.Combine( shaders, "failed_once_test.shader" );
+		System.IO.File.WriteAllText( source, PassModuleText() );
+		try
+		{
+			using var backend = new Borealis.Backend.BackendDevice( Device );
+			var failed = 0;
+			backend.Content.ResolveSource = path =>
+			{
+				if ( !path.EndsWith( "failed_once_test.shader", StringComparison.OrdinalIgnoreCase ) ) return null;
+				if ( System.Threading.Interlocked.Exchange( ref failed, 1 ) == 0 )
+				{
+					backend.Content.ResolveFailed();
+					return null;
+				}
+
+				return source;
+			};
+
+			Assert.IsNotNull( backend.Shaders.Load( "shaders/failed_once_test.shader" ), "found by the look after the failure" );
+		}
+		finally
+		{
+			System.IO.Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
 	/// A shader not found is found once its file appears (the editor or hotload dropping it into a mounted folder): an
 	/// unrelated file appearing keeps the miss without looking again, a shader file appearing drops it.
 	/// </summary>
