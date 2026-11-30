@@ -15,7 +15,7 @@ namespace Sandbox.BorealisLab;
 /// size, then per stage and values the wall time and the time in each compile phase (<see cref="SlangCompiler.Profile"/>).
 /// The first values of every combo, then each combo at its last in turn, up to n variants a stage (2). Serial unless
 /// <c>-package-time-parallel</c>, which starts every variant at once; <c>-package-time-stages Pixel</c> takes only those stages;
-/// <c>-package-time-validate</c> keeps Slang's uniformity check. Each stage's SPIR-V is written to the folder. Nothing of the engine starts.
+/// <c>-package-time-validate</c> runs Slang's uniformity check. Each stage's SPIR-V is written to the folder. Nothing of the engine starts.
 /// </summary>
 internal static class PackageCompileTime
 {
@@ -35,9 +35,9 @@ internal static class PackageCompileTime
 		var phases = new ConcurrentDictionary<(int Thread, CompilePhase Phase), double>();
 		SlangCompiler.Profile = phase => new Timed( phases, phase );
 
-		// As the device compiles them (unchecked: SlangCompiler.Unvalidated), or with -package-time-validate as before
+		// As the device compiles them (unchecked), or with -package-time-validate with Slang's uniformity check
 		var validate = Args.Has( "-package-time-validate" );
-		var compiler = new SlangCompiler( native, [shaders] ) { CacheFolder = null, UseOffline = false, Unvalidated = _ => !validate };
+		var compiler = new SlangCompiler( native, [shaders] ) { CacheFolder = null, UseOffline = false, ValidateUniformity = validate };
 		var total = Stopwatch.StartNew();
 		foreach ( var file in Args.String( "-package-time" ).Split( ';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries ) )
 		{

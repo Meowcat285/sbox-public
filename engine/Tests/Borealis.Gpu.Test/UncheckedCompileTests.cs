@@ -6,8 +6,8 @@ using System.IO;
 namespace BorealisGpuTests;
 
 /// <summary>
-/// A pass module compiled without Slang's uniformity check (<see cref="SlangCompiler.Unvalidated"/>, what the device does for
-/// a package shader's embedded source) makes the same SPIR-V as with it, <c>asDynamicUniform</c> included. Compiles only; no device.
+/// A pass module compiled without Slang's uniformity check (every compile, unless <see cref="SlangCompiler.ValidateUniformity"/>
+/// asks for it) makes the same SPIR-V as with it, <c>asDynamicUniform</c> included. Compiles only; no device.
 /// </summary>
 [TestClass]
 public class UncheckedCompileTests
@@ -51,8 +51,8 @@ public class UncheckedCompileTests
 
 		var text = PassConverter.FromEmbedded( new Dictionary<string, string> { ["VFX_PROGRAM_VS"] = Vertex, ["VFX_PROGRAM_PS"] = Pixel }, [], "unchecked_compile" );
 		var module = PassModule.FromText( Path.Combine( Path.GetTempPath(), "unchecked_compile.shader" ), text, [shaders] );
-		var checkedCompiler = new SlangCompiler( native, [shaders] );
-		var uncheckedCompiler = new SlangCompiler( native, [shaders] ) { Unvalidated = path => path == module.Path };
+		var checkedCompiler = new SlangCompiler( native, [shaders] ) { ValidateUniformity = true };
+		var uncheckedCompiler = new SlangCompiler( native, [shaders] );
 		foreach ( var stage in new[] { StageKind.Vertex, StageKind.Pixel } )
 		{
 			var expected = checkedCompiler.CompilePass( module, stage, new Dictionary<string, int>() ).Stage.Spirv;
@@ -61,7 +61,33 @@ public class UncheckedCompileTests
 		}
 
 		// Without the identity in its place, Slang's emitter refuses asDynamicUniform's marker: what Unchecked is for
-		CollectionAssert.DoesNotContain( SlangRequest.Arguments( [], new Dictionary<string, string>(), false, true, validateUniformity: false ), "-validate-uniformity" );
-		StringAssert.StartsWith( SlangCompiler.Unchecked( "x" ), "#define asDynamicUniform( x ) ( x )" );
+		CollectionAssert.DoesNotContain( SlangRequest.Arguments( [], new Dictionary<string, string>(), false, true ), "-validate-uniformity" );
+		CollectionAssert.Contains( SlangRequest.Arguments( [], new Dictionary<string, string>(), false, true, validateUniformity: true ), "-validate-uniformity" );
+		StringAssert.StartsWith( SlangCompiler.Unchecked( "x" ), "#ifndef asDynamicUniform\n#define asDynamicUniform( x ) ( x )" );
+	}
+
+	/// <summary>
+	/// A surface compiled without the check (the default) makes the same SPIR-V as with it, in every pass: the engine's
+	/// headers it reads through its imports use <c>asDynamicUniform</c> too.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void UncheckedSurfaceMakesTheSameSpirv()
+	{
+		var core = ContentFiles.FindGame().Roots.FirstOrDefault( r => File.Exists( Path.Combine( r, "shaders", "sbox", "surface.slang" ) ) );
+		if ( core is null ) Missing.Content( "No core shaders" );
+		var native = EngineFolders.NativeIn( Path.GetDirectoryName( core ) );
+		if ( !File.Exists( Path.Combine( native, EngineFolders.Library( "slang" ) ) ) ) Missing.Content( "The engine's Slang isn't built" );
+		var shaders = Path.Combine( core, "shaders" );
+		var path = Path.Combine( shaders, "terrain_preview.shader" );
+
+		var expected = new SlangCompiler( native, [shaders] ) { UseOffline = false, ValidateUniformity = true }.CompileSurface( path );
+		var made = new SlangCompiler( native, [shaders] ) { UseOffline = false }.CompileSurface( path );
+		CollectionAssert.AreEquivalent( expected.Passes.Keys.ToArray(), made.Passes.Keys.ToArray() );
+		foreach ( var (name, pass) in expected.Passes )
+		{
+			CollectionAssert.AreEqual( pass.Vertex.Spirv, made.Passes[name].Vertex.Spirv, $"{name}: unchecked vertex SPIR-V differs" );
+			CollectionAssert.AreEqual( pass.Pixel?.Spirv, made.Passes[name].Pixel?.Spirv, $"{name}: unchecked pixel SPIR-V differs" );
+		}
 	}
 }

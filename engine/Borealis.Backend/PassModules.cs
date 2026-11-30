@@ -262,9 +262,9 @@ public sealed partial class PassModules : IShaderModules
 				// A module made from a package shader's embedded source never has a _c: told as such
 				Compiled = compile => RuntimeShaderCompiles.Record( compile.Cause == RuntimeCompileCause.NoCompiled && IsEmbedded( compile.Path ) ? compile with { Cause = RuntimeCompileCause.EmbeddedSource } : compile, Info ),
 				Warning = message => Info?.Invoke( $"Borealis.Gpu: {message}" ),
-				// A package shader's module: its author's compiler checked it (an offline package compile checks it again before
-				// play: borealislab -package-precompile), so unchecked here unless asked
-				Unvalidated = CheckEmbeddedUniformity ? null : IsEmbedded,
+				// Slang's uniformity check is a diagnostic and changes no code: off, unless asked for package shaders' modules
+				ValidateUniformity = CheckEmbeddedUniformity,
+				Unvalidated = CheckEmbeddedUniformity ? path => !IsEmbedded( path ) : null,
 			};
 		}
 	}
@@ -465,9 +465,9 @@ public sealed partial class PassModules : IShaderModules
 	public string EmbeddedFolder { get; set; }
 
 	/// <summary>
-	/// Whether modules made from package shaders' embedded source compile with Slang's uniformity check (off: their author's
-	/// compiler checked them, and an offline package compile checks them again). For measuring what the check costs at load
-	/// (<c>borealislab -package-load</c>); set before the first compile.
+	/// Whether modules made from package shaders' embedded source compile with Slang's uniformity check
+	/// (<see cref="SlangCompiler.ValidateUniformity"/>; off, as every other compile). For measuring what the check costs at
+	/// load (<c>borealislab -package-load-check</c>); set before the first compile.
 	/// </summary>
 	public bool CheckEmbeddedUniformity { get; set; }
 

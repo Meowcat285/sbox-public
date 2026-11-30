@@ -13,8 +13,10 @@ public static partial class Program
 		// changed. Needs no engine
 		// With --dump-spirv folder, every surface's stages written as SPIR-V for SboxBuild shader-stats as well (the surfaces
 		// among the files named after it, when there are any)
+		// With -validate-uniformity, Slang's uniformity check runs too (a diagnostic: it changes no code), its findings told as warnings
 		if ( args.Any( x => x.Equals( "-slang", StringComparison.OrdinalIgnoreCase ) ) )
 		{
+			Borealis.Backend.OfflineShaders.ValidateUniformity = args.Any( x => x.Equals( "-validate-uniformity", StringComparison.OrdinalIgnoreCase ) );
 			// -assets folder: a mount's or addon's own shaders (every .shader under it) compiled beside themselves, as a game
 			// project's are, instead of the engine's
 			var assets = Array.IndexOf( args, "-assets" );
@@ -55,7 +57,7 @@ public static partial class Program
 		if ( args.Any( x => x.Equals( "-records", StringComparison.OrdinalIgnoreCase ) ) )
 			return Borealis.Backend.OfflineShaders.UpdateRecords( System.IO.Directory.GetCurrentDirectory(), Console.WriteLine );
 
-		Console.Error.WriteLine( "Usage: ShaderCompiler -slang [-assets <folder>] [--dump-spirv <folder> [shaders...]] | -slang-corpus [options] | -records" );
+		Console.Error.WriteLine( "Usage: ShaderCompiler -slang [-validate-uniformity] [-assets <folder>] [--dump-spirv <folder> [shaders...]] | -slang-corpus [options] | -records" );
 		return 1;
 	}
 }

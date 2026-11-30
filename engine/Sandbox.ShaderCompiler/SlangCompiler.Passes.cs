@@ -129,7 +129,7 @@ public sealed partial class SlangCompiler
 		System.Threading.Interlocked.Increment( ref stages );
 		var directory = Path.GetDirectoryName( module.Path );
 		var read = new ReadFiles( module.Path, keepTexts: true );
-		var validate = Unvalidated?.Invoke( module.Path ) != true;
+		var validate = Validates( module.Path );
 
 		// A module made from a package's embedded source has its GPU-driven form made from its classic stage's code and layout;
 		// it reads the lightmap's and probe volume's constants from the draw's lighting record as a GPU-driven surface pass does
@@ -148,10 +148,6 @@ public sealed partial class SlangCompiler
 		if ( stage == StageKind.Pixel && !(plan is not null && depth) ) source = ForwardNormalsEntry( source );
 		if ( plan is not null ) source = EmbeddedGpuDriven.Entry( source, stage, plan, depth, module.Path );
 		if ( plan is not null ) EmbeddedGpuDriven.Dump( module.Path, stage, values, source );
-
-		// Unchecked, Slang leaves asDynamicUniform's marker in the code and its SPIR-V emitter refuses it: the identity it
-		// stands for, defined before anything is included
-		if ( !validate ) source = Unchecked( source );
 
 		request.AddSource( module.Path, source );
 		var entry = PassModule.Entry( stage );
@@ -180,8 +176,11 @@ public sealed partial class SlangCompiler
 		return (compiled, read.Sorted());
 	}
 
-	/// <summary>A module's source compiled without the uniformity check: <c>asDynamicUniform</c> as the identity.</summary>
-	internal static string Unchecked( string source ) => "#define asDynamicUniform( x ) ( x )\n#line 1\n" + source;
+	/// <summary>
+	/// A source compiled without the uniformity check: <c>asDynamicUniform</c> as the identity, defined before anything it
+	/// includes (once: a unit and the headers it includes may each be given it).
+	/// </summary>
+	internal static string Unchecked( string source ) => "#ifndef asDynamicUniform\n#define asDynamicUniform( x ) ( x )\n#endif\n#line 1\n" + source;
 
 	/// <summary>
 	/// A lit pass module's pixel stage (its one <c>float4 MainPs</c> shades through <c>ShadingModelStandard::Shade</c>, as

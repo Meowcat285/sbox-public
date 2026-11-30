@@ -18,6 +18,7 @@ internal sealed unsafe class SlangRequest : IDisposable
 	readonly IntPtr handle;
 	readonly SlangFileSystem files;
 	readonly Func<string, string> load;
+	readonly bool validateUniformity;
 	readonly int thread = Environment.CurrentManagedThreadId;
 	int unit = -1;
 	bool disposed;
@@ -30,9 +31,10 @@ internal sealed unsafe class SlangRequest : IDisposable
 	/// searching <paramref name="searchPaths"/>. <paramref name="load"/> gets each file's full path and returns what Slang
 	/// compiles of it.
 	/// </summary>
-	public SlangRequest( string slangDirectory, IReadOnlyList<string> searchPaths, IReadOnlyDictionary<string, string> defines, bool vertex, bool optimizeAfter, Func<string, string> load, bool validateUniformity = true )
+	public SlangRequest( string slangDirectory, IReadOnlyList<string> searchPaths, IReadOnlyDictionary<string, string> defines, bool vertex, bool optimizeAfter, Func<string, string> load, bool validateUniformity = false )
 	{
 		this.load = load;
+		this.validateUniformity = validateUniformity;
 		using ( SlangCompiler.Zone( CompilePhase.Session ) ) session = SlangApi.Rent( slangDirectory );
 		handle = SlangApi.CreateCompileRequest( session );
 		files = new SlangFileSystem( Load );
@@ -67,9 +69,9 @@ internal sealed unsafe class SlangRequest : IDisposable
 
 	/// <summary>
 	/// The command line every request gets: vfx's options, then the search paths and defines. Without
-	/// <paramref name="validateUniformity"/>, Slang's uniformity check is left out (see <see cref="SlangCompiler.Unvalidated"/>).
+	/// <paramref name="validateUniformity"/>, Slang's uniformity check is left out (see <see cref="SlangCompiler.ValidateUniformity"/>).
 	/// </summary>
-	internal static List<string> Arguments( IReadOnlyList<string> searchPaths, IReadOnlyDictionary<string, string> defines, bool vertex, bool optimizeAfter, bool validateUniformity = true )
+	internal static List<string> Arguments( IReadOnlyList<string> searchPaths, IReadOnlyDictionary<string, string> defines, bool vertex, bool optimizeAfter, bool validateUniformity = false )
 	{
 		var args = new List<string>
 		{
@@ -110,8 +112,15 @@ internal sealed unsafe class SlangRequest : IDisposable
 			if ( !ShaderFormat.IsSlangSourceFile( full ) ) return null;
 		}
 
-		return load( full );
+		return Unchecked( load( full ) );
 	}
+
+	/// <summary>
+	/// Unchecked, Slang leaves <c>asDynamicUniform</c>'s marker in the code and its SPIR-V emitter refuses it: each text that
+	/// uses it gets the identity it stands for (<see cref="SlangCompiler.Unchecked"/>), the unit and every file it includes
+	/// or imports alike.
+	/// </summary>
+	string Unchecked( string text ) => validateUniformity || text is null || !text.Contains( "asDynamicUniform", StringComparison.Ordinal ) ? text : SlangCompiler.Unchecked( text );
 
 	/// <summary>Compile <paramref name="source"/> as the translation unit, reported as <paramref name="path"/>.</summary>
 	public void AddSource( string path, string source )
@@ -119,7 +128,7 @@ internal sealed unsafe class SlangRequest : IDisposable
 		OnItsThread();
 		var name = Encoding.UTF8.GetBytes( Path.GetFileNameWithoutExtension( path ) + "\0" );
 		var pathBytes = Encoding.UTF8.GetBytes( path + "\0" );
-		var sourceBytes = Encoding.UTF8.GetBytes( source + "\0" );
+		var sourceBytes = Encoding.UTF8.GetBytes( Unchecked( source ) + "\0" );
 		fixed ( byte* n = name, p = pathBytes, s = sourceBytes )
 		{
 			unit = SlangApi.AddTranslationUnit( handle, SlangApi.LanguageSlang, n );

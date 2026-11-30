@@ -45,8 +45,7 @@ internal static class PackageShaders
 		var native = EngineFolders.NativeIn( Path.GetDirectoryName( core ) );
 		var filter = Args.String( "-package-filter" );
 
-		// The modules compile as the device compiles embedded ones (unchecked: SlangCompiler.Unvalidated), or with
-		// -package-validate as before
+		// The modules compile as the device compiles them (unchecked), or with -package-validate with Slang's uniformity check
 		var validate = Args.Has( "-package-validate" );
 
 		// -package-list file: only the .shader_c files it names, one path a line (an earlier run's surfaces that compiled)
@@ -68,7 +67,7 @@ internal static class PackageShaders
 		SlangCompiler CompilerFor( string root )
 		{
 			if ( !compilers.TryGetValue( root, out var compiler ) )
-				compilers[root] = compiler = new SlangCompiler( native, [shaders, root] ) { CacheFolder = Path.Combine( folder, "cache" ), Unvalidated = validate ? null : _ => true };
+				compilers[root] = compiler = new SlangCompiler( native, [shaders, root] ) { CacheFolder = Path.Combine( folder, "cache" ), ValidateUniformity = validate };
 			return compiler;
 		}
 

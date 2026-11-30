@@ -37,7 +37,7 @@ public static class OfflineShaders
 		if ( UpdateRecords( game, log ) != 0 ) return 1;
 		var sources = Sources( game, log );
 		RemoveStaleCompiles( sources.Select( s => Path.GetDirectoryName( s.Output ?? s.Source ) ), log );
-		var compiler = new SlangCompiler( EngineFolders.NativeIn( game ), [shaders] ) { CacheFolder = Path.Combine( game, ".source2", "borealisoffline" ), UseOffline = false, Warning = log };
+		var compiler = new SlangCompiler( EngineFolders.NativeIn( game ), [shaders] ) { CacheFolder = Path.Combine( game, ".source2", "borealisoffline" ), UseOffline = false, Warning = log, ValidateUniformity = ValidateUniformity };
 		var results = Task.WhenAll( sources.Select( s => Task.Run( async () =>
 		{
 			var result = await compiler.CompileOfflineAsync( s.Source, s.Output, log ).ConfigureAwait( false );
@@ -51,6 +51,12 @@ public static class OfflineShaders
 	}
 
 	static readonly Dictionary<string, SlangCompiler> gameCompilers = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>
+	/// Whether offline compiles run Slang's uniformity check (<see cref="SlangCompiler.ValidateUniformity"/>), telling what it
+	/// finds as warnings: off unless asked (<c>ShaderCompiler -slang -validate-uniformity</c>). Set before the first compile.
+	/// </summary>
+	public static bool ValidateUniformity { get; set; }
 
 	/// <summary>Told the compiler's warnings (<see cref="SlangCompiler.Warning"/>: a deprecated API level's) for a game project's Slang; the editor's console.</summary>
 	public static Action<string> GameWarning { get; set; }
@@ -67,7 +73,7 @@ public static class OfflineShaders
 		lock ( gameCompilers )
 		{
 			if ( gameCompilers.TryGetValue( game, out var known ) ) return known;
-			return gameCompilers[game] = new SlangCompiler( EngineFolders.NativeIn( game ), [shaders] ) { CacheFolder = Path.Combine( game, ".source2", "borealisoffline" ), UseOffline = false, Warning = message => GameWarning?.Invoke( message ) };
+			return gameCompilers[game] = new SlangCompiler( EngineFolders.NativeIn( game ), [shaders] ) { CacheFolder = Path.Combine( game, ".source2", "borealisoffline" ), UseOffline = false, Warning = message => GameWarning?.Invoke( message ), ValidateUniformity = ValidateUniformity };
 		}
 	}
 

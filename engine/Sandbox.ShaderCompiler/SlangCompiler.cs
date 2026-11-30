@@ -125,12 +125,20 @@ public sealed partial class SlangCompiler
 	bool Legacy( string path, string text = null ) => legacyFolder is not null && LegacyShaders.Sees( path, text, searchPaths );
 
 	/// <summary>
-	/// Pass modules (by path) whose stages compile without Slang's uniformity check (<c>-validate-uniformity</c>), with
-	/// <c>asDynamicUniform</c> as the identity it is in code: the same SPIR-V, without the check that took over 95% of a
-	/// package's lit pixel stage (Rust Legacy's legacy_lit: 70 s of a 71 s compile, 1.9 s without). The device sets it for
-	/// modules made from package shaders' embedded source, which their authors' compiler checked already; null checks every one.
+	/// Whether compiles run Slang's uniformity check (<c>-validate-uniformity</c>): a diagnostic that warns where a wave
+	/// operation or derivative sits in control flow that may differ across a wave, told through <see cref="Warning"/>. Off
+	/// (the default), <c>asDynamicUniform</c> is the identity it is in code: the same SPIR-V, without a check that took over
+	/// 98% of some compiles (a terrain shader: 499 s of 505 s; Rust Legacy's legacy_lit: 70 s of 71 s).
+	/// </summary>
+	public bool ValidateUniformity { get; init; }
+
+	/// <summary>
+	/// With <see cref="ValidateUniformity"/> on, the sources (by path) that still compile without the check. Null: none.
 	/// </summary>
 	public Func<string, bool> Unvalidated { get; init; }
+
+	/// <summary>Whether a compile of the source at <paramref name="path"/> runs the uniformity check.</summary>
+	internal bool Validates( string path ) => ValidateUniformity && Unvalidated?.Invoke( path ) != true;
 
 	/// <summary>
 	/// Where compiled shaders are kept between runs (null: nowhere). An entry is used only while the compiler
@@ -170,7 +178,8 @@ public sealed partial class SlangCompiler
 			{
 				var defines = Defines( stage );
 				foreach ( var (name, value) in set ?? [] ) defines[name] = value;
-				text.AppendJoin( ' ', SlangRequest.Arguments( ["include"], defines, stage == StageKind.Vertex, true ) ).Append( '\n' );
+				// With the uniformity check, as it was taken: the check changes no code, so compiles with or without it share entries
+				text.AppendJoin( ' ', SlangRequest.Arguments( ["include"], defines, stage == StageKind.Vertex, true, validateUniformity: true ) ).Append( '\n' );
 			}
 		}
 
@@ -557,7 +566,7 @@ public sealed partial class SlangCompiler
 	sealed record SourceFile( string Hash, string Text, string Rewritten, KeyValuePair<string, Annotations>[] Annotations );
 	static readonly Dictionary<string, SourceFile> sources = new( StringComparer.OrdinalIgnoreCase );
 
-	SlangRequest Request( StageKind stage, IReadOnlyList<string> extraSearchPaths, ReadFiles read, IReadOnlyDictionary<string, string> extraDefines = null, bool legacy = false, bool validateUniformity = true, IReadOnlyList<string> packageFolders = null, Func<string, string> transform = null )
+	SlangRequest Request( StageKind stage, IReadOnlyList<string> extraSearchPaths, ReadFiles read, IReadOnlyDictionary<string, string> extraDefines = null, bool legacy = false, bool validateUniformity = false, IReadOnlyList<string> packageFolders = null, Func<string, string> transform = null )
 	{
 		Dictionary<string, Annotations> annotations = null;
 		var defines = Defines( stage );
@@ -834,7 +843,7 @@ public sealed partial class SlangCompiler
 	MaterialLayout ReflectMaterial( string path, string source, string type, string directory, ReadFiles read, string varyingsType = null, List<string> varyingFields = null )
 	{
 		using var zone = Zone( CompilePhase.Reflect );
-		using var request = Request( StageKind.Pixel, [directory], read, legacy: Legacy( path ), packageFolders: PackageFolders( path ) );
+		using var request = Request( StageKind.Pixel, [directory], read, legacy: Legacy( path ), validateUniformity: Validates( path ), packageFolders: PackageFolders( path ) );
 		request.AddSource( path, source );
 		request.SkipCodegen();
 		request.Compile( path );
@@ -886,7 +895,7 @@ public sealed partial class SlangCompiler
 	{
 		using var zone = Zone( CompilePhase.Stage );
 		Interlocked.Increment( ref stages );
-		using var request = Request( stage, [directory], read, defines, Legacy( path ), packageFolders: PackageFolders( path ) );
+		using var request = Request( stage, [directory], read, defines, Legacy( path ), Validates( path ), PackageFolders( path ) );
 		request.AddSource( path, source );
 		request.AddEntryPoint( entry, stage );
 		request.Compile( path );

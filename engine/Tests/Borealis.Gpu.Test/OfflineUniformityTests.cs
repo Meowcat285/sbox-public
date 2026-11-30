@@ -6,20 +6,21 @@ using System.IO;
 namespace BorealisGpuTests;
 
 /// <summary>
-/// An offline compile with Slang's uniformity check (as <c>borealislab -package-precompile</c> makes a package's, before play)
-/// tells what the check finds, with where; and its output says whether it was checked, so a checked run doesn't take an
-/// unchecked compile (or one from before that was recorded) as already done.
+/// Slang's uniformity check runs only when asked (<see cref="SlangCompiler.ValidateUniformity"/>: <c>borealislab
+/// -package-precompile</c>, <c>ShaderCompiler -slang -validate-uniformity</c>). A checked offline compile tells what the check
+/// finds, with where; and its output says whether it was checked, so a checked run doesn't take an unchecked compile (or one
+/// from before that was recorded) as already done, while an unchecked run takes any.
 /// </summary>
 [TestClass]
 public class OfflineUniformityTests
 {
 	static string Core => ContentFiles.FindGame().Roots.First( r => File.Exists( Path.Combine( r, "shaders", "sbox", "pass.slangh" ) ) );
 
-	static SlangCompiler Compiler( bool? check, List<string> warnings = null, string cache = null ) => new( EngineFolders.NativeIn( Path.GetDirectoryName( Core ) ), [Path.Combine( Core, "shaders" )] )
+	static SlangCompiler Compiler( bool check, List<string> warnings = null, string cache = null ) => new( EngineFolders.NativeIn( Path.GetDirectoryName( Core ) ), [Path.Combine( Core, "shaders" )] )
 	{
 		CacheFolder = cache,
 		UseOffline = false,
-		Unvalidated = check is { } c ? _ => !c : null,
+		ValidateUniformity = check,
 		Warning = warnings is null ? null : message => { lock ( warnings ) warnings.Add( message ); },
 	};
 
@@ -87,6 +88,36 @@ public class OfflineUniformityTests
 		}
 	}
 
+	/// <summary>
+	/// A compiler nobody asked to check (every compile in the editor, the game and build-shaders) doesn't: a module the check
+	/// warns about compiles without a word (and without the check's cost: the editor's startup compile measures that).
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void DefaultCompileDoesntCheck()
+	{
+		var folder = Folder();
+		try
+		{
+			var source = Path.Combine( folder, "default_uniformity_test.shader" );
+			File.WriteAllText( source, Module( Varying ) );
+			var log = new List<string>();
+			var warnings = new List<string>();
+			var plain = new SlangCompiler( EngineFolders.NativeIn( Path.GetDirectoryName( Core ) ), [Path.Combine( Core, "shaders" )] ) { CacheFolder = null, UseOffline = false, Warning = message => { lock ( warnings ) warnings.Add( message ); } };
+			Assert.IsFalse( plain.ValidateUniformity );
+			Assert.AreEqual( OfflineResult.Compiled, plain.CompileOfflineAsync( source, Path.Combine( folder, "default.shader_c" ), log.Add ).GetAwaiter().GetResult(), string.Join( "\n", log ) );
+			Assert.IsFalse( warnings.Any( w => w.Contains( "E4120", StringComparison.Ordinal ) ), string.Join( "\n", warnings ) );
+
+			var checkedWarnings = new List<string>();
+			Assert.AreEqual( OfflineResult.Compiled, Compiler( true, checkedWarnings ).CompileOfflineAsync( source, Path.Combine( folder, "checked.shader_c" ), log.Add ).GetAwaiter().GetResult(), string.Join( "\n", log ) );
+			Assert.IsTrue( checkedWarnings.Any( w => w.Contains( "warning E41201", StringComparison.Ordinal ) ), $"asked, the check finds it: {string.Join( "\n", checkedWarnings )}" );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
 	const string Varying = "\tUniformIndex nonUniform;\n\tnonUniform.index = int( i.vTexCoord.x * 64.0 );\n\to.vColor *= Bindless::GetTexture2D( nonUniform ).Sample( g_sAniso, i.vTexCoord.xy );\n";
 
 	/// <summary>
@@ -118,8 +149,8 @@ public class OfflineUniformityTests
 	}
 
 	/// <summary>
-	/// An unchecked offline compile, or one from before checking was recorded, isn't taken as a checked one: a checked run
-	/// compiles it again, and then finds its own up to date. An unchecked run takes its own as up to date too.
+	/// An unchecked offline compile isn't taken as a checked one: a checked run compiles it again, and then finds its own up
+	/// to date. An unchecked run takes its own as up to date, and a checked one too (the check changes no code).
 	/// </summary>
 	[TestMethod]
 	[TestCategory( "Slow" )]
@@ -132,17 +163,13 @@ public class OfflineUniformityTests
 			File.WriteAllText( source, Module() );
 			var output = Path.Combine( folder, "out.shader_c" );
 			var log = new List<string>();
-			OfflineResult Run( bool? check ) => Compiler( check ).CompileOfflineAsync( source, output, log.Add ).GetAwaiter().GetResult();
+			OfflineResult Run( bool check ) => Compiler( check ).CompileOfflineAsync( source, output, log.Add ).GetAwaiter().GetResult();
 
 			Assert.AreEqual( OfflineResult.Compiled, Run( false ), string.Join( "\n", log ) );
 			Assert.AreEqual( OfflineResult.UpToDate, Run( false ), "unchecked again: its own" );
 			Assert.AreEqual( OfflineResult.Compiled, Run( true ), "checked after unchecked: compiled again" );
 			Assert.AreEqual( OfflineResult.UpToDate, Run( true ), "checked again: its own" );
-
-			// One from a compiler that doesn't record it (as every package compile did before): not a checked one
-			File.Delete( output );
-			Assert.AreEqual( OfflineResult.Compiled, Run( null ) );
-			Assert.AreEqual( OfflineResult.Compiled, Run( true ), "checked after an unrecorded one: compiled again" );
+			Assert.AreEqual( OfflineResult.UpToDate, Run( false ), "unchecked after checked: the same code" );
 		}
 		finally
 		{

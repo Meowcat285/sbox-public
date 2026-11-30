@@ -11,12 +11,12 @@ namespace Sandbox.BorealisLab;
 /// <c>-package-precompile "rootA;rootB" -package-precompile-out folder</c>: compile every package <c>.shader_c</c> an older engine
 /// made under the roots offline, as publishing or a build service would (<see cref="PassModules.CompileEmbeddedOfflineAsync"/>):
 /// each one's module and its offline compile, every stage and combination, into the folder. That folder as a device's
-/// <c>.source2/borealisembedded</c> draws them with no Slang compile at run time. With Slang's uniformity check, which the
-/// device leaves out when it compiles them itself (<see cref="SlangCompiler.Unvalidated"/>): it's paid here, before play, and
+/// <c>.source2/borealisembedded</c> draws them with no Slang compile at run time. With Slang's uniformity check
+/// (<see cref="SlangCompiler.ValidateUniformity"/>), which every other compile leaves out: it's paid here, before play, and
 /// gives the same SPIR-V. What the check finds (a warning: the compile still succeeds) is printed with its file and line, and
 /// counted. Each output says whether it was checked, so a checked run compiles an unchecked one again
-/// (<see cref="SlangCompiler.CompileOfflineAsync"/>). <c>-package-precompile-unchecked</c> leaves the check out as the device
-/// does. Prints a line per file and the totals. Nothing of the engine starts.
+/// (<see cref="SlangCompiler.CompileOfflineAsync"/>). <c>-package-precompile-unchecked</c> leaves the check out as every other
+/// compile does. Prints a line per file and the totals. Nothing of the engine starts.
 /// </summary>
 internal static class PackagePrecompile
 {
@@ -36,7 +36,7 @@ internal static class PackagePrecompile
 		{
 			CacheFolder = null,
 			UseOffline = false,
-			Unvalidated = skipCheck ? _ => true : _ => false,
+			ValidateUniformity = !skipCheck,
 			Warning = message =>
 			{
 				Console.WriteLine( $"  {message}" );

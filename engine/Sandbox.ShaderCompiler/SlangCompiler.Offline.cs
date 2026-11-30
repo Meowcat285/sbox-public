@@ -61,18 +61,20 @@ public sealed partial class SlangCompiler
 		var raw = kind == ShaderModuleKind.Raw;
 
 		var paths = Paths( source );
-		// A compiler that tells checked from unchecked (Unvalidated set) says which made it: an unchecked compile, or one from
-		// before this was recorded, isn't a checked one, and a checked run compiles it again. One that never sets it (the
-		// engine's own shaders, always checked) keeps the identity it always had
-		var checking = Unvalidated is null ? "" : Unvalidated( source ) ? "|unchecked" : "|checked";
+		// A checked compile says so: one made unchecked, or before this was recorded, isn't a checked one, and a checked run
+		// compiles it again (and reads no cached stage: its key doesn't say whether the check ran). An unchecked one keeps the
+		// identity offline compiles always had, and takes any of them: the check changes no code
+		var validates = Validates( source );
 		var vertexVariants = vertexDefines.Count == 0 ? "" : $"|vertex {string.Join( ',', vertexDefines )}";
 		// A text the compiler read differently before comments and strings stopped counting keeps no compile from then
 		// A surface's offline compile names which passes it holds (SurfaceStages): one made before a change to them is compiled
 		// again by build-shaders and the editor, while its entries (keyed by the compiler's identity alone) still serve players
 		// A pass module's says how its stages were found (PassStages): one made before is compiled again once, while one made
 		// since is current without reading the module, its stages' files among what it read
-		var identity = $"{CompileCache.Identity( slangDirectory )}|{(pass ? PassStages : raw ? "raw" : SurfaceStages)}{checking}{vertexVariants}{ShaderDeclaration.CacheSalt( declaration )}";
-		if ( SlangOutput.At( output ) is { } existing && existing.Current( identity, text, paths ) )
+		string Identity( string checking ) => $"{CompileCache.Identity( slangDirectory )}|{(pass ? PassStages : raw ? "raw" : SurfaceStages)}{checking}{vertexVariants}{ShaderDeclaration.CacheSalt( declaration )}";
+		var identity = Identity( validates ? "|checked" : "" );
+		string[] accepted = validates ? [identity] : [identity, Identity( "|checked" ), Identity( "|unchecked" )];
+		if ( SlangOutput.At( output ) is { } existing && accepted.Any( a => existing.Current( a, text, paths ) ) )
 		{
 			// Current, but it may embed less than the package's files it read (made before they were embedded by where they
 			// are): its compiles stand, its source is written again whole
@@ -92,13 +94,12 @@ public sealed partial class SlangCompiler
 		} );
 
 		// One collector per compiler: an offline compile runs one source at a time per compiler
-		// Checked where the caller tells checked from unchecked: a stage cached by an unchecked compile (its key doesn't say)
-		// isn't taken, so the check runs and what it finds is told
+		// A checked one takes no cached stage (made unchecked, its key doesn't say), so the check runs and what it finds is told
 		// A surface's compiles are kept apart by SurfaceStages: an entry an earlier engine made with other passes (same compiler,
 		// same key) isn't put into an archive stamped with these. Entries' keys are the compiler's alone, so players' reads of
 		// shipped archives are as they were
 		var cache = CacheFolder is null || pass || raw ? CacheFolder : Path.Combine( CacheFolder, SurfaceStages.Replace( ';', '-' ).Replace( ' ', '-' ) );
-		var offline = new SlangCompiler( slangDirectory, engineFolders ) { CacheFolder = cache, UseOffline = false, Warning = Warning, Unvalidated = Unvalidated, ReadsCache = checking != "|checked" };
+		var offline = new SlangCompiler( slangDirectory, engineFolders ) { CacheFolder = cache, UseOffline = false, Warning = Warning, ValidateUniformity = ValidateUniformity, Unvalidated = Unvalidated, ReadsCache = !validates };
 		offline.saved = collector;
 		var jobs = new List<Task>();
 		var module = pass ? PassModule.Read( source, searchPaths ) : null;
