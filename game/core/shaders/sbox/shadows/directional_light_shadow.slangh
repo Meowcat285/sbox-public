@@ -188,37 +188,36 @@ struct DirectionalLightShadow
 		if ( want < 0 )
 			return ssShadow;
 
-		// The cascades the wave's lanes want, one at a time, each wave-uniform: the cascade's matrix, bias and shadow map
+		// The cascades the wave's lanes want, lowest first, each wave-uniform: the cascade's matrix, bias and shadow map
 		// are scalar, the filter's taps need no loop over the lanes' shadow maps, and the filter is in the shader once. A
 		// lane near its cascade's edge wants the next one too, and blends into it, or out to unshadowed past the last.
+		// The loop runs over the wave's range of cascades, not until each lane has had its turn by WaveReadLaneFirst: AMD's
+		// GCN compiler (RX 580) ran that loop forever, and the GPU hang lost the device.
 		// Not inside the unrolled search: the filter in there cost lit shaders about 50 VGPRs
 		float visibility = 1.0;
 		float weight = 1.0;
-		bool primary = true;
+		int next = want;
+		const int last = min( WaveActiveMax( want ) + 1, (int)g_DirectionalLightCascadeCount );
 		[loop]
-		for ( ;; )
+		for ( int cascade = WaveActiveMin( want ); cascade <= last; cascade++ )
 		{
-			int cascade = WaveReadLaneFirst( want );
-			if ( cascade != want )
+			if ( cascade != next )
 				continue;
 
 			float sampled = 1.0;
 			if ( cascade < (int)g_DirectionalLightCascadeCount )
 				sampled = SampleCascadeWithOffset( cascade, positionWithOffsetWs, normalWs, vPositionSs.xy );
 
-			if ( !primary )
+			if ( next != want )
 			{
 				visibility = lerp( sampled, visibility, weight );
-				break;
+				next = -1;
+				continue;
 			}
 
 			visibility = sampled;
 			weight = CascadeBlendWeight( cascade, positionWithOffsetWs );
-			if ( !( weight < 1.0 ) )
-				break;
-
-			primary = false;
-			want = cascade + 1;
+			next = weight < 1.0 ? cascade + 1 : -1;
 		}
 
 		return visibility * ssShadow;
