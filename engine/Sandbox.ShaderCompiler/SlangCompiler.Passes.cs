@@ -40,6 +40,7 @@ public sealed partial class SlangCompiler
 		{
 			if ( PassCache.Load( ReadsCache ? CacheFolder : null, Offline( module.Path ), Paths( module.Path ), slangDirectory, key, module ) is { } cached )
 			{
+				if ( GpuDrivenGlobalsError( module, stage, values, cached.Stage ) is { } error ) return Task.FromException<CompiledPassStage>( error );
 				System.Threading.Interlocked.Increment( ref cachedStages );
 				if ( saved is { } collect && PassCache.Entry( Paths( module.Path ), slangDirectory, key, module, cached ) is var (entryKey, bytes, dependencies) ) collect( entryKey, bytes, dependencies );
 				return Task.FromResult( cached );
@@ -53,6 +54,28 @@ public sealed partial class SlangCompiler
 		return SlangWorkers.Run( () => Reported( what, module.Path, cause, () => CompilePassStage( module, stage, values, defines, key ) ), priority );
 	}
 
+	/// <summary>
+	/// A stage's GPU-driven form (<see cref="PassModule.GpuDrivenCombo"/> set) that reads <c>$Globals</c>: an error naming the
+	/// stage, its combos and the members read. A GPU-driven bucket draws many materials and objects in one draw, so no one
+	/// constant buffer holds their values: bound there, every member would read 0. Null when the stage reads none.
+	/// </summary>
+	internal static ShaderCompileException GpuDrivenGlobalsError( PassModule module, StageKind stage, IReadOnlyDictionary<string, int> values, CompiledStage compiled )
+	{
+		if ( values.GetValueOrDefault( PassModule.GpuDrivenCombo ) != 1 || compiled?.Spirv is null ) return null;
+		if ( compiled.Globals is not { } globals || !compiled.Bindings.Any( b => b.Kind == BindingKind.Globals ) ) return null;
+
+		var members = Spirv.ReadMembers( compiled.Spirv, StageReflection.GlobalsVariable );
+		if ( members is { Count: 0 } ) return null;
+		string Named( (string Name, int Offset) m ) => m.Name ?? globals.Members.FirstOrDefault( g => g.Offset == m.Offset )?.Name ?? $"the member at byte {m.Offset}";
+		var read = members is null ? string.Join( ", ", globals.Members.Select( g => g.Name ) ) : string.Join( ", ", members.Select( Named ) );
+		var combos = string.Join( ' ', values.OrderBy( v => v.Key, StringComparer.Ordinal ).Select( v => $"{v.Key}={v.Value}" ) );
+		return new ShaderCompileException( module.Path, $"{PassModule.Entry( stage )} ({stage}, {combos}): the GPU-driven form reads $Globals ({read}), which a GPU-driven stage doesn't have: " +
+			"its draws are many materials and objects at once, so every member would read 0. Read per-draw values from the draw's records (sbox/gpu_driven.slangh), " +
+			"or leave this form out with GpuDrivenVariant's condition so these draws stay classic. Attributes, Default( ... ) values, material values and engine " +
+			"globals such as g_bFogEnabled are all $Globals. ProcessVertex's g_bUncompressedTangentFrame isn't in a GPU-driven form: set it from the draw " +
+			"(g_bUncompressedTangentFrame = BorealisGpuDrivenUncompressedTangentFrame( vDraw )). See docs/reference/borealis-standalone-modules.md, \"The GPU-driven form\"." );
+	}
+
 	/// <summary>Modules whose includes were checked (<see cref="CheckIncludes"/>): once each, not per variant.</summary>
 	readonly System.Runtime.CompilerServices.ConditionalWeakTable<PassModule, object> includesChecked = new();
 
@@ -61,6 +84,7 @@ public sealed partial class SlangCompiler
 		using var zone = Zone( CompilePhase.PassStage );
 		var clock = Stopwatch.StartNew();
 		var (compiled, dependencies) = CompilePassNow( module, stage, values, defines );
+		if ( GpuDrivenGlobalsError( module, stage, values, compiled ) is { } error ) throw error;
 		var result = new CompiledPassStage
 		{
 			Stage = compiled,

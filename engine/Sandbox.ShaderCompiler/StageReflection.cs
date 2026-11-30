@@ -10,7 +10,7 @@ namespace Sandbox.ShaderCompiler;
 internal static class StageReflection
 {
 	/// <summary>The name Slang gives the <c>$Globals</c> constant buffer's variable in SPIR-V.</summary>
-	const string GlobalsVariable = "globalParams";
+	public const string GlobalsVariable = "globalParams";
 
 	/// <summary>The material records' buffer (sbox/material.slang).</summary>
 	public const string MaterialRecords = "g_SurfaceMaterials";

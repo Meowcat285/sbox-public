@@ -9,8 +9,17 @@
 #include "sbox/view.slangh"
 #include "sbox/encoding.slangh"
 
+// A GPU-driven form draws many meshes at once, so it can't be a constant: a GPU-driven surface pass, or a module's stage in its
+// GPU-driven form (BOREALIS_GPU_DRIVEN 1), sets it per draw from its draw record's flags (BorealisGpuDrivenUncompressedTangentFrame)
 #ifdef SURFACE_GPU_DRIVEN
-// A GPU-driven surface pass sets it per draw, from its draw record's flags (sbox/surface_passes.slangh)
+#define SBOX_TANGENT_FRAME_PER_DRAW
+#elif defined( BOREALIS_GPU_DRIVEN )
+#if BOREALIS_GPU_DRIVEN
+#define SBOX_TANGENT_FRAME_PER_DRAW
+#endif
+#endif
+
+#ifdef SBOX_TANGENT_FRAME_PER_DRAW
 static bool g_bUncompressedTangentFrame = false;
 #else
 bool g_bUncompressedTangentFrame < Attribute( "UncompressedTangentFrame" ); >;

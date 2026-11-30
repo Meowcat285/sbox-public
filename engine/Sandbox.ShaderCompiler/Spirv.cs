@@ -140,6 +140,68 @@ internal static class Spirv
 		return ids;
 	}
 
+	/// <summary>
+	/// What the code reads of the struct block <paramref name="variable"/> names: each member an access chain on it starts
+	/// at, as its name (<c>OpMemberName</c>) or, where the module has none, its byte offset. Empty when the variable isn't
+	/// there; null when the block is read whole or through a member index that isn't constant.
+	/// </summary>
+	public static List<(string Name, int Offset)> ReadMembers( ReadOnlySpan<byte> spirv, string variable )
+	{
+		const int OpMemberName = 6, OpLoad = 61, OpAccessChain = 65, OpInBoundsAccessChain = 66, OpCopyMemory = 63, OpMemberDecorate = 72, DecorationOffset = 35;
+		var words = Words( spirv );
+		uint id = 0;
+		var pointers = new Dictionary<uint, uint>();
+		var variableTypes = new Dictionary<uint, uint>();
+		var constants = new Dictionary<uint, uint>();
+		var memberNames = new Dictionary<(uint, uint), string>();
+		var memberOffsets = new Dictionary<(uint, uint), int>();
+		var read = new SortedSet<uint>();
+		var whole = false;
+
+		for ( int i = 5; i < words.Length; )
+		{
+			var op = (int)(words[i] & 0xFFFF);
+			var count = (int)(words[i] >> 16);
+			if ( count == 0 || i + count > words.Length ) throw new InvalidDataException( "Malformed SPIR-V" );
+			switch ( op )
+			{
+				case OpName when id == 0 && ReadString( words, i + 2, i + count ) == variable:
+					id = words[i + 1];
+					break;
+				case OpMemberName:
+					memberNames[(words[i + 1], words[i + 2])] = ReadString( words, i + 3, i + count );
+					break;
+				case OpMemberDecorate when count >= 5 && words[i + 3] == DecorationOffset:
+					memberOffsets[(words[i + 1], words[i + 2])] = (int)words[i + 4];
+					break;
+				case OpTypePointer:
+					pointers[words[i + 1]] = words[i + 3];
+					break;
+				case OpConstant:
+					constants[words[i + 2]] = words[i + 3];
+					break;
+				case OpVariable:
+					variableTypes[words[i + 2]] = words[i + 1];
+					break;
+				case OpAccessChain or OpInBoundsAccessChain when id != 0 && words[i + 3] == id:
+					if ( count > 4 && constants.TryGetValue( words[i + 4], out var member ) ) read.Add( member );
+					else whole = true;
+					break;
+				case OpLoad when id != 0 && words[i + 3] == id:
+				case OpCopyMemory when id != 0 && (words[i + 1] == id || words[i + 2] == id):
+					whole = true;
+					break;
+			}
+
+			i += count;
+		}
+
+		if ( id == 0 || !variableTypes.TryGetValue( id, out var pointer ) ) return [];
+		if ( whole ) return null;
+		var block = pointers.GetValueOrDefault( pointer );
+		return [.. read.Select( m => (memberNames.GetValueOrDefault( (block, m) ), memberOffsets.TryGetValue( (block, m), out var offset ) ? offset : -1) )];
+	}
+
 	/// <summary>Move every descriptor in set <paramref name="from"/> to set <paramref name="to"/>.</summary>
 	public static byte[] MoveSet( byte[] spirv, int from, int to )
 	{
