@@ -841,7 +841,7 @@ void CalculateIndirectLighting( inout LightingTerms_t lightingTerms, const Final
 	}
 	ClusterForEach( cubes )
 	{
-		// Wave-uniform by construction (WaveActiveMin in Cluster::Next), which Slang can't prove: hence asDynamicUniform
+		// Wave-uniform where the stage has wave operations (Cluster::Next): ClusterEnvMapTexture
 		const uint index = cubes.Item;
 
 		// Where the pixel is against the cube's box (EnvMapBlend). .xyz as the box projection takes it, so the two transforms
@@ -861,7 +861,7 @@ void CalculateIndirectLighting( inout LightingTerms_t lightingTerms, const Final
 
 		// Specular, toward the normal by roughness against specular aliasing
 		float3 vWarpLocal = normalize( lerp( vReflectionLocal, vNormalLocal, vLevel.x ) );
-		float3 vTexel = SampleEnvironmentMapLevel( vWarpLocal, vLevel.x, index, EnvMapTexture( asDynamicUniform( UniformIndex( index ) ) ) );
+		float3 vTexel = SampleEnvironmentMapLevel( vWarpLocal, vLevel.x, index, ClusterEnvMapTexture( index ) );
 
 		if ( S_CLOTH_SHADING != 0 )
 		{
@@ -881,17 +881,17 @@ void CalculateIndirectLighting( inout LightingTerms_t lightingTerms, const Final
 	#if ( S_TWO_LOBE_SPECULAR )
 		// The glossy lobe, blended by the material's ratio
 		vWarpLocal = normalize( lerp( vReflectionLocal, vNormalLocal, vLevel.y ) );
-		float3 vGlossy = SampleEnvironmentMapLevel( vWarpLocal, vLevel.y, index, EnvMapTexture( asDynamicUniform( UniformIndex( index ) ) ) );
+		float3 vGlossy = SampleEnvironmentMapLevel( vWarpLocal, vLevel.y, index, ClusterEnvMapTexture( index ) );
 		vGlossy *= CalcBRDFReflectionFactor( flNDotV, vRoughness.y, f.vSpecularColor );
 		vTexel = lerp( vTexel, vGlossy, f.flTwoLobeSpecularRatio );
 	#endif
 
-		float flNormalization = bNormalizeCubes ? NormalizeCubeBrightness( index, EnvMapTexture( asDynamicUniform( UniformIndex( index ) ) ), vNormalLocal, vRoughness.x, flTargetLuminance ) : 1.0f;
+		float flNormalization = bNormalizeCubes ? NormalizeCubeBrightness( index, ClusterEnvMapTexture( index ), vNormalLocal, vRoughness.x, flTargetLuminance ) : 1.0f;
 		if ( vDdgi.a > 0.0f )
 		{
 			// Toward DDGI's brightness by its weight
 			float flDdgiLuminance = RelativeLuminance( vDdgi.rgb / vDdgi.a );
-			flNormalization = lerp( flNormalization, NormalizeCubeBrightness( index, EnvMapTexture( asDynamicUniform( UniformIndex( index ) ) ), vNormalLocal, vRoughness.x, flDdgiLuminance ), vDdgi.a );
+			flNormalization = lerp( flNormalization, NormalizeCubeBrightness( index, ClusterEnvMapTexture( index ), vNormalLocal, vRoughness.x, flDdgiLuminance ), vDdgi.a );
 		}
 		vTexel *= flNormalization;
 
@@ -902,15 +902,15 @@ void CalculateIndirectLighting( inout LightingTerms_t lightingTerms, const Final
 		[branch]
 		if ( !bHasBakedLighting )
 		{
-			float3 vDiffuseTexel = SampleEnvironmentMapLevel( vNormalLocal, 1.0f, index, EnvMapTexture( asDynamicUniform( UniformIndex( index ) ) ) );
+			float3 vDiffuseTexel = SampleEnvironmentMapLevel( vNormalLocal, 1.0f, index, ClusterEnvMapTexture( index ) );
 
 		#if ( S_SUBSURFACE_SCATTERING == SUBSURFACE_SCATTERING_PREINTEGRATED )
 			float3 vNormalR = normalize( lerp( vNormalLocal, vNormalLocal, g_vAmbientNormalSoftness.r * f.flSSSMask ) );
 			float3 vNormalG = normalize( lerp( vNormalLocal, vNormalLocal, g_vAmbientNormalSoftness.g * f.flSSSMask ) );
 			float3 vNormalB = normalize( lerp( vNormalLocal, vNormalLocal, g_vAmbientNormalSoftness.b * f.flSSSMask ) );
-			vDiffuseTexel.r = SampleEnvironmentMapLevel( vNormalR, 1.0f, index, EnvMapTexture( asDynamicUniform( UniformIndex( index ) ) ) ).r;
-			vDiffuseTexel.g = SampleEnvironmentMapLevel( vNormalG, 1.0f, index, EnvMapTexture( asDynamicUniform( UniformIndex( index ) ) ) ).g;
-			vDiffuseTexel.b = SampleEnvironmentMapLevel( vNormalB, 1.0f, index, EnvMapTexture( asDynamicUniform( UniformIndex( index ) ) ) ).b;
+			vDiffuseTexel.r = SampleEnvironmentMapLevel( vNormalR, 1.0f, index, ClusterEnvMapTexture( index ) ).r;
+			vDiffuseTexel.g = SampleEnvironmentMapLevel( vNormalG, 1.0f, index, ClusterEnvMapTexture( index ) ).g;
+			vDiffuseTexel.b = SampleEnvironmentMapLevel( vNormalB, 1.0f, index, ClusterEnvMapTexture( index ) ).b;
 		#endif
 
 			vCubeDiffuse = lerp( vCubeDiffuse, vDiffuseTexel, 1.0 - flCovered );

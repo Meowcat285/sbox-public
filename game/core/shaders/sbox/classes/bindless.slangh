@@ -58,6 +58,14 @@ struct UniformIndex
 // Leave uncertain indices on the default path; use asDynamicUniform only for documented guarantees
 // that the compiler cannot establish.
 //
+
+// Whether this stage has wave operations. A vertex stage on a device without them there (BOREALIS_NO_VERTEX_WAVES: Metal)
+// has none, so a value only a wave operation makes wave-uniform (ClusterForEach's item) is per lane there: no UniformIndex.
+#if defined( PROGRAM ) && PROGRAM == VFX_PROGRAM_VS && defined( BOREALIS_NO_VERTEX_WAVES ) && BOREALIS_NO_VERTEX_WAVES
+    #define STAGE_HAS_WAVES 0
+#else
+    #define STAGE_HAS_WAVES 1
+#endif
 struct Bindless
 {
     static inline Texture2D GetTexture2D( int nIndex ) { return g_bindless_Texture2D[ NonUniformResourceIndex( nIndex ) ]; }

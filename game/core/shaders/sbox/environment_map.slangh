@@ -83,8 +83,8 @@ float3 SampleEnvironmentMapLevel( float3 vReflectionDirWs, float flLevel, uint n
 	return SampleEnvMapLevel( vReflectionDirWs, flLevel, BinnedEnvMapBuffer[nEnvMap].GetCubemapIndex() ).rgb * EnvMapColor( nEnvMap );
 }
 
-// For a wave-uniform envmap (inside ClusterForEach):
-//   SampleEnvironmentMapLevel( dir, level, index, EnvMapTexture( asDynamicUniform( UniformIndex( index ) ) ) )
+// For an envmap inside ClusterForEach (wave-uniform where the stage has wave operations):
+//   SampleEnvironmentMapLevel( dir, level, index, ClusterEnvMapTexture( index ) )
 // The cube is looked up on its own: Slang's uniformity check misreports a dynamic_uniform argument to a call that also takes
 // non-uniform ones.
 
@@ -93,6 +93,15 @@ TextureCube EnvMapTexture( dynamic_uniform UniformIndex nEnvMap )
 {
 	return Bindless::GetTextureCube( asDynamicUniform( UniformIndex( BinnedEnvMapBuffer[nEnvMap.index].GetCubemapIndex() ) ) );
 }
+
+/// The cube of an envmap index ClusterForEach hands out (its range's Item). Wave-uniform where the stage has wave operations
+/// (Cluster::Next steps the wave together), which Slang can't prove, hence asDynamicUniform; per lane where it hasn't
+/// (STAGE_HAS_WAVES: a vertex stage on Metal), so read at a non-uniform index there.
+#if STAGE_HAS_WAVES
+    #define ClusterEnvMapTexture( nEnvMap ) EnvMapTexture( asDynamicUniform( UniformIndex( nEnvMap ) ) )
+#else
+    #define ClusterEnvMapTexture( nEnvMap ) Bindless::GetTextureCube( (int)BinnedEnvMapBuffer[nEnvMap].GetCubemapIndex() )
+#endif
 
 float3 SampleEnvironmentMapLevel( float3 vReflectionDirWs, float flLevel, uint nEnvMap, TextureCube tEnvMap )
 {

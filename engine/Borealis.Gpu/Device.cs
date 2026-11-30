@@ -317,8 +317,9 @@ public sealed unsafe partial class Device : IDisposable
 				BindlessStorageTextures = bindlessStorage,
 				MeshShaders = features.meshShaders,
 				PipelineLibraries = pipelineLibraries,
-				// VK_SHADER_STAGE_VERTEX_BIT, and the vote (2) and ballot (8) operations wave-uniform vertex code uses
-				VertexWaveOps = (subgroups.supportedStages & 1) != 0 && (subgroups.supportedOperations & 0xA) == 0xA,
+				// VK_SHADER_STAGE_VERTEX_BIT, and the vote (2), arithmetic (4: ClusterForEach's WaveActiveMin and WaveActiveBitOr) and
+				// ballot (8) operations wave-uniform vertex code uses
+				VertexWaveOps = (subgroups.supportedStages & 1) != 0 && (subgroups.supportedOperations & 0xE) == 0xE,
 				FragmentWave32 = features.subgroupSizeControl && (subgroupSizes.requiredSubgroupSizeStages & Vulkan.Vk.StageFragment) != 0
 					&& subgroupSizes.minSubgroupSize <= 32 && subgroupSizes.maxSubgroupSize >= 32,
 			};
