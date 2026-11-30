@@ -32,6 +32,9 @@ public static partial class PassConverter
 	/// </summary>
 	public const string NotePrefix = "// compat: ";
 
+	/// <summary>What a note of why a converted module has no GPU-driven form starts with (<see cref="EmbeddedGpuDriven.Refuse"/>).</summary>
+	public const string GpuDrivenRefusedNote = "no GPU-driven form: ";
+
 	/// <summary>The notes (<see cref="NotePrefix"/>) a converted module carries, in order.</summary>
 	public static IEnumerable<string> Notes( string module ) => NoteLine().Matches( module ?? "" ).Select( m => m.Groups["note"].Value.TrimEnd( '\r' ) );
 
@@ -191,8 +194,13 @@ public static partial class PassConverter
 			if ( programs.ContainsKey( "VFX_PROGRAM_" + program ) ) text.Append( DroppedNote( program ) );
 		}
 
-		// A mesh material's vertex and pixel programs also have a GPU-driven form, made from their own code (EmbeddedGpuDriven)
-		var gpuDriven = EmbeddedGpuDriven.Refuse( programs ) is null;
+		// A mesh material's vertex and pixel programs also have a GPU-driven form, made from their own code (EmbeddedGpuDriven).
+		// Why one that has both doesn't is a note, which the conversion report gives a creator (ConversionReport.GpuDrivenRefused)
+		var refusal = EmbeddedGpuDriven.Refuse( programs );
+		var gpuDriven = refusal is null;
+		// (a dropped geometry or tessellation program's own note says it already)
+		var dropped = programs.ContainsKey( "VFX_PROGRAM_GS" ) || programs.ContainsKey( "VFX_PROGRAM_HS" ) || programs.ContainsKey( "VFX_PROGRAM_DS" );
+		if ( refusal is not null && !dropped && programs.ContainsKey( "VFX_PROGRAM_VS" ) && programs.ContainsKey( "VFX_PROGRAM_PS" ) ) text.Append( NotePrefix ).Append( GpuDrivenRefusedNote ).Append( refusal ).Append( '\n' );
 
 		// A post-processing pixel stage with no vertex stage (pp_caustics): its file has none to draw with, so nothing drew
 		// it. It reads only what a screen quad's vertex stage gives, so it gets Graphics.Blit's

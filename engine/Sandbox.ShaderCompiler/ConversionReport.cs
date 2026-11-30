@@ -55,6 +55,12 @@ public sealed partial record ConversionReport
 	/// <summary>The includes no file was found for that a stand-in in <c>sbox/standins</c> stands for.</summary>
 	public IReadOnlyList<string> StoodIn { get; init; } = [];
 
+	/// <summary>
+	/// Why the module's vertex and pixel stages have no GPU-driven form, so its draws stay classic (<see cref="EmbeddedGpuDriven.Refuse"/>,
+	/// told at conversion); null when they have one, or the reason is only found compiling it.
+	/// </summary>
+	public string GpuDrivenRefused { get; init; }
+
 	/// <summary>The combinations compiled to check it (empty until something checks it), by stage.</summary>
 	public IReadOnlyList<(StageKind Stage, IReadOnlyDictionary<string, int> Values)> Checked { get; init; } = [];
 
@@ -78,6 +84,8 @@ public sealed partial record ConversionReport
 			}
 		}
 
+		var dropped = notes.Select( n => DroppedStage().Match( n ) ).Where( m => m.Success ).Select( m => m.Groups["program"].Value ).ToList();
+		var refusedNote = notes.FirstOrDefault( n => n.StartsWith( PassConverter.GpuDrivenRefusedNote, StringComparison.Ordinal ) )?[PassConverter.GpuDrivenRefusedNote.Length..];
 		return new ConversionReport
 		{
 			Shader = shader,
@@ -87,8 +95,9 @@ public sealed partial record ConversionReport
 			Module = module,
 			Notes = notes,
 			Includes = includes,
-			DroppedStages = [.. notes.Select( n => DroppedStage().Match( n ) ).Where( m => m.Success ).Select( m => m.Groups["program"].Value )],
+			DroppedStages = dropped,
 			StoodIn = [.. notes.Select( n => StoodInNote().Match( n ) ).Where( m => m.Success ).Select( m => m.Groups["include"].Value )],
+			GpuDrivenRefused = refusedNote ?? (dropped.Count > 0 ? $"it has a {dropped[0]} program" : null),
 		};
 	}
 

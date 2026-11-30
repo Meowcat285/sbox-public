@@ -167,4 +167,120 @@ public class GpuDrivenGlobalsTests
 		Assert.IsTrue( checkedForms > 0, "depth_only has GPU-driven forms" );
 		Assert.AreEqual( 0, problems.Count, string.Join( "\n", problems ) );
 	}
+	// A package's vertex program, as its compiled file embeds it, taking a system value inside its input struct
+	const string InstanceVertexProgram = """
+		#include "system.fxc"
+		#include "common/shared.hlsl"
+		struct VertexInput
+		{
+			#include "common/vertexinput.hlsl"
+			uint nTestInstance : SV_InstanceID;
+		};
+		struct PixelInput
+		{
+			#include "common/pixelinput.hlsl"
+		};
+		#include "common/vertex.hlsl"
+		PixelInput MainVs( VertexInput i )
+		{
+			PixelInput o = ProcessVertex( i );
+			if ( i.nTestInstance == 7u ) o.vPositionWs += 1.0;
+			return FinalizeVertex( o );
+		}
+		""";
+
+	const string PlainVertexProgram = """
+		#include "system.fxc"
+		#include "common/shared.hlsl"
+		struct VertexInput
+		{
+			#include "common/vertexinput.hlsl"
+		};
+		struct PixelInput
+		{
+			#include "common/pixelinput.hlsl"
+		};
+		#include "common/vertex.hlsl"
+		PixelInput MainVs( VertexInput i )
+		{
+			return FinalizeVertex( ProcessVertex( i ) );
+		}
+		""";
+
+	// A package's pixel program reading a material texture array
+	const string ArrayPixelProgram = """
+		#include "system.fxc"
+		#include "common/shared.hlsl"
+		struct PixelInput
+		{
+			#include "common/pixelinput.hlsl"
+		};
+		#include "common/pixel.hlsl"
+		SamplerState g_sTestSampler < Filter( ANISO ); AddressU( WRAP ); AddressV( WRAP ); >;
+		Texture2D g_tLayers[2];
+		float4 MainPs( PixelInput i ) : SV_Target0
+		{
+			return g_tLayers[0].Sample( g_sTestSampler, i.vTextureCoords.xy ) + g_tLayers[1].Sample( g_sTestSampler, i.vTextureCoords.xy );
+		}
+		""";
+
+	const string PlainPixelProgram = """
+		#include "system.fxc"
+		#include "common/shared.hlsl"
+		struct PixelInput
+		{
+			#include "common/pixelinput.hlsl"
+		};
+		#include "common/pixel.hlsl"
+		float4 MainPs( PixelInput i ) : SV_Target0 { return 1; }
+		""";
+
+	static PassModule Converted( string shaders, string name, string vertex, string pixel )
+	{
+		var text = PassConverter.FromEmbedded( new Dictionary<string, string> { ["VFX_PROGRAM_VS"] = vertex, ["VFX_PROGRAM_PS"] = pixel }, [], name );
+		Assert.IsTrue( EmbeddedGpuDriven.Generates( text ), "the converter gives it a GPU-driven form to try" );
+		return PassModule.FromText( Path.Combine( shaders, name + ".shader" ), text, [shaders] );
+	}
+
+	static Dictionary<string, int> GpuDrivenValues( PassModule module, StageKind stage, int gpuDriven )
+	{
+		var values = module.Combos( stage ).ToDictionary( c => c.Name, c => c.Min );
+		values[PassModule.GpuDrivenCombo] = gpuDriven;
+		return values;
+	}
+
+	/// <summary>
+	/// A converted package's vertex stage that reads a draw system value from a member of its input struct (as the terrain
+	/// conversion's EmbeddedInstanceId does), which <see cref="EmbeddedGpuDriven.Refuse"/> doesn't see in <c>MainVs</c>'s
+	/// parameters, has no GPU-driven form: its compile fails naming the value, rather than the form reading zero for it. Its
+	/// classic stage compiles, and one without it has a GPU-driven form.
+	/// </summary>
+	[TestMethod]
+	public void AConvertedStageReadingADrawSystemValueHasNoGpuDrivenForm()
+	{
+		var (compiler, shaders) = Compiler();
+		var module = Converted( shaders, "embedded_instance_test", InstanceVertexProgram, PlainPixelProgram );
+		Assert.IsNotNull( compiler.CompilePass( module, StageKind.Vertex, GpuDrivenValues( module, StageKind.Vertex, 0 ) ).Stage.Spirv, "the classic stage compiles" );
+		var error = Assert.ThrowsException<ShaderCompileException>( () => compiler.CompilePass( module, StageKind.Vertex, GpuDrivenValues( module, StageKind.Vertex, 1 ) ) );
+		StringAssert.Contains( error.Errors, "SV_InstanceID" );
+
+		var plain = Converted( shaders, "embedded_plain_test", PlainVertexProgram, PlainPixelProgram );
+		Assert.IsNotNull( compiler.CompilePass( plain, StageKind.Vertex, GpuDrivenValues( plain, StageKind.Vertex, 1 ) ).Stage.Spirv, "without it, the GPU-driven form compiles" );
+	}
+
+	/// <summary>
+	/// A converted package's pixel stage reading a material texture array has no GPU-driven form: a material record has no
+	/// slots for one, so it stayed bound by a bucket's first material for every material of the bucket. Its compile fails
+	/// naming the array.
+	/// </summary>
+	[TestMethod]
+	public void AConvertedStageReadingATextureArrayHasNoGpuDrivenForm()
+	{
+		var (compiler, shaders) = Compiler();
+		var module = Converted( shaders, "embedded_array_test", PlainVertexProgram, ArrayPixelProgram );
+		Assert.IsNotNull( compiler.CompilePass( module, StageKind.Pixel, GpuDrivenValues( module, StageKind.Pixel, 0 ) ).Stage.Spirv, "the classic stage compiles" );
+		var error = Assert.ThrowsException<ShaderCompileException>( () => compiler.CompilePass( module, StageKind.Pixel, GpuDrivenValues( module, StageKind.Pixel, 1 ) ) );
+		StringAssert.Contains( error.Errors, "g_tLayers[2] is an array" );
+	}
 }
+

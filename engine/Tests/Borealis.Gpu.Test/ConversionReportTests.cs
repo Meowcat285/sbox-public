@@ -39,4 +39,27 @@ public class ConversionReportTests
 			Directory.Delete( folder, true );
 		}
 	}
+	/// <summary>
+	/// A package's vertex and pixel programs refused a GPU-driven form at conversion (a <c>MainVs</c> taking <c>SV_VertexID</c>)
+	/// say why in the conversion report, which a creator reads: refused there, no GPU-driven compile is tried to explain it.
+	/// </summary>
+	[TestMethod]
+	public void ReportSaysWhyThereIsNoGpuDrivenForm()
+	{
+		var programs = new Dictionary<string, string>
+		{
+			["VFX_PROGRAM_VS"] = "float4 MainVs( uint nVertex : SV_VertexID ) : SV_Position { return float4( nVertex, 0, 0, 1 ); }\n",
+			["VFX_PROGRAM_PS"] = "float4 MainPs() : SV_Target0 { return 1; }\n",
+		};
+		var module = PassConverter.FromEmbedded( programs, [], "vertex_id_test" );
+		Assert.IsFalse( EmbeddedGpuDriven.Generates( module ) );
+		var report = ConversionReport.Of( "vertex_id_test.shader_c", ConversionSource.Embedded, module, [] );
+		StringAssert.Contains( report.GpuDrivenRefused, "system value" );
+		StringAssert.Contains( report.ToString(), "no GPU-driven form: its MainVs reads a system value" );
+
+		// A module that has one says nothing of it
+		var plain = PassConverter.FromEmbedded( new Dictionary<string, string> { ["VFX_PROGRAM_VS"] = "float4 MainVs( float3 v : POSITION ) : SV_Position { return float4( v, 1 ); }\n", ["VFX_PROGRAM_PS"] = programs["VFX_PROGRAM_PS"] }, [], "plain_test" );
+		Assert.IsNull( ConversionReport.Of( "plain_test.shader_c", ConversionSource.Embedded, plain, [] ).GpuDrivenRefused );
+	}
 }
+

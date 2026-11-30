@@ -133,8 +133,11 @@ public static partial class EmbeddedGpuDriven
 	}
 
 	/// <summary>A material texture: a texture binding in the stage's own sets with no <c>Attribute()</c>, not an array.</summary>
-	static bool IsMaterialTexture( ShaderBinding binding ) =>
-		binding.Kind == BindingKind.Texture && binding.Set < 4 && binding.Count == 1 && binding.Annotations?.Attribute is null
+	static bool IsMaterialTexture( ShaderBinding binding ) => IsMaterialOwned( binding ) && binding.Count == 1;
+
+	/// <summary>A texture the material owns (its own sets, no <c>Attribute()</c>), an array or not.</summary>
+	static bool IsMaterialOwned( ShaderBinding binding ) =>
+		binding.Kind == BindingKind.Texture && binding.Set < 4 && binding.Annotations?.Attribute is null
 		&& !binding.Variable.StartsWith( "g_bindless_", StringComparison.Ordinal ) && binding.Shape != TextureShape.None;
 
 	static readonly HashSet<string> NotTypes = ["return", "static", "const", "case", "else", "goto", "typedef", "using", "throw", "in", "out", "inout", "groupshared"];
@@ -372,8 +375,22 @@ public static partial class EmbeddedGpuDriven
 	/// <summary>Usages in the order GPU-driven geometry records number semantics (<c>usage * 16 + index</c>).</summary>
 	static readonly string[] Usages = ["POSITION", "BLENDWEIGHT", "BLENDINDICES", "NORMAL", "PSIZE", "TEXCOORD", "TANGENT", "BINORMAL", "POSITIONT", "COLOR"];
 
+	/// <summary>
+	/// The vertex system values a stage's GPU-driven form has no value for (<c>BuiltIn</c> decorations of the classic stage):
+	/// a draw's vertex and instance numbers aren't the GPU-driven draw's. Declared anywhere (a struct member the stage takes,
+	/// as the terrain conversion's <c>EmbeddedInstanceId</c>), where <see cref="Refuse"/> sees only <c>MainVs</c>'s parameters.
+	/// </summary>
+	static readonly (int BuiltIn, string Name)[] DrawSystemValues = [(42, "SV_VertexID"), (43, "SV_InstanceID"), (4424, "BaseVertex"), (4425, "BaseInstance"), (4426, "DrawIndex")];
+
 	static void Vertex( StringBuilder text, Plan plan, string returns, List<(string Type, string Name, string Semantic)> arguments, string path )
 	{
+		if ( plan.Classic.Spirv is { } classicCode )
+		{
+			var builtIns = Spirv.BuiltIns( classicCode );
+			var read = DrawSystemValues.Where( v => builtIns.Contains( v.BuiltIn ) ).Select( v => v.Name ).ToArray();
+			if ( read.Length > 0 ) throw new ShaderCompileException( path, $"MainVs: its classic stage reads {string.Join( " and ", read )}, which a GPU-driven draw has no value for, so it has no GPU-driven form" );
+		}
+
 		text.Append( $"struct __BorealisVsOutput {{ nointerpolation uint Draw : BOREALIS_DRAW; nointerpolation uint2 Ids : BOREALIS_VERTEX; {returns} o; }};\n" );
 		text.Append( "[shader( \"vertex\" )] __BorealisVsOutput MainVs( uint __bgVertex : SV_VulkanVertexID, uint __bgInstance : SV_VulkanInstanceID )\n{\n" );
 		text.Append( "\tuint2 __bgRecord = BorealisGpuDrivenInstance( __bgInstance );\n" );
@@ -450,6 +467,9 @@ public static partial class EmbeddedGpuDriven
 		{
 			if ( IsMaterialTexture( binding ) )
 				throw new ShaderCompileException( path, $"{compiled.Entry}: material texture {binding.Variable} is declared in a form the GPU-driven rewrite doesn't read, so it has no GPU-driven form" );
+			// An array of the material's textures stays bound by the bucket's first material, which every material of it would read
+			if ( IsMaterialOwned( binding ) )
+				throw new ShaderCompileException( path, $"{compiled.Entry}: material texture {binding.Variable}[{binding.Count}] is an array, which a material record has no slots for, so it has no GPU-driven form" );
 			if ( binding.Kind == BindingKind.ConstantBuffer && binding.Variable is "BakedLightingConstantBuffer_t" or "PerBatchLightProbeVolumeConstantBuffer_t" )
 				throw new ShaderCompileException( path, $"{compiled.Entry}: it declares {binding.Variable} itself, which a GPU-driven draw reads from its lighting record, so it has no GPU-driven form" );
 		}

@@ -123,6 +123,24 @@ internal static class Spirv
 		return (result, inputs, push);
 	}
 
+	/// <summary>The built-ins the module declares (<c>BuiltIn</c> decorations: 42 <c>VertexIndex</c>, 43 <c>InstanceIndex</c>, ...).</summary>
+	public static List<int> BuiltIns( ReadOnlySpan<byte> spirv )
+	{
+		const int DecorationBuiltIn = 11;
+		var words = Words( spirv );
+		var builtIns = new List<int>();
+		for ( int i = 5; i < words.Length; )
+		{
+			var op = (int)(words[i] & 0xFFFF);
+			var count = (int)(words[i] >> 16);
+			if ( count == 0 ) break;
+			if ( op == OpDecorate && count >= 4 && words[i + 2] == DecorationBuiltIn ) builtIns.Add( (int)words[i + 3] );
+			i += count;
+		}
+
+		return builtIns;
+	}
+
 	/// <summary>The specialization constant ids the module declares (<c>SpecId</c> decorations).</summary>
 	public static List<int> SpecializationIds( ReadOnlySpan<byte> spirv )
 	{

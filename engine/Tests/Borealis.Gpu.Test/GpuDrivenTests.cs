@@ -1527,8 +1527,8 @@ public class GpuDrivenTests : RenderGpuTest
 	/// <summary>
 	/// Materials of a package's shader that the old compiler made (surface_test_rock as a package ships it: another ABI, its
 	/// source embedded) draw GPU-driven, from the form made from the module of that source (EmbeddedGpuDriven): two materials
-	/// of it in one forward bucket, no classic draw, each one's tint and colour texture read from its material record, and the
-	/// classic path's pixels.
+	/// of it in one forward bucket, no classic draw, each one's tint and colour texture (different textures) read from its
+	/// material record, and the classic path's pixels.
 	/// </summary>
 	[TestMethod]
 	public void EmbeddedSourceMaterialsDrawGpuDriven()
@@ -1559,6 +1559,7 @@ public class GpuDrivenTests : RenderGpuTest
 			Assert.IsNotNull( backend.Shaders.GpuDriven( shader ), "its module has a GPU-driven form" );
 			if ( backend.Content.Find( Fixtures.Rope.Color ) is null ) { Missing.Content( "The rope's textures aren't built" ); return; }
 			var color = (BackendTexture)backend.LoadTexture( Fixtures.Rope.Color );
+			var other = (BackendTexture)backend.LoadTexture( Fixtures.Rope.Normal );
 
 			using var system = new RenderSystem { ParallelRecording = false };
 			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Embedded GPU-driven test" );
@@ -1568,14 +1569,15 @@ public class GpuDrivenTests : RenderGpuTest
 			world.Lighting.AmbientColor = new Color( 0.12f, 0.15f, 0.2f, 1 );
 			world.Lighting.SunShadowCascades = 0;
 
-			// Two materials of the shader, each its own tint (a texture missing reads black in both paths, but its alpha differs)
+			// Two materials of the shader, each its own tint and colour texture (the rope's colour, its normal map), so one taking
+			// the other's texture slot shows (a texture missing reads black in both paths, but its alpha differs)
 			var materials = new List<BackendMaterial>();
 			float[][] tints = [[1.0f, 0.5f, 0.3f], [0.4f, 0.8f, 1.0f]];
 			for ( int row = 0; row < 2; row++ )
 			{
 				var material = new BackendMaterial( $"Package rock {row}", shader, null, null );
 				material.Set( "g_vTint", tints[row] );
-				material.SetTexture( "g_tColor", color );
+				material.SetTexture( "g_tColor", row == 0 ? color : other );
 				materials.Add( material );
 				var (mesh, fragments) = Boxes( backend, material, row * 120 - 60 );
 				world.Add( new AggregateObject( mesh, fragments ) );
