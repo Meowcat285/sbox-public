@@ -333,6 +333,8 @@ public class EnvironmentTests
 		using var system = new RenderSystem();
 		var device = HeadlessRenderHost.Headless;
 		var fog = system.Fog;
+		var cleared = new List<(GpuTexture Texture, Color Color)>();
+		using var watch = device.WatchClears( cleared );
 
 		int Frames( int count )
 		{
@@ -351,8 +353,8 @@ public class EnvironmentTests
 		// Its volumes cleared since the last look: the integrated fog to opaque black, the rest to nothing
 		void ClearedForUse( string when )
 		{
-			var clears = device.Clears.Where( c => c.Texture is Headless.HeadlessTexture { Name: var name } && name.Contains( "fog_rt" ) ).ToList();
-			device.Clears.Clear();
+			var clears = cleared.Where( c => c.Texture is Headless.HeadlessTexture { Name: var name } && name.Contains( "fog_rt" ) ).ToList();
+			cleared.Clear();
 			Assert.IsTrue( clears.Contains( (fog.Volume, Color.Black) ), $"{when}: the integrated fog cleared to opaque black" );
 			Assert.AreEqual( 4, clears.Count, $"{when}: each of its volumes cleared once" );
 			Assert.AreEqual( 3, clears.Count( c => c.Color == Color.Transparent ), $"{when}: lighting and history to nothing" );
@@ -360,7 +362,7 @@ public class EnvironmentTests
 
 		try
 		{
-			device.Clears.Clear();
+			cleared.Clear();
 			Assert.IsTrue( Frames( 1 ) > 0, "fog runs" );
 			Assert.AreEqual( (-0.4f, 0.0022f), fog.Scatters, "its first frame scatters with the settings'" );
 			ClearedForUse( "first frame" );
@@ -422,5 +424,52 @@ public class EnvironmentTests
 		{
 			HeadlessRenderHost.FogSize = VolumetricFog.DefaultSize;
 		}
+	}
+
+	/// <summary>
+	/// A fog idle long enough to let its volumes go lets its baked fog go too: a bake the scene has since removed isn't kept
+	/// alive by a camera that stopped drawing fog.
+	/// </summary>
+	[TestMethod]
+	public void IdleVolumetricFogLetsItsRemovedBakeGo()
+	{
+		var volume = new FogVolume { Bounds = new BBox( new Vector3( -4000 ), new Vector3( 4000 ) ), Strength = 0.15f, Exponent = 1 };
+		var world = new RenderWorld();
+		world.FogVolumes.Add( volume );
+		var settings = world.Lighting.VolumetricFog;
+		settings.Enabled = true;
+		settings.Scattering = 1;
+		using var target = ViewTarget.Create( new Vector2Int( 64, 64 ) );
+		using var system = new RenderSystem();
+
+		void Frames( int count )
+		{
+			for ( int i = 0; i < count; i++ )
+			{
+				RenderHost.Current.NextFrame();
+				system.Render( world, TestScenes.LookingDownX(), target );
+			}
+		}
+
+		[System.Runtime.CompilerServices.MethodImpl( System.Runtime.CompilerServices.MethodImplOptions.NoInlining )]
+		WeakReference DrawWithABake()
+		{
+			var bake = new Headless.HeadlessTexture( TextureDesc.Volume( 4, 4, 4, TextureFormat.RGBA16161616F ), "Baked fog" );
+			settings.BakedIndirectTexture = bake;
+			Frames( 2 );
+			Assert.IsTrue( system.Fog.Active );
+			settings.BakedIndirectTexture = null;
+			world.FogVolumes.Clear();
+			return new WeakReference( bake );
+		}
+
+		var bake = DrawWithABake();
+		Frames( VolumetricFog.IdleFramesBeforeRelease );
+		Assert.IsNull( system.Fog.Volume, "idle that long, its volumes are let go" );
+
+		GC.Collect();
+		GC.WaitForPendingFinalizers();
+		GC.Collect();
+		Assert.IsFalse( bake.IsAlive, "and the removed bake with them" );
 	}
 }

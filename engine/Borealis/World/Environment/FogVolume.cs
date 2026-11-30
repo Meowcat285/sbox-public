@@ -53,7 +53,8 @@ public sealed class VolumetricFogSettings
 	public float Anisotropy { get; set; }
 
 	/// <summary>
-	/// How much light the fog scatters: 0 switches it off, after native's 100 frames.
+	/// How much light the fog scatters: 0 stops it at once, as having no fog volumes does (its volumes are kept a while for
+	/// its return: <see cref="VolumetricFog"/>).
 	/// </summary>
 	public float Scattering { get; set; }
 

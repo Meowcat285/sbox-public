@@ -208,6 +208,9 @@ internal sealed class VolumetricFog : IDisposable
 		fogVolume?.Dispose();
 		lighting = fogVolume = accumulated[0] = accumulated[1] = null;
 		parameters = null;
+
+		// The baked fog is the settings', held only while it's drawn with: an idle fog lets it go with its volumes
+		bakedTexture = null;
 		lastFogProjection = null;
 
 		if ( constantBuffer != IntPtr.Zero ) GpuContext.DestroyConstantBuffer( constantBuffer );

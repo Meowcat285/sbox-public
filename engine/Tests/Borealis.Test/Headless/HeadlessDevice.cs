@@ -82,12 +82,27 @@ internal sealed class HeadlessDevice : GpuDevice
 
 	public override int MissingTextureViewIndex( bool srgb ) => MissingIndex;
 
-	/// <summary>The textures the device was asked to clear, and to what, in order.</summary>
-	public List<(GpuTexture Texture, Color Color)> Clears { get; } = [];
+	/// <summary>
+	/// Told of each texture the device is asked to clear, and to what, while a test watches (<see cref="WatchClears"/>):
+	/// nothing is kept otherwise.
+	/// </summary>
+	Action<GpuTexture, Color> cleared;
 
-	public override void Clear( GpuTexture texture, Color color )
+	public override void Clear( GpuTexture texture, Color color ) => Volatile.Read( ref cleared )?.Invoke( texture, color );
+
+	/// <summary>Note into <paramref name="into"/> each clear until the returned scope ends.</summary>
+	public IDisposable WatchClears( List<(GpuTexture Texture, Color Color)> into )
 	{
-		lock ( Clears ) Clears.Add( (texture, color) );
+		Volatile.Write( ref cleared, ( texture, color ) =>
+		{
+			lock ( into ) into.Add( (texture, color) );
+		} );
+		return new ClearWatch( this );
+	}
+
+	sealed class ClearWatch( HeadlessDevice device ) : IDisposable
+	{
+		public void Dispose() => Volatile.Write( ref device.cleared, null );
 	}
 
 	public override IDisposable CreateBuffer( int elementCount, int elementSize, GpuBuffer.UsageFlags usage, string name ) => new HeadlessBuffer( elementCount, elementSize, usage, name );

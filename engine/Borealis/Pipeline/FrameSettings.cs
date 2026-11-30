@@ -70,7 +70,8 @@ internal readonly struct ShadowLimits
 		MaxResidentMegabytes = settings.MaxResidentMegabytes,
 		Filter = settings.Filter,
 		MaxCascades = settings.MaxCascades,
-		MaxCascadeResolution = settings.MaxCascadeResolution,
+		// Whole tiles whatever a host's override of the setting gives (the cascades' tiles are 32 texels a side)
+		MaxCascadeResolution = ShadowSettings.SnapCascadeResolution( settings.MaxCascadeResolution ),
 		CascadeDistance = settings.CascadeDistance,
 		CascadesEnabled = settings.CascadesEnabled,
 		LocalEnabled = settings.LocalEnabled,

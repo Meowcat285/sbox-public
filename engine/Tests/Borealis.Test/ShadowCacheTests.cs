@@ -1348,9 +1348,10 @@ public class ShadowCacheTests
 	} );
 
 	/// <summary>
-	/// A cube capture leaves out casters hidden in captures, which a camera's view of the same light keeps: the capture keeps
-	/// a map of its own, and a caster's flag turned on and off again draws the capture's map again each time, with and then
-	/// without it, while the camera's keeps the caster throughout.
+	/// A cube capture leaves out casters hidden in captures, which a camera's view of the same light keeps: a capture rendered
+	/// inside the camera's frame (the camera's maps drawn but not submitted yet) keeps maps of its own, not the camera's, and
+	/// a caster's flag turned on and off again draws the capture's maps again each time, without and then with it, while the
+	/// camera's keeps the caster throughout.
 	/// </summary>
 	[TestMethod]
 	public void ACaptureKeepsItsOwnMapAsACastersCaptureFlagChanges() => WithoutUpdates( () =>
@@ -1368,12 +1369,23 @@ public class ShadowCacheTests
 		using var captureSystem = new RenderSystem();
 		var mesh = cameraSystem.GetFeature<MeshRenderFeature>();
 		static int[] Drawn( RenderSystem system, MeshRenderFeature mesh ) => system.ShadowMaps.Passes.ToArray().SelectMany( p => p.Visible( mesh ) ).ToArray();
+		static HashSet<object> Maps( RenderSystem system ) => system.ShadowMaps.Passes.ToArray().Select( p => (object)p.TargetMap ).ToHashSet( ReferenceEqualityComparer.Instance );
+		var cameraMaps = new HashSet<object>( ReferenceEqualityComparer.Instance );
 
 		void Frame( bool hidden, bool redrawn )
 		{
 			RenderHost.Current.NextFrame();
-			Prepare( cameraSystem, world, camera );
+
+			// The camera's maps drawn and not submitted, then the capture nested in its frame
+			var stats = new RenderStats();
+			cameraSystem.Collect( world, camera, ref stats );
+			cameraSystem.Prepare( world, camera );
+			cameraMaps.UnionWith( Maps( cameraSystem ) );
 			Prepare( captureSystem, world, capture );
+			var captureMaps = Maps( captureSystem );
+			cameraSystem.ShadowMaps.Submitted();
+
+			Assert.IsFalse( captureMaps.Overlaps( cameraMaps ), $"the capture draws into maps of its own, not the camera's (hidden {hidden})" );
 			if ( !redrawn )
 			{
 				Assert.AreEqual( 0, cameraSystem.ShadowMaps.Passes.Length, $"the camera keeps its map (hidden {hidden})" );

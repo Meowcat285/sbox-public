@@ -436,6 +436,27 @@ public class CascadeCacheTests
 		}
 	}
 
+	/// <summary>A host's settings whose cascade resolution is its own, not rounded as the base setting's is.</summary>
+	sealed class OwnCascadeResolution( int resolution ) : ShadowSettings
+	{
+		public override int MaxCascadeResolution { get => resolution; set { } }
+	}
+
+	/// <summary>
+	/// A host whose settings override the cascade resolution with one that isn't a whole number of tiles still has its
+	/// cascades made at one: the limits a frame and the shadow mapper take round it down, at least one tile.
+	/// </summary>
+	[TestMethod]
+	[DataRow( 513, 512 )]
+	[DataRow( 20, 32 )]
+	[DataRow( 1024, 1024 )]
+	public void AHostsOwnCascadeResolutionIsRoundedToWholeTiles( int own, int made )
+	{
+		var settings = new OwnCascadeResolution( own );
+		Assert.AreEqual( own, settings.MaxCascadeResolution, "the host's own setting" );
+		Assert.AreEqual( made, ShadowLimits.Of( settings ).MaxCascadeResolution );
+	}
+
 	/// <summary>
 	/// A cascade view that would leave its map as it is, drawing no casters over a clear or over the copy of an unchanged
 	/// cache, is left out of the frame, and so are its tiles. A caster, the frame after one and a changed cache draw it again.
