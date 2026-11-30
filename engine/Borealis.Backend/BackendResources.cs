@@ -62,6 +62,12 @@ internal sealed class BackendTexture : GpuTexture
 	/// <summary>The layout the last recorded use left it in.</summary>
 	public ImageLayout Layout { get; set; }
 
+	/// <summary>
+	/// Set for a view of an image something else owns (an engine texture's, <c>BorealisViewOf</c>): disposing the view ends
+	/// this instead of destroying the image, whose owner is the one thing that destroys it.
+	/// </summary>
+	internal IDisposable Lease { get; init; }
+
 	/// <summary>The tiled shader that last made a complete frame copy mip chain; null if it must be rebuilt.</summary>
 	internal ShaderFile FrameBufferMipShader { get; set; }
 
@@ -111,7 +117,8 @@ internal sealed class BackendTexture : GpuTexture
 		Interlocked.Increment( ref device.TexturesDisposed );
 		BackendContext.ForgetMipViews( this, device.Gpu );
 		if ( arrayView.IsValid ) device.Gpu.Destroy( arrayView );
-		device.Gpu.Destroy( Handle );
+		if ( Lease is { } lease ) lease.Dispose();
+		else device.Gpu.Destroy( Handle );
 	}
 
 	public override string ToString() => Name;

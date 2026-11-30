@@ -139,6 +139,35 @@ public class ContentLifetimeTests : RenderGpuTest
 		Device.WaitIdle();
 	}
 
+	sealed class CountedLease : IDisposable
+	{
+		public int Ended;
+		public void Dispose() => Ended++;
+	}
+
+	/// <summary>
+	/// A view of an image someone else owns (an engine texture's, with a lease on it) disposed, even twice, ends its lease
+	/// and leaves the image to its owner; a texture of its own destroys its image.
+	/// </summary>
+	[TestMethod]
+	public void DisposingALeasedTextureLeavesItsImage()
+	{
+		using var backend = new BackendDevice( Device );
+		var desc = new TextureDesc { Width = 4, Height = 4, Mips = 1, Samples = 1, Format = TextureFormat.RGBA8888 };
+		var image = Device.CreateTexture( TextureInfo.Texture2D( 4, 4, Format.RGBA8Unorm, name: "Owned elsewhere" ) );
+		var lease = new CountedLease();
+		var view = new BackendTexture( backend, image, desc, "View" ) { Lease = lease };
+		view.Dispose();
+		view.Dispose();
+		Assert.AreEqual( 1, lease.Ended, "its lease ended once" );
+		Assert.IsTrue( Device.IsAlive( image ), "the image is its owner's" );
+
+		var own = new BackendTexture( backend, image, desc, "Own" );
+		own.Dispose();
+		Assert.IsFalse( Device.IsAlive( image ), "a texture of its own destroys its image" );
+		Device.WaitIdle();
+	}
+
 	/// <summary>
 	/// A loaded model freed after its last holder let go takes its file as read with it (its vertices and indices): the
 	/// reads of a map's models stayed for good, about 270 MiB after three rounds of a large map.

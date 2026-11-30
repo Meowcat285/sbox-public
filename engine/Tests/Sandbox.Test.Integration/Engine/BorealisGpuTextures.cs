@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace EngineTests;
@@ -701,5 +702,199 @@ public class BorealisGpuTexturesTest
 		}
 
 		Assert.AreEqual( 0, borealis.ValidationErrors );
+	}
+
+	/// <summary>
+	/// A Borealis view of a run-time texture (what a material binds) keeps its image after the engine releases the texture, as
+	/// a reloaded mount's textures are while the scene still draws their materials: binding sets made with the view read the
+	/// image, not freed memory the GPU faults on. The image goes once the view is collected.
+	/// </summary>
+	[TestMethod]
+	public void ViewsHoldImagesTheEngineReleased()
+	{
+		RequireVulkan();
+		using var borealis = BorealisGpuRenderBackend.Create( validation: true );
+
+		const int size = 8;
+		var texture = Texture.Create( size, size, ImageFormat.RGBA8888 ).WithData( Pixels( size, size, ( _, _ ) => new Color32( 0, 0, 255, 255 ) ) ).Finish();
+		var view = ReleaseWhileViewed( borealis, texture );
+
+		for ( int i = 0; i < 4 && view.IsAlive; i++ )
+		{
+			GC.Collect();
+			GC.WaitForPendingFinalizers();
+		}
+
+		if ( view.IsAlive ) Assert.Inconclusive( "The view wasn't collected" );
+
+		// Its hold, collected with it, finalized
+		GC.Collect();
+		GC.WaitForPendingFinalizers();
+		borealis.FreeCollectedBackings();
+		Assert.AreEqual( 0, borealis.ImagesOnlyViewsHold, "the image went with its last view" );
+		Assert.AreEqual( 0, borealis.ValidationErrors );
+	}
+
+	/// <summary>
+	/// A view read after the engine released its texture reads the texture's pixels: its image is the view's until it's
+	/// disposed, and goes at the next frame after.
+	/// </summary>
+	[TestMethod]
+	public void AViewReadsItsImageAfterTheEngineReleasesIt()
+	{
+		RequireVulkan();
+		using var borealis = BorealisGpuRenderBackend.Create( validation: true );
+
+		const int size = 8;
+		var texture = Texture.Create( size, size, ImageFormat.RGBA8888 ).WithData( Pixels( size, size, ( _, _ ) => new Color32( 0, 0, 255, 255 ) ) ).Finish();
+		var view = borealis.BorealisViewOf( texture );
+		var image = ((Borealis.Backend.BackendTexture)view).Handle;
+		texture.Dispose();
+
+		borealis.NextFrame();
+		borealis.FreeCollectedBackings();
+		Assert.IsTrue( borealis.Device.IsAlive( image ), "the view's lease keeps the image" );
+		Assert.AreEqual( new Color32( 0, 0, 255, 255 ), ReadImage( borealis, image, size ), "the view reads the texture's pixels" );
+
+		view.Dispose();
+		Assert.IsTrue( borealis.Device.IsAlive( image ), "the lease ends at the next frame" );
+		borealis.FreeCollectedBackings();
+		Assert.IsFalse( borealis.Device.IsAlive( image ), "the image went with the view's lease" );
+		Assert.AreEqual( 0, borealis.ImagesOnlyViewsHold );
+		Assert.AreEqual( 0, borealis.ValidationErrors );
+	}
+
+	/// <summary>
+	/// Disposing a view (a material dropping what it took) ends its lease and never destroys the image, which stays the
+	/// engine texture's: the texture still reads its pixels, a new view is made of the same image, and the image goes once
+	/// both the engine and that view let go.
+	/// </summary>
+	[TestMethod]
+	public void DisposingAViewLeavesTheImageToTheEngine()
+	{
+		RequireVulkan();
+		using var borealis = BorealisGpuRenderBackend.Create( validation: true );
+
+		const int size = 8;
+		var texture = Texture.Create( size, size, ImageFormat.RGBA8888 ).WithData( Pixels( size, size, ( _, _ ) => new Color32( 0, 255, 0, 255 ) ) ).Finish();
+		var first = borealis.BorealisViewOf( texture );
+		var image = ((Borealis.Backend.BackendTexture)first).Handle;
+		first.Dispose();
+		borealis.FreeCollectedBackings();
+		Assert.IsTrue( borealis.Device.IsAlive( image ), "the engine still owns the image" );
+		Assert.AreEqual( new Color32( 0, 255, 0, 255 ), borealis.ReadPixels( texture )[0], "the texture reads its pixels" );
+		Assert.AreEqual( 0, borealis.ViewLeasesOn( image ), "the disposed view's lease ended" );
+
+		var second = borealis.BorealisViewOf( texture );
+		Assert.AreNotSame( first, second, "a disposed view isn't handed out again" );
+		Assert.AreEqual( image, ((Borealis.Backend.BackendTexture)second).Handle );
+		Assert.AreEqual( 1, borealis.ViewLeasesOn( image ) );
+
+		// Disposed twice: its lease ends once
+		first.Dispose();
+		texture.Dispose();
+		borealis.FreeCollectedBackings();
+		Assert.IsTrue( borealis.Device.IsAlive( image ), "the second view holds the image" );
+		Assert.AreEqual( new Color32( 0, 255, 0, 255 ), ReadImage( borealis, image, size ) );
+
+		second.Dispose();
+		second.Dispose();
+		borealis.FreeCollectedBackings();
+		Assert.IsFalse( borealis.Device.IsAlive( image ) );
+		Assert.AreEqual( 0, borealis.ImagesOnlyViewsHold );
+		Assert.AreEqual( 0, borealis.ValidationErrors );
+	}
+
+	/// <summary>
+	/// Views taken on another thread while the engine releases their texture each hold a live image (the image it released,
+	/// or the one the texture is made again with): a view is never made over an image destroyed between its lookup and its
+	/// lease. Once the views are disposed, the released images are gone.
+	/// </summary>
+	[TestMethod]
+	public void ViewsTakenWhileTheEngineReleasesHoldLiveImages()
+	{
+		RequireVulkan();
+		using var borealis = BorealisGpuRenderBackend.Create( validation: true );
+
+		const int size = 4;
+		var views = new System.Collections.Generic.List<(Borealis.GpuTexture View, Borealis.Gpu.TextureHandle Image)>();
+		var released = new System.Collections.Generic.List<Borealis.Gpu.TextureHandle>();
+		var pixels = Pixels( size, size, ( _, _ ) => new Color32( 255, 0, 0, 255 ) );
+		for ( int i = 0; i < 64; i++ )
+		{
+			var texture = Texture.Create( size, size, ImageFormat.RGBA8888 ).WithData( pixels ).Finish();
+			released.Add( borealis.TextureOf( texture ) );
+
+			using var go = new System.Threading.ManualResetEventSlim();
+			var taker = System.Threading.Tasks.Task.Run( () =>
+			{
+				go.Wait();
+				for ( int n = 0; n < 16; n++ )
+				{
+					var view = borealis.BorealisViewOf( texture );
+					lock ( views ) views.Add( (view, ((Borealis.Backend.BackendTexture)view).Handle) );
+				}
+			} );
+
+			go.Set();
+			texture.Dispose();
+			taker.Wait();
+			borealis.FreeCollectedBackings();
+		}
+
+		foreach ( var (view, image) in views )
+		{
+			if ( view.IsValid ) Assert.IsTrue( borealis.Device.IsAlive( image ), "a view's image is alive while it's held" );
+		}
+
+		foreach ( var (view, _) in views ) view.Dispose();
+		borealis.FreeCollectedBackings();
+		foreach ( var image in released ) Assert.IsFalse( borealis.Device.IsAlive( image ), "a released image went with its last view" );
+		Assert.AreEqual( 0, borealis.ImagesOnlyViewsHold );
+		Assert.AreEqual( 0, borealis.ValidationErrors );
+	}
+
+	/// <summary>
+	/// The backend disposed while views still hold images (one the engine released, one it still owns) destroys each once;
+	/// the views disposed after end their leases without touching the images again.
+	/// </summary>
+	[TestMethod]
+	public void DisposingTheBackendWithViewsHeldDestroysEachImageOnce()
+	{
+		RequireVulkan();
+		var borealis = BorealisGpuRenderBackend.Create( validation: true );
+
+		const int size = 4;
+		var pixels = Pixels( size, size, ( _, _ ) => new Color32( 255, 255, 0, 255 ) );
+		var released = Texture.Create( size, size, ImageFormat.RGBA8888 ).WithData( pixels ).Finish();
+		var kept = Texture.Create( size, size, ImageFormat.RGBA8888 ).WithData( pixels ).Finish();
+		var ofReleased = borealis.BorealisViewOf( released );
+		var ofKept = borealis.BorealisViewOf( kept );
+		released.Dispose();
+		Assert.AreEqual( 1, borealis.ImagesOnlyViewsHold );
+
+		borealis.Dispose();
+		ofReleased.Dispose();
+		ofKept.Dispose();
+		kept.Dispose();
+	}
+
+	/// <summary>The top-left pixel of <paramref name="image"/>, read through an engine texture borrowing it.</summary>
+	static Color32 ReadImage( BorealisGpuRenderBackend borealis, Borealis.Gpu.TextureHandle image, int size )
+	{
+		using var probe = Texture.Create( size, size, ImageFormat.RGBA8888 ).Finish();
+		borealis.Borrow( probe, image, Borealis.Gpu.ImageLayout.ShaderRead );
+		return borealis.ReadPixels( probe )[0];
+	}
+
+	// Out of line, so nothing in the test keeps the view alive once it returns
+	[MethodImpl( MethodImplOptions.NoInlining )]
+	static WeakReference ReleaseWhileViewed( BorealisGpuRenderBackend borealis, Texture texture )
+	{
+		var view = borealis.BorealisViewOf( texture );
+		texture.Dispose();
+		Assert.AreEqual( 1, borealis.ImagesOnlyViewsHold, "the view holds the image the engine let go of" );
+		Assert.IsTrue( view.IsValid );
+		return new WeakReference( view );
 	}
 }

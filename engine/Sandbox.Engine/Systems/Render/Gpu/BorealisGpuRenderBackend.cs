@@ -83,8 +83,11 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		~Backing() => Collected?.Enqueue( Handle );
 	}
 
-	/// <summary>Free owned backings whose engine textures and buffers were collected without being released.</summary>
-	void FreeCollectedBackings()
+	/// <summary>
+	/// Free owned backings whose engine textures and buffers were collected without being released, and images only views
+	/// held whose last view was collected.
+	/// </summary>
+	internal void FreeCollectedBackings()
 	{
 		while ( collectedBuffers.TryDequeue( out var buffer ) )
 		{
@@ -93,16 +96,17 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 			CollectedBackingsFreed++;
 		}
 
-		if ( collectedTextures.IsEmpty ) return;
+		if ( collectedTextures.IsEmpty && endedViewHolds.IsEmpty ) return;
 		lock ( textureOwners )
 		{
 			while ( collectedTextures.TryDequeue( out var texture ) )
 			{
 				if ( !textureOwners.Remove( texture ) ) continue;
 				context.Forget( texture );
-				gpu.Destroy( texture );
-				CollectedBackingsFreed++;
+				if ( LetGoOfImage( texture ) ) CollectedBackingsFreed++;
 			}
+
+			EndViewHolds();
 		}
 	}
 
@@ -1367,9 +1371,10 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 					backing.Collected = null;
 
 					// A borrowed backing (a Borealis frame's target) stays its owner's
-					if ( textureOwners.Remove( backing.Handle ) ) gpu.Destroy( backing.Handle );
+					if ( textureOwners.Remove( backing.Handle ) ) LetGoOfImage( backing.Handle );
 				}
 
+				ForgetView( texture, backing.Handle );
 				break;
 
 			case GpuBuffer buffer when buffers.TryGetValue( buffer, out var backing ):
@@ -3624,6 +3629,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 			context.Forget( handle );
 			gpu.Destroy( handle );
 		}
+		foreach ( var handle in imagesOnlyViewsHold ) gpu.Destroy( handle );
 		foreach ( var handle in ownedBuffers ) gpu.Destroy( handle );
 		if ( errorTexture.IsValid )
 		{
@@ -3641,6 +3647,10 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		mapVpks.Clear();
 		foreach ( var (sampler, _) in samplers.Values ) gpu.Destroy( sampler );
 		textureOwners.Clear();
+		// Views still alive end their leases into a queue nothing counts any more: their images were destroyed above
+		imagesOnlyViewsHold.Clear();
+		heldImages.Clear();
+		endedViewHolds.Clear();
 		ownedBuffers.Clear();
 		samplers.Clear();
 		textures.Clear();
