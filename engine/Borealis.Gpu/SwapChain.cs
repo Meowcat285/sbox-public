@@ -681,21 +681,15 @@ public sealed unsafe class SwapChain : IDisposable
 
 	/// <summary>
 	/// Whether the submission for an acquired image (<see cref="Device.Submit"/>) first waits on the CPU until the window
-	/// system has given the image back, so the GPU never waits for it. An acquire on Windows returns an image the window
-	/// system may still hold; a queue left waiting for it on the GPU while the window system stopped composing for a few
-	/// seconds (after a game's close, beside other GPU work) was where a GPU timeout reset the whole machine, and the image
-	/// still hadn't come back. Waiting on the CPU stalls only this frame. On by default on Windows;
-	/// <c>BOREALIS_ACQUIRE_WAIT</c> 1 or 0 overrides.
+	/// system has given the image back, so the GPU never waits for it (an acquire on Windows can return an image the window
+	/// system still holds). Off by default: it costs a menu's thousands of frames a second about a tenth, and the machine-wide
+	/// GPU resets after a game's close came with it on as well (the window system stops giving images back because the whole
+	/// GPU stopped). <c>BOREALIS_ACQUIRE_WAIT=1</c> turns it on.
 	/// </summary>
 	public bool WaitsForImages { get; set; } = WaitsForImagesDefault;
 
 	/// <summary>The default of <see cref="WaitsForImages"/>.</summary>
-	public static bool WaitsForImagesDefault { get; set; } = Environment.GetEnvironmentVariable( "BOREALIS_ACQUIRE_WAIT" ) switch
-	{
-		"1" => true,
-		"0" => false,
-		_ => OperatingSystem.IsWindows(),
-	};
+	public static bool WaitsForImagesDefault { get; set; } = Environment.GetEnvironmentVariable( "BOREALIS_ACQUIRE_WAIT" ) == "1";
 
 	/// <summary>Wait on the CPU until the acquired image is given back (<see cref="WaitsForImages"/>).</summary>
 	internal void WaitForAcquired()
