@@ -151,7 +151,27 @@ public sealed unsafe partial class Device
 	/// A pipeline made ahead can start: only once no pipeline a draw skips is queued or being made, so they never take
 	/// builders from those (a load's, a new value's). Under the build queue's lock.
 	/// </summary>
-	bool AheadPipelineReady => aheadQueue.Count > 0 && buildQueue.Count == 0 && buildingDeferred == 0;
+	bool AheadPipelineReady => aheadQueue.Count > 0 && buildQueue.Count == 0 && buildingDeferred == 0 && !holdAhead;
+
+	/// <summary>
+	/// Keep pipelines made ahead (<see cref="CreateGraphicsPipelineAhead"/>) from starting, while a load reads its content:
+	/// they're for later, and take processors from it. Set every frame; the lock only when it changes.
+	/// </summary>
+	public bool HoldPipelinesAhead
+	{
+		get => Volatile.Read( ref holdAhead );
+		set
+		{
+			if ( Volatile.Read( ref holdAhead ) == value ) return;
+			lock ( buildQueue )
+			{
+				holdAhead = value;
+				Monitor.PulseAll( buildQueue );
+			}
+		}
+	}
+
+	bool holdAhead;
 
 	/// <summary>Wait until every pipeline asked for ahead so far is made, or the timeout passes; false if it passed. For tests.</summary>
 	public bool WaitForPipelinesAhead( TimeSpan timeout )

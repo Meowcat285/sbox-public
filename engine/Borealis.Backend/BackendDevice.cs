@@ -5634,6 +5634,8 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// </summary>
 	public void BeginFrameServices()
 	{
+		// Pipelines for later (generic ones) wait while a load reads its content
+		Gpu.HoldPipelinesAhead = Loading || LoadingModels;
 		using ( Zones.FrameServices.Start() )
 		{
 			FrameStartDeviceWork();
