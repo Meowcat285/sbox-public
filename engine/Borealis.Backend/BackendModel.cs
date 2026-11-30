@@ -718,7 +718,8 @@ public sealed class BackendModel : GpuMesh, IBackendGeometry, ISkinnedGeometry
 					var fastPath = !borrowed && callFastPath && !translucent && !alphaTest && material is { ShadowFastPath: true };
 					Vector3? tint = call.Tint == System.Numerics.Vector3.One ? null : new Vector3( call.Tint.X, call.Tint.Y, call.Tint.Z );
 					var lightmapped = (call.Flags & MeshDrawFlags.BakedLightingFromLightmap) != 0;
-					list.Add( new RenderMesh.Draw( m, d, call.StartIndex, call.IndexCount, call.VertexCount, (int)call.Primitive, material, translucent, alphaTest, fastPath, lightmapped, tint, call.UvDensity, callFastPath ) );
+					var vertexLit = (call.Flags & MeshDrawFlags.BakedLightingFromVertexStream) != 0;
+					list.Add( new RenderMesh.Draw( m, d, call.StartIndex, call.IndexCount, call.VertexCount, (int)call.Primitive, material, translucent, alphaTest, fastPath, lightmapped, tint, call.UvDensity, callFastPath ) { VertexLit = vertexLit } );
 				}
 			}
 

@@ -281,4 +281,46 @@ public class BakedLightTests
 		Assert.IsNull( feature.ProbeFor( inNear ) );
 		Assert.IsNull( feature.ProbeFor( inFar ) );
 	}
+
+	/// <summary>
+	/// A mesh asks for a probe its object's engine flags miss (<see cref="RenderMesh.NeedsUnflaggedLightProbe"/>) when an
+	/// unbaked draw at any LOD has a material that needs one the engine doesn't flag (a legacy prop's): not for a draw lit
+	/// from a lightmap or a vertex stream, nor a material the engine flags itself; a variant overriding the material answers
+	/// for its own. The object asking for one draws with the volume around it, and with none where no volume holds it.
+	/// </summary>
+	[TestMethod]
+	public void LegacyMaterialDrawsAskForAProbeTheEngineMisses()
+	{
+		using var legacy = new HeadlessMaterial( "legacy prop", "shaders/complex.shader" ) { UnflaggedLightProbe = true };
+		using var flagged = new HeadlessMaterial( "flagged", "shaders/standard.shader" );
+		RenderMesh Mesh( GpuMaterial material, bool lightmapped = false, bool vertexLit = false ) =>
+			new( UnitBox, [[new RenderMesh.Draw( 0, 0, 0, 36, 24, 0, flagged )], [new RenderMesh.Draw( 0, 1, 0, 36, 24, 0, material, Lightmapped: lightmapped ) { VertexLit = vertexLit }]], [0, 100] );
+
+		var prop = Mesh( legacy );
+		Assert.IsTrue( prop.NeedsUnflaggedLightProbe, "a legacy prop's draw, at its second LOD" );
+		Assert.IsFalse( Mesh( legacy, lightmapped: true ).NeedsUnflaggedLightProbe, "lit from a lightmap" );
+		Assert.IsFalse( Mesh( legacy, vertexLit: true ).NeedsUnflaggedLightProbe, "lit from a vertex stream" );
+		Assert.IsFalse( Mesh( flagged ).NeedsUnflaggedLightProbe, "a material the engine's flags cover" );
+
+		// A material override: the variant's draws are its materials'
+		Assert.IsFalse( prop.WithDraws( [new RenderMesh.DrawState( 0, 1, flagged, true, false, false )] ).NeedsUnflaggedLightProbe, "overridden with a flagged material" );
+		Assert.IsTrue( Mesh( flagged ).WithDraws( [new RenderMesh.DrawState( 0, 1, legacy, true, false, false )] ).NeedsUnflaggedLightProbe, "overridden with a legacy material" );
+		Assert.IsFalse( prop.WithDraws( [new RenderMesh.DrawState( 0, 1, legacy, true, false, false, Lightmapped: true )] ).NeedsUnflaggedLightProbe, "an override lit from a lightmap" );
+		Assert.IsFalse( Mesh( legacy, vertexLit: true ).WithDraws( [new RenderMesh.DrawState( 0, 1, flagged, true, false, false )] ).WithDraws( [new RenderMesh.DrawState( 0, 1, legacy, true, false, false )] ).NeedsUnflaggedLightProbe, "a vertex stream stays with the draw" );
+
+		var world = new RenderWorld();
+		world.Lighting.SunColor = Color.Black;
+		var volume = Volume( new Vector3( 20, 0, 0 ), 5 );
+		world.LightProbeVolumes.Add( volume );
+		var inside = new MeshObject( prop, new Transform( new Vector3( 20, 0, 0 ) ) ) { NeedsLightProbe = prop.NeedsUnflaggedLightProbe };
+		var outside = new MeshObject( prop, new Transform( new Vector3( 60, 0, 0 ) ) ) { NeedsLightProbe = prop.NeedsUnflaggedLightProbe };
+		world.Add( inside );
+		world.Add( outside );
+
+		using var system = new RenderSystem();
+		CollectAndPrepare( system, world, LookingDownX() );
+		var feature = system.GetFeature<MeshRenderFeature>();
+		Assert.AreSame( volume.Attributes, feature.ProbeFor( inside ), "lit from the volume around it" );
+		Assert.IsNull( feature.ProbeFor( outside ), "no volume holds it" );
+	}
 }

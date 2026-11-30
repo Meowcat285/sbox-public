@@ -291,19 +291,19 @@ internal sealed class MapGeometry
 					if ( draw.Material is not { } material ) continue;
 					any = true;
 
-					if ( Attribute( material, "overlay" ) && obj.LayerMatch != LayerMatch.StaticOverlay )
+					if ( BackendMaterial.BoolAttribute( material, "overlay" ) && obj.LayerMatch != LayerMatch.StaticOverlay )
 					{
 						obj.LayerMatch = LayerMatch.StaticOverlay;
 						obj.RenderOrder = renderOrder;
 					}
 
-					if ( Attribute( material, "NoZPrepass" ) ) obj.DepthPrepass = false;
-					if ( Attribute( material, "bWantsFBCopyTexture" ) ) obj.WantsFrameBufferCopy = true;
-					allNoShadows &= Attribute( material, "DoNotCastShadows" );
+					if ( BackendMaterial.BoolAttribute( material, "NoZPrepass" ) ) obj.DepthPrepass = false;
+					if ( BackendMaterial.BoolAttribute( material, "bWantsFBCopyTexture" ) ) obj.WantsFrameBufferCopy = true;
+					allNoShadows &= BackendMaterial.BoolAttribute( material, "DoNotCastShadows" );
 
 					const MeshDrawFlags Baked = MeshDrawFlags.BakedLightingFromLightmap | MeshDrawFlags.BakedLightingFromVertexStream;
 					var call = draw.Mesh < file.Meshes.Count && draw.DrawCall < file.Meshes[draw.Mesh].DrawCalls.Count ? file.Meshes[draw.Mesh].DrawCalls[draw.DrawCall] : null;
-					if ( call is not null && (call.Flags & Baked) == 0 && Attribute( material, "NeedsLightProbe" ) && Attribute( material, "UsesBakedLightingFromProbe", true ) )
+					if ( call is not null && (call.Flags & Baked) == 0 && BackendMaterial.BoolAttribute( material, "NeedsLightProbe" ) && BackendMaterial.BoolAttribute( material, "UsesBakedLightingFromProbe", true ) )
 						obj.NeedsLightProbe = true;
 				}
 			}
@@ -323,14 +323,6 @@ internal sealed class MapGeometry
 
 			return false;
 		}
-
-		/// <summary>A material's attribute as a bool (a number other than zero): a surface answers as the material it stands in for.</summary>
-		static bool Attribute( GpuMaterial material, string name, bool fallback = false ) => material switch
-		{
-			BackendMaterial m => m.Attribute( name, fallback ),
-			SurfaceMaterial s => s.Attribute( name, fallback ),
-			_ => fallback,
-		};
 
 		/// <summary>
 		/// An aggregate as <c>CWorldNode::CreateAggregateSceneObjects</c> makes it, its fragments as native's aggregate draws

@@ -130,6 +130,13 @@ public abstract class GpuMaterial : IDisposable
 	public abstract bool NeedsLightProbe { get; }
 
 	/// <summary>
+	/// Whether it needs a light probe (<see cref="NeedsLightProbe"/>) that the engine's flags for its objects don't ask for:
+	/// the engine reads the attribute from the compiled material and the shader it names, and a shader alias's older compiled
+	/// file (<c>complex.shader_c</c>) doesn't export the attribute that the shader it's drawn as declares.
+	/// </summary>
+	internal virtual bool NeedsUnflaggedLightProbe => false;
+
+	/// <summary>
 	/// Whether its draws need a stencil to be right (they write one, or test it against something other than zero), so a
 	/// view drawing it gets a depth target with stencil (<see cref="RenderSystem.DepthFormat"/>). False where the device
 	/// can't tell; such a device keeps stencil on every view (<see cref="GpuDevice.KnowsStencilUse"/>).

@@ -321,6 +321,9 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 	/// <summary>The compiled material it was made from: the textures it names by shader variable, read or not.</summary>
 	public MaterialFile File { get; private set; }
 
+	/// <summary>A surface needs a probe (<see cref="SurfaceMaterial.NeedsLightProbe"/>): one standing in for a shader alias's material the engine's flags miss.</summary>
+	internal override bool NeedsUnflaggedLightProbe => BackendMaterial.ProbeAttributeFromAlias( File ) && NeedsLightProbe;
+
 	/// <summary>
 	/// Whether the surface takes this material: every feature it reads (a field whose <c>[Source]</c> is an <c>F_</c>
 	/// feature) is in the field's range. A surface declares the features it doesn't do as fields with <c>Range( 0, 0 )</c>,

@@ -910,7 +910,9 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 		mesh.OcclusionCulling = !flags.HasFlag( SceneObjectFlags.NoOcclusionCulling );
 		mesh.WantsFrameBufferCopy = flags.HasFlag( SceneObjectFlags.WantsFrameBufferCopyTexture );
 		mesh.Decal = flags.HasFlag( SceneObjectFlags.IsDecal );
-		mesh.NeedsLightProbe = flags.HasFlag( SceneObjectFlags.NeedsLightProbe );
+		// The engine reads the attribute from a legacy shader's old compiled file (complex.shader_c), which lacks what the
+		// shader the device draws it as declares: an unbaked draw of such a material asks for a probe too
+		mesh.NeedsLightProbe = flags.HasFlag( SceneObjectFlags.NeedsLightProbe ) || sceneObject.Lightmap is null && mesh.Mesh is { NeedsUnflaggedLightProbe: true };
 		mesh.LightGroup = (uint)sceneObject.LightGroup;
 
 		mesh.LayerMatch = SceneObject.LayerMatchFor( sceneObject.LayerMatchToken );

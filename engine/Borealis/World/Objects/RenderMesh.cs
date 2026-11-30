@@ -18,7 +18,11 @@ public sealed class RenderMesh
 	/// </summary>
 	public readonly record struct Draw( int Mesh, int DrawCall, int StartIndex, int IndexCount, int VertexCount, int PrimitiveType, GpuMaterial Material,
 		bool Translucent = false, bool AlphaTest = false, bool ShadowFastPath = false, bool Lightmapped = false, Vector3? Tint = null, float UvDensity = 0,
-		bool CallFastPath = true );
+		bool CallFastPath = true )
+	{
+		/// <summary>Whether the draw call has baked lighting in a vertex stream (<c>BakedLightingFromVertexStream</c>), not read from a light probe.</summary>
+		internal bool VertexLit { get; init; }
+	}
 
 	/// <summary>
 	/// A draw's material flags as its material has them: translucency, alpha test and the depth fast path
@@ -300,6 +304,15 @@ public sealed class RenderMesh
 	/// Any of its draws, at any LOD, is <see cref="Draw.Lightmapped"/>. Worked out once.
 	/// </summary>
 	internal bool HasLightmappedDraws => hasLightmappedDraws ??= lods.Any( lod => lod.Any( draw => draw.Lightmapped ) );
+
+	bool? needsUnflaggedLightProbe;
+
+	/// <summary>
+	/// Whether any LOD has a draw not lit from a bake (<see cref="Draw.Lightmapped"/>, <see cref="Draw.VertexLit"/>) whose
+	/// material needs a light probe its object's engine flags don't ask for (<see cref="GpuMaterial.NeedsUnflaggedLightProbe"/>).
+	/// Cached on first main-thread access: a variant with other materials, or one reclassified after a reload, is a mesh of its own.
+	/// </summary>
+	internal bool NeedsUnflaggedLightProbe => needsUnflaggedLightProbe ??= lods.Any( lod => lod.Any( draw => !draw.Lightmapped && !draw.VertexLit && draw.Material is { NeedsUnflaggedLightProbe: true } ) );
 
 	bool? readsFrameBuffer;
 

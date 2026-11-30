@@ -1330,6 +1330,23 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 	int needsLightProbe;
 
 	/// <summary>
+	/// A material that names a shader alias (<c>complex</c>, <c>simple</c>) and doesn't set <c>NeedsLightProbe</c> itself,
+	/// drawn as a shader that needs a probe: the engine's flags miss it (<see cref="GpuMaterial.NeedsUnflaggedLightProbe"/>).
+	/// </summary>
+	internal override bool NeedsUnflaggedLightProbe => ProbeAttributeFromAlias( File ) && NeedsLightProbe;
+
+	/// <summary>
+	/// Whether the engine reads <c>NeedsLightProbe</c> for a compiled material from an alias's compiled shader: the material
+	/// names a shader alias (<see cref="ShaderAliases"/>) and doesn't set the attribute itself.
+	/// </summary>
+	internal static bool ProbeAttributeFromAlias( MaterialFile file )
+	{
+		if ( file is not { Shader: { Length: > 0 } named } || file.IntAttributes?.ContainsKey( "NeedsLightProbe" ) == true ) return false;
+		var path = SurfaceShaders.ShaderPath( named );
+		return !string.Equals( ShaderAliases.Resolve( path ), path, StringComparison.Ordinal );
+	}
+
+	/// <summary>
 	/// A bool attribute of the material as native's <c>GetBoolAttributeOrDefault</c> reads it: the compiled material's,
 	/// else what its shader's forward static combos export (<c>BoolAttribute( NeedsLightProbe, ... )</c>).
 	/// </summary>
@@ -1362,6 +1379,15 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 
 		return fallback;
 	}
+
+	/// <summary>A material's bool attribute: a surface answers as the material it stands in for.</summary>
+	internal static bool BoolAttribute( GpuMaterial material, string name, bool fallback = false ) => material switch
+	{
+		BackendMaterial m => m.Attribute( name, fallback ),
+		SurfaceMaterial s => s.Attribute( name, fallback ),
+		_ => fallback,
+	};
+
 	public override ulong SimilarityKey => (ulong)(Shader?.Name.GetHashCode() ?? 0);
 
 	/// <summary>Drop its material objects and their sets. It still draws if it's used again (shared materials are).</summary>

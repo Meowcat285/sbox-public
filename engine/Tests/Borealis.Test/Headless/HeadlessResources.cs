@@ -192,6 +192,8 @@ internal sealed class HeadlessMaterial( string name, string shader ) : GpuMateri
 	public bool FrameBuffer { get; init; }
 	public bool FastPath { get; set; }
 	public bool LightProbe { get; init; } = true;
+	public bool UnflaggedLightProbe { get; init; }
+	internal override bool NeedsUnflaggedLightProbe => UnflaggedLightProbe;
 	public bool Stencil { get; init; }
 	public override bool NeedsStencil => Stencil;
 	public bool SunShadowsOffSurfaces { get; init; }
