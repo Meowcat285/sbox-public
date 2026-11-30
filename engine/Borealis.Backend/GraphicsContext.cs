@@ -69,6 +69,9 @@ public sealed class GraphicsContext
 	// it's open, back in the attachment's layout when it ends
 	ulong scopeTargetMips, scopeDepthMips;
 
+	// The mips of the open scope's colour target its draws write as storage images (again not mip 0): in General while it's open
+	ulong scopeTargetStorageMips;
+
 	/// <summary>Where draws land in the target, and what shaders read as <c>Source( Viewport )</c>: x, y, width, height.</summary>
 	public Num.Vector4 Viewport { get; set; }
 
@@ -94,7 +97,7 @@ public sealed class GraphicsContext
 	{
 		List = list;
 		rendering = false;
-		scopeTargetMips = scopeDepthMips = 0;
+		scopeTargetMips = scopeDepthMips = scopeTargetStorageMips = 0;
 		Target = default;
 		Depth = default;
 		DepthSlice = 0;
@@ -268,7 +271,7 @@ public sealed class GraphicsContext
 		var depth = new DepthTarget { Texture = Depth, Layer = DepthSlice, Load = LoadOp.Clear, Store = StoreOp.Store };
 		if ( Target.IsValid )
 		{
-			Transition( Target, ImageLayout.ColorTarget );
+			TransitionForWrite( Target, ImageLayout.ColorTarget );
 			List.BeginRendering( [new ColorTarget { Texture = Target, Load = LoadOp.Load, Store = StoreOp.Store, Srgb = SrgbWrite }], depth );
 		}
 		else List.BeginRendering( [], depth );
@@ -571,21 +574,27 @@ public sealed class GraphicsContext
 	TextureHandle targetCopy;
 	readonly List<(string Name, TextureViewHandle View)> sampledTargets = new();
 
-	/// <summary>The target copied (resolved, if it's multisampled) into a texture of its size and format kept for it, readable.</summary>
-	TextureHandle TargetCopy()
+	/// <summary>
+	/// The target copied (resolved, if it's multisampled) into a texture of its size, format and mips kept for it, readable:
+	/// every mip with <paramref name="allMips"/> (a binding of the whole target), else mip 0 alone (views of that mip).
+	/// </summary>
+	TextureHandle TargetCopy( bool allMips )
 	{
 		EndScope();
 		var info = gpu.InfoOf( Target );
-		if ( !targetCopy.IsValid || gpu.InfoOf( targetCopy ) is var kept && (kept.Width != info.Width || kept.Height != info.Height || kept.Format != info.Format) )
+		var mips = info.Samples > 1 ? 1 : Math.Max( info.Mips, 1 );
+		if ( !targetCopy.IsValid || gpu.InfoOf( targetCopy ) is var kept && (kept.Width != info.Width || kept.Height != info.Height || kept.Format != info.Format || kept.Mips != mips) )
 		{
 			if ( targetCopy.IsValid )
 			{
 				owned.Remove( targetCopy );
-				layouts.Remove( targetCopy );
+				Forget( targetCopy );
 				gpu.Destroy( targetCopy );
 			}
 
-			targetCopy = gpu.CreateTexture( TextureInfo.RenderTarget( info.Width, info.Height, info.Format, name: "Sampled target" ) );
+			var copyInfo = TextureInfo.RenderTarget( info.Width, info.Height, info.Format, name: "Sampled target" );
+			copyInfo.Mips = mips;
+			targetCopy = gpu.CreateTexture( copyInfo );
 			SetLayout( targetCopy, ImageLayout.Undefined );
 			owned.Add( targetCopy );
 		}
@@ -595,7 +604,11 @@ public sealed class GraphicsContext
 		Transition( Target, ImageLayout.CopySource );
 		TransitionForWrite( targetCopy, ImageLayout.CopyDestination );
 		if ( info.Samples > 1 ) List.ResolveTexture( Target, targetCopy );
-		else List.CopyTexture( Target, targetCopy, 0, 1 );
+		else
+		{
+			for ( int mip = 0; mip < (allMips ? mips : 1); mip++ ) List.CopyTexture( Target, targetCopy, mip, 1 );
+		}
+
 		Transition( targetCopy, ImageLayout.ShaderRead );
 		return targetCopy;
 	}
@@ -1206,7 +1219,7 @@ public sealed class GraphicsContext
 		foreach ( var (name, value) in attributes.Values )
 		{
 			if ( value is not TextureHandle texture || texture != deferredChain.Chain ) continue;
-			if ( (variant is not null || shader is not null) && !Reads( variant ?? drawer.Variant( shader, attributes, mode ), name ) ) continue;
+			if ( (variant is not null || shader is not null) && Kind( variant ?? drawer.Variant( shader, attributes, mode ), name ) is null ) continue;
 			BuildDeferredChain();
 			return;
 		}
@@ -1482,7 +1495,8 @@ public sealed class GraphicsContext
 		if ( dispatched.Count > 0 ) ReadableAfterDispatches( attributes );
 
 		var samplesDepth = false;
-		ulong targetMips = 0, depthMips = 0;
+		ulong targetMips = 0, depthMips = 0, targetStorageMips = 0;
+		var reflected = variant;
 		var known = false;
 		for ( int i = 0; i < ReadableKept && !known; i++ ) known = ReferenceEquals( readableSets[i], attributes ) && readableRevisions[i] == attributes.Revision && readableEpochs[i] == layoutEpoch;
 		if ( !known )
@@ -1498,13 +1512,30 @@ public sealed class GraphicsContext
 				else if ( value is TextureViewHandle mipView && viewMips.TryGetValue( mipView, out var of ) ) (texture, mip, view) = (of.Texture, of.Mip, mipView);
 				else continue;
 
+				// How the shader binds it: sampled or as a storage image (none for a surface, which reads no targets)
+				var kind = shader is null ? null : Kind( reflected ??= drawer.Variant( shader, attributes, mode ), name );
+				var storage = kind == ShaderResourceKind.StorageTexture;
 				if ( texture == Target || texture == Depth )
 				{
 					targets = true;
-					if ( shader is null || !Reads( variant ?? drawer.Variant( shader, attributes, mode ), name ) ) continue;
+					if ( kind is null ) continue;
+					var attached = texture == Target || depth != DepthUse.None;
+
+					// A storage image of an attachment: another mip of the colour target in General while the scope is open;
+					// the mip drawn into, or the depth drawn with, can't be written beside the draw
+					if ( storage && attached )
+					{
+						if ( texture == Target && mip > 0 && mip < 64 )
+						{
+							targetStorageMips |= 1UL << mip;
+							continue;
+						}
+
+						throw new InvalidOperationException( $"{name} writes a target being drawn to." );
+					}
 
 					// Another mip than the one drawn to is sampled in place, in ShaderRead while the scope is open
-					if ( mip > 0 && mip < 64 && (texture == Target || depth != DepthUse.None) )
+					if ( mip > 0 && mip < 64 && attached )
 					{
 						if ( texture == Target ) targetMips |= 1UL << mip;
 						else depthMips |= 1UL << mip;
@@ -1527,9 +1558,12 @@ public sealed class GraphicsContext
 					}
 				}
 
-				if ( Layout( texture ) == ImageLayout.ShaderRead ) continue;
+				// A storage image goes to General, where its descriptor has it; and isn't kept readable
+				var wanted = storage ? ImageLayout.General : ImageLayout.ShaderRead;
+				targets |= storage;
+				if ( Layout( texture ) == wanted ) continue;
 				EndScope();
-				Transition( texture, ImageLayout.ShaderRead );
+				Transition( texture, wanted );
 			}
 
 			if ( !targets )
@@ -1540,33 +1574,47 @@ public sealed class GraphicsContext
 			}
 		}
 
+		// Each in the shape it was bound in: the whole copy for the whole target, the copy's mip 0 view (the same format)
+		// for a mip 0 view
 		if ( sampledTargets.Count > 0 )
 		{
-			var copy = TargetCopy();
-			foreach ( var (name, _) in sampledTargets ) attributes.Set( name, copy );
+			var whole = false;
+			foreach ( var (_, view) in sampledTargets ) whole |= !view.IsValid;
+			var copy = TargetCopy( whole );
+			foreach ( var (name, view) in sampledTargets )
+			{
+				if ( view.IsValid ) attributes.Set( name, MipView( copy, 0 ) );
+				else attributes.Set( name, copy );
+			}
 		}
 
 		// A depth-writing scope also takes depth-test-only draws unless they sample the attachment; a scope takes draws
 		// sampling only the attachments' mips it has readable
-		var mipsReadable = (targetMips & ~scopeTargetMips) == 0 && (depthMips & ~scopeDepthMips) == 0;
+		var mipsReadable = (targetMips & ~scopeTargetMips) == 0 && (depthMips & ~scopeDepthMips) == 0 && (targetStorageMips & ~scopeTargetStorageMips) == 0;
 		if ( rendering && mipsReadable && (scopeDepth == depth || scopeDepth == DepthUse.Write && depth == DepthUse.ReadOnly && !samplesDepth) ) return depth == DepthUse.None ? Format.Unknown : depthFormat;
 		EndScope();
 
 		var depthTarget = default( DepthTarget );
 		if ( depth != DepthUse.None )
 		{
+			// A scope loads what the scope before it stored: a written depth waits for it even in the same layout (a
+			// read-only one stores nothing, and one after a written one changes layout)
 			var layout = depth == DepthUse.Write ? ImageLayout.DepthTarget : ImageLayout.DepthReadOnly;
-			Transition( Depth, layout );
+			if ( depth == DepthUse.Write ) TransitionForWrite( Depth, layout );
+			else Transition( Depth, layout );
 			MaskBarriers( Depth, depthMips, layout, ImageLayout.ShaderRead );
 			depthTarget = new DepthTarget { Texture = Depth, Layer = DepthSlice, Load = LoadOp.Load, Store = depth == DepthUse.ReadOnly ? StoreOp.None : StoreOp.Store, ReadOnly = depth == DepthUse.ReadOnly };
 		}
 
 		scopeDepthMips = depthMips;
 		scopeTargetMips = targetMips;
+		scopeTargetStorageMips = targetStorageMips;
 		if ( Target.IsValid )
 		{
-			Transition( Target, ImageLayout.ColorTarget );
+			// The colour too, loaded after the last scope's store to it (a split scope's stays in ColorTarget)
+			TransitionForWrite( Target, ImageLayout.ColorTarget );
 			MaskBarriers( Target, targetMips, ImageLayout.ColorTarget, ImageLayout.ShaderRead );
+			MaskBarriers( Target, targetStorageMips, ImageLayout.ColorTarget, ImageLayout.General );
 			List.BeginRendering( [new ColorTarget { Texture = Target, Load = LoadOp.Load, Store = StoreOp.Store, Srgb = SrgbWrite }], depthTarget );
 		}
 		else List.BeginRendering( [], depthTarget );
@@ -1601,15 +1649,15 @@ public sealed class GraphicsContext
 		return false;
 	}
 
-	/// <summary>Whether a variant binds the texture set under <paramref name="name"/>.</summary>
-	static bool Reads( ShaderVariant variant, string name )
+	/// <summary>How a variant binds the texture set under <paramref name="name"/>: sampled, as a storage image, or not at all (null).</summary>
+	static ShaderResourceKind? Kind( ShaderVariant variant, string name )
 	{
 		foreach ( var resource in variant is null ? default : variant.ResourceSpan )
 		{
-			if ( resource.Kind is ShaderResourceKind.Texture or ShaderResourceKind.StorageTexture && string.Equals( resource.Name, name, StringComparison.OrdinalIgnoreCase ) ) return true;
+			if ( resource.Kind is ShaderResourceKind.Texture or ShaderResourceKind.StorageTexture && string.Equals( resource.Name, name, StringComparison.OrdinalIgnoreCase ) ) return resource.Kind;
 		}
 
-		return false;
+		return null;
 	}
 
 	void EndScope()
@@ -1620,8 +1668,9 @@ public sealed class GraphicsContext
 
 		// The attachments' mips sampled in place go back to their textures' tracked layouts
 		if ( scopeTargetMips != 0 ) MaskBarriers( Target, scopeTargetMips, ImageLayout.ShaderRead, ImageLayout.ColorTarget );
+		if ( scopeTargetStorageMips != 0 ) MaskBarriers( Target, scopeTargetStorageMips, ImageLayout.General, ImageLayout.ColorTarget );
 		if ( scopeDepthMips != 0 ) MaskBarriers( Depth, scopeDepthMips, ImageLayout.ShaderRead, scopeDepth == DepthUse.Write ? ImageLayout.DepthTarget : ImageLayout.DepthReadOnly );
-		scopeTargetMips = scopeDepthMips = 0;
+		scopeTargetMips = scopeDepthMips = scopeTargetStorageMips = 0;
 	}
 
 	ImageLayout Layout( TextureHandle texture ) => layouts.TryGetValue( texture, out var layout ) ? layout : ImageLayout.ShaderRead;

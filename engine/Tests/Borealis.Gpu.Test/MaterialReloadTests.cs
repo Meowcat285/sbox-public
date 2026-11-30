@@ -122,8 +122,8 @@ public class MaterialReloadTests : GpuTest
 		var second = converted.Texture( "g_tColor" );
 		Assert.IsNotNull( second );
 		Assert.AreSame( second, twoSided.Texture( "g_tColor" ), "the copy takes B too" );
-		Assert.AreEqual( 0, backend.TextureLife( First ).Holders, "A is let go" );
-		Assert.AreEqual( 2, backend.TextureLife( Second ).Holders, "B is held by each" );
+		Assert.AreEqual( default, backend.TextureLife( First ), "A is let go: held by nothing, pinned by nothing, freed" );
+		Assert.AreEqual( (2, false), backend.TextureLife( Second ), "B is held by each" );
 
 		Assert.IsTrue( backend.ReloadMaterialFrom( Held, Colored( Second ) ) );
 		Assert.AreEqual( 2, backend.TextureLife( Second ).Holders, "reloaded again, each still holds it once" );
@@ -131,8 +131,95 @@ public class MaterialReloadTests : GpuTest
 		Assert.IsTrue( backend.ReloadMaterialFrom( Held, Colored( null ) ) );
 		Assert.IsNull( converted.Texture( "g_tColor" ) );
 		Assert.IsNull( twoSided.Texture( "g_tColor" ), "the copy's is empty too" );
-		Assert.AreEqual( 0, backend.TextureLife( Second ).Holders );
+		Assert.AreEqual( default, backend.TextureLife( Second ), "B is freed" );
 		Device.WaitIdle();
+	}
+
+	/// <summary>
+	/// A material loaded for good (<see cref="BackendDevice.LoadMaterial(string)"/>) holds the textures it reads rather than
+	/// pinning them, so a reload that replaces one frees it.
+	/// </summary>
+	[TestMethod]
+	public void APinnedMaterialsReplacedTextureIsFreed()
+	{
+		using var backend = new BackendDevice( Device );
+		backend.ReadAhead( Held, Colored( First ) );
+		if ( backend.LoadMaterial( Held ) is not ConvertedMaterial converted ) { Assert.Inconclusive( "standard isn't drawn as a surface here" ); return; }
+		Assert.AreEqual( (1, false), backend.TextureLife( First ), "held by the material, not pinned" );
+		var freed = backend.TexturesFreed;
+		Assert.IsTrue( backend.ReloadMaterialFrom( Held, Colored( Second ) ) );
+		Assert.AreEqual( default, backend.TextureLife( First ), "A is gone" );
+		Assert.IsTrue( backend.TexturesFreed > freed, "and its image freed" );
+		Assert.IsNotNull( converted.Texture( "g_tColor" ) );
+		Device.WaitIdle();
+	}
+
+	/// <summary>
+	/// A reload one of whose textures can't be read (thrown) changes nothing and holds nothing it read, each time it's
+	/// tried; a reload without it takes the file, and released the material holds nothing.
+	/// </summary>
+	[TestMethod]
+	public void AReloadWithAnUnreadableTextureChangesNothing()
+	{
+		const string corrupt = "materials/test/held_reload_corrupt.vtex";
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-held-reload-corrupt-{Guid.NewGuid():N}" );
+		System.IO.Directory.CreateDirectory( System.IO.Path.Combine( folder, "materials", "test" ) );
+		System.IO.File.WriteAllText( System.IO.Path.Combine( folder, "materials", "test", "held_reload_corrupt.vtex_c" ), "version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 1\n" );
+		try
+		{
+			using var backend = new BackendDevice( Device );
+			backend.Content.Add( folder );
+			backend.ReadAhead( Held, Colored( First ) );
+			if ( backend.ModelMaterial( Held ) is not ConvertedMaterial converted ) { Assert.Inconclusive( "standard isn't drawn as a surface here" ); return; }
+			var first = converted.Texture( "g_tColor" );
+			var both = WithTextures( "shaders/standard.shader", new Dictionary<string, string> { ["g_tColor"] = Second, ["g_tNormal"] = corrupt } );
+
+			Assert.ThrowsException<System.IO.InvalidDataException>( () => backend.ReloadMaterialFrom( Held, both ) );
+			Assert.AreSame( first, converted.Texture( "g_tColor" ), "the surface is as it was" );
+			Assert.AreEqual( (1, false), backend.TextureLife( First ), "still held as it was" );
+			Assert.AreEqual( 0, backend.TextureLife( Second ).Holders, "the texture read before the bad one isn't held" );
+			Assert.AreEqual( 0, backend.TextureLife( corrupt ).Holders, "nor the bad one" );
+
+			// Tried again it's read again (nothing kept its placeholder), and changes nothing again
+			Assert.ThrowsException<System.IO.InvalidDataException>( () => backend.ReloadMaterialFrom( Held, both ) );
+			Assert.AreSame( first, converted.Texture( "g_tColor" ) );
+			Assert.AreEqual( 0, backend.TextureLife( Second ).Holders );
+			Assert.AreEqual( 0, backend.TextureLife( corrupt ).Holders );
+
+			Assert.IsTrue( backend.ReloadMaterialFrom( Held, Colored( Second ) ), "without the bad one it takes the file" );
+			Assert.AreNotSame( first, converted.Texture( "g_tColor" ) );
+			Assert.AreEqual( 0, backend.TextureLife( First ).Holders );
+			backend.ReleaseModelMaterial( Held );
+			Assert.AreEqual( 0, backend.TextureLife( Second ).Holders, "released, it holds nothing" );
+			Assert.AreEqual( 0, backend.TextureLife( corrupt ).Holders );
+			Device.WaitIdle();
+		}
+		finally
+		{
+			System.IO.Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>A reload notice for a material that isn't loaded (the engine sends one for every reloaded path) reads nothing.</summary>
+	[TestMethod]
+	public void AReloadOfAMaterialNotLoadedReadsNothing()
+	{
+		var empty = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-held-reload-unread-{Guid.NewGuid():N}" );
+		System.IO.Directory.CreateDirectory( empty );
+		try
+		{
+			var asked = new List<string>();
+			var content = new ContentFiles( empty ) { Resolve = name => { lock ( asked ) asked.Add( name ); return null; } };
+			using var backend = new BackendDevice( Device, content );
+			lock ( asked ) asked.Clear();
+			Assert.IsFalse( backend.ReloadMaterial( "materials/test/not_loaded.vmat" ) );
+			lock ( asked ) Assert.IsFalse( asked.Any( a => a.Contains( "not_loaded", StringComparison.OrdinalIgnoreCase ) ), string.Join( ", ", asked ) );
+			Device.WaitIdle();
+		}
+		finally
+		{
+			System.IO.Directory.Delete( empty, true );
+		}
 	}
 
 	/// <summary>
@@ -191,19 +278,43 @@ public class MaterialReloadTests : GpuTest
 		Device.WaitIdle();
 	}
 
+	/// <summary>Shader modules that are still compiling every shader until <see cref="Ready"/>, then give opaque render states.</summary>
+	sealed class CompilingModules : Borealis.Source2.Shaders.IShaderModules
+	{
+		public volatile bool Ready;
+		public bool Has( Borealis.Source2.Shaders.ShaderFile shader ) => true;
+		public Borealis.Source2.Shaders.ModuleProgram Compile( Borealis.Source2.Shaders.ShaderFile shader, Borealis.Source2.Shaders.ShaderMode mode, ReadOnlySpan<int> features, Func<string, int?> dynamicCombos, Func<string, int?> attributes ) => Ready ? null : Borealis.Source2.Shaders.ModuleProgram.Pending;
+		public IReadOnlyList<(int State, Borealis.Source2.Shaders.ShaderVariable Variable)> PixelRenderStates( Borealis.Source2.Shaders.ShaderFile shader, Borealis.Source2.Shaders.ShaderMode mode, ReadOnlySpan<int> features ) => Ready ? [] : null;
+		public Borealis.Source2.Shaders.ShaderFile Describe( string compiledPath ) => null;
+		public bool CoveredByStandardSurface( Borealis.Source2.Shaders.ShaderFile shader ) => true;
+	}
+
 	/// <summary>
-	/// A stand-in decision made while the material's pixel state was still compiling (no stand-in yet) is made again once
-	/// more stages have compiled; a decision made with it known stays until the material's layout changes.
+	/// A package material asked for its stand-in while its pixel state is still compiling has none, asked again it still
+	/// has none, and once the compile is done (modules that don't count their stages, so nothing but the next ask tells) it
+	/// has one, kept from then on.
 	/// </summary>
 	[TestMethod]
-	public void APendingStandInDecisionIsMadeAgainAsStagesCompile()
+	public void APendingStandInIsMadeOnceItsShaderIsReady()
 	{
-		var undecided = new BackendDevice.CompilingStandIn( 3, 10, null );
-		Assert.IsTrue( undecided.Current( 3, 10 ), "nothing compiled since: kept" );
-		Assert.IsFalse( undecided.Current( 3, 11 ), "a stage compiled: asked again" );
+		using var backend = new BackendDevice( Device );
+		if ( ContentFiles.FindGame().TryRead( "shaders/ui_borderwrap.shader" ) is not { } compiled ) { Missing.Content( "No compiled game shader" ); return; }
+		if ( !backend.Surfaces.HasConversions ) { Assert.Inconclusive( "no surfaces here" ); return; }
+		var shader = Borealis.Source2.Shaders.ShaderFile.ReadOutdated( EmbeddedSourceTests.Outdated( compiled, null ), "shaders/standin_pending_test.shader" );
+		if ( shader.Outdated is null || shader.Modes.Count == 0 ) { Assert.Inconclusive( "the shader isn't read as outdated" ); return; }
+		backend.Shaders.Load( BackendDevice.CompilingStandInShader );
+		var modules = new CompilingModules();
+		backend.Shaders.Modules = modules;
 
-		var decided = new BackendDevice.CompilingStandIn( 3, -1, null );
-		Assert.IsTrue( decided.Current( 3, 11 ), "decided: kept as stages compile" );
-		Assert.IsFalse( decided.Current( 4, 11 ), "the layout changed: made again" );
+		var file = WithTextures( shader.Name, new Dictionary<string, string>() );
+		using var material = new BackendMaterial( "standin_pending_test", shader, file, null );
+		Assert.IsNull( backend.CompilingStandInFor( material ), "compiling: no stand-in yet" );
+		Assert.IsNull( backend.CompilingStandInFor( material ), "still compiling" );
+
+		modules.Ready = true;
+		var standIn = backend.CompilingStandInFor( material );
+		Assert.IsNotNull( standIn, "ready: the stand-in is made" );
+		Assert.AreSame( standIn, backend.CompilingStandInFor( material ), "and kept" );
+		Device.WaitIdle();
 	}
 }

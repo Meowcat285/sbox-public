@@ -530,6 +530,15 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 		return -1;
 	}
 
+	/// <summary>The textures <paramref name="file"/> gives this material's texture fields, by path: what <see cref="Reload(MaterialFile, FeatureRules, Func{string, GpuTexture})"/> loads.</summary>
+	internal IEnumerable<string> TexturesTaken( MaterialFile file )
+	{
+		foreach ( var field in layout.Fields )
+		{
+			if ( field.IsTexture && Lookup( field, file.Textures, out _ ) is { } texture ) yield return texture;
+		}
+	}
+
 	// The texture a field takes from a file's textures, with the variable that names it
 	static string Lookup( MaterialField field, IReadOnlyDictionary<string, string> textures, out string variable )
 	{

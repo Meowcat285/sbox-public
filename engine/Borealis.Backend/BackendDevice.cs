@@ -88,7 +88,16 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// Read a loaded material's compiled file (and its shader and textures) again, after it changed on disk; draws pick
 	/// the new one up. Values set in code stay. Call between frames. False when it isn't loaded.
 	/// </summary>
-	public bool ReloadMaterial( string path ) => ReloadMaterialFrom( path, Content.TryRead( path ) is { } data ? ReadMaterial( data ) : null );
+	public bool ReloadMaterial( string path )
+	{
+		// Asked of every reloaded material path: read only those loaded here
+		lock ( sharedMaterials )
+		{
+			if ( !sharedMaterials.ContainsKey( path ) ) return false;
+		}
+
+		return ReloadMaterialFrom( path, Content.TryRead( path ) is { } data ? ReadMaterial( data ) : null );
+	}
 
 	/// <summary>
 	/// <see cref="ReloadMaterial(string)"/> with the file read (null when it isn't there or can't be read). The textures the
@@ -109,7 +118,18 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		// what it read
 		var holds = new List<string>();
 		var twoSidedHolds = twoSided is null ? null : new List<string>();
-		var reloaded = ReloadFileMaterial( path, file, loaded, twoSided, holds, twoSidedHolds );
+		Reloaded reloaded;
+		try
+		{
+			reloaded = ReloadFileMaterial( path, file, loaded, twoSided, holds, twoSidedHolds );
+		}
+		catch
+		{
+			// A texture that couldn't be read (thrown once, then drawn as the placeholder): nothing took what was read
+			ReleaseTextures( [.. holds, .. twoSidedHolds ?? []] );
+			throw;
+		}
+
 		List<string> release = null;
 		lock ( sharedMaterials )
 		{
@@ -154,13 +174,18 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		ShaderFile shader = null;
 		string why = file is null ? "isn't there or can't be read here, so it draws nothing" : null;
 		if ( file is not null ) file = WithShader( path, file, out shader, ref why );
-		material.Reload( shader, file, file is null ? null : HeldTextures( file, holds ) );
+
+		// Every texture read before either takes any, so one that can't be read leaves both as they were
+		var copy = twoSided as BackendMaterial;
+		var textures = file is null ? null : HeldTextures( file, holds );
+		var copyTextures = file is null || copy is null ? null : HeldTextures( file, twoSidedHolds );
+		material.Reload( shader, file, textures );
 		material.FellBack = why;
 		lock ( tracked ) tracked.AddOrUpdate( material, asked );
 
 		// Its two-sided copy (LoadTwoSidedMaterial) with it, keeping the feature set in code
-		if ( twoSided is not BackendMaterial copy ) return Reloaded.One;
-		copy.Reload( shader, file, file is null ? null : HeldTextures( file, twoSidedHolds ) );
+		if ( copy is null ) return Reloaded.One;
+		copy.Reload( shader, file, copyTextures );
 		copy.FellBack = why;
 		lock ( tracked ) tracked.AddOrUpdate( copy, asked );
 		return Reloaded.Both;
@@ -181,26 +206,42 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		var ruled = WithFeatureRules( file );
 		var rules = ConvertedMaterial.RulesFor( compiled, ruled.Shader );
 		var shader = converted.Fallback is not null || twoSided?.Fallback is not null ? Shaders.Load( file.Shader ) : null;
-		Apply( converted, holds );
-		if ( twoSided?.Shader != compiled.Path ) return Reloaded.One;
-		Apply( twoSided, twoSidedHolds );
+		if ( twoSided?.Shader != compiled.Path ) twoSided = null;
+
+		// Every texture the fields take, and the .shader materials', read before any material takes one: one that can't be
+		// read leaves them all as they were
+		var textures = Prepare( converted, holds );
+		var twoSidedTextures = twoSided is null ? default : Prepare( twoSided, twoSidedHolds );
+		Apply( converted, textures );
+		if ( twoSided is null ) return Reloaded.One;
+		Apply( twoSided, twoSidedTextures );
 		return Reloaded.Both;
 
-		void Apply( ConvertedMaterial material, List<string> held )
+		(Dictionary<string, GpuTexture> Fields, Dictionary<string, BackendTexture> Fallback) Prepare( ConvertedMaterial material, List<string> held )
 		{
+			var fields = new Dictionary<string, GpuTexture>( StringComparer.OrdinalIgnoreCase );
 			var outer = collectingTextures;
 			collectingTextures = held;
 			try
 			{
-				material.Reload( ruled, rules, MaterialTextureFile );
+				foreach ( var texture in material.TexturesTaken( ruled ) )
+				{
+					if ( !fields.ContainsKey( texture ) ) fields[texture] = MaterialTextureFile( texture );
+				}
 			}
 			finally
 			{
 				collectingTextures = outer;
 			}
 
+			return (fields, material.Fallback is null || shader is null ? null : HeldTextures( file, held ));
+		}
+
+		void Apply( ConvertedMaterial material, (Dictionary<string, GpuTexture> Fields, Dictionary<string, BackendTexture> Fallback) textures )
+		{
+			material.Reload( ruled, rules, textures.Fields.GetValueOrDefault );
 			if ( material.Fallback is not { } fallback ) return;
-			fallback.Reload( shader, file, shader is null ? null : HeldTextures( file, held ) );
+			fallback.Reload( shader, file, textures.Fallback );
 			lock ( tracked ) tracked.AddOrUpdate( fallback, new AskedFor( path, file ) );
 		}
 	}
@@ -262,7 +303,18 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			// now in place of the ones it read before; any other pins them, as it did when it was made
 			var life = HeldBy( asked.Path, material );
 			var holds = life is null ? null : new List<string>();
-			material.Reload( loaded, file, HeldTextures( file, holds ) );
+			Dictionary<string, BackendTexture> textures;
+			try
+			{
+				textures = HeldTextures( file, holds );
+			}
+			catch
+			{
+				if ( holds is not null ) ReleaseTextures( holds );
+				throw;
+			}
+
+			material.Reload( loaded, file, textures );
 			if ( holds is null ) continue;
 			List<string> release = holds;
 			lock ( sharedMaterials )
@@ -2009,8 +2061,23 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		lock ( sharedMaterials )
 		{
 			if ( twoSidedMaterials.TryGetValue( path, out var material ) ) return material;
-			LifeOf( path ).Pinned = true;
-			material = LoadFileMaterial( path );
+			var life = LifeOf( path );
+			life.Pinned = true;
+
+			// Its textures held by it, as its reloads' are, so a reload that replaces them lets them go
+			var holds = new List<string>();
+			var outer = collectingTextures;
+			collectingTextures = holds;
+			try
+			{
+				material = LoadFileMaterial( path );
+			}
+			finally
+			{
+				collectingTextures = outer;
+			}
+
+			if ( material is not null ) (life.Holds ??= new())[material] = holds;
 			SetFeaturesOnMaterial( material, new Dictionary<string, int> { [BackendMaterial.RenderBackfaces] = 1 } );
 			return twoSidedMaterials[path] = material;
 		}
@@ -2025,10 +2092,21 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		path ??= "";
 		lock ( sharedMaterials )
 		{
-			// Asked for by something other than a model's draws: kept for good
-			LifeOf( path ).Pinned = true;
+			// Asked for by something other than a model's draws: kept for good, and the textures it reads held by it (not
+			// pinned), so a reload that replaces them lets them go
+			var life = LifeOf( path );
+			life.Pinned = true;
 			if ( sharedMaterials.TryGetValue( path, out var material ) ) return material;
-			return sharedMaterials[path] = LoadFileMaterial( path );
+			var outer = collectingTextures;
+			collectingTextures = life.Textures ??= new List<string>();
+			try
+			{
+				return sharedMaterials[path] = LoadFileMaterial( path );
+			}
+			finally
+			{
+				collectingTextures = outer;
+			}
 		}
 	}
 
@@ -2338,10 +2416,11 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	internal void CountCompilingStandIn() => Interlocked.Increment( ref compilingStandInDraws );
 
 	// What a material's stand-in was made from: its layout's version, and while its pixel state was still compiling (no
-	// stand-in yet), the stages compiled by then, so it's looked at again once more have
-	internal sealed record CompilingStandIn( int LayoutVersion, int Undecided, SurfaceMaterial Material )
+	// stand-in yet), the stages compiled by then, so it's looked at again once more have. Modules that don't count their
+	// compiled stages (Compiled -1) have it looked at again on every ask while it's undecided
+	internal sealed record CompilingStandIn( int LayoutVersion, bool Decided, long Compiled, SurfaceMaterial Material )
 	{
-		public bool Current( int layoutVersion, int compiled ) => LayoutVersion == layoutVersion && (Undecided < 0 || Undecided == compiled);
+		public bool Current( int layoutVersion, long compiled ) => LayoutVersion == layoutVersion && (Decided || (compiled >= 0 && Compiled == compiled));
 	}
 
 	readonly ConditionalWeakTable<BackendMaterial, CompilingStandIn> compilingStandIns = new();
@@ -2358,21 +2437,21 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	{
 		if ( !CompilingStandIns ) return null;
 		var version = material.LayoutVersion;
-		var compiled = (Shaders.Modules as PassModules)?.StagesCompiled ?? 0;
+		var compiled = Shaders.Modules is PassModules passes ? passes.StagesCompiled : -1L;
 		if ( compilingStandIns.TryGetValue( material, out var known ) && known.Current( version, compiled ) ) return known.Material;
 		lock ( compilingStandIns )
 		{
 			if ( compilingStandIns.TryGetValue( material, out known ) && known.Current( version, compiled ) ) return known.Material;
 			SurfaceMaterial made = null;
-			var undecided = -1;
+			var decided = true;
 			if ( material.File is { } file && material.Shader is { Outdated: not null, Modes.Count: > 0 } shader && Shaders.Modules is { } modules && modules.CoveredByStandardSurface( shader ) && Surfaces.HasConversions )
 			{
 				var state = Shaders.PixelState( shader, shader.Modes[0].Name, material.Features );
-				if ( state is null ) undecided = compiled;
+				if ( state is null ) decided = false;
 				else if ( !state.Translucent ) made = StandInSurface( material, file );
 			}
 
-			compilingStandIns.AddOrUpdate( material, new CompilingStandIn( version, undecided, made ) );
+			compilingStandIns.AddOrUpdate( material, new CompilingStandIn( version, decided, compiled, made ) );
 			return made;
 		}
 	}
