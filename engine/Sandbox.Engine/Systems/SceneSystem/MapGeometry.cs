@@ -171,6 +171,9 @@ internal sealed class MapGeometry
 				var mesh = MeshFor( path, out var pending );
 				if ( pending ) continue;
 
+				// Its file isn't there (yet): still waited for, asked again when the content changes or its wait is over
+				if ( mesh is null && gpu.AsyncModels && gpu.ModelMissing( path ) ) continue;
+
 				// Read on a worker, as the mesh was (already, unless models load at once)
 				var file = mesh is null ? null : gpu.ReadModel( path );
 				if ( file is { IsCompleted: false } ) continue;
@@ -206,7 +209,7 @@ internal sealed class MapGeometry
 			if ( meshes.TryGetValue( path, out var mesh ) ) return mesh;
 
 			mesh = gpu.AsyncModels ? gpu.LoadModelAsync( path, ulong.MaxValue, out pending, pin: false ) : gpu.LoadModel( path, ulong.MaxValue );
-			if ( pending ) return null;
+			if ( pending || (mesh is null && gpu.AsyncModels && gpu.ModelMissing( path )) ) return null;
 
 			meshes[path] = mesh;
 			gpu.HoldModel( mesh );
@@ -342,10 +345,34 @@ internal sealed class MapGeometry
 
 			if ( calls.Count == 0 || source.Meshes.Count == 0 ) return;
 
-			var origin = map.Origin;
-			var transforms = FragmentTransforms( source, origin );
+			var draws = mesh.DrawsForLod( 0 );
+			var groups = GroupFragments( source, mesh, file, calls, map.Origin );
+			foreach ( var (first, fragments) in groups.Values )
+			{
+				var groupMesh = groups.Count == 1 && first == 0 ? mesh : new BorealisMesh( mesh.Geometry, mesh.Bounds, [[draws[first]]], [] );
+				var lightmapped = (calls[FirstCall( file, draws[first].Mesh ) + draws[first].DrawCall].Call.Flags & MeshDrawFlags.BakedLightingFromLightmap) != 0;
+				var aggregate = new AggregateObject( groupMesh, fragments.ToArray() )
+				{
+					Lightmapped = lightmapped,
+					CastShadows = ((ObjectTypeFlags)source.Flags & ObjectTypeFlags.NoShadows) == 0,
+					IsStatic = true,
+					IsWorld = true,
+				};
 
-			// Fragments by the buffers their draws bind, the first such draw's index (what the group's mesh draws) beside them
+				if ( lightmapped ) aggregate.LightmapAttributes = Lightmaps();
+				Add( aggregate );
+			}
+		}
+
+		/// <summary>
+		/// An aggregate's fragments by the buffers their draws bind, the first such draw's index among the mesh's LOD 0 draws
+		/// (what the group's mesh draws) beside them. <paramref name="calls"/> are the model's draw calls numbered across its
+		/// meshes. A fragment whose draw isn't one of the mesh's is left out.
+		/// </summary>
+		internal static Dictionary<(int Mesh, int Vertices, int Indices), (int First, List<AggregateObject.FragmentDraw> Fragments)> GroupFragments(
+			WorldAggregate source, BorealisMesh mesh, ModelFile file, List<(int Mesh, MeshDrawCall Call)> calls, Vector3 origin )
+		{
+			var transforms = FragmentTransforms( source, origin );
 			var draws = mesh.DrawsForLod( 0 );
 			var groups = new Dictionary<(int Mesh, int Vertices, int Indices), (int First, List<AggregateObject.FragmentDraw> Fragments)>();
 			for ( int i = 0; i < source.Meshes.Count; i++ )
@@ -400,21 +427,7 @@ internal sealed class MapGeometry
 				} );
 			}
 
-			foreach ( var (first, fragments) in groups.Values )
-			{
-				var groupMesh = groups.Count == 1 && first == 0 ? mesh : new BorealisMesh( mesh.Geometry, mesh.Bounds, [[draws[first]]], [] );
-				var lightmapped = (calls[FirstCall( file, draws[first].Mesh ) + draws[first].DrawCall].Call.Flags & MeshDrawFlags.BakedLightingFromLightmap) != 0;
-				var aggregate = new AggregateObject( groupMesh, fragments.ToArray() )
-				{
-					Lightmapped = lightmapped,
-					CastShadows = ((ObjectTypeFlags)source.Flags & ObjectTypeFlags.NoShadows) == 0,
-					IsStatic = true,
-					IsWorld = true,
-				};
-
-				if ( lightmapped ) aggregate.LightmapAttributes = Lightmaps();
-				Add( aggregate );
-			}
+			return groups;
 		}
 
 		/// <summary>

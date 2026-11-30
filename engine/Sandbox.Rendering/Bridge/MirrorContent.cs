@@ -67,7 +67,7 @@ internal static class MirrorContent
 	/// The compiled model a model file draws as: its own, or the error model for one that isn't there or failed to load, as
 	/// native's resource system binds it.
 	/// </summary>
-	static string FilePath( Model model )
+	internal static string FilePath( Model model )
 	{
 		var path = model?.ResourcePath;
 		if ( string.IsNullOrEmpty( path ) ) return path;

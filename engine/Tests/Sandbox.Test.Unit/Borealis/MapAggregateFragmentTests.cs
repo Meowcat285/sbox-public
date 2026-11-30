@@ -52,6 +52,37 @@ public class MapAggregateFragmentTests
 		foreach ( var transform in bare ) AreAt( origin, transform, "no table: every fragment at the origin" );
 	}
 
+	/// <summary>
+	/// A flagged fragment whose draw isn't the model's still takes its table entry: the flagged fragment after it, drawn,
+	/// is placed by the next entry, with the map's origin on top.
+	/// </summary>
+	[TestMethod]
+	public void AFragmentWithASkippedDrawTakesItsTransform()
+	{
+		var content = Borealis.Source2.ContentFiles.FindGame();
+		if ( content.Find( "models/dev/box.vmdl" ) is null ) Assert.Inconclusive( "No compiled core content" );
+		var file = Borealis.Source2.Models.ModelFile.Load( content, "models/dev/box.vmdl" );
+		var calls = new System.Collections.Generic.List<(int Mesh, Borealis.Source2.Models.MeshDrawCall Call)>();
+		foreach ( var m in file.Meshes )
+		{
+			foreach ( var c in m.DrawCalls ) calls.Add( (m.Index, c) );
+		}
+
+		var first = calls[0];
+		var mesh = new Borealis.RenderMesh( null, new BBox( new Vector3( -1 ), new Vector3( 1 ) ), [[new Borealis.RenderMesh.Draw( first.Mesh, 0, 0, first.Call.IndexCount, first.Call.VertexCount, 0, null )]] );
+		var source = new WorldAggregate
+		{
+			Meshes = [new AggregateMesh( 9999, N4.One, N3.Zero, N3.One, 0, true ), new AggregateMesh( 0, N4.One, N3.Zero, N3.One, 0, true )],
+			FragmentTransforms = [NMatrix.CreateTranslation( 1, 2, 3 ), NMatrix.CreateTranslation( -5, 0, 0 )],
+		};
+
+		var origin = new Vector3( 100, 200, 300 );
+		var groups = MapGeometry.Instance.GroupFragments( source, mesh, file, calls, origin );
+		var drawn = groups.Values.SelectMany( g => g.Fragments ).ToArray();
+		Assert.AreEqual( 1, drawn.Length, "the skipped draw is left out" );
+		AreAt( origin + new Vector3( -5, 0, 0 ), drawn[0].Transform, "the drawn fragment takes the second entry" );
+	}
+
 	[TestMethod]
 	public void AFragmentsTintMultipliesItsDrawCalls()
 	{

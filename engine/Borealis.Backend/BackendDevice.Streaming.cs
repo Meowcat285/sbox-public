@@ -437,8 +437,24 @@ public sealed partial class BackendDevice
 	{
 		modelReads.TryRemove( new KeyValuePair<string, Task<ModelFile>>( path, read ) );
 		var wait = missingModels.TryGetValue( path, out var before ) ? Math.Min( before.Wait * 2, MissingModelMostSeconds ) : MissingModelSeconds;
-		missingModels[path] = (Content.Version, Stopwatch.GetTimestamp() + (long)(wait * Stopwatch.Frequency), wait);
+
+		// The content as it was when the read began: one mounted while it read, before this, is a change it hasn't seen
+		var content = readContent.TryGetValue( read, out var began ) ? began.Value : Content.Version;
+		missingModels[path] = (content, Stopwatch.GetTimestamp() + (long)(wait * Stopwatch.Frequency), wait);
 	}
+
+	/// <summary>Whether a model's file wasn't there when last read (<see cref="LoadModelAsync"/> said so without pending).</summary>
+	internal bool ModelMissing( string path ) => missingModels.Count > 0 && !string.IsNullOrEmpty( path ) && missingModels.ContainsKey( path );
+
+	/// <summary>
+	/// Whether a model whose file wasn't there is to be read again now (the content changed, or its wait is over): what
+	/// waits for it asks again. On the frame's thread, as <see cref="LoadModelAsync"/>.
+	/// </summary>
+	internal bool MissingModelDue( string path )
+		=> missingModels.Count > 0 && !string.IsNullOrEmpty( path ) && missingModels.TryGetValue( path, out var missing ) && (missing.Content != Content.Version || Stopwatch.GetTimestamp() >= missing.RetryAt);
+
+	// Each model read's content version as it began (StartRead)
+	readonly System.Runtime.CompilerServices.ConditionalWeakTable<Task<ModelFile>, System.Runtime.CompilerServices.StrongBox<(int, long)>> readContent = new();
 
 	/// <summary>
 	/// A model's file changed (a reload): forget what was made of it and its read, so the next ask reads and makes it again.
@@ -947,7 +963,8 @@ public sealed partial class BackendDevice
 		Interlocked.Increment( ref readsPending );
 		Interlocked.Increment( ref modelReadChanges );
 		QueueWorkItem();
-		return Read( () =>
+		var content = new System.Runtime.CompilerServices.StrongBox<(int, long)>( Content.Version );
+		var read = Read( () =>
 		{
 			var admitted = false;
 			try
@@ -962,6 +979,8 @@ public sealed partial class BackendDevice
 				EndWorkItem( admitted );
 			}
 		} );
+		readContent.AddOrUpdate( read, content );
+		return read;
 	}
 
 	// On a worker: the model's file, and its materials' files and textures, read and decoded for the thread that makes them

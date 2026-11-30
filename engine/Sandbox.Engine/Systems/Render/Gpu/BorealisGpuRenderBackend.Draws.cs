@@ -146,6 +146,15 @@ internal sealed partial class BorealisGpuRenderBackend
 		public BufferHandle Vertices, Indices;
 		public ModelDraw[] Draws = [];
 		public System.Collections.Concurrent.ConcurrentQueue<BufferHandle> FreeQueue;
+
+		/// <summary>
+		/// The streamed mesh a file's draws are taken from, held while they're kept (<see cref="BackendDevice.HoldModel"/>) so
+		/// a reload can't free the buffers they name, and the model's revision they were made at; let go through
+		/// <see cref="ReleaseQueue"/>.
+		/// </summary>
+		public Borealis.RenderMesh Source;
+		public int Revision;
+		public System.Collections.Concurrent.ConcurrentQueue<Borealis.RenderMesh> ReleaseQueue;
 		int released;
 
 		/// <summary>
@@ -156,6 +165,7 @@ internal sealed partial class BorealisGpuRenderBackend
 
 		~ModelGeometry()
 		{
+			if ( Source is not null ) ReleaseQueue?.Enqueue( Source );
 			if ( !Release() ) return;
 			if ( Vertices.IsValid ) FreeQueue?.Enqueue( Vertices );
 			if ( Indices.IsValid ) FreeQueue?.Enqueue( Indices );
@@ -171,6 +181,15 @@ internal sealed partial class BorealisGpuRenderBackend
 
 	readonly ConditionalWeakTable<Model, ModelLods> models = new();
 	readonly System.Collections.Concurrent.ConcurrentQueue<BufferHandle> freedModelBuffers = new();
+	readonly System.Collections.Concurrent.ConcurrentQueue<Borealis.RenderMesh> releasedModelMeshes = new();
+
+	/// <summary>
+	/// Whether draws kept from a streamed mesh (<paramref name="source"/>, null for none) still stand for a model at
+	/// <paramref name="revision"/>: not once the model has reloaded since they were made at <paramref name="madeAt"/>, nor once
+	/// their mesh has been freed.
+	/// </summary>
+	internal static bool KeepsGeometry( Borealis.RenderMesh source, int madeAt, int revision )
+		=> source is null || (madeAt == revision && source.Geometry is not BackendModel { Freed: true });
 
 	/// <summary>Where a draw's indices go in a model's index buffer: native's first index or later, after the last draw's.</summary>
 	internal static int PlaceIndices( ref int end, int firstIndex, int count )
@@ -184,7 +203,15 @@ internal sealed partial class BorealisGpuRenderBackend
 	{
 		lod = Math.Clamp( lod, 0, 31 );
 		var lods = models.GetOrCreateValue( model );
-		if ( lods.Lods[lod] is { } known ) return known;
+		if ( lods.Lods[lod] is { } known )
+		{
+			if ( KeepsGeometry( known.Source, known.Revision, model.Revision ) ) return known;
+
+			// Reloaded since: its mesh let go, made again from what the device loads now
+			lods.Lods[lod] = null;
+			GC.SuppressFinalize( known );
+			services.ReleaseModel( known.Source );
+		}
 
 		// A file's mesh, unless it's still loading (nothing drawn until it has); else what Source 2 reads back
 		var pending = false;
@@ -206,9 +233,10 @@ internal sealed partial class BorealisGpuRenderBackend
 		pending = false;
 		var path = model.ResourcePath;
 		Borealis.RenderMesh mesh;
-		if ( services.AsyncModels )
+		var streamed = services.AsyncModels;
+		if ( streamed )
 		{
-			mesh = services.LoadModelAsync( path, ulong.MaxValue, out pending );
+			mesh = services.LoadModelAsync( path, ulong.MaxValue, out pending, pin: false );
 		}
 		else if ( !loadedModels.TryGetValue( path, out mesh ) )
 		{
@@ -248,7 +276,10 @@ internal sealed partial class BorealisGpuRenderBackend
 			}, geometry.UncompressedTangentFrame ) );
 		}
 
-		return new ModelGeometry { Draws = [.. draws] };
+		// Held for as long as the draws naming its buffers are kept
+		if ( !streamed ) return new ModelGeometry { Draws = [.. draws] };
+		services.HoldModel( mesh );
+		return new ModelGeometry { Draws = [.. draws], Source = mesh, Revision = model.Revision, ReleaseQueue = releasedModelMeshes };
 	}
 
 	/// <summary>A model made at run time, its draws at a LOD read back from Source 2's buffers.</summary>
@@ -311,6 +342,7 @@ internal sealed partial class BorealisGpuRenderBackend
 	void FreeModelGeometry()
 	{
 		while ( freedModelBuffers.TryDequeue( out var handle ) ) gpu.Destroy( handle );
+		while ( releasedModelMeshes.TryDequeue( out var mesh ) ) services.ReleaseModel( mesh );
 	}
 
 	void DestroyModelGeometry()
@@ -319,6 +351,13 @@ internal sealed partial class BorealisGpuRenderBackend
 		{
 			foreach ( var geometry in lods.Lods )
 			{
+				if ( geometry?.Source is { } source )
+				{
+					GC.SuppressFinalize( geometry );
+					geometry.Source = null;
+					services.ReleaseModel( source );
+				}
+
 				if ( geometry is null || !geometry.Release() ) continue;
 				if ( geometry.Vertices.IsValid ) gpu.Destroy( geometry.Vertices );
 				if ( geometry.Indices.IsValid ) gpu.Destroy( geometry.Indices );

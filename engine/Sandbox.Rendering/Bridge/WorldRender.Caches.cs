@@ -484,6 +484,18 @@ internal sealed partial class WorldRender
 	/// </summary>
 	void CheckReloads()
 	{
+		// A model whose file wasn't there goes from the cache once the device would read it again (the content changed, or its
+		// wait is over), rather than waiting out the idle sweep
+		if ( failedWaiters.Count > 0 && MirrorContent.Gpu is { AsyncModels: true } gpu )
+		{
+			foreach ( var (model, _) in failedWaiters )
+			{
+				if ( model.IsProcedural || !gpu.MissingModelDue( MirrorContent.FilePath( model ) ) ) continue;
+				if ( models.TryGetValue( model, out var cached ) && cached.Mesh is null ) Drop( cached );
+				retryFailed.Add( model );
+			}
+		}
+
 		// Failures that went whatever reloaded: only what waited for them is applied again
 		if ( retryFailed.Count > 0 )
 		{

@@ -494,12 +494,16 @@ public class ContentLifetimeTests : RenderGpuTest
 			File.WriteAllBytes( Path.Combine( root, "models", "retry", "first.vmdl_c" ), data );
 			Assert.IsNull( LoadStreamed( backend, first ), "asked again in its wait" );
 			Assert.IsFalse( backend.ModelRead( first ), "nothing read in its wait" );
+			Assert.IsTrue( backend.ModelMissing( first ), "known missing" );
+			Assert.IsFalse( backend.MissingModelDue( first ), "and not due: what waits for it doesn't ask" );
 
 			// The content changing ends the wait
 			var other = Path.Combine( root, "other" );
 			Directory.CreateDirectory( other );
 			backend.Content.Add( other );
+			Assert.IsTrue( backend.MissingModelDue( first ), "due once the content changed: what waits for it asks again" );
 			Assert.IsNotNull( LoadStreamed( backend, first ), "read again once the content changed" );
+			Assert.IsFalse( backend.ModelMissing( first ), "and not missing once made" );
 
 			// Its wait over, a missing one is read again with no content change or reload
 			BackendDevice.MissingModelSeconds = 0;
@@ -515,6 +519,43 @@ public class ContentLifetimeTests : RenderGpuTest
 		finally
 		{
 			(BackendDevice.MissingModelSeconds, BackendDevice.MissingModelMostSeconds) = (wait, most);
+			Device.WaitIdle();
+			Directory.Delete( root, true );
+		}
+	}
+
+	/// <summary>
+	/// Content mounted after a model's read found nothing, but before the miss was taken, isn't a change the miss has seen:
+	/// the next ask reads again rather than waiting.
+	/// </summary>
+	[TestMethod]
+	public void AMountDuringAMissingReadIsSeen()
+	{
+		const string box = "models/dev/box.vmdl";
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
+		if ( backend.Content.TryRead( box ) is not { } data ) { Missing.Content( $"{box} isn't built" ); return; }
+		var root = ContentFolder( backend );
+		var wait = BackendDevice.MissingModelSeconds;
+		try
+		{
+			BackendDevice.MissingModelSeconds = 1000;
+			const string path = "models/retry/late.vmdl";
+			Assert.IsNull( backend.ReadModel( path ).GetAwaiter().GetResult(), "read, not there" );
+
+			// Mounted once the read is done, then the miss taken
+			File.WriteAllBytes( Path.Combine( root, "models", "retry", "late.vmdl_c" ), data );
+			var mount = Path.Combine( root, "mount" );
+			Directory.CreateDirectory( mount );
+			backend.Content.Add( mount );
+			backend.BeginFrame();
+			Assert.IsNull( backend.LoadModelAsync( path, ulong.MaxValue, out var pending, pin: false ), "the miss taken" );
+			Assert.IsFalse( pending );
+
+			Assert.IsNotNull( LoadStreamed( backend, path ), "read again: the mount came after the read began" );
+		}
+		finally
+		{
+			BackendDevice.MissingModelSeconds = wait;
 			Device.WaitIdle();
 			Directory.Delete( root, true );
 		}

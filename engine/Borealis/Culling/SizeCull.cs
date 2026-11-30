@@ -14,18 +14,31 @@ internal readonly struct SizeCull
 
 	public SizeCull( RenderView view )
 	{
-		// Projected size doesn't depend on depth in an orthographic view: a fixed radius, a fraction of half its width. A width
-		// or threshold that isn't positive and finite culls nothing
+		// Projected size doesn't depend on depth in an orthographic view: a fixed radius, a fraction of half its width as the
+		// projection that draws it has it (a custom one's, not OrthoSize's). A width or threshold that isn't positive and
+		// finite, or a projection that isn't orthographic, culls nothing
 		if ( view.Orthographic )
 		{
-			var minRadius = view.OrthoSize.x * view.SizeCullThreshold * 0.5f;
-			if ( view.OrthoSize.x > 0 && view.SizeCullThreshold > 0 && float.IsFinite( minRadius ) ) _minRadiusSquared = minRadius * minRadius;
+			var width = OrthographicWidth( view.UnjitteredViewToProjection );
+			var minRadius = width * view.SizeCullThreshold * 0.5f;
+			if ( width > 0 && view.SizeCullThreshold > 0 && float.IsFinite( minRadius ) ) _minRadiusSquared = minRadius * minRadius;
 			return;
 		}
 
 		_cameraPosition = view.Position;
 		var threshold = view.SizeCullThreshold * MathF.Tan( view.FieldOfView.DegreeToRadian() * 0.5f );
 		_thresholdSquared = threshold * threshold;
+	}
+
+	/// <summary>
+	/// The width in view-space units an orthographic view-to-projection matrix (row vectors) takes across clip space's two
+	/// units, or 0 when it isn't orthographic (its w depends on position) or has no width.
+	/// </summary>
+	internal static float OrthographicWidth( in Matrix projection )
+	{
+		if ( projection.M14 != 0 || projection.M24 != 0 || projection.M34 != 0 || projection.M44 == 0 ) return 0;
+		var scale = MathF.Sqrt( projection.M11 * projection.M11 + projection.M21 * projection.M21 ) / MathF.Abs( projection.M44 );
+		return scale > 0 && float.IsFinite( scale ) ? 2 / scale : 0;
 	}
 
 	SizeCull( float minRadius )
