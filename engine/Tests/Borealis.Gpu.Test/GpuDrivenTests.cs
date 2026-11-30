@@ -4475,7 +4475,7 @@ public class GpuDrivenTests : RenderGpuTest
 	/// Four boxes along x at <paramref name="y"/> and a fifth beyond the far plane, which culling drops, in world space in
 	/// one mesh, and a fragment per box.
 	/// </summary>
-	static (RenderMesh Mesh, AggregateObject.FragmentDraw[] Fragments) Boxes( BackendDevice backend, GpuMaterial material, float y )
+	internal static (Borealis.RenderMesh Mesh, Borealis.AggregateObject.FragmentDraw[] Fragments) Boxes( BackendDevice backend, Borealis.GpuMaterial material, float y )
 	{
 		const int count = 5;
 		var vertices = new List<MeshVertex>();

@@ -161,10 +161,96 @@ public class StandaloneModuleTests : GpuTest
 		Assert.IsFalse( pending );
 	}
 
+	/// <summary>
+	/// A resident prefix with one batch ready and one pending: two static aggregates whose depth prepass draws with
+	/// depth_only, one one-sided and one two-sided, while depth_only's two-sided GPU-driven form compiles (<see cref="Compiling"/>,
+	/// for <c>F_RENDER_BACKFACES</c> only). No plan of that call is kept while one of its batches has nothing to draw, so once
+	/// the form compiles, with nothing in the scene changed, the next frames draw both batches GPU-driven, as many as a backend
+	/// whose form was never pending, and more than while it compiled.
+	/// </summary>
+	[TestMethod]
+	public void APendingBatchInAResidentPrefixIsDrawnOnceReady()
+	{
+		const int width = 320, height = 200;
+		long pendingWhile = 0;
+		long Batches( bool pendingFirst, bool twoSidedRow )
+		{
+			using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, TimeDraws = true };
+			GpuDrivenTests.RequireGpuDrivenDepth( backend );
+			var depthOnly = backend.Shaders.Load( DepthOnly );
+			var modules = new CompilingModules( backend.Shaders.Modules ) { OnlyFeature = depthOnly.FeatureIndex( "F_RENDER_BACKFACES" ) };
+			if ( modules.OnlyFeature < 0 ) Assert.Inconclusive( "depth_only has no F_RENDER_BACKFACES" );
+			backend.Shaders.Modules = modules;
+			modules.Compiling = pendingFirst;
+
+			var previousHost = Borealis.RenderHost.Current;
+			Borealis.RenderHost.Current = new BackendRenderHost( backend );
+			try
+			{
+				using var system = new Borealis.RenderSystem { ParallelRecording = false };
+				using var target = Borealis.ViewTarget.Create( new Vector2Int( width, height ), 1, Borealis.TextureFormat.RGBA16161616F, Borealis.TextureFormat.D32FS8, "Pending resident prefix test" );
+				var world = new Borealis.RenderWorld();
+				world.Lighting.SunDirection = new Vector3( 0.5f, 0.35f, -0.8f ).Normal;
+				world.Lighting.SunShadowCascades = 0;
+				var oneSided = backend.CreateMaterial( "One-sided boxes", new Color( 0.8f, 0.6f, 0.4f ) );
+				var (mesh, fragments) = GpuDrivenTests.Boxes( backend, oneSided, -60 );
+				world.Add( new Borealis.AggregateObject( mesh, fragments ) { IsStatic = true } );
+				if ( twoSidedRow )
+				{
+					var twoSided = backend.CreateMaterial( "Two-sided boxes", new Color( 0.4f, 0.6f, 0.8f ) );
+					backend.SetFeaturesOnMaterial( twoSided, new Dictionary<string, int> { [BackendMaterial.RenderBackfaces] = 1 } );
+					var (otherMesh, otherFragments) = GpuDrivenTests.Boxes( backend, twoSided, 60 );
+					world.Add( new Borealis.AggregateObject( otherMesh, otherFragments ) { IsStatic = true } );
+				}
+
+				var view = new Borealis.RenderView { Name = "Pending resident prefix test", FieldOfView = 70, ZNear = 4, ZFar = 4000, ClearColor = new Color( 0.3f, 0.4f, 0.5f ), Viewport = new Sandbox.Rect( 0, 0, width, height ) };
+				view.Position = new Vector3( -500, -300, 300 );
+				view.Rotation = Rotation.LookAt( -view.Position.WithZ( view.Position.z - 40 ) );
+
+				long Frame()
+				{
+					backend.GpuDrivenResident = true;
+					backend.DrawTimes.Reset();
+					backend.BeginFrame();
+					Borealis.RenderHost.Current.NextFrame();
+					system.Render( world, view, target );
+					Device.WaitIdle();
+					return backend.DrawTimes.GpuDrivenBatches;
+				}
+
+				long last = 0;
+				for ( int i = 0; i < 6; i++ ) last = Frame();
+				if ( !pendingFirst ) return last;
+
+				// Compiled, the scene as it was
+				pendingWhile = last;
+				modules.Compiling = false;
+				for ( int i = 0; i < 6; i++ ) last = Frame();
+				Assert.IsTrue( backend.GpuDrivenPlanHits > 0, "calls drew from plans" );
+				return last;
+			}
+			finally
+			{
+				Device.WaitIdle();
+				Borealis.RenderHost.Current = previousHost;
+			}
+		}
+
+		var oneRow = Batches( pendingFirst: false, twoSidedRow: false );
+		var never = Batches( pendingFirst: false, twoSidedRow: true );
+		Assert.IsTrue( never > oneRow, $"the two-sided row's batches are drawn GPU-driven ({never} vs {oneRow})" );
+		var ready = Batches( pendingFirst: true, twoSidedRow: true );
+		Assert.IsTrue( pendingWhile < never, $"while its form compiled the two-sided row wasn't drawn GPU-driven ({pendingWhile} vs {never})" );
+		Assert.AreEqual( never, ready, "once compiled, both rows are drawn GPU-driven, as if it never was pending" );
+	}
+
 	/// <summary>A backend's modules, their GPU-driven forms still compiling while <see cref="Compiling"/>.</summary>
 	sealed class CompilingModules( IShaderModules modules ) : IShaderModules
 	{
 		public volatile bool Compiling;
+
+		/// <summary>A feature (by index) that must be set for a form to be compiling; every form when negative.</summary>
+		public int OnlyFeature = -1;
 		public bool Has( ShaderFile shader ) => modules.Has( shader );
 		public ModuleProgram Compile( ShaderFile shader, ShaderMode mode, ReadOnlySpan<int> features, Func<string, int?> dynamicCombos, Func<string, int?> attributes ) => modules.Compile( shader, mode, features, dynamicCombos, attributes );
 		public IReadOnlyList<(int State, ShaderVariable Variable)> PixelRenderStates( ShaderFile shader, ShaderMode mode, ReadOnlySpan<int> features ) => modules.PixelRenderStates( shader, mode, features );
@@ -173,7 +259,7 @@ public class StandaloneModuleTests : GpuTest
 		public bool Skips( string compiledPath ) => modules.Skips( compiledPath );
 		public bool HasGpuDriven( ShaderFile shader ) => modules.HasGpuDriven( shader );
 		public ModuleProgram CompileGpuDriven( ShaderFile shader, ShaderMode mode, ReadOnlySpan<int> features, Func<string, int?> dynamicCombos, Func<string, int?> attributes ) =>
-			Compiling ? ModuleProgram.Pending : modules.CompileGpuDriven( shader, mode, features, dynamicCombos, attributes );
+			Compiling && (OnlyFeature < 0 || (OnlyFeature < features.Length && features[OnlyFeature] != 0)) ? ModuleProgram.Pending : modules.CompileGpuDriven( shader, mode, features, dynamicCombos, attributes );
 		public IReadOnlyCollection<string> BindingNames( ShaderFile shader ) => modules.BindingNames( shader );
 		public bool CoveredByStandardSurface( ShaderFile shader ) => modules.CoveredByStandardSurface( shader );
 	}

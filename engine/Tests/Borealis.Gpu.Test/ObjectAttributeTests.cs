@@ -995,99 +995,256 @@ public class ObjectAttributeTests : RenderGpuTest
 		Device.WaitIdle();
 	}
 
-	/// <summary>A backend's modules, with one shader's module still compiling while <see cref="Compiling"/>, and once done giving no module (its error variant draws).</summary>
-	sealed class OneCompiling( Borealis.Source2.Shaders.IShaderModules modules, Borealis.Source2.Shaders.ShaderFile compiling ) : Borealis.Source2.Shaders.IShaderModules
+	/// <summary>
+	/// A backend's modules, with one shader's module still compiling while <see cref="Compiling"/>, and once done the module of
+	/// <paramref name="ready"/> (a real one, which draws) in its place.
+	/// </summary>
+	sealed class OneCompiling( Borealis.Source2.Shaders.IShaderModules modules, Borealis.Source2.Shaders.ShaderFile compiling, Borealis.Source2.Shaders.ShaderFile ready ) : Borealis.Source2.Shaders.IShaderModules
 	{
 		public volatile bool Compiling = true;
 		bool Ours( Borealis.Source2.Shaders.ShaderFile shader ) => ReferenceEquals( shader, compiling );
+		Borealis.Source2.Shaders.ShaderMode Ready( Borealis.Source2.Shaders.ShaderMode mode ) => ready.Mode( mode.Name ) ?? ready.Modes[0];
 		public bool Has( Borealis.Source2.Shaders.ShaderFile shader ) => Ours( shader ) || modules.Has( shader );
 		public Borealis.Source2.Shaders.ModuleProgram Compile( Borealis.Source2.Shaders.ShaderFile shader, Borealis.Source2.Shaders.ShaderMode mode, ReadOnlySpan<int> features, Func<string, int?> dynamicCombos, Func<string, int?> attributes ) =>
-			Ours( shader ) ? (Compiling ? Borealis.Source2.Shaders.ModuleProgram.Pending : null) : modules.Compile( shader, mode, features, dynamicCombos, attributes );
+			!Ours( shader ) ? modules.Compile( shader, mode, features, dynamicCombos, attributes ) : Compiling ? Borealis.Source2.Shaders.ModuleProgram.Pending : modules.Compile( ready, Ready( mode ), [], dynamicCombos, attributes );
 		public IReadOnlyList<(int State, Borealis.Source2.Shaders.ShaderVariable Variable)> PixelRenderStates( Borealis.Source2.Shaders.ShaderFile shader, Borealis.Source2.Shaders.ShaderMode mode, ReadOnlySpan<int> features ) =>
-			Ours( shader ) ? [] : modules.PixelRenderStates( shader, mode, features );
+			Ours( shader ) ? modules.PixelRenderStates( ready, Ready( mode ), [] ) ?? [] : modules.PixelRenderStates( shader, mode, features );
 		public Borealis.Source2.Shaders.ShaderFile Describe( string compiledPath ) => modules.Describe( compiledPath );
 		public Borealis.Source2.Shaders.ShaderFile DescribeStandalone( string compiledPath ) => modules.DescribeStandalone( compiledPath );
 		public bool Skips( string compiledPath ) => modules.Skips( compiledPath );
 		public bool HasGpuDriven( Borealis.Source2.Shaders.ShaderFile shader ) => !Ours( shader ) && modules.HasGpuDriven( shader );
 		public Borealis.Source2.Shaders.ModuleProgram CompileGpuDriven( Borealis.Source2.Shaders.ShaderFile shader, Borealis.Source2.Shaders.ShaderMode mode, ReadOnlySpan<int> features, Func<string, int?> dynamicCombos, Func<string, int?> attributes ) =>
 			Ours( shader ) ? null : modules.CompileGpuDriven( shader, mode, features, dynamicCombos, attributes );
-		public IReadOnlyCollection<string> BindingNames( Borealis.Source2.Shaders.ShaderFile shader ) => modules.BindingNames( shader );
+		public IReadOnlyCollection<string> BindingNames( Borealis.Source2.Shaders.ShaderFile shader ) => modules.BindingNames( Ours( shader ) ? ready : shader );
 		public bool CoveredByStandardSurface( Borealis.Source2.Shaders.ShaderFile shader ) => Ours( shader ) || modules.CoveredByStandardSurface( shader );
 	}
 
+	/// <summary>A model module that draws white, in forward and depth: what the compiling material draws once it's done.</summary>
+	const string DrawsWhite = """
+		#include "sbox/pass.slangh"
+
+		Mode( Forward );
+		Mode( Depth );
+
+		#include "common/features.hlsl"
+		#include "common/shared.hlsl"
+
+		struct VertexInput
+		{
+			#include "common/vertexinput.hlsl"
+		};
+
+		struct PixelInput
+		{
+			#include "common/pixelinput.hlsl"
+		};
+
+		#if ( PROGRAM == VFX_PROGRAM_VS )
+			#include "common/vertex.hlsl"
+
+			[shader( "vertex" )] PixelInput MainVs( VertexInput i )
+			{
+				PixelInput o = ProcessVertex( i );
+				return FinalizeVertex( o );
+			}
+		#endif
+
+		#if ( PROGRAM == VFX_PROGRAM_PS )
+			#include "common/pixel.hlsl"
+
+			[shader( "pixel" )] float4 MainPs( PixelInput i ) : SV_Target0
+			{
+				return float4( 1, 1, 1, 1 );
+			}
+		#endif
+
+		""";
+
 	/// <summary>
 	/// Two boxes of one package material whose module is still compiling each draw its stand-in, the second as the first,
-	/// frame after frame (the first draw's nothing-to-draw isn't kept for the next); once the compile is done neither does,
-	/// both drawing the material's own variant.
+	/// frame after frame (the first draw's nothing-to-draw isn't kept for the next), and each box's pixels show it; once the
+	/// compile is done neither draws the stand-in, and each box's pixels are the material's own module's.
 	/// </summary>
 	[TestMethod]
 	public void EveryDrawOfACompilingMaterialDrawsItsStandIn()
 	{
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-compiling-standin-{Guid.NewGuid():N}" );
+		System.IO.Directory.CreateDirectory( System.IO.Path.Combine( folder, "shaders" ) );
+		System.IO.File.WriteAllText( System.IO.Path.Combine( folder, "shaders", "draws_white_test.shader" ), DrawsWhite );
 		using var backend = new BackendDevice( Device ) { GpuDriven = false, MaterialObjects = true };
-		if ( ContentFiles.FindGame().TryRead( "shaders/complex.shader" ) is not { } compiled ) { Missing.Content( "No compiled complex" ); return; }
-		if ( !backend.Surfaces.HasConversions ) { Assert.Inconclusive( "no surfaces here" ); return; }
-		var shader = Borealis.Source2.Shaders.ShaderFile.ReadOutdated( EmbeddedSourceTests.Outdated( compiled, null ), "shaders/package_compiling_test.shader" );
-		if ( shader.Outdated is null ) { Assert.Inconclusive( "not read as outdated" ); return; }
-		backend.Shaders.Load( BackendDevice.CompilingStandInShader );
-		var modules = new OneCompiling( backend.Shaders.Modules, shader );
-		backend.Shaders.Modules = modules;
-		var file = new Borealis.Source2.Materials.MaterialFile
-		{
-			Name = "materials/test/package_compiling_test.vmat",
-			Shader = shader.Name,
-			Ints = new Dictionary<string, int>(),
-			Floats = new Dictionary<string, float>(),
-			Vectors = new Dictionary<string, float[]>(),
-			Textures = new Dictionary<string, string>(),
-			IntAttributes = new Dictionary<string, int>(),
-		};
-		using var material = new BackendMaterial( "Compiling test", shader, file, null );
-
-		var previousHost = RenderHost.Current;
-		RenderHost.Current = new BackendRenderHost( backend );
 		try
 		{
-			using var system = new RenderSystem { ParallelRecording = false };
-			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Compiling stand-in test" );
-			// A mesh each, so they aren't drawn as instances of one draw
-			RenderMesh[] boxes = [BoxMesh( backend, material ), BoxMesh( backend, material )];
-			var view = new RenderView { Name = "Compiling stand-in test", FieldOfView = 60, ZNear = 4, ZFar = 4000, ClearColor = Color.Black, Viewport = new Rect( 0, 0, Width, Height ) };
-			view.Position = new Vector3( 0, -700, 150 );
-			view.Rotation = Rotation.LookAt( -view.Position.WithZ( view.Position.z - 20 ) );
-
-			RenderWorld World( int count )
+			backend.Passes.CacheFolder = System.IO.Path.Combine( folder, "cache" );
+			backend.Passes.UseOffline = false;
+			backend.Surfaces.CompileInBackground = false;
+			backend.Content.Add( folder );
+			if ( ContentFiles.FindGame().TryRead( "shaders/complex.shader" ) is not { } compiled ) { Missing.Content( "No compiled complex" ); return; }
+			if ( !backend.Surfaces.HasConversions ) { Assert.Inconclusive( "no surfaces here" ); return; }
+			var white = backend.Shaders.Load( "shaders/draws_white_test.shader" );
+			Assert.IsNotNull( white, "the white module loads" );
+			var shader = Borealis.Source2.Shaders.ShaderFile.ReadOutdated( EmbeddedSourceTests.Outdated( compiled, null ), "shaders/package_compiling_test.shader" );
+			if ( shader.Outdated is null ) { Assert.Inconclusive( "not read as outdated" ); return; }
+			backend.Shaders.Load( BackendDevice.CompilingStandInShader );
+			var modules = new OneCompiling( backend.Shaders.Modules, shader, white );
+			backend.Shaders.Modules = modules;
+			var file = new Borealis.Source2.Materials.MaterialFile
 			{
-				var world = new RenderWorld();
-				world.Lighting.SunShadowCascades = 0;
-				for ( int b = 0; b < count; b++ ) world.Add( new MeshObject( boxes[b], new Transform( Centres[b + 1] ) ) );
-				return world;
+				Name = "materials/test/package_compiling_test.vmat",
+				Shader = shader.Name,
+				Ints = new Dictionary<string, int>(),
+				Floats = new Dictionary<string, float>(),
+				Vectors = new Dictionary<string, float[]>(),
+				Textures = new Dictionary<string, string>(),
+				IntAttributes = new Dictionary<string, int>(),
+			};
+			using var material = new BackendMaterial( "Compiling test", shader, file, null );
+
+			var previousHost = RenderHost.Current;
+			RenderHost.Current = new BackendRenderHost( backend );
+			try
+			{
+				using var system = new RenderSystem { ParallelRecording = false };
+				using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Compiling stand-in test" );
+				// A mesh each, so they aren't drawn as instances of one draw
+				RenderMesh[] boxes = [BoxMesh( backend, material ), BoxMesh( backend, material )];
+				var view = new RenderView { Name = "Compiling stand-in test", FieldOfView = 60, ZNear = 4, ZFar = 4000, ClearColor = new Color( 0.3f, 0.4f, 0.5f ), Viewport = new Rect( 0, 0, Width, Height ) };
+				view.Position = new Vector3( 0, -700, 150 );
+				view.Rotation = Rotation.LookAt( -view.Position.WithZ( view.Position.z - 20 ) );
+
+				RenderWorld World( params int[] which )
+				{
+					var world = new RenderWorld();
+					world.Lighting.SunDirection = new Vector3( 0.5f, 0.35f, -0.8f ).Normal;
+					world.Lighting.SunColor = Color.White;
+					world.Lighting.AmbientColor = new Color( 0.3f, 0.3f, 0.3f, 1 );
+					world.Lighting.SunShadowCascades = 0;
+					foreach ( var b in which ) world.Add( new MeshObject( boxes[b], new Transform( Centres[b + 1] ) ) );
+					return world;
+				}
+
+				(long StandIns, byte[] Pixels) Frame( RenderWorld world )
+				{
+					var before = backend.CompilingStandInDraws;
+					backend.BeginFrame();
+					RenderHost.Current.NextFrame();
+					system.Render( world, view, target );
+					Device.WaitIdle();
+					var (texture, layout) = BackendDevice.Unwrap( target.Color );
+					var pixels = ReadBack( texture, layout );
+					BackendDevice.SetLayout( target.Color, ImageLayout.CopySource );
+					return (backend.CompilingStandInDraws - before, pixels);
+				}
+
+				var empty = Frame( World() ).Pixels;
+				Frame( World( 0 ) );
+				var single = Frame( World( 0 ) ).StandIns;
+				Assert.IsTrue( single > 0, "a compiling material's draw draws its stand-in" );
+				var both = World( 0, 1 );
+				byte[] compiling = null;
+				for ( int frame = 0; frame < 3; frame++ )
+				{
+					var (standIns, pixels) = Frame( both );
+					Assert.AreEqual( 2 * single, standIns, $"frame {frame}: each box draws it" );
+					compiling = pixels;
+				}
+
+				modules.Compiling = false;
+				Frame( both );
+				var (after, done) = Frame( both );
+				Assert.AreEqual( 0, after, "compiled: neither draws the stand-in" );
+
+				// Each box's pixels: where a frame of it alone differs from the empty one
+				var masks = new[] { Mask( empty, Frame( World( 0 ) ).Pixels ), Mask( empty, Frame( World( 1 ) ).Pixels ) };
+				for ( int b = 0; b < 2; b++ )
+				{
+					Assert.IsTrue( masks[b].Count( m => m ) > 100, $"box {b} draws once compiled" );
+					Assert.IsTrue( Count( Mask( empty, compiling ), masks[b] ) > masks[b].Count( m => m ) / 2, $"box {b}'s stand-in drew its pixels while compiling" );
+					Assert.IsTrue( Count( Mask( compiling, done ), masks[b] ) > 0, $"box {b} draws its own module once compiled, not the stand-in" );
+				}
 			}
-
-			long StandIns( RenderWorld world )
+			finally
 			{
-				var before = backend.CompilingStandInDraws;
-				backend.BeginFrame();
-				RenderHost.Current.NextFrame();
-				system.Render( world, view, target );
 				Device.WaitIdle();
-				return backend.CompilingStandInDraws - before;
+				RenderHost.Current = previousHost;
 			}
-
-			var one = World( 1 );
-			var two = World( 2 );
-			StandIns( one );
-			var single = StandIns( one );
-			Assert.IsTrue( single > 0, "a compiling material's draw draws its stand-in" );
-			for ( int frame = 0; frame < 3; frame++ ) Assert.AreEqual( 2 * single, StandIns( two ), $"frame {frame}: each box draws it" );
-
-			modules.Compiling = false;
-			StandIns( two );
-			Assert.AreEqual( 0, StandIns( two ), "compiled: neither draws the stand-in" );
 		}
 		finally
 		{
+			System.IO.Directory.Delete( folder, true );
+		}
+	}
+
+	const string StoresSpecialized = """
+		#include "sbox/pass.slangh"
+		Mode( Default );
+		#include "sbox/system.slangh"
+		#if ( PROGRAM == VFX_PROGRAM_CS )
+		RWByteAddressBuffer Output < Attribute( "Output" ); >;
+		int TestSpecialized < Attribute( "TestSpecialized" ); Default( 0 ); SpecializedConstant(); >;
+		[numthreads( 1, 1, 1 )]
+		[shader( "compute" )] void MainCs( uint3 id : SV_DispatchThreadID )
+		{
+			Output.Store( 0, TestSpecialized );
+		}
+		#endif
+		""";
+
+	/// <summary>
+	/// The interleaving of two draws of one material whose module specializes on an attribute its key didn't yet read: a
+	/// draw with the attribute set to 3 makes its key from the inputs before they widen; another worker's draw widens them
+	/// and an object that leaves it unset keeps its variant under the same key; the first draw then finds that key's
+	/// variant, and takes it for neither its key nor its value: it's told stale, makes its key again and its variant has
+	/// the constant 3, while the unset draw's has none of 3.
+	/// </summary>
+	[TestMethod]
+	public void AHitUnderWidenedInputsIsNotTakenForTheOldKey()
+	{
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-widened-hit-{Guid.NewGuid():N}" );
+		System.IO.Directory.CreateDirectory( System.IO.Path.Combine( folder, "shaders" ) );
+		try
+		{
+			System.IO.File.WriteAllText( System.IO.Path.Combine( folder, "shaders", "stores_specialized_test.shader" ), StoresSpecialized );
+			using var backend = new BackendDevice( Device );
+			backend.Passes.CacheFolder = System.IO.Path.Combine( folder, "cache" );
+			backend.Passes.UseOffline = false;
+			backend.Content.Add( folder );
+			var shader = backend.Shaders.Load( "shaders/stores_specialized_test.shader" );
+			Assert.IsNotNull( shader, "the test module loads" );
+			using var material = new BackendMaterial( "Widened hit test", shader, null, null );
+			var mode = shader.Modes[0].Name;
+			static int? Three( string name ) => name == "TestSpecialized" ? 3 : null;
+			static int? Unset( string name ) => null;
+			static uint[] Values( Borealis.Source2.Shaders.ShaderVariant variant ) => variant.Compute.Constants.Select( c => c.Value ).ToArray();
+
+			var old = material.Inputs;
+			if ( old.Keys( "TestSpecialized" ) ) { Assert.Inconclusive( "the shader's inputs key the attribute from the start" ); return; }
+			const string key = "Default";
+			Assert.AreEqual( mode, key );
+
+			// Another worker: its first variant reads the attribute and widens the inputs; then an unset object's draw keeps its
+			// variant under the key with no value
+			material.Variant( backend.Shaders, mode, key, old, static _ => null, Unset, out _, out _ );
+			var widened = material.Inputs;
+			Assert.AreNotSame( old, widened, "the module's specialization widened the inputs" );
+			var unset = material.Variant( backend.Shaders, mode, key, widened, static _ => null, Unset, out _, out var unsetStale );
+			Assert.IsFalse( unsetStale );
+			Assert.IsNotNull( unset );
+			Assert.IsTrue( material.Keeps( key ) );
+
+			// The first draw, its key made from the old inputs, reaches the lookup now
+			Assert.IsNull( material.Variant( backend.Shaders, mode, key, old, static _ => null, Three, out _, out var stale ), "the unset variant isn't taken" );
+			Assert.IsTrue( stale, "told stale" );
+			var three = material.Variant( backend.Shaders, mode, $"{key};#TestSpecialized=3", widened, static _ => null, Three, out _, out stale );
+			Assert.IsFalse( stale );
+			Assert.IsNotNull( three );
+			CollectionAssert.Contains( Values( three ), 3u, "the value-3 draw's variant has the constant 3" );
+			CollectionAssert.DoesNotContain( Values( unset ), 3u, "the unset draw's hasn't" );
+			Assert.AreSame( unset, material.Variant( backend.Shaders, mode, key, widened, static _ => null, Unset, out _, out _ ), "the unset draw still finds its own" );
 			Device.WaitIdle();
-			RenderHost.Current = previousHost;
+		}
+		finally
+		{
+			System.IO.Directory.Delete( folder, true );
 		}
 	}
 }

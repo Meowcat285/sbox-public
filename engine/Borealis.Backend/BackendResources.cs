@@ -774,7 +774,9 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 		}
 	}
 
-	internal ShaderInputs Inputs { get; private set; }
+	internal ShaderInputs Inputs { get => Volatile.Read( ref shaderInputsNow ); private set => Volatile.Write( ref shaderInputsNow, value ); }
+
+	ShaderInputs shaderInputsNow;
 
 	/// <summary>The shader, or null when there's no compiled one: draws with it are skipped.</summary>
 	public ShaderFile Shader => Inputs?.Shader;
@@ -1104,9 +1106,14 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 	internal ShaderVariant Variant( ShaderLibrary library, string mode, string key, ShaderInputs keyed, Func<string, int?> combos, Func<string, int?> attributes, out bool pending, out bool stale )
 	{
 		pending = false;
-		stale = keyed is not null && !ReferenceEquals( keyed, Inputs );
-		if ( stale ) return null;
-		if ( Volatile.Read( ref variants ).TryGetValue( key, out var known ) ) return known;
+		// The map read first, then the inputs: a widen publishes its inputs before the map it empties, so a map that has the
+		// key and inputs that are still the key's are of one state, and a hit made under widened inputs is never taken for
+		// this key
+		if ( Volatile.Read( ref variants ).TryGetValue( key, out var known ) )
+		{
+			stale = keyed is not null && !ReferenceEquals( keyed, Volatile.Read( ref shaderInputsNow ) );
+			return stale ? null : known;
+		}
 
 		ShaderFile shader;
 		int[] features;
@@ -1227,9 +1234,14 @@ internal sealed class BackendMaterial : GpuMaterial, IStreamDependent
 	internal ShaderVariant GpuDrivenVariant( ShaderLibrary library, string mode, string key, ShaderInputs keyed, Func<string, int?> combos, Func<string, int?> attributes, out bool pending, out bool stale )
 	{
 		pending = false;
-		stale = keyed is not null && !ReferenceEquals( keyed, Inputs );
-		if ( stale ) return null;
-		if ( Volatile.Read( ref gpuDrivenVariants ).TryGetValue( key, out var known ) ) return known;
+		// The map read first, then the inputs: a widen publishes its inputs before the map it empties, so a map that has the
+		// key and inputs that are still the key's are of one state, and a hit made under widened inputs is never taken for
+		// this key
+		if ( Volatile.Read( ref gpuDrivenVariants ).TryGetValue( key, out var known ) )
+		{
+			stale = keyed is not null && !ReferenceEquals( keyed, Volatile.Read( ref shaderInputsNow ) );
+			return stale ? null : known;
+		}
 
 		ShaderFile shader;
 		int[] features;
