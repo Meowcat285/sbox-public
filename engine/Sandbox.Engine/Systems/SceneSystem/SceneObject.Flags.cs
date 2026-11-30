@@ -28,6 +28,12 @@ public partial class SceneObject
 
 	ObjectFlags? _flags;
 
+	/// <summary>
+	/// Whether code set <see cref="SceneObjectFlagAccessor.NeedsLightProbe"/> since its materials last worked it out: the
+	/// renderer then keeps to the flag alone.
+	/// </summary>
+	internal bool LightProbeSetInCode { get; set; }
+
 	// The flags native's mesh instances were made with, together (m_nOriginalSceneObjectFlags), which a material change works
 	// the translucency flags out from
 	ObjectFlags _instanceFlags;
@@ -178,6 +184,7 @@ public partial class SceneObject
 
 		var controlled = ObjectFlags.MaterialSupportsShadows;
 		var overlay = false;
+		LightProbeSetInCode = false;
 		int count = 0, notCastingShadows = 0;
 
 		void Add( Material material, int drawFlags )

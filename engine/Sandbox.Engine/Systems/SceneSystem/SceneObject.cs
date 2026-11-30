@@ -739,10 +739,24 @@ public partial class SceneObject : IHandle
 			set => SetFlag( Rendering.SceneObjectFlags.Skybox3DLayer, value );
 		}
 
+		/// <summary>
+		/// Whether it's lit from a light probe volume. Worked out from its materials; set here, it stays as set until they
+		/// change, and the renderer adds no probe of its own (one a legacy shader's material needs) over it.
+		/// </summary>
 		public bool NeedsLightProbe
 		{
 			get => HasFlag( Rendering.SceneObjectFlags.NeedsLightProbe );
-			set => SetFlag( Rendering.SceneObjectFlags.NeedsLightProbe, value );
+			set
+			{
+				// The renderer reads the choice even where the flag already had the value
+				if ( !Object.LightProbeSetInCode )
+				{
+					Object.LightProbeSetInCode = true;
+					Object.NotifyChanged( Rendering.SceneObjectChange.Flags );
+				}
+
+				SetFlag( Rendering.SceneObjectFlags.NeedsLightProbe, value );
+			}
 		}
 
 		/// <summary>

@@ -729,7 +729,7 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 			return false;
 		}
 
-		var probe = depth || run.Probe is null || !RenderMesh.NeedsLightProbe( material ) ? null : run.Probe;
+		var probe = depth || run.Probe is null || !RenderMesh.ReadsLightProbe( draw, material ) ? null : run.Probe;
 		var lighting = draw.Lightmapped ? (depth ? null : run.Lightmap) : probe;
 		var first = run.FirstInstance + (run.Tinted ? item.Draw * run.Count : 0);
 		var textureSize = TextureSizes.ForDraw( draw.UvDensity, run.TextureScale, run.TextureFallback );
@@ -1713,7 +1713,7 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 			// A translucent surface that casts no shadow has nothing to draw in a depth-only pass
 			if ( depth && material is { DrawsNoDepth: true } ) continue;
 
-			var probe = depth || run.Probe is null || !RenderMesh.NeedsLightProbe( material ) ? null : run.Probe;
+			var probe = depth || run.Probe is null || !RenderMesh.ReadsLightProbe( draw, material ) ? null : run.Probe;
 			context.SetObjectAttributes( run.Attributes, draw.Lightmapped ? (depth ? null : run.Lightmap) : probe );
 
 			// Skinned draws select per-mesh instance blocks and optional cached vertices.

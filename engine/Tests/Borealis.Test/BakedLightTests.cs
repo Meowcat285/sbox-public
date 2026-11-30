@@ -323,4 +323,34 @@ public class BakedLightTests
 		Assert.AreSame( volume.Attributes, feature.ProbeFor( inside ), "lit from the volume around it" );
 		Assert.IsNull( feature.ProbeFor( outside ), "no volume holds it" );
 	}
+
+	/// <summary>
+	/// In a mesh lit from a probe volume (here because its legacy draw needs one the engine's flags miss), a draw whose light
+	/// is baked into a vertex stream reads no probe; the other draw of the same mesh is lit from the volume.
+	/// </summary>
+	[TestMethod]
+	public void VertexLitDrawsOfAProbeLitMeshReadNoProbe()
+	{
+		using var legacy = new HeadlessMaterial( "legacy prop", "shaders/complex.shader" ) { UnflaggedLightProbe = true };
+		using var baked = new HeadlessMaterial( "vertex lit prop", "shaders/complex.shader" ) { UnflaggedLightProbe = true };
+		var mesh = new RenderMesh( new HeadlessMesh( "two draws" ), UnitBox, [[new RenderMesh.Draw( 0, 0, 0, 36, 24, 0, legacy ), new RenderMesh.Draw( 0, 1, 0, 36, 24, 0, baked ) { VertexLit = true }]] );
+		Assert.IsTrue( mesh.NeedsUnflaggedLightProbe, "the unbaked draw asks for a probe" );
+
+		var world = new RenderWorld();
+		world.Lighting.SunColor = Color.Black;
+		var volume = Volume( new Vector3( 30, 0, 0 ), 10 );
+		world.LightProbeVolumes.Add( volume );
+		world.Add( new MeshObject( mesh, new Transform( new Vector3( 30, 0, 0 ) ) ) { NeedsLightProbe = mesh.NeedsUnflaggedLightProbe } );
+
+		using var target = ViewTarget.Create( new Vector2Int( 320, 240 ) );
+		using var system = new RenderSystem();
+		using var frame = HeadlessRenderHost.Headless.Capture();
+		RenderHost.Current.NextFrame();
+		system.Render( world, LookingDownX(), target );
+
+		var forward = frame.Commands.Where( c => c.IsDraw && c.In( "Opaque Forward" ) ).ToList();
+		Assert.IsTrue( forward.Any( c => c.Material == legacy ) && forward.Any( c => c.Material == baked ), "both draws are drawn" );
+		Assert.IsTrue( forward.Where( c => c.Material == legacy ).All( c => c.Lighting == volume.Attributes ), "the unbaked draw reads the volume" );
+		Assert.IsTrue( forward.Where( c => c.Material == baked ).All( c => c.Lighting is null ), "the vertex-lit draw reads no probe" );
+	}
 }

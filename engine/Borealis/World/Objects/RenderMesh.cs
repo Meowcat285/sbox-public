@@ -55,6 +55,12 @@ public sealed class RenderMesh
 	internal static bool NeedsLightProbe( GpuMaterial material ) => material is { NeedsLightProbe: true };
 
 	/// <summary>
+	/// Whether a draw of an object lit from a probe volume reads it: its material needs one (<see cref="NeedsLightProbe(GpuMaterial)"/>),
+	/// and its light isn't baked into a vertex stream (<see cref="Draw.VertexLit"/>). A lightmapped draw reads its lightmap instead.
+	/// </summary>
+	internal static bool ReadsLightProbe( in Draw draw, GpuMaterial material ) => !draw.VertexLit && NeedsLightProbe( material );
+
+	/// <summary>
 	/// The geometry its draws bind, or null for a mesh that can't render (tests).
 	/// </summary>
 	public GpuMesh Geometry { get; }

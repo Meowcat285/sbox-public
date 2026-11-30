@@ -2025,7 +2025,7 @@ internal sealed partial class AggregateRenderFeature
 					}
 
 					// The first mesh's lighting, and each mesh's own where the group's meshes differ in it
-					var probe = depth || group.Probe is null || !RenderMesh.NeedsLightProbe( material ) ? null : group.Probe;
+					var probe = depth || group.Probe is null || !RenderMesh.ReadsLightProbe( draw, material ) ? null : group.Probe;
 					var lighting = draw.Lightmapped ? (depth ? null : group.Lightmap) : probe;
 					var meshLighting = lighting is null ? null : draw.Lightmapped ? owner.Lightmaps : owner.Probes;
 					made[at++] = new GpuContext.GpuDrivenBatch( material, mesh, draw, lighting, strip, d, owner.Count, 0, (long)(draw.IndexCount / 3) * owner.Count, owner, TextureSize: 0, Lod: lod, MeshLighting: meshLighting );

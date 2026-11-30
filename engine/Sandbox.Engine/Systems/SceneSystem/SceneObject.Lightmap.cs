@@ -32,7 +32,7 @@ public partial class SceneObject
 		Lightmap = lightmap;
 
 		// A probe volume around it would light it instead; unlit again, its materials decide that once more
-		if ( lightmap is not null ) Flags.NeedsLightProbe = false;
+		if ( lightmap is not null ) Flags.SetFlag( Rendering.SceneObjectFlags.NeedsLightProbe, false );
 		else UpdateFlagsBasedOnMaterial();
 
 		// Its draws all read the lightmaps, or none do: they're worked out again

@@ -176,7 +176,7 @@ internal sealed partial class MeshRenderFeature
 		var material = MaterialFor( run, draw, false, layer.ForceDepthFastPath, out var strip );
 		if ( material is null ) return null;
 
-		var probe = run.Probe is null || !RenderMesh.NeedsLightProbe( material ) ? null : run.Probe;
+		var probe = run.Probe is null || !RenderMesh.ReadsLightProbe( draw, material ) ? null : run.Probe;
 		var lighting = draw.Lightmapped ? run.Lightmap : probe;
 		var first = run.FirstInstance + (run.Tinted ? item.Draw * run.Count : 0);
 		return new GpuContext.GpuDrivenBatch( material, run.Mesh, draw, lighting, strip, -1, run.Count, first, (long)(draw.IndexCount / 3) * run.Count, null, Instances: true );

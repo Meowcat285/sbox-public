@@ -113,4 +113,56 @@ public class SceneObjectRewriteTests
 			world.Delete();
 		}
 	}
+
+	/// <summary>A material that needs a light probe the engine's flags don't ask for, as a legacy shader's does.</summary>
+	sealed class LegacyProbeMaterial : Borealis.GpuMaterial
+	{
+		public override string Name => "legacy prop";
+		public override bool IsTranslucent => false;
+		public override bool IsAlphaTest => false;
+		public override bool ReadsFrameBuffer => false;
+		public override bool ShadowFastPath => false;
+		public override bool NeedsLightProbe => true;
+		internal override bool NeedsUnflaggedLightProbe => true;
+		public override ulong SimilarityKey => 0;
+		public override void Dispose() { }
+	}
+
+	/// <summary>
+	/// A mesh whose legacy draw needs a light probe asks for one by itself; once code turns the object's
+	/// <c>NeedsLightProbe</c> off (it was off already, the materials having set nothing), the mesh is written again and asks
+	/// for none, and code turning it on again is kept too.
+	/// </summary>
+	[TestMethod]
+	public void CodeTurningTheLightProbeOffIsKept()
+	{
+		var world = new SceneWorld();
+		var render = new WorldRender( world );
+		using var material = new LegacyProbeMaterial();
+		try
+		{
+			var obj = new SceneCustomObject( world );
+			var mesh = new Borealis.MeshObject( new Borealis.RenderMesh( new BBox( new Vector3( -1 ), new Vector3( 1 ) ), [[new Borealis.RenderMesh.Draw( 0, 0, 0, 36, 24, 0, material )]] ), Transform.Zero );
+			render.Prepare();
+			Assert.IsFalse( obj.Flags.NeedsLightProbe, "its materials set nothing" );
+			WorldRender.ApplyMeshLayers( obj, mesh );
+			Assert.IsTrue( mesh.NeedsLightProbe, "the legacy draw asks for a probe" );
+
+			RenderSync.DeferWrites = true;
+			obj.Flags.NeedsLightProbe = false;
+			Assert.AreEqual( 1, render.PendingChanges, "turning it off where it was off still writes the object" );
+			render.Prepare();
+			WorldRender.ApplyMeshLayers( obj, mesh );
+			Assert.IsFalse( mesh.NeedsLightProbe, "code turned it off" );
+
+			obj.Flags.NeedsLightProbe = true;
+			WorldRender.ApplyMeshLayers( obj, mesh );
+			Assert.IsTrue( mesh.NeedsLightProbe, "and on again" );
+		}
+		finally
+		{
+			render.Dispose();
+			world.Delete();
+		}
+	}
 }

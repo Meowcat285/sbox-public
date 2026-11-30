@@ -239,7 +239,10 @@ internal sealed class HeadlessContext : GpuContext
 		scopes.Pop();
 	}
 
-	public override void SetObjectAttributes( ShaderParameters objectAttributes, ShaderParameters lightmap = null ) { }
+	public override void SetObjectAttributes( ShaderParameters objectAttributes, ShaderParameters lightmap = null ) => objectLighting = lightmap;
+
+	// The lightmap or probe attributes the object's next draws are lit from (SetObjectAttributes)
+	ShaderParameters objectLighting;
 
 	public override bool DispatchSkinning( GpuMaterial skinningShader, RenderMesh mesh, int modelMesh, GpuBuffer transforms, ReadOnlySpan<int> slots, ReadOnlySpan<int> vertexCacheOffsets, int blendWeights,
 		GpuBuffer volumes = null, ReadOnlySpan<int> volumeOffsets = default, ReadOnlySpan<int> volumeCounts = default, GpuBuffer anchors = null, ReadOnlySpan<int> anchorOffsets = default, bool morph = false )
@@ -387,7 +390,7 @@ internal sealed class HeadlessContext : GpuContext
 	}
 
 	GpuCommand Draw( GpuOp op, GpuMaterial material, StringToken shaderMode, RenderMesh mesh, int count )
-		=> Command( op ) with { Material = material, Mode = shaderMode, Mesh = mesh, Count = count, Texture = bound.Color, Depth = bound.Depth, DepthDrawnFirst = DepthDrawnFirst, TwoSided = TwoSided };
+		=> Command( op ) with { Material = material, Mode = shaderMode, Mesh = mesh, Count = count, Texture = bound.Color, Depth = bound.Depth, DepthDrawnFirst = DepthDrawnFirst, TwoSided = TwoSided, Lighting = objectLighting };
 
 	public override bool DrawModel( GpuMaterial material, StringToken shaderMode, RenderMesh mesh, in RenderMesh.Draw draw, int firstInstance, int instances, int depthBias = 0, float slopeScaledDepthBias = 0, bool stripPixelShader = false, bool skinned = false, int textureSize = TextureSizes.All )
 	{

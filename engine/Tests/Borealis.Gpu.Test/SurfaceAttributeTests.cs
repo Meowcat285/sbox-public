@@ -36,13 +36,14 @@ public class SurfaceAttributeTests : GpuTest
 	/// A compiled material naming a shader alias (complex, simple; <c>.shader</c> or <c>.vfx</c>) that doesn't set
 	/// <c>NeedsLightProbe</c> itself needs a probe the engine's flags miss (<see cref="Borealis.GpuMaterial.NeedsUnflaggedLightProbe"/>),
 	/// as its surface and as its <c>.shader</c> material: the engine reads the attribute from the alias's old compiled shader,
-	/// which lacks it. Not one that sets the attribute (either way), nor one naming the shader the alias stands for.
+	/// which lacks it. Not one that sets the attribute (either way), one that reads no baked light from a probe
+	/// (<c>UsesBakedLightingFromProbe</c> 0), nor one naming the shader the alias stands for.
 	/// </summary>
 	[TestMethod]
 	public void LegacyMaterialsNeedAProbeTheEngineDoesntFlag()
 	{
 		using var backend = new BackendDevice( Device );
-		static Borealis.Source2.Materials.MaterialFile File( string shader, int? needsProbe = null ) => new()
+		static Borealis.Source2.Materials.MaterialFile File( string shader, int? needsProbe = null, int? usesProbe = null ) => new()
 		{
 			Name = "materials/legacy_prop.vmat",
 			Shader = shader,
@@ -50,13 +51,14 @@ public class SurfaceAttributeTests : GpuTest
 			Floats = new Dictionary<string, float>(),
 			Vectors = new Dictionary<string, float[]>(),
 			Textures = new Dictionary<string, string>(),
-			IntAttributes = needsProbe is { } set ? new Dictionary<string, int> { ["NeedsLightProbe"] = set } : new Dictionary<string, int>(),
+			IntAttributes = new Dictionary<string, int>( new[] { ("NeedsLightProbe", needsProbe), ("UsesBakedLightingFromProbe", usesProbe) }
+				.Where( a => a.Item2 is not null ).Select( a => KeyValuePair.Create( a.Item1, a.Item2.Value ) ) ),
 		};
 
-		bool Loaded( Borealis.Source2.Materials.MaterialFile file, bool probe = true )
+		bool Loaded( Borealis.Source2.Materials.MaterialFile file, bool? probe = true )
 		{
 			using var material = backend.LoadMaterial( "prop", file );
-			Assert.AreEqual( probe, material.NeedsLightProbe, $"{file.Shader}: drawn as a shader that needs a probe ({material.GetType().Name})" );
+			if ( probe is { } needs ) Assert.AreEqual( needs, material.NeedsLightProbe, $"{file.Shader}: drawn as a shader that needs a probe ({material.GetType().Name})" );
 			return material.NeedsUnflaggedLightProbe;
 		}
 
@@ -72,6 +74,8 @@ public class SurfaceAttributeTests : GpuTest
 			Assert.IsTrue( Classic( legacy, File( legacy ) ), $"{legacy}: as its .shader material" );
 			Assert.IsFalse( Loaded( File( legacy, 1 ) ), $"{legacy}: one setting the attribute is flagged by the engine" );
 			Assert.IsFalse( Classic( legacy, File( legacy, 0 ) ), $"{legacy}: one turning it off isn't lit from a probe" );
+			Assert.IsFalse( Loaded( File( legacy, usesProbe: 0 ), probe: null ), $"{legacy}: one reading no baked light from a probe, as its surface" );
+			Assert.IsFalse( Classic( legacy, File( legacy, usesProbe: 0 ) ), $"{legacy}: and as its .shader material" );
 		}
 
 		Assert.IsFalse( Loaded( File( "shaders/standard.shader" ) ), "standard's compiled shader declares the attribute itself" );

@@ -899,7 +899,7 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 	/// Native's blend/prepass flags and layer match (<c>CSceneObject::m_nLayerMatchID</c>).
 	/// MeshRenderFeature owns classification.
 	/// </summary>
-	static void ApplyMeshLayers( SceneObject sceneObject, MeshObject mesh )
+	internal static void ApplyMeshLayers( SceneObject sceneObject, MeshObject mesh )
 	{
 		var flags = sceneObject.Flags;
 		SceneObject.WriteLayerFlags( mesh, flags );
@@ -913,8 +913,9 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 		mesh.WantsFrameBufferCopy = flags.HasFlag( SceneObjectFlags.WantsFrameBufferCopyTexture );
 		mesh.Decal = flags.HasFlag( SceneObjectFlags.IsDecal );
 		// The engine reads the attribute from a legacy shader's old compiled file (complex.shader_c), which lacks what the
-		// shader the device draws it as declares: an unbaked draw of such a material asks for a probe too
-		mesh.NeedsLightProbe = flags.HasFlag( SceneObjectFlags.NeedsLightProbe ) || sceneObject.Lightmap is null && mesh.Mesh is { NeedsUnflaggedLightProbe: true };
+		// shader the device draws it as declares: an unbaked draw of such a material asks for a probe too, unless code chose
+		mesh.NeedsLightProbe = flags.HasFlag( SceneObjectFlags.NeedsLightProbe )
+			|| !sceneObject.LightProbeSetInCode && sceneObject.Lightmap is null && mesh.Mesh is { NeedsUnflaggedLightProbe: true };
 		mesh.LightGroup = (uint)sceneObject.LightGroup;
 
 		mesh.LayerMatch = SceneObject.LayerMatchFor( sceneObject.LayerMatchToken );

@@ -321,8 +321,12 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 	/// <summary>The compiled material it was made from: the textures it names by shader variable, read or not.</summary>
 	public MaterialFile File { get; private set; }
 
-	/// <summary>A surface needs a probe (<see cref="SurfaceMaterial.NeedsLightProbe"/>): one standing in for a shader alias's material the engine's flags miss.</summary>
-	internal override bool NeedsUnflaggedLightProbe => BackendMaterial.ProbeAttributeFromAlias( File ) && NeedsLightProbe;
+	/// <summary>
+	/// One standing in for a shader alias's material the engine's flags miss, unless the material reads no baked light from a
+	/// probe (<c>UsesBakedLightingFromProbe</c> off, as its <c>.shader</c> material or module has it): a surface's own
+	/// <see cref="SurfaceMaterial.NeedsLightProbe"/> is always on.
+	/// </summary>
+	internal override bool NeedsUnflaggedLightProbe => BackendMaterial.ProbeAttributeFromAlias( File ) && Attribute( "UsesBakedLightingFromProbe", true );
 
 	/// <summary>
 	/// Whether the surface takes this material: every feature it reads (a field whose <c>[Source]</c> is an <c>F_</c>
