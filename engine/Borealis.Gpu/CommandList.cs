@@ -1651,22 +1651,22 @@ public sealed unsafe class CommandList
 		fixed ( T* p = &data )
 		{
 			vk.vkCmdPushConstants( Handle, layout, device.PushStages( lastBindPoint ), (uint)offset, (uint)sizeof( T ), p );
-			if ( device.Capabilities.PipelineLibraries )
-			{
-				var first = offset / sizeof( uint );
-				var count = sizeof( T ) / sizeof( uint );
-				new ReadOnlySpan<uint>( p, count ).CopyTo( ((Span<uint>)pushConstantData)[first..] );
-				var words = PushConstantMask( first, count );
-				pushConstantWords |= words;
-				if ( lastBindPoint == Vulkan.Vk.BindPointGraphics ) graphicsPushConstantWords |= words;
-				else graphicsPushConstantWords &= ~words;
-			}
+
+			// Graphics and compute layouts differ (independent sets with pipeline libraries, the compute stage alone without),
+			// so words pushed with one aren't the other's: kept to push again when the other is next used
+			var first = offset / sizeof( uint );
+			var count = sizeof( T ) / sizeof( uint );
+			new ReadOnlySpan<uint>( p, count ).CopyTo( ((Span<uint>)pushConstantData)[first..] );
+			var words = PushConstantMask( first, count );
+			pushConstantWords |= words;
+			if ( lastBindPoint == Vulkan.Vk.BindPointGraphics ) graphicsPushConstantWords |= words;
+			else graphicsPushConstantWords &= ~words;
 		}
 	}
 
 	static uint PushConstantMask( int first, int count ) => (uint.MaxValue >> (32 - count)) << first;
 
-	/// <summary>Re-establish any words last pushed with the other layout's independent-sets setting.</summary>
+	/// <summary>Re-establish any words last pushed with the other bind point's layout.</summary>
 	void FlushPushConstants( int bindPoint )
 	{
 		var graphics = bindPoint == Vulkan.Vk.BindPointGraphics;
