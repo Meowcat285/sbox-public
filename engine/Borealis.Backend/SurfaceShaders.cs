@@ -285,6 +285,42 @@ public sealed partial class SurfaceShaders : IDisposable
 	public bool SpecializeInBackground { get; set; } = true;
 
 	/// <summary>
+	/// A draw whose specialised pipeline isn't made yet draws with its pass's generic pipeline, which reads its
+	/// <c>SpecializedConstant()</c> values from uniforms (<see cref="CompiledStage.HasGenericForm"/>), rather than not at
+	/// all: so a value changing (a light's shadows, DDGI, light modulators) never leaves something undrawn while its
+	/// pipelines are made. Each specialised pipeline's generic one is made ahead, on the builders after everything else.
+	/// On unless <c>-no-generic-surfaces</c>.
+	/// </summary>
+	public bool GenericDraws { get; set; } = !BackendDevice.HasSwitch( "-no-generic-surfaces" );
+
+	/// <summary>
+	/// Draw with the generic pipeline wherever it's ready, even where the specialised one is made, as if it weren't: for tests,
+	/// and its cost (<c>-force-generic-surfaces</c>).
+	/// </summary>
+	internal bool ForceGeneric { get; set; } = BackendDevice.HasSwitch( "-force-generic-surfaces" );
+
+	internal int genericMade;
+	internal long genericDraws, genericFrames, lastGenericFrame = -1;
+
+	/// <summary>Generic pipelines asked for ahead, draws (or GPU-driven runs) that drew with one, and the frames that had any.</summary>
+	public (int Pipelines, long Draws, long Frames) Generic => (Volatile.Read( ref genericMade ), Interlocked.Read( ref genericDraws ), Interlocked.Read( ref genericFrames ));
+
+	internal long genericNotTried, genericNone, genericNotReady;
+
+	/// <summary>
+	/// Draws whose specialised pipeline wasn't made that didn't draw generic: behind a loading screen or in a tools pass, with
+	/// no generic form (stages without specialization values, or compiled before it), and with their generic one not made yet.
+	/// </summary>
+	public (long NotTried, long NoGenericForm, long NotReady) GenericMisses => (Interlocked.Read( ref genericNotTried ), Interlocked.Read( ref genericNone ), Interlocked.Read( ref genericNotReady ));
+
+	/// <summary>A draw drew with a generic pipeline in frame <paramref name="frame"/>.</summary>
+	internal void CountGeneric( long frame )
+	{
+		Interlocked.Increment( ref genericDraws );
+		if ( Interlocked.Exchange( ref lastGenericFrame, frame ) != frame ) Interlocked.Increment( ref genericFrames );
+	}
+
+	/// <summary>
 	/// Prefer Wave32 for opaque surface Forward on supported AMD hardware. The game exposes
 	/// <c>r_borealis_forward_wave32</c>; the standalone Lab accepts <c>-no-forward-wave32</c>.
 	/// </summary>
@@ -1067,7 +1103,7 @@ internal sealed class SurfaceProgram : IDisposable
 	readonly Dictionary<string, PassObjects> passes = new();
 	// Pipelines' keys are record structs, not tuples: a tuple of eight or more keeps the rest in a tuple of its own, which its
 	// hash and equality box until the JIT has optimised them, so every draw's lookup allocated in a run's first seconds
-	readonly record struct PipelineKey( PassObjects Pass, VertexLayout Layout, Format Color, Format Depth, int Samples, ulong Constants, bool Ids, bool OpaqueFade, SurfaceRenderState State, bool DepthEqual, ulong Features, bool Normals, OverlayStencil Stencil, bool FragmentWave32 );
+	readonly record struct PipelineKey( PassObjects Pass, VertexLayout Layout, Format Color, Format Depth, int Samples, ulong Constants, bool Ids, bool OpaqueFade, SurfaceRenderState State, bool DepthEqual, ulong Features, bool Normals, OverlayStencil Stencil, bool FragmentWave32, bool Generic = false );
 	readonly record struct ImmediateKey( PassObjects Pass, VertexLayout Layout, Format Color, Format Depth, int Samples, SpecializationConstant[] VertexConstants, SpecializationConstant[] PixelConstants, SurfaceRenderState State, PrimitiveTopology Topology, bool Ids, bool OpaqueFade, ToolsPass Tools, OverlayStencil Stencil, bool FragmentWave32, bool Redrawn );
 	readonly record struct ToolsKey( PassObjects Pass, VertexLayout Layout, Format Color, Format Depth, int Samples, ulong Constants, bool OpaqueFade, SurfaceRenderState State, bool DepthEqual, bool Normals, ToolsPass Tools, OverlayStencil Stencil );
 
@@ -1331,10 +1367,10 @@ internal sealed class SurfaceProgram : IDisposable
 	/// In a tools pass (<paramref name="tools"/>) a colour pass draws with the engine's pixel stage instead
 	/// (<see cref="ToolsViewStage"/>), unspecialised and not kept for the next run.
 	/// </summary>
-	public PipelineHandle Pipeline( PassObjects pass, VertexLayout layout, Format color, Format depth, int samples, SpecializationConstant[] vertexConstants, SpecializationConstant[] pixelConstants, ulong constantsKey, SurfaceRenderState state, bool ids = false, bool opaqueFade = false, bool depthEqual = false, SurfaceFeatures specialized = null, bool normals = false, ToolsPass tools = ToolsPass.None, OverlayStencil stencil = OverlayStencil.None )
+	public PipelineHandle Pipeline( PassObjects pass, VertexLayout layout, Format color, Format depth, int samples, SpecializationConstant[] vertexConstants, SpecializationConstant[] pixelConstants, ulong constantsKey, SurfaceRenderState state, bool ids = false, bool opaqueFade = false, bool depthEqual = false, SurfaceFeatures specialized = null, bool normals = false, ToolsPass tools = ToolsPass.None, OverlayStencil stencil = OverlayStencil.None, bool generic = false )
 	{
-		// Only a pixel stage reads the features
-		if ( !pass.Pixel.IsValid ) specialized = null;
+		// Only a pixel stage reads the features; a generic pipeline reads them from the record
+		if ( !pass.Pixel.IsValid || generic ) specialized = null;
 		normals &= color != Format.Unknown && !ids;
 		if ( !depth.HasStencil() ) stencil = OverlayStencil.None;
 
@@ -1343,7 +1379,7 @@ internal sealed class SurfaceProgram : IDisposable
 		tools = ids || color == Format.Unknown ? ToolsPass.None : ToolsViewStage.ReadyPass( device.Shaders, tools );
 		if ( tools != ToolsPass.None ) return ToolsPipeline( pass, layout, color, depth, samples, vertexConstants, constantsKey, state, opaqueFade, depthEqual, normals, tools, stencil );
 		var wave32 = WantsForwardWave32( pass, color, ids, state );
-		var key = new PipelineKey( pass, layout, color, depth, samples, constantsKey, ids, opaqueFade, state, depthEqual, specialized?.Key ?? 0, normals, stencil, wave32 );
+		var key = new PipelineKey( pass, layout, color, depth, samples, constantsKey, ids, opaqueFade, state, depthEqual, specialized?.Key ?? 0, normals, stencil, wave32, generic );
 
 		// Most draws hit a published pipeline. Keep misses and prewarming serialized without blocking those readers.
 		if ( pipelines.TryGetValue( key, out var pipeline ) ) return pipeline;
@@ -1368,7 +1404,7 @@ internal sealed class SurfaceProgram : IDisposable
 	/// <see cref="RedrawnEveryFrame"/>) one not made yet is made on the device's workers and its draws skipped meanwhile, as
 	/// <see cref="ShaderDrawer"/>'s own pipelines are: made here, a terrain's grass took 870 ms of the render thread in a load.
 	/// </summary>
-	public PipelineHandle ImmediatePipeline( PassObjects pass, VertexLayout layout, Format color, Format depth, int samples, SpecializationConstant[] vertexConstants, SpecializationConstant[] pixelConstants, SurfaceRenderState state, PrimitiveTopology topology, bool ids, bool opaqueFade, ToolsPass tools, OverlayStencil stencil, bool redrawn = false )
+	public PipelineHandle ImmediatePipeline( PassObjects pass, VertexLayout layout, Format color, Format depth, int samples, SpecializationConstant[] vertexConstants, SpecializationConstant[] pixelConstants, SurfaceRenderState state, PrimitiveTopology topology, bool ids, bool opaqueFade, ToolsPass tools, OverlayStencil stencil, bool redrawn = false, bool generic = false )
 	{
 		tools = color == Format.Unknown ? ToolsPass.None : ToolsViewStage.ReadyPass( device.Shaders, tools );
 		if ( !depth.HasStencil() ) stencil = OverlayStencil.None;
@@ -1377,13 +1413,49 @@ internal sealed class SurfaceProgram : IDisposable
 		lock ( pipelines )
 		{
 			if ( immediatePipelines.TryGetValue( key, out var made ) ) return made;
+			if ( generic && disposed ) return default;
 			var info = Info( pass, layout, color, depth, samples, vertexConstants, pixelConstants, state, false, opaqueFade, false, false, stencil );
 			info = info with { SkipUntilReady = redrawn, Topology = topology, FragmentWave32 = wave32 };
 			if ( !ids ) info.VertexBuffers[1] = new VertexBufferLayout( 0, VertexStepRate.Instance );
 			if ( tools != ToolsPass.None ) ToolsViewStage.Apply( device.Shaders, ref info, tools, ToolsViews.ShaderColor( Compiled.Name ) );
+
+			// A generic one (ShaderDrawer's stand-in for a redrawn draw's that isn't made yet) is made ahead, as for scene draws
+			// (GenericPipeline); a redrawn draw's asks for its generic one so
+			if ( generic )
+			{
+				made = device.Gpu.CreateGraphicsPipelineAhead( info with { SkipUntilReady = false, Name = $"{info.Name} generic" }, GenericOrder );
+				Interlocked.Increment( ref device.Surfaces.genericMade );
+				return immediatePipelines[key] = made;
+			}
+
 			using ( Zones.PipelineCreate.Start() ) made = device.Gpu.CreateGraphicsPipeline( info );
-			return immediatePipelines[key] = made;
+			immediatePipelines[key] = made;
+			if ( redrawn && tools == ToolsPass.None ) AheadImmediateGeneric( key, pass, layout, color, depth, samples, vertexConstants, pixelConstants, state, topology, ids, opaqueFade, stencil );
+			return made;
 		}
+	}
+
+	/// <summary>A redrawn engine draw's generic pipeline, asked for ahead (<see cref="AheadGeneric"/>). Under the pipelines' lock.</summary>
+	void AheadImmediateGeneric( ImmediateKey key, PassObjects pass, VertexLayout layout, Format color, Format depth, int samples, SpecializationConstant[] vertexConstants, SpecializationConstant[] pixelConstants, SurfaceRenderState state, PrimitiveTopology topology, bool ids, bool opaqueFade, OverlayStencil stencil )
+	{
+		if ( !device.Surfaces.GenericDraws || disposed ) return;
+		var vertexSlots = pass.Pass.Vertex.Specializations.Count > 0;
+		var pixelSlots = pass.Pixel.IsValid && pass.Pass.Pixel.Specializations.Count > 0;
+		if ( !vertexSlots && !pixelSlots ) return;
+
+		var perPixel = device.Surfaces.MaterialOffsetPerPixel;
+		var skybox = vertexConstants?.Any( c => c.Id == BackendContext.SkyboxId && c.Value != 0 ) == true;
+		var vertex = vertexSlots ? BackendContext.GenericConstants( pass.Pass.Vertex, perPixel, opaqueFade, skybox ) : vertexConstants;
+		var pixel = pixelSlots ? BackendContext.GenericConstants( pass.Pass.Pixel, perPixel, opaqueFade, skybox ) : pixelConstants;
+		if ( vertex is null || pixelSlots && pixel is null ) return;
+		var generic = key with { VertexConstants = vertex, PixelConstants = pixel };
+		if ( immediatePipelines.ContainsKey( generic ) ) return;
+
+		var info = Info( pass, layout, color, depth, samples, vertex, pixel, state, false, opaqueFade, false, false, stencil );
+		info = info with { SkipUntilReady = false, Topology = topology, FragmentWave32 = key.FragmentWave32, Name = $"{info.Name} generic" };
+		if ( !ids ) info.VertexBuffers[1] = new VertexBufferLayout( 0, VertexStepRate.Instance );
+		immediatePipelines[generic] = device.Gpu.CreateGraphicsPipelineAhead( info, GenericOrder );
+		Interlocked.Increment( ref device.Surfaces.genericMade );
 	}
 
 	readonly Dictionary<ToolsKey, PipelineHandle> toolsPipelines = new();
@@ -1464,6 +1536,7 @@ internal sealed class SurfaceProgram : IDisposable
 
 	// The passes (SurfacePassNotes) PrepareParts has queued guesses for, under the pipelines' lock
 	uint guessedNotes;
+
 
 	/// <summary>
 	/// Make the manifest's pipelines for this program on workers (<see cref="SurfacePipelineManifest"/>), each through the
@@ -1546,6 +1619,7 @@ internal sealed class SurfaceProgram : IDisposable
 			{
 				pipelines[key] = made;
 				Prewarmed++;
+				AheadGeneric( key, r.Pass, r.Layout, r.VertexConstants, r.PixelConstants, r.State, r.Ids, r.OpaqueFade, r.DepthEqual, normals );
 			}
 		}
 	}
@@ -1554,6 +1628,8 @@ internal sealed class SurfaceProgram : IDisposable
 	PipelineHandle MakePipeline( PipelineKey key, PassObjects pass, VertexLayout layout, Format color, Format depth, int samples, SpecializationConstant[] vertexConstants, SpecializationConstant[] pixelConstants, ulong constantsKey, SurfaceRenderState state, bool ids, bool opaqueFade, bool depthEqual, SurfaceFeatures specialized, bool normals )
 	{
 		// What it draws, noted too, so the passes that go with it (its depth passes) are guessed
+		if ( key.Generic ) return GenericPipeline( key, pass, layout, vertexConstants, pixelConstants, state, ids, opaqueFade, depthEqual, normals );
+		AheadGeneric( key, pass, layout, vertexConstants, pixelConstants, state, ids, opaqueFade, depthEqual, normals );
 		if ( specialized is null && device.Surfaces.PrepareParts && device.Gpu.Capabilities.PipelineLibraries ) device.Surfaces.NoteDrawn( this, state, SurfacePassNotes.KindOf( pass.Pass.Name ) );
 
 		PipelineHandle pipeline;
@@ -1601,6 +1677,55 @@ internal sealed class SurfaceProgram : IDisposable
 			// A miss, never a frame's every draw: kept for the next run to make ahead
 			device.Surfaces.Manifest?.Record( SourceFile, new SurfaceManifestRequest( pass, layout, color, depth, samples, vertexConstants, pixelConstants, constantsKey, state, ids, opaqueFade, depthEqual, normals, key.Stencil ) );
 			return pipeline;
+		}
+	}
+
+	/// <summary>
+	/// A generic pipeline (<see cref="BackendContext"/>'s stand-in for a specialised one that isn't made yet): made ahead, on
+	/// the builders after everything else (<see cref="Device.CreateGraphicsPipelineAhead"/>), never where it's asked for,
+	/// which would take as long as the pipeline it stands in for. Not kept for the next run's manifest. Under the pipelines' lock.
+	/// </summary>
+	PipelineHandle GenericPipeline( PipelineKey key, PassObjects pass, VertexLayout layout, SpecializationConstant[] vertexConstants, SpecializationConstant[] pixelConstants, SurfaceRenderState state, bool ids, bool opaqueFade, bool depthEqual, bool normals )
+	{
+		if ( disposed ) return default;
+		var info = Info( pass, layout, key.Color, key.Depth, key.Samples, vertexConstants, pixelConstants, state, ids, opaqueFade, depthEqual, normals, key.Stencil );
+		info = info with { FragmentWave32 = key.FragmentWave32, SkipUntilReady = false, Name = $"{info.Name} generic" };
+		var made = device.Gpu.CreateGraphicsPipelineAhead( info, GenericOrder );
+		Interlocked.Increment( ref device.Surfaces.genericMade );
+		return pipelines[key] = made;
+	}
+
+	/// <summary>Where generic pipelines go among those made ahead: after the rest.</summary>
+	const int GenericOrder = 1000;
+
+	/// <summary>
+	/// A specialised pipeline's generic one (<see cref="GenericPipeline"/>), asked for ahead as it's made, so a later value
+	/// of its constants draws at once: one per pass, vertices, targets and state, whatever the values. Only for passes
+	/// whose stages read specialization values, and have a generic form. Under the pipelines' lock.
+	/// </summary>
+	void AheadGeneric( PipelineKey key, PassObjects pass, VertexLayout layout, SpecializationConstant[] vertexConstants, SpecializationConstant[] pixelConstants, SurfaceRenderState state, bool ids, bool opaqueFade, bool depthEqual, bool normals )
+	{
+		if ( !device.Surfaces.GenericDraws || disposed ) return;
+		var pixelStage = pass.Pixel.IsValid ? pass.Pass.Pixel : null;
+		if ( pass.Pass.Vertex.Specializations.Count == 0 && (pixelStage is null || pixelStage.Specializations.Count == 0) ) return;
+
+		var perPixel = Has( vertexConstants, BackendContext.MaterialOffsetPerPixelId );
+		var skybox = Has( vertexConstants, BackendContext.SkyboxId );
+		var vertex = BackendContext.GenericConstants( pass.Pass.Vertex, perPixel, opaqueFade, skybox );
+		var pixel = pixelStage is null ? null : BackendContext.GenericConstants( pixelStage, perPixel, opaqueFade, skybox );
+		if ( vertex is null || pixelStage is not null && pixel is null ) return;
+
+		var generic = key with { Constants = BackendContext.GenericKey( perPixel, opaqueFade, skybox ), Features = 0, Generic = true };
+		if ( !pipelines.ContainsKey( generic ) ) GenericPipeline( generic, pass, layout, vertex, pixel, state, ids, opaqueFade, depthEqual, normals );
+
+		static bool Has( SpecializationConstant[] constants, uint id )
+		{
+			foreach ( var c in constants ?? [] )
+			{
+				if ( c.Id == id ) return c.Value != 0;
+			}
+
+			return false;
 		}
 	}
 

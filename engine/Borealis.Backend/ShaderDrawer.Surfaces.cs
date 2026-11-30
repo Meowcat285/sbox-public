@@ -29,6 +29,7 @@ public sealed partial class ShaderDrawer
 		var pixelConstants = pass.Pass.Pixel is { } pixel ? SurfaceStageConstants( pixel, attributes ) : null;
 		var fade = attributes.GetCombo( OpaqueFadeId ) is > 0;
 		var pipeline = program.ImmediatePipeline( pass, SurfaceLayoutOf( draw.Layout ), color, depth, samples, vertexConstants, pixelConstants, state, draw.Topology, ids, fade, ToolsPass, OverlayStencil, RedrawnEveryFrame.Active );
+		var generic = RedrawnEveryFrame.Active && GenericSurfacePipeline( program, pass, SurfaceLayoutOf( draw.Layout ), color, depth, samples, vertexConstants, pixelConstants, state, draw.Topology, ids, fade, attributes, ref pipeline );
 
 		if ( BackendDevice.DrawMarkers ) list.Marker( $"{material.Name} {pass.Pass.Name} (engine draw)" );
 		list.SetPipeline( pipeline );
@@ -37,8 +38,8 @@ public sealed partial class ShaderDrawer
 
 		var record = device.Surfaces.Records.Offset( material, out var records );
 		var tangent = attributes.Get( TangentFrameId ) is float[] { Length: > 0 } t && t[0] != 0;
-		BindSurfaceStage( list, pass, pass.Pass.Vertex, ShaderAbi.VertexSet, attributes, records, tangent );
-		if ( pass.Pass.Pixel is not null ) BindSurfaceStage( list, pass, pass.Pass.Pixel, ShaderAbi.FragmentSet, attributes, records, tangent );
+		BindSurfaceStage( list, pass, pass.Pass.Vertex, ShaderAbi.VertexSet, attributes, records, tangent, generic );
+		if ( pass.Pass.Pixel is not null ) BindSurfaceStage( list, pass, pass.Pass.Pixel, ShaderAbi.FragmentSet, attributes, records, tangent, generic );
 		list.PushConstants( record );
 
 		// Into depth alone, the depth bias is dynamic, as for classic draws (DepthBias); with colour, the material's own
@@ -102,6 +103,33 @@ public sealed partial class ShaderDrawer
 	}
 
 	/// <summary>
+	/// A redrawn draw's pipeline (<paramref name="pipeline"/>) that isn't made yet, its draws skipped: its pass's generic one
+	/// instead once it's made (ahead, beside the redrawn draws' pipelines), reading the stages' specialization values from
+	/// <c>$Globals</c> (<see cref="BackendContext"/>'s scene draws do the same), so a value changing doesn't hide a custom
+	/// object's draws.
+	/// </summary>
+	bool GenericSurfacePipeline( SurfaceProgram program, SurfaceProgram.PassObjects pass, VertexLayout layout, Format color, Format depth, int samples, SpecializationConstant[] vertexConstants, SpecializationConstant[] pixelConstants, SurfaceRenderState state, PrimitiveTopology topology, bool ids, bool fade, ShaderAttributes attributes, ref PipelineHandle pipeline )
+	{
+		var surfaces = device.Surfaces;
+		if ( !surfaces.GenericDraws || (!surfaces.ForceGeneric && gpu.IsReady( pipeline )) || device.Loading && !surfaces.ForceGeneric || ToolsPass != ToolsPass.None ) return false;
+		var vertexSlots = pass.Pass.Vertex.Specializations.Count > 0;
+		var pixelSlots = pass.Pixel.IsValid && pass.Pass.Pixel.Specializations.Count > 0;
+		if ( !vertexSlots && !pixelSlots ) return false;
+
+		var perPixel = surfaces.MaterialOffsetPerPixel;
+		var skybox = attributes.GetCombo( SkyboxComboId ) is > 0;
+		var vertex = vertexSlots ? BackendContext.GenericConstants( pass.Pass.Vertex, perPixel, fade, skybox ) : vertexConstants;
+		var pixel = pixelSlots ? BackendContext.GenericConstants( pass.Pass.Pixel, perPixel, fade, skybox ) : pixelConstants;
+		if ( vertex is null || pixelSlots && pixel is null ) return false;
+
+		var made = program.ImmediatePipeline( pass, layout, color, depth, samples, vertex, pixel, state, topology, ids, fade, ToolsPass, OverlayStencil, redrawn: true, generic: true );
+		if ( !made.IsValid || !gpu.IsReady( made ) ) return false;
+		pipeline = made;
+		surfaces.CountGeneric( (long)gpu.FrameNumber );
+		return true;
+	}
+
+	/// <summary>
 	/// A surface stage's specialization constants for a draw: each slot's attribute, else the dynamic combo of that name, else
 	/// its default, then the 3D skybox, where the pixel stage reads the record's offset, and fading, as scene draws make them.
 	/// </summary>
@@ -144,6 +172,10 @@ public sealed partial class ShaderDrawer
 		return made;
 	}
 
+	/// <summary>A specialization slot's value for a draw: its attribute's, else the dynamic combo of that name, else its default.</summary>
+	static int SpecializationValue( SpecializationSlot slot, ShaderAttributes attributes ) => attributes.Get( slot.Attribute ) is float[] { Length: > 0 } given ? (int)given[0]
+		: attributes.GetCombo( slot.Attribute ) ?? (int)(slot.Annotations?.Default is { Length: > 0 } d ? d[0] : 0);
+
 	// Interned per stage so all drawers use the same identity for equal values in a program's pipeline cache
 	static readonly ConditionalWeakTable<CompiledStage, List<SpecializationConstant[]>> internedConstants = new();
 
@@ -157,13 +189,7 @@ public sealed partial class ShaderDrawer
 		var length = stage.Specializations.Count + 3;
 		if ( constantsScratch is null || constantsScratch.Length < length ) constantsScratch = new SpecializationConstant[Math.Max( length, 16 )];
 		var constants = constantsScratch.AsSpan( 0, length );
-		for ( int i = 0; i < stage.Specializations.Count; i++ )
-		{
-			var slot = stage.Specializations[i];
-			var value = attributes.Get( slot.Attribute ) is float[] { Length: > 0 } given ? (int)given[0]
-				: attributes.GetCombo( slot.Attribute ) ?? (int)(slot.Annotations?.Default is { Length: > 0 } d ? d[0] : 0);
-			constants[i] = new SpecializationConstant( (uint)slot.Id, (uint)value );
-		}
+		for ( int i = 0; i < stage.Specializations.Count; i++ ) constants[i] = new SpecializationConstant( (uint)stage.Specializations[i].Id, (uint)SpecializationValue( stage.Specializations[i], attributes ) );
 
 		constants[^3] = new SpecializationConstant( BackendContext.SkyboxId, skybox ? 1u : 0u );
 		constants[^2] = new SpecializationConstant( BackendContext.MaterialOffsetPerPixelId, perPixel ? 1u : 0u );
@@ -187,7 +213,7 @@ public sealed partial class ShaderDrawer
 	/// One stage's set: every binding it uses, by the name the engine binds it by, from the draw's attributes or a placeholder;
 	/// its <c>$Globals</c> from the members' attributes over their defaults; the records buffer holding the draw's record.
 	/// </summary>
-	void BindSurfaceStage( CommandList list, SurfaceProgram.PassObjects pass, CompiledStage stage, int set, ShaderAttributes attributes, BufferHandle records, bool tangent )
+	void BindSurfaceStage( CommandList list, SurfaceProgram.PassObjects pass, CompiledStage stage, int set, ShaderAttributes attributes, BufferHandle records, bool tangent, bool generic = false )
 	{
 		if ( !pass.Sets[set].IsValid ) return;
 		Span<Binding> bindings = stackalloc Binding[64];
@@ -207,7 +233,7 @@ public sealed partial class ShaderDrawer
 			if ( count == bindings.Length ) throw new InvalidOperationException( $"{stage.Entry} binds more than {bindings.Length} resources in set {set}" );
 			bindings[count++] = b.Kind switch
 			{
-				BindingKind.Globals => SurfaceGlobals( list, stage.Globals, b.Binding, attributes, tangent ),
+				BindingKind.Globals => SurfaceGlobals( list, stage.Globals, b.Binding, attributes, tangent, generic ? stage : null ),
 				BindingKind.MaterialRecords => Binding.Storage( b.Binding, records ),
 				BindingKind.ConstantBuffer => SurfaceConstantBuffer( list, b, attributes.Get( names[i] ) as byte[] ),
 				BindingKind.Buffer => Binding.Storage( b.Binding, attributes.Get( names[i] ) is BufferHandle { IsValid: true } buffer ? buffer : defaults.Storage ),
@@ -247,7 +273,7 @@ public sealed partial class ShaderDrawer
 	}
 
 	/// <summary>A stage's <c>$Globals</c> for a draw: the attribute-bound members from the draw's attributes, the rest their defaults.</summary>
-	Binding SurfaceGlobals( CommandList list, GlobalConstants globals, int binding, ShaderAttributes attributes, bool tangent )
+	Binding SurfaceGlobals( CommandList list, GlobalConstants globals, int binding, ShaderAttributes attributes, bool tangent, CompiledStage generic = null )
 	{
 		var size = Math.Max( globals?.Size ?? 16, 16 );
 		var data = Scratch( size );
@@ -268,6 +294,18 @@ public sealed partial class ShaderDrawer
 				else if ( attributes.Get( layout.Ids[a] ) is float[] value )
 				{
 					BackendContext.SurfaceGlobalsLayout.Write( data, member, value );
+				}
+			}
+
+			// For a generic pipeline, each specialization slot's member holds the value the specialised one has as a constant
+			if ( generic is not null )
+			{
+				var members = BackendContext.SlotMembers( generic );
+				for ( int i = 0; i < members.Length; i++ )
+				{
+					if ( members[i] < 0 ) continue;
+					one[0] = SpecializationValue( generic.Specializations[i], attributes );
+					BackendContext.SurfaceGlobalsLayout.Write( data, globals.Members[members[i]], one );
 				}
 			}
 		}

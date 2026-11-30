@@ -4137,7 +4137,70 @@ public class SurfaceTests : GpuTest
 	/// A box lit by the sun, filling most of the frame, as 8-bit sRGB-ish bytes (red channel of RGBA16F); or a model in its
 	/// bind pose with every draw in the material.
 	/// </summary>
-	byte[] Draw( BackendDevice backend, GpuMaterial material, Color? tint = null, int boxes = 1, RenderMesh model = null, ShaderParameters attributes = null, bool? parallel = null )
+	/// <summary>
+	/// A draw whose specialised pipeline isn't made yet draws with its pass's generic pipeline, which reads the stages'
+	/// <c>SpecializedConstant()</c> values from <c>$Globals</c>: forced to (<c>SurfaceShaders.ForceGeneric</c>, as if the
+	/// specialised one weren't ready) once it's made ahead, a rock showing its albedo (<c>ToolsVisMode</c> 10, the view's:
+	/// a specialization value, not a tools pass) draws the pixels its specialised pipeline draws, which differ from the lit
+	/// rock's, so the value reached the generic stages.
+	/// </summary>
+	[TestMethod]
+	[DoNotParallelize]
+	public void GenericPipelinesDrawWhatSpecialisedOnesDraw()
+	{
+		Compiler();
+		var folder = Path.Combine( Path.GetTempPath(), "borealis-surface-generic-test-" + Guid.NewGuid().ToString( "N" ) );
+		Directory.CreateDirectory( folder );
+		var previousHost = RenderHost.Current;
+		try
+		{
+			byte[] Picture( bool generic, int toolsVisMode, out long genericDraws )
+			{
+				using var backend = new BackendDevice( Device );
+				backend.Surfaces.CacheFolder = Path.Combine( folder, "cache" );
+				backend.Surfaces.AddFolder( Surfaces );
+				backend.Surfaces.UseOffline = false;
+				backend.Surfaces.CompileInBackground = false;
+				backend.Surfaces.ForceGeneric = generic;
+				RenderHost.Current = new BackendRenderHost( backend );
+				using var material = new Rock { Color = backend.LoadTexture( Fixtures.Rope.Color ), Normal = backend.LoadTexture( Fixtures.Rope.Normal ), Rma = backend.LoadTexture( Fixtures.Rope.Rma ), Tint = new Vector3( 1, 0.8f, 0.6f ) };
+				var program = backend.Surfaces.For( material );
+				Assert.IsNotNull( program );
+				Assert.IsTrue( program.Pass( ShaderPasses.Forward ).Pass.Pixel.HasGenericForm, "the forward pixel stage has a generic form" );
+				var picture = Draw( backend, material, toolsVisMode: toolsVisMode );
+
+				// Its generic pipelines are made ahead, on the builders, as its specialised ones are: drawn again once they're made
+				if ( generic )
+				{
+					Assert.IsTrue( Device.WaitForPipelinesAhead( TimeSpan.FromSeconds( 120 ) ), "the generic pipelines are made" );
+					picture = Draw( backend, material, toolsVisMode: toolsVisMode );
+				}
+
+				genericDraws = backend.Surfaces.Generic.Draws;
+				Device.WaitIdle();
+				return picture;
+			}
+
+			var lit = Picture( false, 0, out _ );
+			var specialised = Picture( false, 10, out var none );
+			var generic = Picture( true, 10, out var drew );
+			SaveRgb( lit, "generic-lit" );
+			SaveRgb( specialised, "generic-albedo-specialised" );
+			SaveRgb( generic, "generic-albedo-generic" );
+			Assert.AreEqual( 0, none, "specialised pipelines drew" );
+			Assert.IsTrue( drew > 0, "the generic pipeline drew" );
+			Assert.IsTrue( Mean( lit, specialised ) > 1, $"albedo differs from lit by only {Mean( lit, specialised ):F3}" );
+			Assert.IsTrue( Mean( specialised, generic ) < 0.05, $"the generic pipeline's picture differs by {Mean( specialised, generic ):F3}" );
+		}
+		finally
+		{
+			Device.WaitIdle();
+			RenderHost.Current = previousHost;
+			Directory.Delete( folder, true );
+		}
+	}
+
+	byte[] Draw( BackendDevice backend, GpuMaterial material, Color? tint = null, int boxes = 1, RenderMesh model = null, ShaderParameters attributes = null, bool? parallel = null, int toolsVisMode = 0 )
 	{
 		using var system = new RenderSystem { ParallelRecording = parallel ?? boxes > 1 };
 		using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Surface test" );
@@ -4152,7 +4215,7 @@ public class SurfaceTests : GpuTest
 		for ( int i = 0; boxes > 1 && i < boxes; i++ )
 			world.Add( new MeshObject( ObjectAttributeTests.BoxMesh( backend, material ), new Transform( new Vector3( 0, (i % side - side / 2) * 18, (i / side - side / 2) * 18 ), Rotation.FromYaw( 35 ), 0.1f ) ) { Tint = tint ?? Color.White } );
 
-		var view = new RenderView { Name = "Surface test", FieldOfView = 60, ZNear = 4, ZFar = 4000, ClearColor = new Color( 0.2f, 0.2f, 0.2f ), Viewport = new Rect( 0, 0, Width, Height ) };
+		var view = new RenderView { Name = "Surface test", FieldOfView = 60, ZNear = 4, ZFar = 4000, ClearColor = new Color( 0.2f, 0.2f, 0.2f ), Viewport = new Rect( 0, 0, Width, Height ), ToolsVisMode = toolsVisMode };
 		view.Position = new Vector3( -220, 60, 90 );
 		view.Rotation = Rotation.LookAt( -view.Position );
 

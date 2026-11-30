@@ -42,6 +42,14 @@ internal static partial class VfxIncludes
 		}
 	}
 
+	/// <summary>
+	/// Added to a <c>SpecializedConstant()</c> global's id, the id of its baked switch (as vfx's
+	/// <c>SpecializedConstantsBaked</c>, one per global): off, the stage reads the global from its <c>$Globals</c> member
+	/// rather than its specialization constant. One each rather than one a stage, since a surface's module and the file that
+	/// imports it compile apart and would each declare a shared one.
+	/// </summary>
+	public const int BakedSwitchOffset = 0x20000;
+
 	/// <summary>The global a specialization constant id was given to, or null.</summary>
 	public static string SpecializationName( int id )
 	{
@@ -59,7 +67,10 @@ internal static partial class VfxIncludes
 
 		// SpecializedConstant() globals are specialization constants, as vfx compiles them: the pipeline is made per value. Each also
 		// stays a constant buffer member under its own name, as vfx keeps one for pipelines made before the value is known, so
-		// the constants after it sit where the shader's compiled layout has them; uses after the declaration read the constant
+		// the constants after it sit where the shader's compiled layout has them. Uses after the declaration read the constant
+		// where the global's baked switch (BakedSwitchOffset) says the pipeline holds the value (every specialised pipeline),
+		// else the member: the generic form a draw uses while its specialised pipeline is made. Unlike vfx's switch it's on
+		// unless a pipeline says otherwise, so a pipeline made without it is specialised
 		text = Specialized().Replace( text, m =>
 		{
 			var name = m.Groups["name"].Value;
@@ -75,7 +86,9 @@ internal static partial class VfxIncludes
 				"uint" => ((uint)Math.Max( value, 0 )).ToString( CultureInfo.InvariantCulture ),
 				_ => ((int)value).ToString( CultureInfo.InvariantCulture ),
 			};
-			return $"{m.Groups["lead"].Value}{type} {name}; [vk::constant_id( {SpecializationId( name )} )] const {type} {name}__Spec = {literal};\n#define {name} {name}__Spec";
+			var id = SpecializationId( name );
+			return $"{m.Groups["lead"].Value}{type} {name}; [vk::constant_id( {id} )] const {type} {name}__Spec = {literal}; [vk::constant_id( {id + BakedSwitchOffset} )] const bool {name}__Baked = true;\n"
+				+ $"#define {name} ( {name}__Baked ? {name}__Spec : {name} )";
 		} );
 
 		var macros = AnnotationMacros( macroText ?? text );

@@ -25,6 +25,10 @@ public sealed unsafe partial class Device
 	// A skipped pipeline's fragment part, made by another builder alongside the rest of it: goes before everything
 	readonly Queue<(GraphicsPipelineInfo Info, PipelineParts Parts, string Line)> urgentQueue = new();
 
+	// Pipelines made ahead of any draw (CreateGraphicsPipelineAhead): after everything else, the lowest order first
+	readonly PriorityQueue<(PipelineHandle Handle, GraphicsPipelineInfo Info, ulong Layout), int> aheadQueue = new();
+	int aheadMade;
+
 	/// <summary>Whether a skipped pipeline's fragment part is made on a builder of its own (<c>BOREALIS_SPLIT_PARTS=0</c> turns it off, to compare).</summary>
 	static readonly bool splitParts = Environment.GetEnvironmentVariable( "BOREALIS_SPLIT_PARTS" ) != "0";
 	Thread[] builders;
@@ -90,6 +94,69 @@ public sealed unsafe partial class Device
 		}
 
 		static bool Made( Dictionary<PartKey, PipelinePart> cache, PartKey key ) => cache.TryGetValue( key, out var part ) && part.Ready && part.Failed is null;
+	}
+
+	/// <summary>
+	/// A pipeline made on the builder threads after everything else they make (pipelines draws skip, parts made ahead and
+	/// guessed), the lowest <paramref name="order"/> first, for a draw that may want it later: a stand-in for pipelines that
+	/// aren't made yet. <see cref="IsReady"/> says when it's made; a command list skips draws with it until then, as for
+	/// <see cref="GraphicsPipelineInfo.SkipUntilReady"/>, but it isn't one <see cref="DeferredPipelines"/> counts. Not made
+	/// if the device stops first.
+	/// </summary>
+	public PipelineHandle CreateGraphicsPipelineAhead( in GraphicsPipelineInfo info, int order = 0 )
+	{
+		var layout = PipelineLayout( info.Sets, graphics: true );
+		var (index, generation) = Pipelines.Add( new PipelineRecord
+		{
+			Layout = layout,
+			BindPoint = Vulkan.Vk.BindPointGraphics,
+			RenderState = RenderStateBits.Pack( info ),
+			Pending = true,
+		} );
+
+		var handle = new PipelineHandle( index, generation );
+		lock ( buildQueue )
+		{
+			if ( stopBuilding ) return handle;
+			aheadQueue.Enqueue( (handle, info, layout), order );
+			StartBuilders();
+			Monitor.Pulse( buildQueue );
+		}
+
+		return handle;
+	}
+
+	/// <summary>
+	/// Pipelines <see cref="CreateGraphicsPipelineAhead"/> made, those still queued or being made, and the builders'
+	/// milliseconds making them.
+	/// </summary>
+	public (int Made, int Pending, double Ms) PipelinesAhead
+	{
+		get
+		{
+			lock ( buildQueue ) return (aheadMade, aheadQueue.Count + buildingAheadPipelines, Interlocked.Read( ref aheadTicks ) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+		}
+	}
+
+	long aheadTicks;
+
+	int buildingAheadPipelines;
+
+	/// <summary>Wait until every pipeline asked for ahead so far is made, or the timeout passes; false if it passed. For tests.</summary>
+	public bool WaitForPipelinesAhead( TimeSpan timeout )
+	{
+		var deadline = Environment.TickCount64 + (long)timeout.TotalMilliseconds;
+		lock ( buildQueue )
+		{
+			while ( aheadQueue.Count + buildingAheadPipelines > 0 && !stopBuilding )
+			{
+				var left = deadline - Environment.TickCount64;
+				if ( left <= 0 ) return false;
+				Monitor.Wait( buildQueue, (int)Math.Min( left, int.MaxValue ) );
+			}
+		}
+
+		return true;
 	}
 
 	/// <summary>A handle whose pipeline the builder threads make; draws with it are skipped until then.</summary>
@@ -658,11 +725,11 @@ public sealed unsafe partial class Device
 		{
 			(PipelineHandle Handle, GraphicsPipelineInfo Info, ulong Layout, ulong Frame, long Requested) job = default;
 			(GraphicsPipelineInfo Info, PipelineParts Parts, string Line) prepare = default;
-			bool isJob, ahead, guess = false;
+			bool isJob, ahead, guess = false, aheadPipeline = false;
 			lock ( buildQueue )
 			{
 				// Parts made ahead never take the last builders: a draw's pipeline asked for meanwhile starts at once
-				while ( (holdBuilders || urgentQueue.Count == 0 && buildQueue.Count == 0 && (prepareQueue.Count == 0 && speculativeQueue.Count == 0 || buildingAhead >= AheadLimit)) && !stopBuilding ) Monitor.Wait( buildQueue );
+				while ( (holdBuilders || urgentQueue.Count == 0 && buildQueue.Count == 0 && (prepareQueue.Count == 0 && speculativeQueue.Count == 0 && aheadQueue.Count == 0 || buildingAhead >= AheadLimit)) && !stopBuilding ) Monitor.Wait( buildQueue );
 				if ( stopBuilding ) return;
 
 				// Pipelines draws skip first, in the order asked for, each made by one builder; a fragment part split off for one
@@ -675,8 +742,15 @@ public sealed unsafe partial class Device
 				ahead = !urgent && !isJob;
 				if ( ahead && !prepareQueue.TryDequeue( out prepare, out _ ) )
 				{
-					prepare = speculativeQueue.Dequeue();
-					guess = true;
+					if ( speculativeQueue.TryDequeue( out prepare, out _ ) ) guess = true;
+					else
+					{
+						// A pipeline made ahead: made as a skipped one is, without counting as one
+						var (handle, info, layout) = aheadQueue.Dequeue();
+						job = (handle, info, layout, 0, 0);
+						aheadPipeline = true;
+						buildingAheadPipelines++;
+					}
 				}
 
 				building++;
@@ -687,6 +761,7 @@ public sealed unsafe partial class Device
 			try
 			{
 				if ( isJob ) MakeDeferred( job.Handle, job.Info, job.Layout, job.Frame, job.Requested );
+				else if ( aheadPipeline ) MakeDeferred( job.Handle, job.Info, job.Layout, 0, 0, counted: false );
 				else if ( prepare.Parts == PipelinePartManifest.Compute ) MakeComputeAhead( prepare.Info, prepare.Line );
 				else if ( prepare.Parts == WholeAhead ) MakeWholeAhead( prepare.Info );
 				else PrepareParts( prepare.Info, prepare.Parts, guess );
@@ -697,9 +772,9 @@ public sealed unsafe partial class Device
 				// for it dropped; not when its shader went meanwhile); a pipeline that fails stays unready and its draws skipped,
 				// so it's reported here, once (each is made once)
 				// A pipeline destroyed while it was made (its shaders with it, at shutdown) is no failure: nothing draws it
-				if ( isJob && Pipelines.IsAlive( job.Handle.Index, job.Handle.Generation ) )
+				if ( (isJob || aheadPipeline) && Pipelines.IsAlive( job.Handle.Index, job.Handle.Generation ) )
 				{
-					Interlocked.Increment( ref deferredFailed );
+					if ( isJob ) Interlocked.Increment( ref deferredFailed );
 					message?.Invoke( new DeviceMessage( MessageSeverity.Error, "Borealis.Gpu.PipelineFailed", $"{job.Info.Name}: {e.Message}; its draws are skipped" ) );
 				}
 				else if ( e is GpuException && prepare.Line is { } line ) partManifest?.Drop( line );
@@ -712,13 +787,20 @@ public sealed unsafe partial class Device
 					if ( !isJob && prepare.Parts == PipelinePartManifest.Compute && prepare.Line is { } made ) computeQueuedPending.Remove( made );
 					if ( isJob ) buildingDeferred--;
 					if ( ahead ) buildingAhead--;
+					if ( aheadPipeline )
+					{
+						buildingAheadPipelines--;
+						aheadMade++;
+					}
+
 					Monitor.PulseAll( buildQueue );
 				}
 			}
 		}
 	}
 
-	void MakeDeferred( PipelineHandle handle, in GraphicsPipelineInfo info, ulong layout, ulong frame, long requested )
+	// Counted, one a draw skipped for (DeferredPipelines); else one made ahead (CreateGraphicsPipelineAhead)
+	void MakeDeferred( PipelineHandle handle, in GraphicsPipelineInfo info, ulong layout, ulong frame, long requested, bool counted = true )
 	{
 		if ( !Pipelines.IsAlive( handle.Index, handle.Generation ) ) return;
 
@@ -783,6 +865,13 @@ public sealed unsafe partial class Device
 				Vk.vkDestroyPipeline( Vk.Device, pipeline, null );
 				if ( parts is not null ) ReleaseParts( parts );
 			}
+		}
+
+		if ( !counted )
+		{
+			Interlocked.Add( ref aheadTicks, System.Diagnostics.Stopwatch.GetTimestamp() - started );
+			if ( alive && parts is not null && !optimised ) QueueOptimise( handle, parts, layout );
+			return;
 		}
 
 		var took = System.Diagnostics.Stopwatch.GetTimestamp() - requested;

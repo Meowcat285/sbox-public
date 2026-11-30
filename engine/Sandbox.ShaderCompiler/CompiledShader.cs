@@ -141,6 +141,25 @@ public sealed class CompiledStage
 
 	/// <summary>Specialization constants from <c>SpecializedConstant()</c> globals, set per pipeline from their attributes.</summary>
 	public IReadOnlyList<SpecializationSlot> Specializations { get; init; } = [];
+
+	/// <summary>
+	/// Whether its <see cref="Specializations"/> have a generic form: a pipeline made with each one's baked switch (its id plus
+	/// <see cref="BakedSwitchOffset"/>) off reads it from its <c>$Globals</c> member, whatever its constant says. A stage
+	/// compiled before the switches were has none.
+	/// </summary>
+	public bool HasGenericForm => genericForm ??= HasSwitches();
+
+	bool HasSwitches()
+	{
+		if ( Specializations.Count == 0 || Spirv is null ) return false;
+		var ids = global::Sandbox.ShaderCompiler.Spirv.SpecializationIds( Spirv );
+		return Specializations.All( s => ids.Contains( s.Id + BakedSwitchOffset ) );
+	}
+
+	/// <summary>Added to a specialization slot's id, the id of the switch that reads it from <c>$Globals</c> when off (<see cref="HasGenericForm"/>).</summary>
+	public const int BakedSwitchOffset = VfxIncludes.BakedSwitchOffset;
+
+	bool? genericForm;
 }
 
 /// <summary>A specialization constant: its id, the global it was, and the attribute and default it takes.</summary>

@@ -116,7 +116,9 @@ internal sealed partial class BackendContext
 		// Opaque colour whose depth the layer before drew (DepthDrawnFirst), or an alpha-tested one whose depth the prepass drew
 		// (CutoutsDepthDrawnFirst): tested, not written again, keeping early depth testing; the prepass's coverage is the cut-out's
 		var depthEqual = (DepthDrawnFirst || CutoutsDepthDrawnFirst && state.AlphaTest && !SurfaceProgram.HasDepthBias( state )) && BackendDevice.ColourAfterDepthDrawn && !noColor && state.DepthWrite && !state.DrawsTranslucent;
-		var pipeline = program.Pipeline( pass, geometry.Layout, color, depth, (r.Color ?? r.Depth).Samples, vertexConstants, pixelConstants, vertexKey * 31 + pixelKey, state, opaqueFade: LookupCombo( OpaqueFadeCombo ) is > 0, depthEqual: depthEqual, specialized: program.Features( material ), normals: r.Normals is not null, tools: noColor ? ToolsPass.None : ToolsPass, stencil: OverlayStencil );
+		var samples = (r.Color ?? r.Depth).Samples;
+		var pipeline = program.Pipeline( pass, geometry.Layout, color, depth, samples, vertexConstants, pixelConstants, vertexKey * 31 + pixelKey, state, opaqueFade: LookupCombo( OpaqueFadeCombo ) is > 0, depthEqual: depthEqual, specialized: program.Features( material ), normals: r.Normals is not null, tools: noColor ? ToolsPass.None : ToolsPass, stencil: OverlayStencil );
+		var generic = GenericSurfacePipeline( program, pass, geometry.Layout, color, depth, samples, state, false, depthEqual, r.Normals is not null, noColor ? ToolsPass.None : ToolsPass, OverlayStencil, false, ref pipeline );
 		if ( r.Pipeline != pipeline )
 		{
 			r.List.SetPipeline( pipeline );
@@ -129,8 +131,8 @@ internal sealed partial class BackendContext
 		// Both stages share the same view and attribute epoch.
 		NextPassState( device.MaterialCache );
 		boundRecords = default;
-		BindSurface( pass, pass.Pass.Vertex, ShaderAbi.VertexSet );
-		if ( pass.Pass.Pixel is not null ) BindSurface( pass, pass.Pass.Pixel, ShaderAbi.FragmentSet );
+		BindSurface( pass, pass.Pass.Vertex, ShaderAbi.VertexSet, generic );
+		if ( pass.Pass.Pixel is not null ) BindSurface( pass, pass.Pass.Pixel, ShaderAbi.FragmentSet, generic );
 		if ( boundRecords.IsValid && boundRecords != drawRecords ) System.Threading.Interlocked.Increment( ref device.StaleRecordBindings );
 		drawRecords = default;
 		r.List.PushConstants( record );
@@ -273,7 +275,9 @@ internal sealed partial class BackendContext
 		var vertexConstants = SurfaceConstants( pass.Pass.Vertex, out var vertexKey, gpuDriven: true );
 		ulong pixelKey = 0;
 		var pixelConstants = pass.Pass.Pixel is { } pixel ? SurfaceConstants( pixel, out pixelKey, gpuDriven: true ) : null;
-		var pipeline = bucket.SurfaceProgram.Pipeline( pass, device.PulledLayout, color, depth, samples, vertexConstants, pixelConstants, vertexKey * 31 + pixelKey, bucket.SurfaceState, ids, LookupCombo( OpaqueFadeCombo ) is > 0, depthEqual, bucket.SurfaceFeatures, r.Normals is not null, bucket.NoColor || color == Format.Unknown ? ToolsPass.None : ToolsPass, bucket.Stencil );
+		var tools = bucket.NoColor || color == Format.Unknown ? ToolsPass.None : ToolsPass;
+		var pipeline = bucket.SurfaceProgram.Pipeline( pass, device.PulledLayout, color, depth, samples, vertexConstants, pixelConstants, vertexKey * 31 + pixelKey, bucket.SurfaceState, ids, LookupCombo( OpaqueFadeCombo ) is > 0, depthEqual, bucket.SurfaceFeatures, r.Normals is not null, tools, bucket.Stencil );
+		var generic = GenericSurfacePipeline( bucket.SurfaceProgram, pass, device.PulledLayout, color, depth, samples, bucket.SurfaceState, ids, depthEqual, r.Normals is not null, tools, bucket.Stencil, true, ref pipeline );
 		if ( r.Pipeline != pipeline )
 		{
 			r.List.SetPipeline( pipeline );
@@ -281,13 +285,91 @@ internal sealed partial class BackendContext
 		}
 
 		NextPassState( device.MaterialCache );
-		BindSurface( pass, pass.Pass.Vertex, ShaderAbi.VertexSet );
-		if ( pass.Pass.Pixel is not null ) BindSurface( pass, pass.Pass.Pixel, ShaderAbi.FragmentSet );
+		BindSurface( pass, pass.Pass.Vertex, ShaderAbi.VertexSet, generic );
+		if ( pass.Pass.Pixel is not null ) BindSurface( pass, pass.Pass.Pixel, ShaderAbi.FragmentSet, generic );
 		r.Binder = null;
 
 		// Colour with the surface's own depth bias (a static overlay's); depth and ids passes set the pass's after binding
 		if ( !ids && color != Format.Unknown && !bucket.NoColor ) SurfaceProgram.ColorDepthBias( r.List, bucket.SurfaceState );
 		BackendDevice.SetStencilReference( r.List, depth, bucket.Stencil );
+	}
+
+	/// <summary>
+	/// Where <paramref name="pipeline"/>, a surface pass's specialised pipeline, isn't made yet (its draws would be skipped),
+	/// its generic one instead, when its stages have a generic form and it's ready: the same pass, targets and state, with
+	/// the slots' baked switches off so the stages read their <c>SpecializedConstant()</c> values from <c>$Globals</c>,
+	/// which <see cref="BindSurface"/> then writes with this draw's values. It's made ahead, beside each specialised pipeline
+	/// (<see cref="SurfaceProgram.Pipeline"/>), so a value changing (a light's shadows) draws the same picture at once rather
+	/// than nothing until the specialised pipeline is made. True when it swapped. Not behind a loading screen, nor in a tools
+	/// pass.
+	/// </summary>
+	bool GenericSurfacePipeline( SurfaceProgram program, SurfaceProgram.PassObjects pass, VertexLayout layout, Format color, Format depth, int samples, SurfaceRenderState state, bool ids, bool depthEqual, bool normals, ToolsPass tools, OverlayStencil stencil, bool gpuDriven, ref PipelineHandle pipeline )
+	{
+		var surfaces = device.Surfaces;
+		if ( !surfaces.GenericDraws || (!surfaces.ForceGeneric && Gpu.IsReady( pipeline )) ) return false;
+
+		// Behind a loading screen nobody sees what's skipped, and every first draw would ask; a tools pass draws with the
+		// engine's pixel stage
+		if ( device.Loading && !surfaces.ForceGeneric || tools != ToolsPass.None )
+		{
+			System.Threading.Interlocked.Increment( ref surfaces.genericNotTried );
+			return false;
+		}
+
+		var perPixel = gpuDriven || surfaces.MaterialOffsetPerPixel;
+		var fade = LookupCombo( OpaqueFadeCombo ) is > 0;
+		var skybox = LookupCombo( SkyboxCombo ) is > 0;
+		var vertex = GenericConstants( pass.Pass.Vertex, perPixel, fade, skybox );
+		var pixel = pass.Pass.Pixel is { } stage ? GenericConstants( stage, perPixel, fade, skybox ) : null;
+		if ( vertex is null || pass.Pass.Pixel is not null && pixel is null || pass.Pass.Vertex.Specializations.Count == 0 && (pass.Pass.Pixel is null || pass.Pass.Pixel.Specializations.Count == 0) )
+		{
+			System.Threading.Interlocked.Increment( ref surfaces.genericNone );
+			return false;
+		}
+
+		var made = program.Pipeline( pass, layout, color, depth, samples, vertex, pixel, GenericKey( perPixel, fade, skybox ), state, ids, fade, depthEqual, null, normals, tools, stencil, generic: true );
+		if ( !made.IsValid || !Gpu.IsReady( made ) )
+		{
+			System.Threading.Interlocked.Increment( ref surfaces.genericNotReady );
+			return false;
+		}
+
+		pipeline = made;
+		surfaces.CountGeneric( (long)Gpu.FrameNumber );
+		return true;
+	}
+
+	/// <summary>A generic pipeline's constants key: only the backend's own constants tell them apart.</summary>
+	internal static ulong GenericKey( bool perPixel, bool fade, bool skybox ) => (perPixel ? 1u : 2u) + (fade ? 4u : 0u) + (skybox ? 8u : 0u);
+
+	static readonly System.Runtime.CompilerServices.ConditionalWeakTable<CompiledStage, SpecializationConstant[][]> genericConstants = new();
+	static readonly SpecializationConstant[] noGenericForm = [];
+
+	/// <summary><see cref="GenericSurfaceConstants"/>, made once per stage and flags.</summary>
+	internal static SpecializationConstant[] GenericConstants( CompiledStage stage, bool perPixel, bool fade, bool skybox )
+	{
+		var made = genericConstants.GetValue( stage, static _ => new SpecializationConstant[8][] );
+		var index = (perPixel ? 1 : 0) | (fade ? 2 : 0) | (skybox ? 4 : 0);
+		var constants = made[index] ??= GenericSurfaceConstants( stage, perPixel, fade, skybox ) ?? noGenericForm;
+		return constants.Length == 0 ? null : constants;
+	}
+
+	/// <summary>
+	/// A stage's constants in its pass's generic pipeline: each slot's baked switch off (<see cref="CompiledStage.HasGenericForm"/>:
+	/// the slots then read their <c>$Globals</c> members, whatever their constants) and the backend's own, as
+	/// <see cref="SurfaceConstants"/> makes them. A stage without slots has the same constants as every pipeline of it; null
+	/// for one with slots and no generic form (compiled before it was).
+	/// </summary>
+	internal static SpecializationConstant[] GenericSurfaceConstants( CompiledStage stage, bool perPixel, bool fade, bool skybox )
+	{
+		var slots = stage.Specializations.Count;
+		if ( slots > 0 && !stage.HasGenericForm ) return null;
+		var constants = new SpecializationConstant[slots + 3];
+		for ( int i = 0; i < slots; i++ ) constants[i] = new SpecializationConstant( (uint)(stage.Specializations[i].Id + CompiledStage.BakedSwitchOffset), 0 );
+		constants[^3] = new SpecializationConstant( SkyboxId, skybox ? 1u : 0u );
+		constants[^2] = new SpecializationConstant( MaterialOffsetPerPixelId, perPixel ? 1u : 0u );
+		constants[^1] = new SpecializationConstant( OpaqueFadeId, fade ? 1u : 0u );
+		return constants;
 	}
 
 	/// <summary>
@@ -346,6 +428,28 @@ internal sealed partial class BackendContext
 		return made;
 	}
 
+	/// <summary>A specialization slot's value for this draw: its attribute's, else the dynamic combo of that name, else its default.</summary>
+	int SpecializationValue( CompiledStage stage, SurfaceStageBindings info, int slot ) =>
+		Integer( Lookup( info.SpecializationTokens[slot] ) ) ?? LookupCombo( info.SpecializationTokens[slot] ) ?? (int)(stage.Specializations[slot].Annotations?.Default is { Length: > 0 } d ? d[0] : 0);
+
+	static readonly System.Runtime.CompilerServices.ConditionalWeakTable<CompiledStage, int[]> slotMembers = new();
+
+	/// <summary>By specialization slot, its <c>$Globals</c> member's index (vfx keeps one under the global's name), -1 for none.</summary>
+	internal static int[] SlotMembers( CompiledStage stage ) => slotMembers.GetValue( stage, static s =>
+	{
+		var members = new int[s.Specializations.Count];
+		for ( int i = 0; i < members.Length; i++ )
+		{
+			members[i] = -1;
+			for ( int m = 0; s.Globals is not null && m < s.Globals.Members.Count; m++ )
+			{
+				if ( s.Globals.Members[m].Name == s.Specializations[i].Name ) members[i] = m;
+			}
+		}
+
+		return members;
+	} );
+
 	SpecializationConstant[] SurfaceConstantsLookedUp( CompiledStage stage, SurfaceStageBindings info, bool perPixel, out ulong key )
 	{
 		var fade = LookupCombo( OpaqueFadeCombo ) is > 0;
@@ -354,9 +458,8 @@ internal sealed partial class BackendContext
 		Span<int> values = stackalloc int[stage.Specializations.Count];
 		for ( int i = 0; i < values.Length; i++ )
 		{
-			var slot = stage.Specializations[i];
 			// An attribute's value, else a dynamic combo of that name (a converted shader's D_GRID), else the default
-			values[i] = Integer( Lookup( info.SpecializationTokens[i] ) ) ?? LookupCombo( info.SpecializationTokens[i] ) ?? (int)(slot.Annotations?.Default is { Length: > 0 } d ? d[0] : 0);
+			values[i] = SpecializationValue( stage, info, i );
 			key = key * 1000003 + (uint)values[i] + 1;
 		}
 
@@ -531,7 +634,7 @@ internal sealed partial class BackendContext
 
 	// Up to 64 bindings on the stack, each written before it's read: not cleared first, a bind at a time
 	[System.Runtime.CompilerServices.SkipLocalsInit]
-	void BindSurface( SurfaceProgram.PassObjects pass, CompiledStage stage, int set )
+	void BindSurface( SurfaceProgram.PassObjects pass, CompiledStage stage, int set, bool generic = false )
 	{
 		if ( !pass.Sets[set].IsValid ) return;
 		var info = StageBindings( stage );
@@ -562,13 +665,21 @@ internal sealed partial class BackendContext
 				continue;
 			}
 
+			var globals = kind == BindingKind.Globals;
+
+			// A generic pipeline reads the stage's specialization values from its $Globals: this draw's, never the pass state's
+			if ( globals && generic && stage.Specializations.Count > 0 )
+			{
+				bindings[count++] = SurfaceGlobals( stage.Globals, info.Numbers[i], stage );
+				continue;
+			}
+
 			if ( perObject is not null && perObject[i] )
 			{
 				bindings[count++] = SurfaceBinding( stage, info.Bindings[i], info.Tokens[i], info.Samplers[i] );
 				continue;
 			}
 
-			var globals = kind == BindingKind.Globals;
 			if ( !info.Resolved[i] || (globals && info.Tangent != uncompressedTangentFrame) )
 			{
 				info.Bound[i] = SurfaceBinding( stage, info.Bindings[i], info.Tokens[i], info.Samplers[i] );
@@ -680,7 +791,7 @@ internal sealed partial class BackendContext
 	/// again for each bind; a block the same as the last one this layout wrote in the list binds that upload again, so draws
 	/// of one stage under different objects bind the same set.
 	/// </summary>
-	Binding SurfaceGlobals( GlobalConstants globals, int binding )
+	Binding SurfaceGlobals( GlobalConstants globals, int binding, CompiledStage generic = null )
 	{
 		var size = Math.Max( globals?.Size ?? 16, 16 );
 		if ( globals is null )
@@ -750,6 +861,25 @@ internal sealed partial class BackendContext
 				if ( !written.Layered[a] ) continue;
 				var count = Components( Lookup( layout.Tokens[a] ), value );
 				if ( count > 0 ) SurfaceGlobalsLayout.Write( data, globals.Members[layout.Bound[a]], value[..count] );
+			}
+		}
+
+		// For a generic pipeline, each specialization slot's member holds the value the specialised one has as a constant
+		if ( generic is not null )
+		{
+			if ( !written.AnyLayered )
+			{
+				data = written.Scratch.AsSpan( 0, size );
+				written.PassBlock.AsSpan( 0, size ).CopyTo( data );
+			}
+
+			var info = StageBindings( generic );
+			var members = SlotMembers( generic );
+			for ( int i = 0; i < members.Length; i++ )
+			{
+				if ( members[i] < 0 ) continue;
+				value[0] = SpecializationValue( generic, info, i );
+				SurfaceGlobalsLayout.Write( data, globals.Members[members[i]], value[..1] );
 			}
 		}
 
