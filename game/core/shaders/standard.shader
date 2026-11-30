@@ -15,8 +15,8 @@
 // The features are fields, [Source] naming the feature a .vmat sets them with, read by uniform branches; unlit, whose
 // pipelines need far fewer registers, is a specialization constant too ([Specialize]). Features this surface doesn't do
 // (the fields below with Range( 0, 0 )) aren't offered, and a material setting them draws without them: complex's parallax
-// occlusion, anisotropic gloss, retro-reflection, cloth, bent normals, normal self shadowing, diffuse wrap, the secondary
-// uv set and wrinkles, and generic's vertex paint.
+// occlusion, retro-reflection, cloth, bent normals, normal self shadowing, diffuse wrap, the secondary uv set and wrinkles,
+// and generic's vertex paint. Anisotropic gloss draws isotropic, with the mean of its two roughnesses.
 import sbox.surface;
 
 [Material, Features( "Sbox" ), Vertex( "Standard, SecondaryUv if SecondaryUv, VertexPaintTint if PaintVertexColors" ), Attribute( "NeedsLightProbe" )]
@@ -47,10 +47,11 @@ public struct Standard : ICombinerSurface
 	[Source( "F_AMBIENT_OCCLUSION_TEXTURE" )] bool UseAmbientOcclusionTexture;
 	[Source( "F_SPECULAR" )] bool UseSpecular;
 	[Source( "F_UNLIT" ), Specialize] bool UseUnlit;
+	// complex's anisotropic gloss: roughness along u and v from a texture of its own (AnisoGloss), the normal map's rg alone
+	[Source( "F_ANISOTROPIC_GLOSS" )] bool UseAnisotropicGloss;
 
 	// Features this surface doesn't do: materials that set them draw without them
 	[Source( "F_PARALLAX_OCCLUSION" ), Range( 0, 0 )] int ParallaxOcclusion;
-	[Source( "F_ANISOTROPIC_GLOSS" ), Range( 0, 0 )] int AnisotropicGloss;
 	[Source( "F_RETRO_REFLECTIVE" ), Range( 0, 0 )] int RetroReflective;
 	[Source( "F_CLOTH_SHADING" ), Range( 0, 0 )] int ClothShading;
 	[Source( "F_USE_BENT_NORMALS" ), Range( 0, 0 )] int BentNormals;
@@ -89,6 +90,8 @@ public struct Standard : ICombinerSurface
 	Texture2D Normal;
 	[Group( "Normal" ), Default( 1 ), Range( 0, 1 )] float NormalMapScaleFactor;
 	[Default( 1 ), Range( 0, 10 )] float BumpStrength;
+	// complex with anisotropic gloss: the roughness along u and v in rg (AnisoRoughness_RG), as its own BC5 texture
+	Texture2D AnisoGloss;
 	[Group( "Roughness" ), Default( 1 ), Range( 0, 2 )] float RoughnessScaleFactor;
 
 	// Metalness
@@ -210,10 +213,16 @@ public struct Standard : ICombinerSurface
 		float detailMask = 0;
 		if ( DetailMode != 0 ) detailMask = max( i.Sample( DetailMask, uv ).r, DetailBlendToFull ) * DetailBlendFactor;
 
-		// Normal and roughness: hemi-octahedral normal in rg, roughness in b
+		// Normal and roughness: hemi-octahedral normal in rg, roughness in b; with anisotropic gloss the normal map has only
+		// rg and the roughness along u and v is AnisoGloss's rg, lit here as one roughness, their mean
 		float4 normal = i.Sample( Normal, uv );
 		float3 normalTs = HemiOctahedron( normal.rg );
 		m.Roughness = pow( normal.b, RoughnessScaleFactor );
+		if ( UseAnisotropicGloss )
+		{
+			float2 gloss = pow( i.Sample( AnisoGloss, uv ).rg, RoughnessScaleFactor );
+			m.Roughness = 0.5 * ( gloss.x + gloss.y );
+		}
 		if ( UseNormalMapScale ) normalTs = normalize( lerp( float3( 0, 0, 1 ), normalTs, NormalMapScaleFactor ) );
 
 		float2 detailUv = DetailUv( i.Uv );
