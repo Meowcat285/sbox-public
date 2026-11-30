@@ -10,8 +10,8 @@ public sealed partial class ModelBuilder
 	private readonly HashSet<string> _groupNames = new( StringComparer.Ordinal );
 	private ulong _defaultMeshGroupMask;
 
-	/// <summary>The meshes the model was made with, in the order Source 2's model has them.</summary>
-	private Mesh[] appliedMeshes = [];
+	/// <summary>The buffers of the meshes the model was made with, in the order Source 2's model has them.</summary>
+	private MeshBuffers[] appliedMeshes = [];
 
 	private ulong DefaultMeshGroupMask => _groupNames.Count > 0 ? _defaultMeshGroupMask : ulong.MaxValue;
 
@@ -22,7 +22,7 @@ public sealed partial class ModelBuilder
 			modelBuilder.AddMeshGroup( meshGroup );
 		}
 
-		var added = new List<Mesh>( meshes.Count );
+		var added = new List<MeshBuffers>( meshes.Count );
 		for ( var i = 0; i < meshes.Count; ++i )
 		{
 			var mesh = meshes[i];
@@ -30,7 +30,7 @@ public sealed partial class ModelBuilder
 				continue;
 
 			modelBuilder.AddRunTimeMesh( mesh.native, bodyGroups[i], lods[i] );
-			added.Add( mesh );
+			added.Add( mesh.Buffers );
 		}
 
 		appliedMeshes = [.. added];

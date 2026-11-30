@@ -4,8 +4,8 @@ using System.Runtime.InteropServices;
 namespace Sandbox
 {
 	/// <summary>
-	/// A mesh's index buffer, 32-bit indices. They live here, and only here: the mesh reads back, saves and draws from them,
-	/// and no render device holds a copy.
+	/// A mesh's index buffer, 32-bit indices in native memory (<see cref="NativeBytes"/>). They live here, and only here: the
+	/// mesh reads back, saves and draws from them, and no render device holds a copy.
 	/// </summary>
 	internal struct IndexBufferHandle : IValid
 	{
@@ -13,10 +13,13 @@ namespace Sandbox
 		public readonly bool IsLocked => _locked;
 		public readonly int ElementCount => _elementCount;
 
-		/// <summary>The buffer's indices.</summary>
-		internal readonly int[] Data => _data;
+		/// <summary>The buffer's indices' bytes. Keep it alive while reading its span.</summary>
+		internal readonly NativeBytes Data => _data;
 
-		private int[] _data;
+		/// <summary>The buffer's indices; valid only while <see cref="Data"/> is kept alive.</summary>
+		private readonly Span<int> Indices => MemoryMarshal.Cast<byte, int>( _data.Span );
+
+		private NativeBytes _data;
 		private int _elementCount;
 		private int _lockDataSize;
 		private int _lockDataOffset;
@@ -50,8 +53,8 @@ namespace Sandbox
 			if ( dataCount > indexCount )
 				dataCount = indexCount;
 
-			_data = new int[indexCount];
-			data[..dataCount].CopyTo( _data );
+			_data = new NativeBytes( indexCount * sizeof( int ) );
+			data[..dataCount].CopyTo( Indices );
 
 			_elementCount = indexCount;
 			_lockDataSize = 0;
@@ -99,7 +102,7 @@ namespace Sandbox
 			if ( dataSize > int.MaxValue || dataOffset > int.MaxValue )
 				throw new OverflowException( "Calculated values exceed the range of int." );
 
-			data.CopyTo( _data.AsSpan( elementOffset ) );
+			data.CopyTo( Indices[elementOffset..] );
 		}
 
 		/// <summary>
@@ -122,7 +125,7 @@ namespace Sandbox
 			if ( elementCount == _elementCount )
 				return;
 
-			_data = new int[elementCount];
+			_data = new NativeBytes( elementCount * sizeof( int ) );
 			_elementCount = elementCount;
 		}
 
@@ -156,7 +159,7 @@ namespace Sandbox
 			_locked = true;
 
 			// A locked region starts from zero
-			var region = _data.AsSpan( elementOffset, elementCount );
+			var region = Indices.Slice( elementOffset, elementCount );
 			region.Clear();
 			return region;
 		}
@@ -227,7 +230,7 @@ namespace Sandbox
 
 	public partial class Mesh
 	{
-		private IndexBufferHandle ib;
+		private ref IndexBufferHandle ib => ref Buffers.Indices;
 
 		/// <summary>
 		/// Whether this mesh has an index buffer.

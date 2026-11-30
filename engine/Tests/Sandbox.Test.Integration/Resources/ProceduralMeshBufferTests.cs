@@ -135,6 +135,52 @@ public class ProceduralMeshBufferTests
 		Assert.AreEqual( new Vector3( 3, 6, 0 ), vertices[3].Position );
 	}
 
+	/// <summary>
+	/// The model keeps its meshes' buffers, not the meshes: a mesh the game lets go is collected (S&amp;Miner's chunks kept
+	/// tens of thousands alive), and the model still reads its geometry.
+	/// </summary>
+	[TestMethod]
+	public void ModelKeepsTheBuffersNotTheMesh()
+	{
+		var (model, weakMesh) = BuildAndDrop();
+		for ( int i = 0; i < 3 && weakMesh.IsAlive; i++ )
+		{
+			GC.Collect();
+			GC.WaitForPendingFinalizers();
+		}
+
+		Assert.IsFalse( weakMesh.IsAlive );
+		var vertices = model.GetVertices();
+		Assert.AreEqual( 4, vertices.Length );
+		Assert.AreEqual( new Vector3( 3, 6, 0 ), vertices[3].Position );
+		CollectionAssert.AreEqual( new uint[] { 0, 1, 2, 2, 1, 3 }, model.GetIndices() );
+		Assert.IsTrue( model.TryReadDrawCall( 0, 0, out var read, out _, out _ ) );
+		Assert.AreEqual( 4, read.Length );
+	}
+
+	[System.Runtime.CompilerServices.MethodImpl( System.Runtime.CompilerServices.MethodImplOptions.NoInlining )]
+	static (Model, WeakReference) BuildAndDrop()
+	{
+		var mesh = MeshOf( Strip( 4 ), [0, 1, 2, 2, 1, 3] );
+		return (Model.Builder.AddMesh( mesh ).Create(), new WeakReference( mesh ));
+	}
+
+	/// <summary>A mesh the game keeps and writes to after building its model: the model reads what it wrote.</summary>
+	[TestMethod]
+	public void EditsAfterBuildingReachTheModel()
+	{
+		var mesh = MeshOf( Strip( 4 ), [0, 1, 2, 2, 1, 3] );
+		var model = Model.Builder.AddMesh( mesh ).Create();
+
+		mesh.SetVertexBufferData( new[] { At( 5, 5, 1 ) }.AsSpan(), 1 );
+		mesh.LockIndexBuffer( i => new[] { 3, 2, 1, 1, 2, 0 }.CopyTo( i ) );
+		Assert.AreEqual( new Vector3( 5, 5, 0 ), model.GetVertices()[1].Position );
+		CollectionAssert.AreEqual( new uint[] { 3, 2, 1, 1, 2, 0 }, model.GetIndices() );
+
+		mesh.SetVertexBufferSize( 6 );
+		Assert.AreEqual( 6, model.GetVertices().Length );
+	}
+
 	[TestMethod]
 	public void ResizedBuffersStartAgain()
 	{
