@@ -3109,6 +3109,87 @@ public class GpuDrivenTests : RenderGpuTest
 	}
 
 	/// <summary>
+	/// A fading object that reads the frame buffer copy draws GPU-driven too, after the faded list's other objects and the
+	/// copy: nothing of it draws the classic way in the opaque pass, and the frame is the classic path's.
+	/// </summary>
+	[TestMethod]
+	public void FadedFrameBufferReadersDrawGpuDriven()
+	{
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = false, GpuDrivenMeshes = true };
+		RequireGpuDrivenDepth( backend );
+
+		var previousHost = RenderHost.Current;
+		RenderHost.Current = new BackendRenderHost( backend );
+		try
+		{
+			using var system = new RenderSystem { ParallelRecording = false };
+			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "GPU-driven faded reader test" );
+
+			var world = new RenderWorld();
+			world.Lighting.SunDirection = new Vector3( 0.5f, 0.35f, -0.8f ).Normal;
+			world.Lighting.SunColor = new Color( 1.25f, 1.15f, 1.0f );
+			world.Lighting.AmbientColor = new Color( 0.12f, 0.15f, 0.2f, 1 );
+			world.Lighting.SunShadowCascades = 0;
+
+			var (ground, _) = Boxes( backend, backend.CreateMaterial( "Faded reader test ground", new Color( 0.8f, 0.6f, 0.4f ) ), 0 );
+			world.Add( new MeshObject( ground, Transform.Zero ) );
+			var (faded, _) = Boxes( backend, backend.CreateMaterial( "Faded plain boxes", new Color( 0.4f, 0.5f, 0.9f ) ), -120 );
+			world.Add( new MeshObject( faded, Transform.Zero ) { Tint = new Color( 1, 1, 1, 0.5f ) } );
+			var (reader, _) = Boxes( backend, backend.CreateMaterial( "Faded reader boxes", new Color( 0.3f, 0.7f, 0.4f ) ), 120 );
+			world.Add( new MeshObject( reader, Transform.Zero ) { Tint = new Color( 1, 1, 1, 0.5f ), WantsFrameBufferCopy = true } );
+
+			var view = new RenderView { Name = "Faded readers", FieldOfView = 70, ZNear = 4, ZFar = 4000, ClearColor = new Color( 0.3f, 0.4f, 0.5f ), Viewport = new Rect( 0, 0, Width, Height ) };
+			view.Position = new Vector3( -500, -300, 300 );
+			view.Rotation = Rotation.LookAt( -view.Position.WithZ( view.Position.z - 40 ) );
+
+			byte[] Frame( bool gpuDriven, DrawCensus census = null )
+			{
+				backend.GpuDriven = gpuDriven;
+				backend.BeginFrame();
+				RenderHost.Current.NextFrame();
+				backend.Census = census;
+				try
+				{
+					system.Render( world, view, target );
+				}
+				finally
+				{
+					backend.Census = null;
+				}
+
+				Device.WaitIdle();
+				var (texture, layout) = BackendDevice.Unwrap( target.Color );
+				var pixels = ReadBack( texture, layout );
+				BackendDevice.SetLayout( target.Color, ImageLayout.CopySource );
+				return pixels;
+			}
+
+			byte[] Optimised( bool gpuDriven, DrawCensus census = null )
+			{
+				Frame( gpuDriven, census is null ? null : new DrawCensus() );
+				Assert.IsTrue( Device.WaitForOptimisedPipelines( TimeSpan.FromSeconds( 60 ) ), "the optimised links are made" );
+				return Frame( gpuDriven, census );
+			}
+
+			var classic = Optimised( false );
+			var census = new DrawCensus();
+			var driven = Optimised( true, census );
+
+			Assert.AreEqual( 0, Device.ValidationErrors, "no validation errors" );
+			Assert.AreEqual( 0, Different( classic, driven ), "the classic pixels" );
+			string Classic() => string.Join( ", ", census.Draws.Where( d => d.Path == DrawCensus.Path.Classic ).Select( d => $"{d.Pass} {d.Material} {d.Kind}" ) );
+			Assert.IsFalse( census.Draws.Any( d => d.Path == DrawCensus.Path.Classic && d.Material == "Faded reader boxes" ), $"nothing of the faded reader draws the classic way: {Classic()}" );
+			Assert.IsFalse( census.Draws.Any( d => d.Path == DrawCensus.Path.Classic && d.Material == "Faded plain boxes" ), $"nor of the other faded boxes: {Classic()}" );
+			Assert.IsTrue( census.Draws.Count( d => d.Path == DrawCensus.Path.Bucket && d.Pass.EndsWith( "Opaque Forward", StringComparison.Ordinal ) ) >= 2, "the readers draw in a call of their own after the other faded boxes'" );
+		}
+		finally
+		{
+			Device.WaitIdle();
+			RenderHost.Current = previousHost;
+		}
+	}
+
+	/// <summary>
 	/// Fading objects dither from their pipelines' first links, not only once their optimised links replace them
 	/// (<c>Device.OptimisesLinks</c> off keeps the first): about half of a half-faded box's pixels show what's behind it,
 	/// drawn the classic way and GPU-driven.

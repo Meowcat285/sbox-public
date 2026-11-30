@@ -7,11 +7,11 @@ namespace Borealis.Features;
 /// <see cref="GpuDevice.DrawsTranslucentGpuDriven"/>, which the refraction list follows). None is in the depth prepass, so none
 /// can join the opaque list's call (whose forward pass draws what the prepass's ids kept): each list range a layer draws goes to the device as calls of
 /// mesh-draw batches, culled on the CPU as before, with no ids or visibility lists, as the static overlays' do. The runs taken
-/// are the opaque list's (skinned ones with <see cref="GpuDevice.DrawsSkinnedGpuDriven"/>); frame-buffer readers only in the
-/// translucent list's colour layers, which copy the frame for them, and in the refraction list, which is all readers.
+/// are the opaque list's (skinned ones with <see cref="GpuDevice.DrawsSkinnedGpuDriven"/>), frame-buffer readers included.
 /// <list type="bullet">
 /// <item>The faded list is dithered opaque under <c>D_OPAQUE_FADE</c>, each instance's fade in its tint, so its order doesn't
-/// matter: one call, then what it didn't take or the device left, the classic way.</item>
+/// matter: one call, then what it didn't take or the device left, the classic way. Its frame-buffer readers go in a call of
+/// their own after the frame copy (<see cref="DrawFadedCalls"/>).</item>
 /// <item>The translucent list blends in its sorted order in colour layers: each stretch of runs the path takes is one call in
 /// order (<see cref="GpuContext.GpuDrivenInOrder"/>), so neighbours in the sort of one pipeline share a multi-draw, and what
 /// the device leaves of it, with the runs between stretches, draws the classic way in its place. Refractive glass and other
@@ -34,7 +34,7 @@ internal sealed partial class MeshRenderFeature
 
 	/// <summary>
 	/// Whether a run of the faded or translucent list can be drawn GPU-driven: as the opaque list's are taken, frame-buffer
-	/// readers only with <paramref name="readers"/> (the translucent list's colour layers, in order, and the refraction list).
+	/// readers only with <paramref name="readers"/> (the translucent list's colour layers, in order, the faded list's readers' call, and the refraction list).
 	/// </summary>
 	static bool ListTakes( in Run run, bool skinned, bool readers, bool shadow ) => TakesGpuDriven( run, skinned, shadow ) && (readers || !run.ReadsFrameBuffer);
 
@@ -69,6 +69,12 @@ internal sealed partial class MeshRenderFeature
 		{
 			if ( !inOrder )
 			{
+				if ( list == MeshRuns.Faded && !NoGpuDrivenReaders )
+				{
+					DrawFadedCalls( context, view, runs, items, layer, ref stats, skinned, batches, taken, drawn, left );
+					return;
+				}
+
 				DrawCall( context, view, runs, items, layer, ref stats, list, skinned, false, list == MeshRuns.Refraction && !NoGpuDrivenReaders, batches, taken, drawn, left );
 				return;
 			}
@@ -107,6 +113,51 @@ internal sealed partial class MeshRenderFeature
 			ArrayPool<int>.Shared.Return( taken );
 			ArrayPool<bool>.Shared.Return( drawn );
 			ArrayPool<DrawItem>.Shared.Return( left );
+		}
+	}
+
+	/// <summary>
+	/// The faded list with its frame-buffer readers GPU-driven too. Its order doesn't matter but for what the readers see: in
+	/// colour layers, one call of the rest first, then the frame copied (once a layer: a reader drawn before may have made it
+	/// already), then one call of the readers, each reading that one copy, as the classic way draws them after the first
+	/// reader's copy. In depth layers nothing is copied, so it's one call of them all.
+	/// </summary>
+	void DrawFadedCalls( GpuContext context, ViewPass view, ReadOnlySpan<Run> runs, ReadOnlySpan<DrawItem> items, MeshLayer layer, ref RenderStats stats, bool skinned,
+		GpuContext.GpuDrivenBatch[] batches, int[] taken, bool[] drawn, DrawItem[] left )
+	{
+		var readers = 0;
+		if ( !layer.Depth )
+		{
+			for ( int k = 0; k < items.Length; k++ )
+			{
+				if ( runs[items[k].Run].ReadsFrameBuffer ) readers++;
+			}
+		}
+
+		if ( readers == 0 )
+		{
+			DrawCall( context, view, runs, items, layer, ref stats, MeshRuns.Faded, skinned, false, true, batches, taken, drawn, left );
+			return;
+		}
+
+		// The readers after the rest, each part in the list's order
+		var split = ArrayPool<DrawItem>.Shared.Rent( items.Length );
+		try
+		{
+			int rest = 0, reader = items.Length - readers;
+			for ( int k = 0; k < items.Length; k++ )
+			{
+				if ( runs[items[k].Run].ReadsFrameBuffer ) split[reader++] = items[k];
+				else split[rest++] = items[k];
+			}
+
+			if ( rest > 0 ) DrawCall( context, view, runs, split.AsSpan( 0, rest ), layer, ref stats, MeshRuns.Faded, skinned, false, false, batches, taken, drawn, left );
+			context.CopyFrameBuffer();
+			DrawCall( context, view, runs, split.AsSpan( rest, readers ), layer, ref stats, MeshRuns.Faded, skinned, false, true, batches, taken, drawn, left );
+		}
+		finally
+		{
+			ArrayPool<DrawItem>.Shared.Return( split );
 		}
 	}
 
