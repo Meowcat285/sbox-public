@@ -10,6 +10,9 @@ namespace Sandbox;
 [Icon( "vignette" )]
 public sealed class Vignette : BasePostProcess<Vignette>
 {
+	/// <summary>Its shaders read the frame's colour, not the view's normals.</summary>
+	internal override StageInputs? DeclaredInputs => StageInputs.Color;
+
 	/// <summary>
 	/// The color of the vignette or the "border"
 	/// </summary>

@@ -322,6 +322,16 @@ public sealed class GraphicsContext
 	}
 
 	/// <summary>
+	/// Whether drawing <paramref name="shader"/> with <paramref name="attributes"/> would test or write depth: the render state of
+	/// the variant the draw would pick, depth bound or not. For a target whose depth is bound only when a draw needs it.
+	/// </summary>
+	public bool WouldUseDepth( ShaderFile shader, ShaderAttributes attributes )
+	{
+		if ( shader is null || !ModeOf( shader, out var mode ) ) return false;
+		return drawer.Variant( shader, attributes, mode )?.State is { } state && (state.DepthTest || state.DepthWrite);
+	}
+
+	/// <summary>
 	/// Draw <paramref name="count"/> vertices of <paramref name="layout"/> from the CPU into the target, as the engine's
 	/// <c>Graphics.Draw</c> does with vertices it's handed.
 	/// </summary>

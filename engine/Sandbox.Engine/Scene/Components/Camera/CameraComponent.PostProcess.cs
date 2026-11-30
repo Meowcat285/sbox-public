@@ -32,11 +32,14 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 	}
 
 	/// <summary>
-	/// Whether this camera's drawing may read the depth-normals prepass's G-buffer: the scene asks, or it has post processing
-	/// or custom command lists, any of whose shaders may sample normals without saying so. Conservative on purpose: what a
-	/// list records can't tell a blit that samples normals from a colour-only tint.
+	/// Whether this camera's drawing may read the depth-normals prepass's G-buffer: the scene asks, or a post processing layer
+	/// or custom command list may read normals (<see cref="StageInputs.Normals"/>). Any blit nobody declared may, as every
+	/// existing package's does; the engine's own effects declare what theirs read (<see cref="CommandList.DeclaredInputs"/>).
+	/// On Borealis this is the camera's request only: its normals target follows screen-space reflections and the device
+	/// (<c>ScreenSpaceReflectionsLayer.NormalsFor</c>), and without one <c>Normals::Sample</c> rebuilds normals from depth
+	/// (<c>NormalsTextureIndex</c> -1).
 	/// </summary>
-	bool WantsDepthNormals( SceneCamera camera ) => Scene.RenderAttributes.GetBool( "NeedsDepthNormals" ) || DrawnPostProcess.HasLayers || HasCustomCommandLists( camera );
+	bool WantsDepthNormals( SceneCamera camera ) => Scene.RenderAttributes.GetBool( "NeedsDepthNormals" ) || ((DrawnPostProcess.Inputs | CustomCommandListInputs( camera )) & StageInputs.Normals) != 0;
 
 	/// <summary>
 	/// Whether independent post processing can run ahead of <paramref name="stage"/> on <paramref name="queue"/>.

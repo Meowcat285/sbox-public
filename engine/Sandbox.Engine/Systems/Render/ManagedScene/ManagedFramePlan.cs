@@ -44,6 +44,16 @@ internal sealed class ManagedFramePlan
 		if ( Latest is { } latest && latest.View == view && latest.Stages is null ) latest.Stages = stages;
 	}
 
+	/// <summary>
+	/// A window camera with no scene (UI only), which Borealis publishes no plan for: when a plan is due, publish one of its
+	/// own for <paramref name="view"/> with only its stage plan, so the Rendering tab shows the steps its output ran.
+	/// </summary>
+	public static void PublishOutputOnly( object view, string camera, StagePlan plan )
+	{
+		if ( view is null || !Due ) return;
+		new ManagedFramePlan { Camera = camera, View = view, Stages = new PublishedStages( camera, plan.Snapshot() ) }.Publish();
+	}
+
 	// The plan published last for a view, or null
 	static ManagedFramePlan LatestOf( object view )
 	{

@@ -16,7 +16,7 @@ namespace Sandbox;
 /// frame drew into. Layouts are handed over at both ends: the block starts where Borealis left each target, and Borealis's
 /// next frame starts where the block left it.
 /// </remarks>
-internal sealed class BorealisGpuFrame : IDisposable
+internal sealed class BorealisGpuFrame : IDisposable, IDeferredFrameDepth
 {
 	static readonly StringToken ViewConstantsName = new( "PerViewConstantBuffer_t" );
 	static readonly StringToken DepthChainName = new( "DepthChainDownsample" );
@@ -673,6 +673,7 @@ internal sealed class BorealisGpuFrame : IDisposable
 			// RenderValue.DepthTarget, depth grabs) reads it. The view chain is built from every sample
 			if ( Multisampled && depth )
 			{
+				FrameDepthBinds++;
 				var timed = backend.BeginTimed( "Post depth resolve" );
 				var oneSample = ResolvedDepth();
 				backend.EndTimed( timed );
@@ -681,6 +682,13 @@ internal sealed class BorealisGpuFrame : IDisposable
 					frameTarget = StageTarget( Color, resolved );
 					if ( view is not null ) view.Target = frameTarget;
 				}
+			}
+
+			// Left out: a blit or quad that turns out to use depth binds it before it draws (IDeferredFrameDepth)
+			if ( Multisampled && !depth )
+			{
+				deferredView = view;
+				backend.DeferredDepth = this;
 			}
 
 			if ( view is null ) Graphics.RenderTarget = frameTarget;
@@ -729,7 +737,9 @@ internal sealed class BorealisGpuFrame : IDisposable
 	/// </summary>
 	public void BindDepth( BorealisGpuView view )
 	{
+		if ( ReferenceEquals( backend.DeferredDepth, this ) ) backend.DeferredDepth = null;
 		if ( !Multisampled || upscaled ) return;
+		FrameDepthBinds++;
 
 		// The resolve binds its own target and viewport: the block's go back after
 		var viewport = Graphics.Viewport;
@@ -747,6 +757,32 @@ internal sealed class BorealisGpuFrame : IDisposable
 			view.Target = frameTarget;
 			view.Bind();
 		}
+	}
+
+	// The view the block was begun with, for a deferred depth bound by a draw (BindDepthNow)
+	BorealisGpuView deferredView;
+
+	/// <summary>
+	/// The samples a camera's scene rendered into a texture takes: one, as native's texture render. Tests set more to draw a
+	/// multisampled frame where no window can.
+	/// </summary>
+	internal static int TextureRenderSamples = 1;
+
+	/// <summary>How many times a draw found the frame's depth left out and bound it (for tests).</summary>
+	internal static int LateDepthBinds;
+
+	/// <summary>How many times a multisampled frame's block bound its resolved depth, as planned or late (for tests).</summary>
+	internal static int FrameDepthBinds;
+
+	bool IDeferredFrameDepth.DrawsIntoFrame() => !upscaled && frameTarget is not null && ReferenceEquals( Graphics.BoundColorTexture, frameTarget.ColorTarget );
+
+	void IDeferredFrameDepth.BindDepthNow()
+	{
+		// Mid-stage: the stage's own viewport stays
+		LateDepthBinds++;
+		var viewport = Graphics.Viewport;
+		BindDepth( deferredView );
+		Graphics.Viewport = viewport;
 	}
 
 	/// <summary>
@@ -768,6 +804,7 @@ internal sealed class BorealisGpuFrame : IDisposable
 	public void Upscaled( Texture color, Texture depth, in GpuViewConstants viewConstants, BorealisGpuView view )
 	{
 		upscaled = true;
+		if ( ReferenceEquals( backend.DeferredDepth, this ) ) backend.DeferredDepth = null;
 		upscaledColor = color;
 		upscaledDepth = depth;
 		if ( upscaledConstants.Length != System.Runtime.CompilerServices.Unsafe.SizeOf<GpuViewConstants>() ) upscaledConstants = new byte[System.Runtime.CompilerServices.Unsafe.SizeOf<GpuViewConstants>()];
@@ -813,6 +850,8 @@ internal sealed class BorealisGpuFrame : IDisposable
 	/// <summary>Give the frame's targets back to Borealis, in the layouts the drawing left them in.</summary>
 	public void End()
 	{
+		if ( ReferenceEquals( backend.DeferredDepth, this ) ) backend.DeferredDepth = null;
+		deferredView = null;
 		if ( target is null ) return;
 		BackendDevice.SetLayout( target.Resolved ?? target.Color, backend.LayoutOf( SceneColor ) );
 		if ( target.Depth is not null ) BackendDevice.SetLayout( target.Depth, backend.LayoutOf( SceneDepth ) );

@@ -130,6 +130,7 @@ public abstract class BasePostProcess : Component, Component.ExecuteInEditor, Co
 		}
 
 		cl.Blit( blit.Material, blit.Attributes ?? Attributes );
+		cl.DeclaredInputs = DeclaredInputs;
 
 		layer.CommandList = cl;
 		return layer;
@@ -193,6 +194,12 @@ public abstract class BasePostProcess : Component, Component.ExecuteInEditor, Co
 	/// stage order. Null keeps a command list at its normal stage.
 	/// </summary>
 	internal virtual PostProcessQueue? EarlyQueue => null;
+
+	/// <summary>
+	/// What this effect's blits read, declared by the engine's own effects whose shaders it knows (<see cref="CommandList.DeclaredInputs"/>);
+	/// null for any other, whose blits are taken as maybe reading normals.
+	/// </summary>
+	internal virtual StageInputs? DeclaredInputs => null;
 }
 
 /// <summary>

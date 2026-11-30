@@ -196,12 +196,13 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 	static readonly ProfileScope _executeCommandList = new( "Camera.ExecuteCommandList" );
 
 	/// <summary>
-	/// Whether the view drawn with <paramref name="camera"/> runs custom command lists: its copy's registrations, or the
-	/// registrations as they are for a view this component never prepared. They may read the normals G-buffer without saying
-	/// so (a blit's shader can sample it), so a view with any keeps it. The built-in HUD and overlay commands don't read it.
+	/// What the custom command lists the view drawn with <paramref name="camera"/> runs read (<see cref="CommandList.Inputs"/>):
+	/// its copy's registrations, or the registrations as they are for a view this component never prepared. A list whose
+	/// blits nobody declared may read normals; the built-in HUD and overlay commands read none of the frame.
 	/// </summary>
-	bool HasCustomCommandLists( SceneCamera camera )
+	StageInputs CustomCommandListInputs( SceneCamera camera )
 	{
+		var inputs = StageInputs.None;
 		if ( TakenFor( camera ) is { } taken )
 		{
 			foreach ( var list in taken.Stages.Values )
@@ -209,11 +210,11 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 				foreach ( var entry in list )
 				{
 					if ( entry.List != _hudCommandList && entry.List != _overlayCommandList )
-						return true;
+						inputs |= entry.List.Inputs;
 				}
 			}
 
-			return false;
+			return inputs;
 		}
 
 		lock ( _commandListLock )
@@ -223,12 +224,12 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 				foreach ( var entry in list )
 				{
 					if ( entry.List != _hudCommandList && entry.List != _overlayCommandList )
-						return true;
+						inputs |= entry.List.Inputs;
 				}
 			}
 		}
 
-		return false;
+		return inputs;
 	}
 
 	/// <summary>
@@ -244,7 +245,8 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 			// The view's copy: written only while nothing draws, so read without the lock
 			if ( taken.Stages.TryGetValue( stage, out var lists ) )
 			{
-				foreach ( var entry in lists ) inputs |= entry.List.Inputs;
+				foreach ( var entry in lists )
+					if ( Runs( entry.Flags, camera ) ) inputs |= entry.List.Inputs;
 			}
 
 			return inputs;
@@ -254,15 +256,45 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 		{
 			if ( commandlists.TryGetValue( stage, out var list ) )
 			{
-				foreach ( var entry in list ) inputs |= entry.List.Inputs;
+				foreach ( var entry in list )
+					if ( Runs( entry.List.Flags, camera ) ) inputs |= entry.List.Inputs;
 			}
 		}
 
 		return inputs;
 	}
 
+	/// <summary>
+	/// Whether a list registered with <paramref name="flags"/> runs in the view drawn with <paramref name="camera"/>: a post
+	/// processing list doesn't where the camera or the view turns post processing off (the view's switch is only known inside
+	/// its block). What its replay (<see cref="ExecuteCommandList"/>) and the view's planning both ask.
+	/// </summary>
+	static bool Runs( CommandList.Flag flags, SceneCamera camera )
+		=> !flags.Contains( CommandList.Flag.PostProcess ) || camera is null
+			|| (camera.EnablePostProcessing && !(Graphics.IsActive && !Graphics.PostProcessEnabled));
+
+	/// <summary>Whether a command list that runs in the view drawn with <paramref name="camera"/> is registered at <paramref name="stage"/>.</summary>
+	bool HasRunningCommandLists( SceneCamera camera, Stage stage )
+	{
+		if ( TakenFor( camera ) is { } taken )
+		{
+			if ( !taken.Stages.TryGetValue( stage, out var lists ) ) return false;
+			foreach ( var entry in lists )
+				if ( Runs( entry.Flags, camera ) ) return true;
+			return false;
+		}
+
+		lock ( _commandListLock )
+		{
+			if ( !commandlists.TryGetValue( stage, out var list ) ) return false;
+			foreach ( var entry in list )
+				if ( Runs( entry.List.Flags, camera ) ) return true;
+			return false;
+		}
+	}
+
 	/// <summary>Whether a command list or something that reacts to render stages may draw at <paramref name="stage"/> in the view drawn with <paramref name="camera"/>, of <paramref name="plan"/>.</summary>
-	bool MayDrawAt( SceneCamera camera, Stage stage, StagePlan plan ) => HasCommandLists( camera, stage ) || Scene.RenderThreadEventDrawsAt( this, stage, plan );
+	bool MayDrawAt( SceneCamera camera, Stage stage, StagePlan plan ) => HasRunningCommandLists( camera, stage ) || Scene.RenderThreadEventDrawsAt( this, stage, plan );
 
 	/// <summary>
 	/// Called during the render pipeline on a worker thread.
@@ -310,9 +342,7 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 		using ( _executeCommandList.Start( list.DebugName ) )
 		{
 			// The view decides too: a reflection or other secondary view can turn post processing off.
-			if ( flags.Contains( CommandList.Flag.PostProcess )
-				&& (!currentCamera.EnablePostProcessing || (Graphics.IsActive && !Graphics.PostProcessEnabled)) )
-				return;
+			if ( !Runs( flags, currentCamera ) ) return;
 
 			list.ExecuteOnRenderThread( planned: true );
 		}

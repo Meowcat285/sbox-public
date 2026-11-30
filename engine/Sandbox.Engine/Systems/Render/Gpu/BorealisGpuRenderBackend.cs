@@ -3019,6 +3019,19 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 
 		var (shader, surface) = PrepareDraw( material );
 		NoteSunShadowReads( shader );
+
+		// A frame block whose depth is left to the draws that need it: this one's variant tests or writes depth, so the frame's
+		// depth is bound first, whatever the view's plan foresaw (a combo the plan couldn't see)
+		if ( DeferredDepth is { } deferred && !context.Depth.IsValid && deferred.DrawsIntoFrame() )
+		{
+			var uses = surface is not null ? surface.RenderState.DepthTest || surface.RenderState.DepthWrite : context.WouldUseDepth( shader, LoweredForPending( attributes ) );
+			if ( uses )
+			{
+				DeferredDepth = null;
+				deferred.BindDepthNow();
+			}
+		}
+
 		var bytes = new ReadOnlySpan<byte>( (void*)vertices, vertexSize * vertexCount );
 		// CPU vertices hold plain normals and tangents, as a native view tells its draws (UncompressedTangentFrame)
 		var lowered = LoweredForPending( attributes );
@@ -3060,6 +3073,12 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		pendingAttributes = attributes;
 		return true;
 	}
+
+	/// <summary>
+	/// The frame block being recorded whose multisampled depth isn't bound yet (<see cref="BorealisGpuFrame.Begin(BorealisGpuView, bool)"/>
+	/// without depth): a blit or quad drawn into it whose variant uses depth binds it first. Null otherwise. On the recording thread.
+	/// </summary>
+	internal IDeferredFrameDepth DeferredDepth { get; set; }
 
 	/// <summary>
 	/// While a view's stages draw (<see cref="NotesDepthUse"/>): whether their draws' materials test or write depth, which
@@ -3771,4 +3790,14 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		services.Dispose();
 		if ( ownsDevice ) gpu.Dispose();
 	}
+}
+
+/// <summary>A frame block that binds its depth only when a draw needs it (<see cref="BorealisGpuRenderBackend.DeferredDepth"/>).</summary>
+internal interface IDeferredFrameDepth
+{
+	/// <summary>Whether what's bound now is the frame's own target (not a render target of a stage's own).</summary>
+	bool DrawsIntoFrame();
+
+	/// <summary>Bind the frame's depth with its colour from now on, resolving it first.</summary>
+	void BindDepthNow();
 }

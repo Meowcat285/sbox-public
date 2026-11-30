@@ -109,6 +109,9 @@ internal partial class PostProcessLayers
 
 		cl.DebugName = end - start == 1 ? head.Name : RunName( effects );
 		cl.Blit( UberMaterial, attributes );
+
+		// The engine's uber pass reads the frame's colour (and bloom's chain): never the view's normals
+		cl.DeclaredInputs = StageInputs.Color;
 		head.CommandList = cl;
 	}
 

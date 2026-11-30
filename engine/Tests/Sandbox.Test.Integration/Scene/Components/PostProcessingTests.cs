@@ -552,12 +552,12 @@ public class PostProcessingComponentTest
 	}
 
 	/// <summary>
-	/// A custom command list keeps the depth-normals G-buffer even when it only grabs the frame's colour and blits: what it
-	/// records can't tell a tint from a shader that samples normals, so the requirement stays conservative. Without screen-space
-	/// reflections (which ask for it on every camera), an empty camera doesn't ask.
+	/// Without screen-space reflections (which ask for it on every camera), the camera asks for the depth-normals G-buffer
+	/// only for hooks that may read normals: a list whose blit nobody declared (every existing package's, kept conservative)
+	/// does; a list that only grabs the frame's colour, or one the engine declares colour-only (its own tint), doesn't.
 	/// </summary>
 	[TestMethod]
-	public void ACustomCommandListKeepsTheNormalsGBuffer()
+	public void OnlyHooksThatMayReadNormalsKeepTheNormalsGBuffer()
 	{
 		var oldRatio = ScreenSpaceReflectionsPass.DownsampleRatio;
 		ScreenSpaceReflectionsPass.DownsampleRatio = 0;
@@ -572,12 +572,25 @@ public class PostProcessingComponentTest
 			Assert.IsFalse( cam.SceneCamera.TracesScreenSpaceReflections );
 			Assert.IsFalse( cam.SceneCamera.Attributes.GetBool( "NeedsDepthNormals" ), "nothing reads normals" );
 
-			var tint = new CommandList( "colour-only tint" );
+			var grab = new CommandList( "grab only" );
+			grab.Attributes.GrabFrameTexture( "ColorBuffer" );
+			cam.AddCommandList( grab, Stage.BeforePostProcess );
+			Update();
+			Assert.IsFalse( cam.SceneCamera.Attributes.GetBool( "NeedsDepthNormals" ), "a colour grab reads no normals" );
+
+			var tint = new CommandList( "declared tint" ) { DeclaredInputs = StageInputs.Color };
 			tint.Attributes.GrabFrameTexture( "ColorBuffer" );
 			tint.Blit( null );
 			cam.AddCommandList( tint, Stage.BeforePostProcess );
 			Update();
-			Assert.IsTrue( cam.SceneCamera.Attributes.GetBool( "NeedsDepthNormals" ), "a blit's shader may sample normals" );
+			Assert.IsFalse( cam.SceneCamera.Attributes.GetBool( "NeedsDepthNormals" ), "a tint declared colour-only reads no normals" );
+
+			var legacy = new CommandList( "a package's opaque hook" );
+			legacy.Attributes.GrabFrameTexture( "ColorBuffer" );
+			legacy.Blit( null );
+			cam.AddCommandList( legacy, Stage.BeforePostProcess );
+			Update();
+			Assert.IsTrue( cam.SceneCamera.Attributes.GetBool( "NeedsDepthNormals" ), "an undeclared blit's shader may sample normals" );
 
 			void Update()
 			{

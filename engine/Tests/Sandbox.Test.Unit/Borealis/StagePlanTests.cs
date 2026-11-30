@@ -233,7 +233,7 @@ public class StagePlanTests
 		Assert.AreEqual( StageInputs.None, list.Inputs, "a reset list reads nothing" );
 
 		list.Blit( null );
-		Assert.AreEqual( StageInputs.Depth, list.Inputs, "a blit whose material hasn't drawn yet may test depth" );
+		Assert.AreEqual( StageInputs.Depth | StageInputs.Normals, list.Inputs, "a blit whose material hasn't drawn yet may test depth, and nobody said it reads no normals" );
 
 		list.Reset();
 		list.InsertList( new CommandList( "other" ) );
@@ -258,6 +258,7 @@ public class StagePlanTests
 		tint.CommandList = new CommandList( "tint" );
 		tint.CommandList.Attributes.GrabFrameTexture( "ColorBuffer" );
 		tint.CommandList.Blit( material );
+		tint.CommandList.DeclaredInputs = StageInputs.Color;
 
 		var plan = new StagePlan();
 		Resolve( plan, default, contents );
@@ -298,16 +299,16 @@ public class StagePlanTests
 		var list = new CommandList( "persistent blit" );
 		list.Attributes.GrabFrameTexture( "ColorBuffer" );
 		list.Blit( material );
-		Assert.AreEqual( StageInputs.Color | StageInputs.Depth, list.Inputs, "not drawn yet: it may test depth" );
+		Assert.AreEqual( StageInputs.Depth, list.Inputs & StageInputs.Depth, "not drawn yet: it may test depth" );
 
 		MaterialDepthUse.Observe( material, false );
-		Assert.AreEqual( StageInputs.Color, list.Inputs, "its draws don't use depth" );
+		Assert.AreEqual( StageInputs.None, list.Inputs & StageInputs.Depth, "its draws don't use depth" );
 
 		ChangeShader( material );
-		Assert.AreEqual( StageInputs.Color | StageInputs.Depth, list.Inputs, "a new shader may test depth" );
+		Assert.AreEqual( StageInputs.Depth, list.Inputs & StageInputs.Depth, "a new shader may test depth" );
 
 		MaterialDepthUse.Observe( material, true );
-		Assert.AreEqual( StageInputs.Color | StageInputs.Depth, list.Inputs );
+		Assert.AreEqual( StageInputs.Depth, list.Inputs & StageInputs.Depth );
 	}
 
 	/// <summary>
@@ -393,5 +394,49 @@ public class StagePlanTests
 		Assert.AreEqual( "second", newer.Stages?.Camera );
 		Assert.AreEqual( "first", older.Stages.Camera, "the older frame keeps its own" );
 		Assert.IsNull( otherPlan.Stages, "another view's plan gets none" );
+	}
+
+	/// <summary>
+	/// An undeclared blit may sample the view's normals (every existing package's is taken so); a list the engine declares
+	/// colour-only doesn't, and one declared to read motion does, whatever its entries show.
+	/// </summary>
+	[TestMethod]
+	public void DeclaredInputsDecideNormalsAndMotion()
+	{
+		var material = Fake();
+		MaterialDepthUse.Observe( material, false );
+		var list = new CommandList( "tint" );
+		list.Attributes.GrabFrameTexture( "ColorBuffer" );
+		list.Blit( material );
+		Assert.AreEqual( StageInputs.Color | StageInputs.Normals, list.Inputs, "nobody said its shader reads no normals" );
+
+		list.DeclaredInputs = StageInputs.Color;
+		Assert.AreEqual( StageInputs.Color, list.Inputs );
+
+		list.DeclaredInputs = StageInputs.Color | StageInputs.Motion;
+		Assert.AreEqual( StageInputs.Color | StageInputs.Motion, list.Inputs );
+
+		// A declaration doesn't hide depth its draws are seen to use
+		MaterialDepthUse.Observe( material, true );
+		Assert.AreEqual( StageInputs.Color | StageInputs.Depth | StageInputs.Motion, list.Inputs );
+	}
+
+	/// <summary>
+	/// A UI-only window camera, which Borealis publishes no frame plan for, publishes one of its own with its output's stages.
+	/// </summary>
+	[TestMethod]
+	public void AUIOnlyCameraPublishesItsOutputPlan()
+	{
+		ManagedFramePlan.Want();
+		var view = new object();
+		var plan = new StagePlan();
+		plan.ResolveFrameless();
+		plan.ResolveOutput( Window with { Frame = false }, new Contents() );
+
+		System.Threading.Thread.Sleep( 120 );
+		ManagedFramePlan.PublishOutputOnly( view, "menu", plan );
+		Assert.AreSame( view, ManagedFramePlan.Latest?.View );
+		Assert.AreEqual( "menu", ManagedFramePlan.Latest.Stages?.Camera );
+		Assert.AreEqual( plan.Steps.Length, ManagedFramePlan.Latest.Stages.Steps.Length );
 	}
 }

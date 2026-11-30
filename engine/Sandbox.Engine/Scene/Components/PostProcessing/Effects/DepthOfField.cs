@@ -10,6 +10,9 @@ namespace Sandbox;
 [Icon( "center_focus_strong" )]
 public sealed class DepthOfField : BasePostProcess<DepthOfField>
 {
+	/// <summary>Its shaders read the frame's colour and depth, not the view's normals.</summary>
+	internal override StageInputs? DeclaredInputs => StageInputs.Color | StageInputs.Depth;
+
 	/// <summary>
 	/// Quality scale factors: [Off, Low, Medium, High]
 	/// </summary>

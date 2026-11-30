@@ -315,8 +315,10 @@ public sealed unsafe partial class CommandList
 		{
 			if ( Playback() is not { Enabled: true } recorded ) return StageInputs.None;
 			var inputs = recorded.Inputs;
-			if ( recorded.Materials is { } materials )
+			if ( recorded.Materials is { Count: > 0 } materials )
 			{
+				// A blit's shader may sample the view's normals: nothing recorded says it doesn't
+				inputs |= StageInputs.Normals;
 				foreach ( var material in materials )
 				{
 					if ( (inputs & StageInputs.Depth) != 0 ) break;
@@ -324,9 +326,18 @@ public sealed unsafe partial class CommandList
 				}
 			}
 
+			// A list whose maker says what its shaders read: normals and motion as said, the rest as recorded
+			if ( DeclaredInputs is { } declared ) inputs = (inputs & ~(StageInputs.Normals | StageInputs.Motion)) | declared;
 			return inputs;
 		}
 	}
+
+	/// <summary>
+	/// What the engine, which made this list, declares its shaders read beyond what its entries show (the engine's own effects:
+	/// a tint reads colour, not normals). Null for a list nobody declared, whose blits are taken as maybe sampling normals, as
+	/// every existing package's are. Not public: a declaration creators can make is an API decision still to be taken.
+	/// </summary>
+	internal StageInputs? DeclaredInputs { get; set; }
 
 	/// <summary>
 	/// Add a draw of <paramref name="material"/> into the bound target (a blit, a quad): what it reads is its material's depth

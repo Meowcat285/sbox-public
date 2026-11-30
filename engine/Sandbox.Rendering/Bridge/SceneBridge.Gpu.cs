@@ -195,7 +195,7 @@ internal sealed partial class SceneBridge
 		var draw = setup;
 		// The final copy flips color; the scene and its stages draw in unflipped camera coordinates.
 		draw.FlipX = draw.FlipY = false;
-		var frame = RenderScene( backend, camera, size, 1, draw, out var state, destination: destination ?? target, fullTarget: true, leads: true );
+		var frame = RenderScene( backend, camera, size, BorealisGpuFrame.TextureRenderSamples, draw, out var state, destination: destination ?? target, fullTarget: true, leads: true );
 		try
 		{
 			copyMaterial ??= Material.FromShader( "shaders/copytexture.shader" );
@@ -309,8 +309,17 @@ internal sealed partial class SceneBridge
 	/// </summary>
 	void PublishStagePlan( SceneCamera camera, StagePlan plan )
 	{
-		var (windowCamera, _, _, view) = Output.WindowOutput;
-		if ( windowCamera != camera || !ManagedFramePlan.WantsStages( view ) ) return;
+		var (windowCamera, frame, _, view) = Output.WindowOutput;
+		if ( windowCamera != camera ) return;
+
+		// A UI-only camera has no scene, so no frame plan from Borealis: its output's plan is published on its own
+		if ( frame is null )
+		{
+			ManagedFramePlan.PublishOutputOnly( Output.UIOnlyView, camera.Name, plan );
+			return;
+		}
+
+		if ( !ManagedFramePlan.WantsStages( view ) ) return;
 		ManagedFramePlan.AttachStages( view, camera.Name, plan.Snapshot() );
 	}
 

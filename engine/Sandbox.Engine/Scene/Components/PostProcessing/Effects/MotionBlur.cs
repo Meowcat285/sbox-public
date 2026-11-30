@@ -10,6 +10,9 @@ namespace Sandbox;
 [Icon( "animation" )]
 public sealed class MotionBlur : BasePostProcess<MotionBlur>
 {
+	/// <summary>Its shaders read the frame's colour and motion, not the view's normals.</summary>
+	internal override StageInputs? DeclaredInputs => StageInputs.Color | StageInputs.Motion;
+
 	[ConVar( "r_motionblur_scale", ConVarFlags.Saved, Help = "Enable or disable motion blur effect." )]
 	internal static float UserScale { get; set; } = 1.0f;
 
