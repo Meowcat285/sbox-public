@@ -94,7 +94,7 @@ internal static class SlangWorkers
 	{
 		get
 		{
-			lock ( queue ) return queue.Count > 0 || waiting < threads;
+			lock ( queue ) return queue.Count > 0 || running > 0;
 		}
 	}
 
