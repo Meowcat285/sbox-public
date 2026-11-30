@@ -18,8 +18,8 @@ public class StackedCameraOutputFusionTests
 	/// A background camera clears an empty scene to one colour; a camera over it, drawing nothing, desaturates in its
 	/// AfterPostProcess stage. The output copy took that run into its own draw of the front camera's frame alone, so the
 	/// background kept its colour. The reference is the same view with the output copy's uber post draw off
-	/// (<see cref="PostProcessSystem.UberOutput"/>): the run draws in its stage over the composited output, a gray made from the
-	/// background's colour, not black.
+	/// (<see cref="PostProcessSystem.UberOutput"/>): the run draws in its stage over the composited output, the gray of the
+	/// background's value.
 	/// </summary>
 	[TestMethod]
 	public void FusedAndUnfusedStackedCamerasMatch()
@@ -61,7 +61,10 @@ public class StackedCameraOutputFusionTests
 
 			Assert.IsTrue( background.r > background.g + 40 && background.g > background.b + 20, $"the background camera's colour: {background}" );
 			Assert.IsTrue( Math.Abs( unfused.r - unfused.g ) <= 2 && Math.Abs( unfused.g - unfused.b ) <= 2, $"the front camera's run desaturates the background it draws over: {unfused}" );
-			Assert.IsTrue( unfused.r >= background.b - 2 && unfused.r <= background.r + 2, $"a gray of the background {background}, not black: {unfused}" );
+			// Saturation 0 at full brightness keeps the HSV value: the background's largest channel, in all three (a camera that
+			// drew its own background instead, or black, makes another gray)
+			Assert.IsTrue( Math.Abs( unfused.r - background.r ) <= 2 && Math.Abs( unfused.g - background.r ) <= 2 && Math.Abs( unfused.b - background.r ) <= 2,
+				$"the background {background}'s value, desaturated: {unfused}" );
 			Assert.IsTrue( Math.Abs( fused.r - unfused.r ) <= 2 && Math.Abs( fused.g - unfused.g ) <= 2 && Math.Abs( fused.b - unfused.b ) <= 2 && Math.Abs( fused.a - unfused.a ) <= 2,
 				$"fused {fused}, unfused {unfused}" );
 		}
