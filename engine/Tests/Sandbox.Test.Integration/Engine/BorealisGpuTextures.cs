@@ -977,6 +977,137 @@ public class BorealisGpuTexturesTest
 		kept.Dispose();
 	}
 
+	/// <summary>
+	/// A render target written in a block and released before the block ends keeps its layout tracked while a view holds it:
+	/// the block's end makes it readable, and the surviving view samples what was written.
+	/// </summary>
+	[TestMethod]
+	public void ATargetReleasedMidBlockIsReadableThroughItsView()
+	{
+		RequireVulkan();
+		using var borealis = BorealisGpuRenderBackend.Create( validation: true );
+
+		const int size = 8;
+		var target = Texture.CreateRenderTarget().WithSize( size, size ).WithFormat( ImageFormat.RGBA8888 ).Create();
+		var view = borealis.BorealisViewOf( target );
+		var image = ((Borealis.Backend.BackendTexture)view).Handle;
+
+		borealis.BeginBlock();
+		borealis.ClearTexture( target, Color.Red );
+		target.Dispose();
+		borealis.EndBlock();
+
+		Assert.AreEqual( Borealis.Gpu.ImageLayout.ShaderRead, borealis.LayoutOfImage( image ), "the block's end made it readable" );
+		Assert.AreEqual( new Color32( 255, 0, 0, 255 ), ReadImage( borealis, image, size ) );
+		view.Dispose();
+		borealis.NextFrame();
+		Assert.IsFalse( borealis.Device.IsAlive( image ) );
+		Assert.AreEqual( 0, borealis.ValidationErrors );
+	}
+
+	/// <summary>
+	/// A texture borrowing another's image (an alias) released, with views through both: the image stays its owner's, which
+	/// still reads its pixels.
+	/// </summary>
+	[TestMethod]
+	public void ReleasingABorrowedAliasLeavesTheOwnersImage()
+	{
+		RequireVulkan();
+		using var borealis = BorealisGpuRenderBackend.Create( validation: true );
+
+		const int size = 8;
+		using var owner = Texture.Create( size, size, ImageFormat.RGBA8888 ).WithData( Pixels( size, size, ( _, _ ) => new Color32( 0, 128, 255, 255 ) ) ).Finish();
+		var image = borealis.TextureOf( owner );
+		var alias = Texture.Create( size, size, ImageFormat.RGBA8888 ).Finish();
+		borealis.Borrow( alias, image, Borealis.Gpu.ImageLayout.ShaderRead );
+		var ofOwner = borealis.BorealisViewOf( owner );
+		var ofAlias = borealis.BorealisViewOf( alias );
+
+		alias.Dispose();
+		ofAlias.Dispose();
+		ofOwner.Dispose();
+		borealis.NextFrame();
+		Assert.IsTrue( borealis.Device.IsAlive( image ), "the owner's image stays" );
+		Assert.AreEqual( new Color32( 0, 128, 255, 255 ), borealis.ReadPixels( owner )[0] );
+		Assert.AreEqual( 0, borealis.ValidationErrors );
+	}
+
+	/// <summary>
+	/// Views taken on a worker while the backend is disposed: each is a live view made before the disposal began, or none
+	/// once it has, and disposing them after destroys nothing twice.
+	/// </summary>
+	[TestMethod]
+	public void ViewsTakenWhileTheBackendIsDisposedAreSafe()
+	{
+		RequireVulkan();
+		var borealis = BorealisGpuRenderBackend.Create( validation: true );
+
+		const int size = 4;
+		var textures = new System.Collections.Generic.List<Texture>();
+		for ( int i = 0; i < 32; i++ ) textures.Add( Texture.Create( size, size, ImageFormat.RGBA8888 ).WithData( Pixels( size, size, ( _, _ ) => new Color32( 9, 9, 9, 255 ) ) ).Finish() );
+		foreach ( var texture in textures ) borealis.TextureOf( texture );
+
+		var views = new System.Collections.Generic.List<Borealis.GpuTexture>();
+		using var started = new System.Threading.Barrier( 2 );
+		var taker = System.Threading.Tasks.Task.Run( () =>
+		{
+			started.SignalAndWait();
+			foreach ( var texture in textures )
+			{
+				if ( borealis.BorealisViewOf( texture ) is { } view ) lock ( views ) views.Add( view );
+			}
+		} );
+
+		started.SignalAndWait();
+		borealis.Dispose();
+		taker.Wait();
+		Assert.IsNull( borealis.BorealisViewOf( textures[0] ), "no view once disposed" );
+		foreach ( var view in views ) view.Dispose();
+		foreach ( var texture in textures ) texture.Dispose();
+	}
+
+	/// <summary>
+	/// A view collected undisposed after it made its array view (a baked lightmap's read): the array view goes with its lease
+	/// at the next frame, the device's views back to where they were.
+	/// </summary>
+	[TestMethod]
+	public void ACollectedViewsArrayViewGoes()
+	{
+		RequireVulkan();
+		using var borealis = BorealisGpuRenderBackend.Create( validation: true );
+
+		const int size = 4;
+		using var texture = Texture.Create( size, size, ImageFormat.RGBA8888 ).WithData( Pixels( size, size, ( _, _ ) => new Color32( 1, 2, 3, 255 ) ) ).Finish();
+		borealis.TextureOf( texture );
+		var baseline = LiveViews( borealis );
+		var view = TakeArrayView( borealis, texture );
+		Assert.AreEqual( baseline + 1, LiveViews( borealis ) );
+
+		borealis.Release( texture );
+		for ( int i = 0; i < 4 && view.IsAlive; i++ )
+		{
+			GC.Collect();
+			GC.WaitForPendingFinalizers();
+		}
+
+		if ( view.IsAlive ) Assert.Inconclusive( "The view wasn't collected" );
+		GC.Collect();
+		GC.WaitForPendingFinalizers();
+		borealis.NextFrame();
+		Assert.AreEqual( baseline, LiveViews( borealis ), "its array view went with its lease" );
+	}
+
+	/// <summary>Texture views alive on the backend's device.</summary>
+	static int LiveViews( BorealisGpuRenderBackend borealis ) => int.Parse( System.Text.RegularExpressions.Regex.Match( borealis.Device.DescribeResources(), @"(\d+) views" ).Groups[1].Value );
+
+	[MethodImpl( MethodImplOptions.NoInlining )]
+	static WeakReference TakeArrayView( BorealisGpuRenderBackend borealis, Texture texture )
+	{
+		var view = borealis.BorealisViewOf( texture );
+		view.ViewIndex( false, Borealis.TextureViewDimension.Texture2DArray );
+		return new WeakReference( view );
+	}
+
 	/// <summary>The top-left pixel of <paramref name="image"/>, read through an engine texture borrowing it.</summary>
 	static Color32 ReadImage( BorealisGpuRenderBackend borealis, Borealis.Gpu.TextureHandle image, int size )
 	{

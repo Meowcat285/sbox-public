@@ -65,9 +65,13 @@ internal sealed class BackendTexture : GpuTexture
 
 	/// <summary>
 	/// Set for a view of an image something else owns (an engine texture's, <c>BorealisViewOf</c>): disposing the view ends
-	/// this instead of destroying the image, whose owner is the one thing that destroys it.
+	/// this instead of destroying the image, whose owner is the one thing that destroys it. The views made over the image for
+	/// this texture (its array view, compute's mip views) are the lease's, which retires them with it.
 	/// </summary>
-	internal IDisposable Lease { get; init; }
+	internal ITextureLease Lease { get; init; }
+
+	/// <summary>Set when the device lets go of it by path (<see cref="BackendDevice.ReleaseTextures"/>), before it's disposed: no new hold is taken on it.</summary>
+	internal volatile bool Freeing;
 
 	/// <summary>The tiled shader that last made a complete frame copy mip chain; null if it must be rebuilt.</summary>
 	internal ShaderFile FrameBufferMipShader { get; set; }
@@ -104,7 +108,12 @@ internal sealed class BackendTexture : GpuTexture
 	{
 		lock ( arrayViewLock )
 		{
-			if ( !arrayView.IsValid ) arrayView = device.Gpu.CreateView( Handle, new TextureViewInfo { Dimension = TextureDimension.Texture2DArray, LayerCount = 1 }, bindless: true );
+			if ( !arrayView.IsValid )
+			{
+				arrayView = device.Gpu.CreateView( Handle, new TextureViewInfo { Dimension = TextureDimension.Texture2DArray, LayerCount = 1 }, bindless: true );
+				Lease?.Adopt( arrayView );
+			}
+
 			return Math.Max( device.Gpu.BindlessIndex( arrayView ), 0 );
 		}
 	}
@@ -116,13 +125,33 @@ internal sealed class BackendTexture : GpuTexture
 		if ( disposed ) return;
 		disposed = true;
 		Interlocked.Increment( ref device.TexturesDisposed );
+
+		// A leased view's own views are the lease's, retired with it
+		if ( Lease is { } lease )
+		{
+			BackendContext.DropMipViews( this );
+			arrayView = default;
+			lease.Dispose();
+			return;
+		}
+
 		BackendContext.ForgetMipViews( this, device.Gpu );
 		if ( arrayView.IsValid ) device.Gpu.Destroy( arrayView );
-		if ( Lease is { } lease ) lease.Dispose();
-		else device.Gpu.Destroy( Handle );
+		device.Gpu.Destroy( Handle );
 	}
 
 	public override string ToString() => Name;
+}
+
+/// <summary>
+/// A texture's lease on an image something else owns (<see cref="BackendTexture.Lease"/>): ended once, when the texture is
+/// disposed or collected. The views made over the image for the texture are given to it as they're made
+/// (<see cref="Adopt"/>), so they go with the lease, never left behind by a texture collected undisposed.
+/// </summary>
+internal interface ITextureLease : IDisposable
+{
+	/// <summary>A view made over the image for the leased texture, destroyed when the lease ends.</summary>
+	void Adopt( TextureViewHandle view );
 }
 
 /// <summary>

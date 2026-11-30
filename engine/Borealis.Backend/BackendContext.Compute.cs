@@ -347,6 +347,9 @@ internal sealed partial class BackendContext
 		}
 	}
 
+	/// <summary>Forget <paramref name="texture"/>'s mip views without destroying them: a leased texture's, which its lease retires.</summary>
+	internal static void DropMipViews( BackendTexture texture ) => mipViews.Remove( texture );
+
 	TextureViewHandle MipView( BackendTexture texture, int mip )
 	{
 		var views = mipViews.GetValue( texture, static _ => new Dictionary<int, TextureViewHandle>() );
@@ -355,6 +358,7 @@ internal sealed partial class BackendContext
 			if ( views.TryGetValue( mip, out var view ) ) return view;
 			view = Gpu.CreateView( texture.Handle, new TextureViewInfo { Dimension = TextureDimension.Texture2D, BaseMip = mip, MipCount = 1, LayerCount = 1 } );
 			views[mip] = view;
+			texture.Lease?.Adopt( view );
 			return view;
 		}
 	}

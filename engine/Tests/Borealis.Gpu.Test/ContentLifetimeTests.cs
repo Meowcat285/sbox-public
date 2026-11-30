@@ -164,9 +164,11 @@ public class ContentLifetimeTests : RenderGpuTest
 		Device.WaitIdle();
 	}
 
-	sealed class CountedLease : IDisposable
+	sealed class CountedLease : ITextureLease
 	{
 		public int Ended;
+		public readonly List<TextureViewHandle> Adopted = new();
+		public void Adopt( TextureViewHandle view ) => Adopted.Add( view );
 		public void Dispose() => Ended++;
 	}
 
@@ -180,7 +182,7 @@ public class ContentLifetimeTests : RenderGpuTest
 		using var backend = new BackendDevice( Device );
 		var desc = new TextureDesc { Width = 4, Height = 4, Mips = 1, Samples = 1, Format = TextureFormat.RGBA8888 };
 		var image = Device.CreateTexture( TextureInfo.Texture2D( 4, 4, Format.RGBA8Unorm, name: "Owned elsewhere" ) );
-		var lease = new CountedLease();
+		using var lease = new CountedLease();
 		var view = new BackendTexture( backend, image, desc, "View" ) { Lease = lease };
 		view.Dispose();
 		view.Dispose();
@@ -190,6 +192,58 @@ public class ContentLifetimeTests : RenderGpuTest
 		var own = new BackendTexture( backend, image, desc, "Own" );
 		own.Dispose();
 		Assert.IsFalse( Device.IsAlive( image ), "a texture of its own destroys its image" );
+		Device.WaitIdle();
+	}
+
+	/// <summary>
+	/// The views made over a leased texture's image for it (its array view) are its lease's: disposing the texture leaves them
+	/// to the lease, which retires them with the image's lease, so a view collected undisposed leaves none behind.
+	/// </summary>
+	[TestMethod]
+	public void ALeasedTexturesOwnViewsGoWithItsLease()
+	{
+		using var backend = new BackendDevice( Device );
+		var desc = new TextureDesc { Width = 4, Height = 4, Mips = 1, Samples = 1, Format = TextureFormat.RGBA8888 };
+		var image = Device.CreateTexture( TextureInfo.Texture2D( 4, 4, Format.RGBA8Unorm, name: "Owned elsewhere" ) );
+		var baseline = Device.Views.Count;
+		using var lease = new CountedLease();
+		var view = new BackendTexture( backend, image, desc, "View" ) { Lease = lease, Dimension = TextureDimension.Texture2D };
+		view.ViewIndex( false, TextureViewDimension.Texture2DArray );
+		Assert.AreEqual( 1, lease.Adopted.Count, "its array view is the lease's" );
+		Assert.AreEqual( baseline + 1, Device.Views.Count );
+
+		view.Dispose();
+		Assert.AreEqual( 1, lease.Ended );
+		Assert.AreEqual( baseline + 1, Device.Views.Count, "left to the lease, not destroyed twice" );
+		foreach ( var made in lease.Adopted ) Device.Destroy( made );
+		Assert.AreEqual( baseline, Device.Views.Count, "the lease's retirement takes the views back to the baseline" );
+		Device.Destroy( image );
+		Device.WaitIdle();
+	}
+
+	/// <summary>
+	/// A hold taken on a texture the device loaded by path (a material's, which a view of the engine texture standing for it
+	/// takes) keeps it past its other holder's release, and it goes with the last; a texture already being freed takes none.
+	/// </summary>
+	[TestMethod]
+	public void AHoldOnALoadedTextureKeepsItUntilReleased()
+	{
+		const string brdf = "textures/dev/ggx_integrate_brdf_lut_schlick.vtex";
+		using var backend = new BackendDevice( Device );
+		if ( backend.Content.TryRead( brdf ) is null ) { Missing.Content( "No compiled lookup table" ); return; }
+
+		var texture = backend.HoldTexture( brdf );
+		Assert.AreEqual( brdf, backend.HoldLoadedTexture( texture, out var freed ), "held by its path" );
+		Assert.IsFalse( freed );
+
+		backend.ReleaseTexture( brdf );
+		Assert.IsTrue( texture.IsValid, "the view's hold keeps it" );
+		backend.ReleaseTexture( brdf );
+		Assert.IsFalse( texture.IsValid, "it goes with the last hold" );
+		Assert.IsNull( backend.HoldLoadedTexture( texture, out freed ) );
+		Assert.IsTrue( freed, "a freed texture takes no hold" );
+		Assert.IsNull( backend.HoldLoadedTexture( backend.ErrorTexture, out freed ), "the device's own needs none" );
+		Assert.IsFalse( freed );
 		Device.WaitIdle();
 	}
 

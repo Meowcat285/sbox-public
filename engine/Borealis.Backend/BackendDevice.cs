@@ -2259,6 +2259,28 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		return HoldTexture( path );
 	}
 
+	/// <summary>
+	/// A hold on <paramref name="texture"/>, a texture this device loaded by path (a material's), as <see cref="HoldTexture"/>
+	/// takes one: its path, which <see cref="ReleaseTexture"/> lets go of; null for one no path loaded (the device's own, kept
+	/// for good). <paramref name="freed"/> when it's already being freed, so no hold can keep it.
+	/// </summary>
+	internal string HoldLoadedTexture( GpuTexture texture, out bool freed )
+	{
+		lock ( loadedTextures )
+		{
+			freed = !texture.IsValid || texture is BackendTexture { Freeing: true };
+			if ( freed ) return null;
+			foreach ( var (path, loaded) in loadedTextures )
+			{
+				if ( !ReferenceEquals( loaded, texture ) || !textureLives.TryGetValue( path, out var life ) ) continue;
+				life.Holders++;
+				return path;
+			}
+
+			return null;
+		}
+	}
+
 	/// <summary>A holder of the texture at <paramref name="path"/> (<see cref="HoldTexture"/>) lets it go: held by nothing and unpinned, it's freed.</summary>
 	public void ReleaseTexture( string path ) => ReleaseTextures( [path] );
 
@@ -2272,7 +2294,11 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 				if ( !textureLives.TryGetValue( texture, out var life ) || life.Holders == 0 ) continue;
 				if ( --life.Holders > 0 || life.Pinned ) continue;
 				textureLives.Remove( texture );
-				if ( loadedTextures.Remove( texture, out var loaded ) ) (freed ??= new()).Add( loaded );
+				if ( loadedTextures.Remove( texture, out var loaded ) )
+				{
+					if ( loaded is BackendTexture going ) going.Freeing = true;
+					(freed ??= new()).Add( loaded );
+				}
 			}
 		}
 

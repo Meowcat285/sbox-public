@@ -80,6 +80,12 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		/// </summary>
 		public System.Collections.Concurrent.ConcurrentQueue<T> Collected;
 
+		/// <summary>
+		/// Whether this backing made its image (textureOwners): only it gives the image up. A borrowed one, of another's image
+		/// (a Borealis frame's target, another engine texture's), leaves it to its owner.
+		/// </summary>
+		public bool Owned;
+
 		~Backing() => Collected?.Enqueue( Handle );
 	}
 
@@ -96,13 +102,12 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 			CollectedBackingsFreed++;
 		}
 
-		if ( collectedTextures.IsEmpty && endedViewHolds.IsEmpty ) return;
+		if ( collectedTextures.IsEmpty && leases.Ended.IsEmpty ) return;
 		lock ( textureOwners )
 		{
 			while ( collectedTextures.TryDequeue( out var texture ) )
 			{
 				if ( !textureOwners.Remove( texture ) ) continue;
-				context.Forget( texture );
 				if ( LetGoOfImage( texture ) ) CollectedBackingsFreed++;
 			}
 
@@ -1388,7 +1393,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		lock ( textureOwners )
 		{
 			// A render target is drawn into again, and a borrowed backing stays its owner's
-			if ( !textures.TryGetValue( from, out var backing ) || !textureOwners.Contains( backing.Handle ) || from.IsRenderTarget ) return;
+			if ( !textures.TryGetValue( from, out var backing ) || !backing.Owned || from.IsRenderTarget ) return;
 			source = backing.Handle;
 		}
 
@@ -1398,7 +1403,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		Track( copy, ImageLayout.Undefined );
 		lock ( textureOwners )
 		{
-			textures.Add( to, new Backing<TextureHandle>( copy ) { Collected = collectedTextures } );
+			textures.Add( to, new Backing<TextureHandle>( copy ) { Collected = collectedTextures, Owned = true } );
 			textureOwners.Add( copy );
 		}
 
@@ -1425,11 +1430,16 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 				lock ( textureOwners )
 				{
 					textures.Remove( texture );
-					context.Forget( backing.Handle );
 					backing.Collected = null;
 
-					// A borrowed backing (a Borealis frame's target) stays its owner's
-					if ( textureOwners.Remove( backing.Handle ) ) LetGoOfImage( backing.Handle );
+					// Only the backing that made the image gives it up, its layout tracked while views still hold it (the end of the
+					// block makes it readable for them). A borrowed one (a Borealis frame's target, another texture's image) stays
+					// its owner's, tracked for that owner
+					if ( backing.Owned )
+					{
+						if ( textureOwners.Remove( backing.Handle ) ) LetGoOfImage( backing.Handle );
+					}
+					else if ( !textureOwners.Contains( backing.Handle ) && !heldImages.ContainsKey( backing.Handle ) ) context.Forget( backing.Handle );
 				}
 
 				ForgetView( texture, backing.Handle );
@@ -1746,7 +1756,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 			handle = Unreadable( texture );
 		}
 
-		textures.Add( texture, new Backing<TextureHandle>( handle ) { Collected = collectedTextures } );
+		textures.Add( texture, new Backing<TextureHandle>( handle ) { Collected = collectedTextures, Owned = true } );
 		textureOwners.Add( handle );
 
 		// Its copy is made, and nothing else reads the pixels it was made from but a device making its own copy: as the
@@ -3692,6 +3702,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		SubmitUploads();
 		services.BeginFrame();
 		PollReadbacks();
+		FreeCollectedBackings();
 	}
 
 	/// <summary>The renderer services' frame, which every device frame moves on: GPU-driven drawing recycles its per-frame memory by it.</summary>
@@ -3713,12 +3724,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		gpu.WaitIdle();
 		DestroyReadbacks();
 
-		foreach ( var handle in textureOwners )
-		{
-			context.Forget( handle );
-			gpu.Destroy( handle );
-		}
-		foreach ( var handle in imagesOnlyViewsHold ) gpu.Destroy( handle );
+		CloseViews();
 		foreach ( var handle in ownedBuffers ) gpu.Destroy( handle );
 		if ( errorTexture.IsValid )
 		{
@@ -3735,11 +3741,6 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		foreach ( var package in mapVpks ) package.Dispose();
 		mapVpks.Clear();
 		foreach ( var (sampler, _) in samplers.Values ) gpu.Destroy( sampler );
-		textureOwners.Clear();
-		// Views still alive end their leases into a queue nothing counts any more: their images were destroyed above
-		imagesOnlyViewsHold.Clear();
-		heldImages.Clear();
-		endedViewHolds.Clear();
 		ownedBuffers.Clear();
 		samplers.Clear();
 		textures.Clear();
