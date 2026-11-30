@@ -333,7 +333,7 @@ public class SdlWindowTests
 					var frame = device.FrameNumber;
 					for ( int i = 0; i < 12; i++ ) PresentInThisFrame( device, swapChain, new Vector4( i % 2, 0, 1, 1 ) );
 					Assert.AreEqual( frame, device.FrameNumber, "every present in the one device frame" );
-					Assert.IsTrue( swapChain.AcquireSemaphoreCount <= device.FramesInFlight + swapChain.ImageCount, $"{swapChain.AcquireSemaphoreCount} acquire semaphores made" );
+					Assert.IsTrue( swapChain.AcquireSemaphoreCount <= device.FramesInFlight + swapChain.ImageCount, $"{swapChain.AcquireSemaphoreCount} acquire semaphores made, for {device.FramesInFlight} frames in flight and {swapChain.ImageCount} images" );
 
 					// And frames go on as before
 					for ( int i = 0; i < 4; i++ ) Present( device, swapChain, new Vector4( 0, 1, 0, 1 ) );

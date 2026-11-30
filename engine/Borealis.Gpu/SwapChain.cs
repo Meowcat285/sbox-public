@@ -102,7 +102,7 @@ public sealed unsafe class SwapChain : IDisposable
 	public int RepeatedSubmits { get; internal set; }
 	internal ulong AcquireSemaphoreHandle => acquireSemaphores[acquireSlot].Handle;
 
-	/// <summary>Acquire semaphores made so far, for the tests: one more each time every one was still in use.</summary>
+	/// <summary>Acquire semaphores made so far, for the tests: one more each time every one was still in use, up to one per frame in flight and image.</summary>
 	internal int AcquireSemaphoreCount => acquireSemaphores.Count;
 
 	/// <summary>
@@ -117,13 +117,24 @@ public sealed unsafe class SwapChain : IDisposable
 	}
 
 	// A semaphore no acquire signalled that nothing waits for yet, else a new one. Acquires aren't tied to frames: one per
-	// device frame or several in a frame (a window presenting its last frame again while the game is busy, a resize) alike
+	// device frame or several in a frame (a window presenting its last frame again while the game is busy, a resize) alike.
+	// Past one per frame in flight and image, the oldest submission is waited for instead: AMD's driver (RX 580) hands images
+	// back long before their acquires signal, so presents running ahead of the GPU would queue work, and semaphores, without end
 	int FreeAcquireSemaphore()
 	{
+		var oldest = -1;
 		for ( int i = 0; i < acquireSemaphores.Count; i++ )
 		{
 			var semaphore = acquireSemaphores[i];
-			if ( !semaphore.Pending && (!semaphore.WaitedBy.IsValid || device.IsComplete( semaphore.WaitedBy )) ) return i;
+			if ( semaphore.Pending ) continue;
+			if ( !semaphore.WaitedBy.IsValid || device.IsComplete( semaphore.WaitedBy ) ) return i;
+			if ( oldest < 0 || semaphore.WaitedBy.Value < acquireSemaphores[oldest].WaitedBy.Value ) oldest = i;
+		}
+
+		if ( oldest >= 0 && acquireSemaphores.Count >= device.FramesInFlight + images.Length )
+		{
+			device.WaitFor( acquireSemaphores[oldest].WaitedBy, QueueWaitReason.Present );
+			return oldest;
 		}
 
 		acquireSemaphores.Add( NewAcquireSemaphore() );
