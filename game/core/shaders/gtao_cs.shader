@@ -163,9 +163,12 @@ Mode( Forward );
 
     //-------------------------------------------------------------------------------------------------------------------
 
+    // The AO targets' size: the viewport divided by the resolution scale and rounded down, in integers as the targets are
+    // sized (RenderTarget.ScaleDownSize). A float divide is a multiply by an approximate reciprocal here: floor( 360 / 3 )
+    // came out 119, a row short of the targets, and the passes then read the row below their own from the middle down
     float2 AoViewportSize()
     {
-        return max( float2( 1, 1 ), floor( g_vViewportSize.xy / (float)g_nResolutionScale ) );
+        return (float2)max( uint2( 1, 1 ), uint2( g_vViewportSize.xy ) / (uint)max( g_nResolutionScale, 1 ) );
     }
 
     // Compute per-viewport GTAO constants from the cbuffer base + engine globals.
@@ -198,11 +201,14 @@ Mode( Forward );
         return g_vViewportSize.xy / AoViewportSize();
     }
 
-    // The full resolution texel AO texel p stands for
+    // The full resolution texel AO texel p stands for: ( p + 0.5 ) * viewport / AO size - 0.5, rounded down, in integers. In
+    // floats an exact result (3p + 1 at a third) came out a hair under and truncated to the texel above for some p
     int2 AoToFullRes( int2 aoPos )
     {
-        int2 fullResPos = int2( ( (float2)aoPos + 0.5 ) * FullResPerAo() - 0.5 );
-        return clamp( fullResPos, int2( 0, 0 ), int2( g_vViewportSize.xy ) - 1 );
+        const int2 viewport = int2( g_vViewportSize.xy );
+        const int2 ao = int2( AoViewportSize() );
+        const int2 fullResPos = ( ( 2 * max( aoPos, int2( 0, 0 ) ) + 1 ) * viewport - ao ) / ( 2 * ao );
+        return clamp( fullResPos, int2( 0, 0 ), viewport - 1 );
     }
 
     // Where AO texel p sits in full resolution pixels: the center of the texel AoToFullRes picks
@@ -646,14 +652,14 @@ Mode( Forward );
 
     CoarseTaps LoadCoarseTaps( int2 fullResPixel, GTAOConstants consts )
     {
-        const float2 fullPerAo = FullResPerAo();
         const int2 aoMax = int2( consts.ViewportSize ) - 1;
 
         // The 2x2 texels around the pixel, kept inside the viewport, come from one gather a channel. This picks them at
         // any scale, and the bilinear weights come from where those texels really sit: AoToFullResCenter's offset isn't
-        // the same at odd and even scales
-        const float2 aoCoord = ( (float2)fullResPixel + 1.0 ) / fullPerAo - 0.5;
-        const int2 aoBase = clamp( int2( floor( aoCoord ) ), int2( 0, 0 ), max( aoMax - 1, int2( 0, 0 ) ) );
+        // the same at odd and even scales. ( pixel + 1 ) / fullPerAo - 0.5 rounded down, in integers: it's a whole number
+        // for every other pixel at half resolution, and in floats it came out a hair under, a texel short
+        const int2 viewport = int2( g_vViewportSize.xy );
+        const int2 aoBase = clamp( ( 2 * ( fullResPixel + 1 ) * ( aoMax + 1 ) - viewport ) / ( 2 * viewport ), int2( 0, 0 ), max( aoMax - 1, int2( 0, 0 ) ) );
 
         CoarseTaps taps;
         taps.Center0 = AoToFullResCenter( aoBase );
