@@ -29,6 +29,9 @@ internal static partial class DebugOverlay
 		using var painter = Painter.Begin( CommandList );
 		Vector2 pos = new Vector2( 64, 64 );
 
+		// cl_showfps, in the corner, with the rest below it when both show
+		if ( ShowFps.Level > 0 ) ShowFps.Draw( painter, ref pos );
+
 		if ( ManagedViews.Showing )
 		{
 			DebugOverlay.ManagedViews.Draw( painter, ref pos );
