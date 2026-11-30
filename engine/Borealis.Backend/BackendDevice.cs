@@ -24,9 +24,16 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 
 	// Materials freed since the last frame's start, whose GPU-driven records are forgotten then (GpuDrivenTables.ForgetMaterials)
 	readonly HashSet<GpuMaterial> freedMaterials = new( ReferenceEqualityComparer.Instance );
-	// Materials their owners let go of on any thread (ReleaseMaterial, from a finalizer), freed with those at the next frame's start
-	readonly System.Collections.Concurrent.ConcurrentQueue<GpuMaterial> releasedMaterials = new();
+	// Materials their owners let go of on any thread (ReleaseMaterial, from a finalizer), freed with those at the next frame's
+	// start. Detached when the device is disposed: a release racing the disposal lands in a queue nothing holds any more
+	System.Collections.Concurrent.ConcurrentQueue<GpuMaterial> releasedMaterials = new();
 	readonly List<GpuMaterial> freedFallbacks = new();
+
+	/// <summary>Set by tests: every material freed at a frame's start (its records forgotten, its objects retired) is added.</summary>
+	internal List<GpuMaterial> RetiredMaterials { get; set; }
+
+	/// <summary>Released materials waiting for the next frame's start, for the tests.</summary>
+	internal int PendingMaterialReleases => Volatile.Read( ref releasedMaterials )?.Count ?? 0;
 	readonly Dictionary<IntPtr, SyncPoint> semaphores = new();
 	readonly Dictionary<IntPtr, BufferHandle> constantBuffers = new();
 	readonly List<(SyncPoint Point, BufferHandle Buffer, int Bytes, GpuReadback Callback)> readbacks = new();
@@ -2346,12 +2353,8 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	public void ReleaseMaterial( GpuMaterial material )
 	{
 		// Once the device is disposed there's nothing left to free: its material objects went with it
-		if ( material is null || Volatile.Read( ref materialsClosed ) ) return;
-		releasedMaterials.Enqueue( material );
+		if ( material is not null ) Volatile.Read( ref releasedMaterials )?.Enqueue( material );
 	}
-
-	// Set when the device is disposed: materials released after (finalizers) aren't kept for a frame that never comes
-	bool materialsClosed;
 
 	/// <summary>
 	/// A compiled material as its <c>.shader</c> draws it, with its shader, values and textures: <see cref="LoadMaterial(string)"/>'s,
@@ -5548,8 +5551,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		}
 
 		Poll();
-		Volatile.Write( ref materialsClosed, true );
-		releasedMaterials.Clear();
+		Interlocked.Exchange( ref releasedMaterials, null );
 		// Surface compilation uses the material cache's shared descriptor layouts.
 		surfaces?.Dispose();
 		materialCache?.Dispose();

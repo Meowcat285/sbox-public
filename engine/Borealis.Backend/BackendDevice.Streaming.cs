@@ -658,7 +658,14 @@ public sealed partial class BackendDevice
 
 		lock ( freedMaterials )
 		{
-			while ( releasedMaterials.TryDequeue( out var released ) ) freedMaterials.Add( released );
+			if ( Volatile.Read( ref releasedMaterials ) is { } releases )
+			{
+				while ( releases.TryDequeue( out var released ) ) freedMaterials.Add( released );
+			}
+
+			// Ones let go of that a draw kept from before drew again since: their records go again, so they're held only while
+			// such draws last
+			gpuDrivenTables?.TakeRemade( freedMaterials );
 			if ( freedMaterials.Count > 0 )
 			{
 				// A surface's fallback is what the engine's draws take for it: its records go with it
@@ -671,11 +678,14 @@ public sealed partial class BackendDevice
 				freedFallbacks.Clear();
 
 				// Records first, then the objects, which are retired until the frames still on the GPU are done with them
+				gpuDrivenTables?.MarkLetGo( freedMaterials );
 				gpuDrivenTables?.ForgetMaterials( freedMaterials );
+				surfaces?.Records.Forget( freedMaterials );
 
-				// Their material objects and sets go (a surface's are its fallback's), which hold them and their textures in the
-				// material cache otherwise; one still drawn makes them again
-				foreach ( var material in freedMaterials ) material.Dispose();
+				// Their material objects and sets go, in one pass over the material cache, which hold them and their textures
+				// otherwise; one still drawn makes them again. A surface keeps its fallback: a draw kept from before draws with it
+				materialCache?.Invalidate( freedMaterials );
+				RetiredMaterials?.AddRange( freedMaterials );
 				freedMaterials.Clear();
 			}
 		}

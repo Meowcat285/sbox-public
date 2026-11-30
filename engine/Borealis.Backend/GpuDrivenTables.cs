@@ -1428,6 +1428,24 @@ internal sealed class GpuDrivenTables : IDisposable
 	/// <summary>The fragment table's slot in the raw buffer array.</summary>
 	public int FragmentSlot => fragments.Slot;
 
+	// Materials let go of (released by their owners, or freed): a record made for one after (a draw kept from before it went)
+	// is forgotten again at the next frame's start (TakeRemade), so the table holds it only while such draws last
+	readonly ConditionalWeakTable<GpuMaterial, object> letGo = new();
+	readonly System.Collections.Concurrent.ConcurrentQueue<GpuMaterial> remade = new();
+	static readonly object LetGo = new();
+
+	/// <summary><paramref name="materials"/> were let go of (<see cref="ForgetMaterials"/> forgets their records now): records made for them after go again.</summary>
+	public void MarkLetGo( IReadOnlySet<GpuMaterial> materials )
+	{
+		foreach ( var material in materials ) letGo.AddOrUpdate( material, LetGo );
+	}
+
+	/// <summary>Add the materials let go of that records were made for since (<see cref="MarkLetGo"/>) to <paramref name="into"/>.</summary>
+	public void TakeRemade( ISet<GpuMaterial> into )
+	{
+		while ( remade.TryDequeue( out var material ) ) into.Add( material );
+	}
+
 	/// <summary>A stage's material record when it's made, or this frame's copy of a ringing stage's (<see cref="Rings(GpuMaterial)"/>).</summary>
 	public bool TryMaterial( in MaterialRecordKey key, out uint record ) => materialRecords.TryGetValue( key, out record ) || (Volatile.Read( ref ringing ) > 0 && frameRecords.TryGetValue( key, out record ));
 
@@ -1458,6 +1476,7 @@ internal sealed class GpuDrivenTables : IDisposable
 
 			var made = recordsPerStage.GetOrAdd( stage, static _ => new StageRecords() );
 			var frame = Interlocked.Read( ref frameNumber );
+			if ( key.Material is { } drawn && letGo.TryGetValue( drawn, out _ ) ) remade.Enqueue( drawn );
 			if ( made.Ring && !made.Classic )
 			{
 				if ( TryFrameCopy( made, frame, key, record, out var copy ) ) return copy;

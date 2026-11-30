@@ -252,57 +252,43 @@ public class ContentLifetimeTests : RenderGpuTest
 	/// <summary>A compiled material that loads as a plain backend material here (not a surface), or null.</summary>
 	static string DevMaterial( BackendDevice backend ) => MaterialPaths.FirstOrDefault( p => backend.Content.TryRead( p ) is not null && backend.LoadMaterial( p, null, null, $"{p} (probe)" ) is BackendMaterial );
 
-	/// <summary>Note <paramref name="material"/> in <paramref name="disposed"/> once it's disposed (its material objects dropped).</summary>
-	static void Watch( GpuMaterial material, HashSet<GpuMaterial> disposed )
-	{
-		var own = (BackendMaterial)material;
-		var inner = own.Disposing;
-		own.Disposing = m =>
-		{
-			disposed.Add( m );
-			inner?.Invoke( m );
-		};
-	}
-
 	/// <summary>
 	/// A freed shared material that's a plain backend material (not a surface), known only to the GPU-driven material table,
-	/// is forgotten there and disposed at the next frame's start: its material objects held it and its textures for good.
+	/// is forgotten there and retired at the next frame's start: its material objects held it and its textures for good.
 	/// </summary>
 	[TestMethod]
-	public void AFreedPlainMaterialOnlyInTheGpuDrivenTableIsDisposed()
+	public void AFreedPlainMaterialOnlyInTheGpuDrivenTableIsRetired()
 	{
-		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, RetiredMaterials = new() };
 		if ( DevMaterial( backend ) is not { } path ) { Missing.Content( "No compiled dev material" ); return; }
 
 		var material = backend.ModelMaterial( path );
 		if ( material is not BackendMaterial ) Assert.Inconclusive( $"{path} is a {material?.GetType().Name} here" );
-		var disposed = new HashSet<GpuMaterial>( ReferenceEqualityComparer.Instance );
-		Watch( material, disposed );
 		var key = new GpuDrivenTables.MaterialRecordKey( material, 0, null, false, 0 );
 		backend.GpuDrivenTables.Material( key, 16, 0, static ( _, bytes ) => bytes.Clear() );
 
 		backend.BeginFrame();
 		backend.ReleaseModelMaterial( path );
-		Assert.AreEqual( 0, disposed.Count, "freed at the next frame's start, not on release" );
+		Assert.AreEqual( 0, backend.RetiredMaterials.Count, "freed at the next frame's start, not on release" );
 		backend.BeginFrame();
 		Assert.IsFalse( backend.GpuDrivenTables.TryMaterial( key, out _ ), "its record is forgotten" );
-		Assert.IsTrue( disposed.Contains( material ), "and it's disposed" );
+		Assert.AreEqual( 1, backend.RetiredMaterials.Count( m => ReferenceEquals( m, material ) ), "and it's retired, once" );
 		Device.WaitIdle();
 	}
 
 	/// <summary>
 	/// A released own material that's a surface: the fallback the engine's draws take for it is forgotten in the GPU-driven
-	/// tables with it, not left holding it.
+	/// tables and retired with it, once, and stays the surface's, so a draw kept from before still draws with it.
 	/// </summary>
 	[TestMethod]
-	public void AReleasedSurfacesFallbackRecordsAreForgotten()
+	public void AReleasedSurfaceKeepsItsFallbackAndForgetsItsRecords()
 	{
-		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, RetiredMaterials = new() };
 		var path = MaterialPaths.FirstOrDefault( p => backend.Content.TryRead( p ) is not null && backend.LoadMaterial( p, null, null, $"{p} (probe)" ) is SurfaceMaterial { Fallback: not null } );
 		if ( path is null ) { Missing.Content( "No compiled material drawn as a surface with a fallback" ); return; }
 
 		var material = backend.LoadMaterial( path, null, null, $"{path} (set in code)" );
-		if ( material is not SurfaceMaterial { Fallback: { } fallback } ) { Assert.Inconclusive( $"{path} has no surface with a fallback here" ); return; }
+		if ( material is not SurfaceMaterial { Fallback: { } fallback } surface ) { Assert.Inconclusive( $"{path} has no surface with a fallback here" ); return; }
 		var key = new GpuDrivenTables.MaterialRecordKey( fallback, 0, null, false, 0 );
 		backend.GpuDrivenTables.Material( key, 16, 0, static ( _, bytes ) => bytes.Clear() );
 		backend.BeginFrame();
@@ -311,34 +297,29 @@ public class ContentLifetimeTests : RenderGpuTest
 		backend.ReleaseMaterial( material );
 		backend.BeginFrame();
 		Assert.IsFalse( backend.GpuDrivenTables.TryMaterial( key, out _ ), "the fallback's record went with the surface" );
+		Assert.AreSame( fallback, surface.Fallback, "the surface keeps its fallback" );
+		Assert.AreEqual( 1, backend.RetiredMaterials.Count( m => ReferenceEquals( m, fallback ) ), "retired once" );
 		Device.WaitIdle();
 	}
 
 	/// <summary>
-	/// A material's owner gives it back once (<see cref="OwnedMaterial"/>): released by hand twice, or released and then
-	/// finalized, it's freed once; one never released is given back by its finalizer when collected.
+	/// A material's owner gives it back once (<see cref="OwnedMaterial"/>): released by hand twice, it's queued once; one
+	/// never released is given back by its finalizer when collected.
 	/// </summary>
 	[TestMethod]
 	public void AnOwnedMaterialIsGivenBackOnce()
 	{
-		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, RetiredMaterials = new() };
 		if ( DevMaterial( backend ) is not { } path ) { Missing.Content( "No compiled dev material" ); return; }
 
-		var disposed = new List<GpuMaterial>();
+		backend.BeginFrame();
 		var released = backend.LoadMaterial( path, null, null, $"{path} (released)" );
-		if ( released is not BackendMaterial ) Assert.Inconclusive( $"{path} is a {released.GetType().Name} here" );
-		var own = (BackendMaterial)released;
-		var inner = own.Disposing;
-		own.Disposing = m =>
-		{
-			disposed.Add( m );
-			inner?.Invoke( m );
-		};
-
 		var holder = new OwnedMaterial( backend, released );
 		holder.Release();
 		holder.Release();
-		var collected = Collected( backend, path, disposed );
+		Assert.AreEqual( 1, backend.PendingMaterialReleases, "released twice, queued once" );
+
+		var collected = Collected( backend, path, out var material );
 		for ( int i = 0; i < 4 && collected.IsAlive; i++ )
 		{
 			GC.Collect();
@@ -347,37 +328,49 @@ public class ContentLifetimeTests : RenderGpuTest
 
 		if ( collected.IsAlive ) Assert.Inconclusive( "The holder wasn't collected" );
 		GC.KeepAlive( holder );
+		Assert.AreEqual( 2, backend.PendingMaterialReleases, "the collected holder gave its material back" );
 		backend.BeginFrame();
-		Assert.AreEqual( 1, disposed.Count( m => ReferenceEquals( m, released ) ), "released twice, freed once" );
-		Assert.AreEqual( 2, disposed.Count, "the collected holder's material was given back too" );
+		CollectionAssert.AreEquivalent( new[] { released, material }, backend.RetiredMaterials );
 		Device.WaitIdle();
 	}
 
 	// Out of line, so nothing keeps the holder alive once it returns
 	[System.Runtime.CompilerServices.MethodImpl( System.Runtime.CompilerServices.MethodImplOptions.NoInlining )]
-	static WeakReference Collected( BackendDevice backend, string path, List<GpuMaterial> disposed )
+	static WeakReference Collected( BackendDevice backend, string path, out GpuMaterial material )
 	{
-		var material = (BackendMaterial)backend.LoadMaterial( path, null, null, $"{path} (collected)" );
-		var inner = material.Disposing;
-		material.Disposing = m =>
-		{
-			disposed.Add( m );
-			inner?.Invoke( m );
-		};
-
+		material = backend.LoadMaterial( path, null, null, $"{path} (collected)" );
 		return new WeakReference( new OwnedMaterial( backend, material ) );
 	}
 
 	/// <summary>
-	/// A released own material still drawn after it was freed (a frame recorded with it) makes its record again, which stays
-	/// until it's released again: freeing it once doesn't break it, nor free it a second time.
+	/// A released own material still drawn after it was freed (a draw kept from before) makes its record again, which goes
+	/// again at the next frame's start rather than holding it for good with no owner to give it back; once those draws stop,
+	/// nothing holds it and it's collected.
 	/// </summary>
 	[TestMethod]
-	public void AReleasedOwnMaterialIsMadeAgainWhenDrawnAgain()
+	public void ARecordMadeAgainForAReleasedMaterialGoesAgain()
 	{
 		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
 		if ( DevMaterial( backend ) is not { } path ) { Missing.Content( "No compiled dev material" ); return; }
 
+		var weak = ReleaseAndDrawAgain( backend, path );
+		backend.BeginFrame();
+		Assert.IsFalse( HasRecord( backend, weak ), "the record made again went at the next frame's start" );
+		backend.BeginFrame();
+
+		for ( int i = 0; i < 4 && weak.IsAlive; i++ )
+		{
+			GC.Collect();
+			GC.WaitForPendingFinalizers();
+		}
+
+		Assert.IsFalse( weak.IsAlive, "nothing holds the released material once its draws stop" );
+		Device.WaitIdle();
+	}
+
+	[System.Runtime.CompilerServices.MethodImpl( System.Runtime.CompilerServices.MethodImplOptions.NoInlining )]
+	static WeakReference ReleaseAndDrawAgain( BackendDevice backend, string path )
+	{
 		var material = backend.LoadMaterial( path, null, null, $"{path} (set in code)" );
 		var key = new GpuDrivenTables.MaterialRecordKey( material, 0, null, false, 0 );
 		backend.GpuDrivenTables.Material( key, 16, 0, static ( _, bytes ) => bytes.Clear() );
@@ -385,39 +378,39 @@ public class ContentLifetimeTests : RenderGpuTest
 		backend.BeginFrame();
 		Assert.IsFalse( backend.GpuDrivenTables.TryMaterial( key, out _ ) );
 
+		// A draw kept from before draws it again: its record is made again, and kept for the frame
 		backend.GpuDrivenTables.Material( key, 16, 0, static ( _, bytes ) => bytes.Clear() );
-		backend.BeginFrame();
-		backend.BeginFrame();
-		Assert.IsTrue( backend.GpuDrivenTables.TryMaterial( key, out _ ), "made again, and kept" );
+		Assert.IsTrue( backend.GpuDrivenTables.TryMaterial( key, out _ ), "made again for the draw" );
 
-		var again = backend.LoadMaterial( path, null, null, $"{path} (set in code)" );
-		Assert.AreNotSame( material, again, "a material made again for its owner is a new one" );
-		Device.WaitIdle();
+		return new WeakReference( material );
 	}
 
+	// Out of line, so the key made here doesn't keep the material alive in the caller's frame
+	[System.Runtime.CompilerServices.MethodImpl( System.Runtime.CompilerServices.MethodImplOptions.NoInlining )]
+	static bool HasRecord( BackendDevice backend, WeakReference weak ) => weak.Target is GpuMaterial material && backend.GpuDrivenTables.TryMaterial( new GpuDrivenTables.MaterialRecordKey( material, 0, null, false, 0 ), out _ );
+
 	/// <summary>
-	/// The device disposed with released materials still waiting for a frame's start, and released after (finalizers of
-	/// holders outliving it): neither touches the disposed device's material objects.
+	/// The device disposed with released materials still waiting for a frame's start: its queue is let go, and releases
+	/// after (finalizers of holders outliving it) land nowhere, without touching the disposed device.
 	/// </summary>
 	[TestMethod]
 	public void ADisposedDeviceDropsPendingReleases()
 	{
-		var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
+		var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, RetiredMaterials = new() };
 		if ( DevMaterial( backend ) is not { } path ) { backend.Dispose(); Missing.Content( "No compiled dev material" ); return; }
 
-		var disposed = new HashSet<GpuMaterial>( ReferenceEqualityComparer.Instance );
 		var pending = backend.LoadMaterial( path, null, null, $"{path} (pending)" );
 		var after = backend.LoadMaterial( path, null, null, $"{path} (after)" );
-		if ( pending is not BackendMaterial || after is not BackendMaterial ) { backend.Dispose(); Assert.Inconclusive( $"{path} isn't a backend material here" ); return; }
-		Watch( pending, disposed );
-		Watch( after, disposed );
 		backend.BeginFrame();
 
 		backend.ReleaseMaterial( pending );
+		Assert.AreEqual( 1, backend.PendingMaterialReleases );
 		backend.Dispose();
+		Assert.AreEqual( 0, backend.PendingMaterialReleases, "the queue went with the device" );
 		backend.ReleaseMaterial( after );
 		new OwnedMaterial( backend, after ).Release();
-		Assert.AreEqual( 0, disposed.Count, "nothing was freed on the disposed device" );
+		Assert.AreEqual( 0, backend.PendingMaterialReleases );
+		Assert.AreEqual( 0, backend.RetiredMaterials.Count, "nothing was freed on the disposed device" );
 		Device.WaitIdle();
 	}
 

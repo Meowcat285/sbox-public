@@ -19,21 +19,10 @@ public class BorealisGpuMaterialLifetimeTest
 		public override Borealis.GpuDevice Device => device;
 	}
 
-	/// <summary>Note <paramref name="material"/> in <paramref name="disposed"/> once it's disposed (freed at a frame's start).</summary>
-	static void Watch( Borealis.GpuMaterial material, HashSet<Borealis.GpuMaterial> disposed )
+	/// <summary>A material the device made for the drawer (a backend material, whose retirement the tests watch for).</summary>
+	static void Watch( Borealis.GpuMaterial material, List<Borealis.GpuMaterial> retired )
 	{
-		if ( material is not BackendMaterial own )
-		{
-			Assert.Inconclusive( $"{material?.GetType().Name ?? "null"} isn't a backend material" );
-			return;
-		}
-
-		var inner = own.Disposing;
-		own.Disposing = m =>
-		{
-			lock ( disposed ) disposed.Add( m );
-			inner?.Invoke( m );
-		};
+		if ( material is not BackendMaterial ) Assert.Inconclusive( $"{material?.GetType().Name ?? "null"} isn't a backend material" );
 	}
 
 	static void Collect( WeakReference weak )
@@ -64,7 +53,7 @@ public class BorealisGpuMaterialLifetimeTest
 		Borealis.RenderHost.Current = new DeviceHost( borealis.Services );
 		try
 		{
-			var disposed = new HashSet<Borealis.GpuMaterial>( ReferenceEqualityComparer.Instance );
+			var disposed = borealis.Services.RetiredMaterials = new();
 			var (weak, mirror, file) = MakeAndDrop( borealis, disposed );
 			Collect( weak );
 
@@ -82,7 +71,7 @@ public class BorealisGpuMaterialLifetimeTest
 
 	// Out of line, so nothing in the test keeps the material alive once it returns
 	[MethodImpl( MethodImplOptions.NoInlining )]
-	static (WeakReference, Borealis.GpuMaterial, Borealis.GpuMaterial) MakeAndDrop( BorealisGpuRenderBackend borealis, HashSet<Borealis.GpuMaterial> disposed )
+	static (WeakReference, Borealis.GpuMaterial, Borealis.GpuMaterial) MakeAndDrop( BorealisGpuRenderBackend borealis, List<Borealis.GpuMaterial> disposed )
 	{
 		var material = Material.Create( "borealis_collected", "shaders/sky.shader" );
 		var mirror = MirrorContent.Material( material );
@@ -109,7 +98,7 @@ public class BorealisGpuMaterialLifetimeTest
 		Borealis.RenderHost.Current = new DeviceHost( borealis.Services );
 		try
 		{
-			var disposed = new HashSet<Borealis.GpuMaterial>( ReferenceEqualityComparer.Instance );
+			var disposed = borealis.Services.RetiredMaterials = new();
 			var material = Material.Create( "borealis_reshaded", "shaders/sky.shader" );
 			var shader = Shader.Load( "shaders/sky.shader" );
 			var made = new List<Borealis.GpuMaterial>();
@@ -156,7 +145,7 @@ public class BorealisGpuMaterialLifetimeTest
 			var original = Material.Load( "materials/default.vmat" );
 			if ( original is null || original.ChangedInCode || string.IsNullOrEmpty( original.FilePath ) ) Assert.Inconclusive( "No compiled default material" );
 
-			var disposed = new HashSet<Borealis.GpuMaterial>( ReferenceEqualityComparer.Instance );
+			var disposed = borealis.Services.RetiredMaterials = new();
 			var mirror = MirrorContent.Material( original );
 			var file = borealis.MaterialFile( original );
 			if ( file is null ) Assert.Inconclusive( "The default material has no .shader material" );

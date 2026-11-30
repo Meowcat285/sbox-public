@@ -2031,6 +2031,22 @@ internal sealed class SurfaceRecords( Device gpu ) : IDisposable
 		}
 	}
 
+	/// <summary>
+	/// Forget the records of freed surfaces (<paramref name="freed"/>), which their keys held for good: what's written stays in
+	/// the buffer for draws already recorded, and one drawn again writes its record again.
+	/// </summary>
+	public void Forget( IReadOnlySet<GpuMaterial> freed )
+	{
+		lock ( written )
+		{
+			if ( written.Count == 0 ) return;
+			foreach ( var material in freed )
+			{
+				if ( material is SurfaceMaterial surface ) written.Remove( surface );
+			}
+		}
+	}
+
 	void Grow( long needed )
 	{
 		var next = Math.Max( MinimumSize, size * 2 );

@@ -3430,6 +3430,38 @@ public class SurfaceTests : GpuTest
 	}
 
 	/// <summary>
+	/// A freed surface's record is forgotten (<see cref="SurfaceRecords.Forget"/>): its key no longer holds the surface (and its
+	/// textures) for good, so it's collected, while a draw kept from before still reads the record it bound.
+	/// </summary>
+	[TestMethod]
+	public void AForgottenSurfacesRecordLetsItGo()
+	{
+		using var records = new SurfaceRecords( Device );
+		var weak = WriteAndForget( records );
+		for ( int i = 0; i < 4 && weak.IsAlive; i++ )
+		{
+			GC.Collect();
+			GC.WaitForPendingFinalizers();
+		}
+
+		Assert.IsFalse( weak.IsAlive, "the forgotten surface is collected" );
+		Assert.AreEqual( 0, records.Materials );
+	}
+
+	[System.Runtime.CompilerServices.MethodImpl( System.Runtime.CompilerServices.MethodImplOptions.NoInlining )]
+	static WeakReference WriteAndForget( SurfaceRecords records )
+	{
+		using var rock = new Rock();
+		var offset = records.Offset( rock );
+		Assert.AreEqual( 1, records.Materials );
+		records.Forget( new HashSet<GpuMaterial>( ReferenceEqualityComparer.Instance ) { rock } );
+		Assert.AreEqual( 0, records.Materials, "its record's key went" );
+		Assert.AreEqual( offset, records.Offset( rock ), "a draw kept from before still reads the record it bound" );
+		Assert.AreEqual( 0, records.Materials );
+		return new WeakReference( rock );
+	}
+
+	/// <summary>
 	/// A closed map's materials' records go: once most of the records buffer holds records no draw has used for a while, the
 	/// records start again in a buffer sized for those still drawn, the materials behind the rest are let go, and the
 	/// buffers they moved out of are destroyed. Before, the buffer and every one it grew out of stayed, a map's worth more

@@ -1378,7 +1378,15 @@ internal sealed class MaterialObjectCache : IDisposable
 	}
 
 	/// <summary>Drop a material's objects, after it changed: they're made again, with its new values, when it next draws.</summary>
-	public void Invalidate( GpuMaterial material )
+	public void Invalidate( GpuMaterial material ) => Invalidate( material, null );
+
+	/// <summary>Drop the objects of every material in <paramref name="materials"/> (a frame's freed ones), in one pass.</summary>
+	public void Invalidate( IReadOnlySet<GpuMaterial> materials )
+	{
+		if ( materials.Count > 0 ) Invalidate( null, materials );
+	}
+
+	void Invalidate( GpuMaterial material, IReadOnlySet<GpuMaterial> materials )
 	{
 		List<MaterialObject> dropped = null;
 		lock ( objects )
@@ -1386,7 +1394,7 @@ internal sealed class MaterialObjectCache : IDisposable
 			List<Key> stale = null;
 			foreach ( var (key, value) in objects )
 			{
-				if ( !ReferenceEquals( key.Material, material ) ) continue;
+				if ( materials is null ? !ReferenceEquals( key.Material, material ) : key.Material is null || !materials.Contains( key.Material ) ) continue;
 				(dropped ??= new()).Add( value );
 				(stale ??= new()).Add( key );
 			}
@@ -1418,7 +1426,7 @@ internal sealed class MaterialObjectCache : IDisposable
 
 	void RetireConstants( ConstantVariant constants ) => retired.Add( (retireFrame, null, constants, 0, 0) );
 
-	/// <summary>Retire constants in this frame, as dropping the object holding them does (<see cref="Invalidate"/>): for tests.</summary>
+	/// <summary>Retire constants in this frame, as dropping the object holding them does (<see cref="Invalidate(GpuMaterial)"/>): for tests.</summary>
 	internal void Retire( ConstantVariant constants )
 	{
 		lock ( sweepLock )
