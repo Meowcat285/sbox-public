@@ -114,9 +114,9 @@ public class SdlWindowTests
 	[TestMethod]
 	public void AcquiresSayWhetherTheirImageCameBack()
 	{
-		if ( !SdlLibrary.IsAvailable ) Missing.Gpu( "No SDL3 library" );
+		if ( !SdlLibrary.IsAvailable ) Missing.Display( "No SDL3 library" );
 		if ( !Device.IsSupported ) Missing.Gpu( "No Vulkan loader is installed" );
-		if ( !Sdl.TryInit( out var error ) ) Missing.Gpu( error );
+		if ( !Sdl.TryInit( out var error ) ) Missing.Display( error );
 
 		var errors = new List<string>();
 		try
