@@ -2170,6 +2170,135 @@ public class GpuDrivenTests : RenderGpuTest
 	}
 
 	/// <summary>
+	/// Near the limit of what vertex ids count, a draw's reach is what its indices fetch: a draw of a 128-vertex buffer whose
+	/// cache ids start 64 below the limit, indexing vertices 0, 1 and 2, reaches 3 past its start and draws; the same draw
+	/// indexing vertex 100 reaches past the limit and doesn't (its whole buffer would have refused both).
+	/// </summary>
+	[TestMethod]
+	public void VertexCacheIdsNearTheLimitReachWhatTheIndicesFetch()
+	{
+		var position = new Borealis.Source2.Models.VertexField( "POSITION", 0, Borealis.Source2.Models.ColorFormat.R32G32B32_FLOAT, 0, 0, false, 0 );
+		Borealis.Source2.Models.ModelMesh Mesh( uint last, bool skinned = false ) => new()
+		{
+			Bones = skinned ? [new Borealis.Source2.Models.MeshBone( "root", null, System.Numerics.Matrix4x4.Identity )] : [],
+			VertexBuffers = [new Borealis.Source2.Models.MeshVertexBuffer( BackendDevice.VertexIdLimit - 64, 12, [position], [] ), new Borealis.Source2.Models.MeshVertexBuffer( 128, 12, [position], [] )],
+			IndexBuffers = [Borealis.Source2.Models.MeshIndexBuffer.Wide( [0, 1, last] )],
+			DrawCalls = [new() { VertexBuffers = [(1, 0)], IndexBuffer = (0, 0), StartIndex = 0, IndexCount = 3, VertexCount = 128 }],
+		};
+
+		var under = BackendModel.VertexCacheIds( Mesh( 2 ) )[0];
+		Assert.AreEqual( BackendDevice.VertexIdLimit - 64, under.FirstCacheVertex );
+		Assert.AreEqual( BackendDevice.VertexIdLimit - 64 + 3L, under.IdReach, "indices 0, 1, 2: three vertices past its start, under the limit" );
+
+		var over = BackendModel.VertexCacheIds( Mesh( 100 ) )[0];
+		Assert.AreEqual( BackendDevice.VertexIdLimit - 64 + 101L, over.IdReach, "index 100: past it" );
+		Assert.IsTrue( over.IdReach > BackendDevice.VertexIdLimit );
+
+		var (_, needed) = BackendModel.VertexIdsOf( [Mesh( 2, skinned: true )] );
+		Assert.AreEqual( under.IdReach, needed, "what the model needs is the draw's reach under the limit" );
+	}
+
+	/// <summary>
+	/// A skinned model whose draws' vertex ids pass two powers of two widens the ids once as it loads, to the furthest, rather
+	/// than a buffer (kept until the device goes) for each power of two a draw passed.
+	/// </summary>
+	[TestMethod]
+	public void AModelLoadWidensTheVertexIdsOnce()
+	{
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
+		_ = backend.VertexIds;
+		var made = backend.VertexIdBuffersMade;
+
+		var position = new Borealis.Source2.Models.VertexField( "POSITION", 0, Borealis.Source2.Models.ColorFormat.R32G32B32_FLOAT, 0, 0, false, 0 );
+		static Borealis.Source2.Models.MeshDrawCall Call( int vertices ) => new() { VertexBuffers = [(0, 0)], IndexBuffer = (0, 0), StartIndex = 0, IndexCount = 3, VertexCount = vertices };
+		var mesh = new Borealis.Source2.Models.ModelMesh
+		{
+			Name = "ids",
+			Index = 0,
+			MeshGroupMask = 1,
+			LodMask = 1,
+			Bones = [new Borealis.Source2.Models.MeshBone( "root", null, System.Numerics.Matrix4x4.Identity )],
+			VertexBuffers = [new Borealis.Source2.Models.MeshVertexBuffer( 300_000, 12, [position], new byte[300_000 * 12] )],
+			IndexBuffers = [new Borealis.Source2.Models.MeshIndexBuffer( 3, 4, System.Runtime.InteropServices.MemoryMarshal.AsBytes( new uint[] { 0, 1, 2 }.AsSpan() ).ToArray() )],
+			DrawCalls = [Call( 300_000 ), Call( 300_000 )],
+		};
+
+		// Its first draw reaches 300,000 ids (past 262,144), its second 600,000 (past 524,288)
+		var model = BackendModel.GeometryOf( backend, Borealis.Source2.Models.ModelFile.OfMeshes( [mesh] ) );
+		try
+		{
+			Assert.AreEqual( 1, backend.VertexIdBuffersMade - made, "one buffer for the load" );
+			Assert.AreEqual( 1 << 20, backend.VertexIdCount, "as wide as its furthest draw needs" );
+		}
+		finally
+		{
+			Device.WaitIdle();
+			model.Free();
+		}
+	}
+
+	/// <summary>A custom object drawing its mesh as a GPU-driven batch from the vertex cache, which it has no cache geometry for.</summary>
+	sealed class UncachedBox( RenderMesh mesh ) : CustomObject
+	{
+		public int Asked, Drawn;
+
+		internal override void Render( GpuContext context, ViewPass view, MeshLayer layer ) { }
+
+		internal override void RenderRun( GpuContext context, ViewPass view, MeshLayer layer, ReadOnlySpan<CustomDraw> run )
+		{
+			var draw = mesh.Draws[0];
+			GpuContext.GpuDrivenBatch[] batch = [new( draw.Material, mesh, draw, null, layer.Depth, -1, 1, run[0].FirstInstance, draw.IndexCount / 3, null, Instances: true, VertexCache: true )];
+			Span<bool> drawn = stackalloc bool[1];
+			context.DrawGpuDriven( layer.ShaderMode, batch, default, null, 0, 0, drawn );
+			Asked++;
+			if ( drawn[0] ) Drawn++;
+		}
+	}
+
+	/// <summary>
+	/// A batch from the vertex cache whose draw has no cache geometry (one past what vertex ids count has none) isn't drawn
+	/// GPU-driven: it took the draw's plain geometry, without TEXCOORD14 and 15, so every vertex read the cache's first.
+	/// </summary>
+	[TestMethod]
+	public void VertexCacheBatchesWithoutCacheGeometryAreLeft()
+	{
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, GpuDrivenMeshes = true };
+		RequireGpuDrivenDepth( backend );
+
+		var previousHost = RenderHost.Current;
+		RenderHost.Current = new BackendRenderHost( backend );
+		try
+		{
+			using var system = new RenderSystem { ParallelRecording = false };
+			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Uncached test" );
+			var world = new RenderWorld();
+			world.Lighting.SunShadowCascades = 0;
+			var (boxes, _) = Boxes( backend, backend.CreateMaterial( "Uncached boxes", new Color( 0.8f, 0.6f, 0.4f ) ), 0 );
+			var box = new UncachedBox( boxes ) { Transform = Transform.Zero, LocalBounds = boxes.Bounds, IsOpaque = true };
+			world.Add( box );
+			var view = new RenderView { Name = "Uncached", FieldOfView = 70, ZNear = 4, ZFar = 4000, Viewport = new Rect( 0, 0, Width, Height ) };
+			view.Position = new Vector3( -500, -300, 300 );
+			view.Rotation = Rotation.LookAt( -view.Position );
+			for ( int i = 0; i < 3; i++ )
+			{
+				backend.BeginFrame();
+				RenderHost.Current.NextFrame();
+				system.Render( world, view, target );
+			}
+
+			Device.WaitIdle();
+			Assert.IsTrue( box.Asked > 0, "it asked" );
+			Assert.AreEqual( 0, box.Drawn, "and the device left every one" );
+			Assert.AreEqual( 0, Device.ValidationErrors );
+		}
+		finally
+		{
+			Device.WaitIdle();
+			RenderHost.Current = previousHost;
+		}
+	}
+
+	/// <summary>
 	/// The vertex ids a skinned mesh's vertex-cache draws reach, as its model loads them (<see cref="BackendModel.VertexCacheIds"/>):
 	/// two draws over halves of one 131,072-vertex buffer, the second with base vertex 65,536 and first vertex id 65,536,
 	/// reach the second's id start plus every vertex the buffer has (its indices plus its base vertex can fetch any), and a

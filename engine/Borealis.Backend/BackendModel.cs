@@ -274,6 +274,9 @@ public sealed class BackendModel : GpuMesh, IBackendGeometry, ISkinnedGeometry
 	/// </summary>
 	internal bool GeneratesLevels { get; }
 
+	/// <summary>A model's geometry alone, made as <see cref="Create(BackendDevice, ModelFile, ulong?, int, bool, bool)"/> makes it, without its draws' materials (for tests).</summary>
+	internal static BackendModel GeometryOf( BackendDevice device, ModelFile file ) => new( device, file, false );
+
 	BackendModel( BackendDevice device, ModelFile file, bool generatesLevels )
 	{
 		this.device = device;
@@ -324,7 +327,9 @@ public sealed class BackendModel : GpuMesh, IBackendGeometry, ISkinnedGeometry
 	/// Where each of a skinned mesh's draws reads its two vertex id streams: its first vertex among the mesh's draws, its
 	/// vertex buffer's place in the mesh's block of the cache, and how far into the ids it reaches: the later start plus every
 	/// vertex it can fetch from its vertex offset (an index plus its base vertex), so a draw over part of a shared buffer, or
-	/// with a base vertex, is covered. A draw of nothing reaches none.
+	/// with a base vertex, is covered. Where that would pass what floats count (<see cref="BackendDevice.VertexIdLimit"/>),
+	/// the vertices its indices actually fetch instead (its largest index plus its base vertex), so a draw near the limit that
+	/// stays under it still draws. A draw of nothing reaches none.
 	/// </summary>
 	internal static (int FirstVertexId, int FirstCacheVertex, long IdReach)[] VertexCacheIds( ModelMesh mesh )
 	{
@@ -341,7 +346,17 @@ public sealed class BackendModel : GpuMesh, IBackendGeometry, ISkinnedGeometry
 			{
 				var source = mesh.VertexBuffers[vertexIndex];
 				var vertexCount = Math.Max( ((long)source.Count * source.Stride - vertexOffset) / Math.Max( source.Stride, 1 ), 0 );
-				var reach = Math.Max( firstVertexId, places[vertexIndex] ) + vertexCount;
+				var start = Math.Max( firstVertexId, places[vertexIndex] );
+				var reach = start + vertexCount;
+				if ( reach > BackendDevice.VertexIdLimit && call.IndexBuffer.Buffer < mesh.IndexBuffers.Count )
+				{
+					var indices = mesh.IndexBuffers[call.IndexBuffer.Buffer];
+					var first = call.IndexBuffer.Offset / Math.Max( indices.Size, 1 ) + call.StartIndex;
+					long largest = -1;
+					for ( int i = 0; i < call.IndexCount && first + i < indices.Count; i++ ) largest = Math.Max( largest, indices[first + i] );
+					reach = start + Math.Min( largest + call.BaseVertex + 1, vertexCount );
+				}
+
 				ids[d] = ((int)Math.Min( firstVertexId, int.MaxValue ), (int)Math.Min( places[vertexIndex], int.MaxValue ), reach);
 			}
 
@@ -351,10 +366,35 @@ public sealed class BackendModel : GpuMesh, IBackendGeometry, ISkinnedGeometry
 		return ids;
 	}
 
+	/// <summary>
+	/// Each skinned mesh's draws' vertex ids (<see cref="VertexCacheIds"/>, null for a mesh that isn't animated), and the
+	/// furthest a draw within what floats count reaches: the ids the model needs, widened once for it.
+	/// </summary>
+	internal static ((int FirstVertexId, int FirstCacheVertex, long IdReach)[][] Ids, long Needed) VertexIdsOf( IReadOnlyList<ModelMesh> meshes )
+	{
+		var ids = new (int, int, long)[meshes.Count][];
+		long needed = 0;
+		for ( int m = 0; m < meshes.Count; m++ )
+		{
+			if ( !Animated( meshes[m] ) ) continue;
+			ids[m] = VertexCacheIds( meshes[m] );
+			foreach ( var (_, _, reach) in ids[m] )
+			{
+				if ( reach <= BackendDevice.VertexIdLimit ) needed = Math.Max( needed, reach );
+			}
+		}
+
+		return (ids, needed);
+	}
+
 	void Make( ModelFile file )
 	{
 		var gpu = device.Gpu;
 
+		// The vertex ids its vertex-cache draws read, widened here, once for the model, to the furthest of them (not a draw at
+		// a time, which made and kept a buffer for every power of two the model's draws passed)
+		var (modelIds, idsNeeded) = VertexIdsOf( file.Meshes );
+		if ( idsNeeded > 0 ) _ = device.VertexIdsFor( (int)idsNeeded );
 
 		for ( int m = 0; m < file.Meshes.Count; m++ )
 		{
@@ -422,7 +462,7 @@ public sealed class BackendModel : GpuMesh, IBackendGeometry, ISkinnedGeometry
 			levels[m] = new GeneratedLevels[mesh.DrawCalls.Count];
 			vertexCacheDraws[m] = new VertexCacheDraw?[mesh.DrawCalls.Count];
 			var firstVertexId = 0;
-			(int FirstVertexId, int FirstCacheVertex, long IdReach)[] cacheIds = null;
+			var cacheIds = modelIds[m];
 			for ( int d = 0; d < mesh.DrawCalls.Count; d++ )
 			{
 				var call = mesh.DrawCalls[d];
@@ -471,19 +511,19 @@ public sealed class BackendModel : GpuMesh, IBackendGeometry, ISkinnedGeometry
 
 				// From the cache: vertex ids from the draw's first vertex among the mesh's draws, and from its buffer's block
 				// GPU-driven, the same ids through its geometry record (GpuDrivenTables.VertexCacheGeometry)
-				// The ids widen, here at load, to what the draw reaches (BackendDevice.VertexIdsFor); one reaching past what floats
-				// count has no draw from the cache, rather than one binding past the ids' end
-				if ( skinned && (cacheIds ??= VertexCacheIds( mesh ))[d].IdReach is var reach && reach <= BackendDevice.VertexIdLimit )
+				// One reaching past what floats count has no draw from the cache, rather than one binding past the ids' end. Its
+				// record's streams run as far as the draw reaches (its whole buffer, or where that would pass the limit, its indices')
+				if ( skinned && cacheIds is not null && cacheIds[d].IdReach is var reach && reach <= BackendDevice.VertexIdLimit )
 				{
-					_ = device.VertexIdsFor( (int)reach );
 					var cacheLayout = device.Layout( new VertexLayout( vertices.Layout.Stride, vertices.Layout.Fields, vertexCache: true ) );
 					var cacheVertex = skinnedBuffers[m][vertexIndex].CacheOffset;
-					var cachePooled = pooled is { } p && indexTables.VertexCacheGeometry( vertices.PageSlot, vertices.Offset + vertexOffset, vertices.Layout, vertexCount, firstVertexId, cacheVertex ) is var cacheRecord and not 0
+					var reachCount = (int)Math.Min( reach - Math.Max( firstVertexId, cacheVertex ), vertexCount );
+					var cachePooled = pooled is { } p && indexTables.VertexCacheGeometry( vertices.PageSlot, vertices.Offset + vertexOffset, vertices.Layout, reachCount, firstVertexId, cacheVertex ) is var cacheRecord and not 0
 						? p with { GeometryRecord = cacheRecord }
 						: (PooledGeometry?)null;
 					vertexCacheDraws[m][d] = new VertexCacheDraw( draws[m][d] with { Layout = cacheLayout, Pooled = cachePooled }, firstVertexId, cacheVertex, reach );
 				}
-				else if ( skinned )
+				else if ( skinned && cacheIds is not null )
 				{
 					device.Warn?.Invoke( $"Borealis.Gpu: {file.Name} {mesh.Name} draw {d} reaches vertex id {cacheIds[d].IdReach}, past the {BackendDevice.VertexIdLimit} floats count: it doesn't draw from the vertex cache" );
 				}

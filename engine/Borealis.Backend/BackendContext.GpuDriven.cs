@@ -705,7 +705,9 @@ internal sealed partial class BackendContext
 
 	static DrawGeometry GeometryOf( in GpuDrivenBatch batch, IBackendGeometry source )
 	{
-		if ( batch.VertexCache && source is ISkinnedGeometry skinned && skinned.VertexCacheFor( batch.Draw.Mesh, batch.Draw.DrawCall ) is { } cache ) return cache.Geometry;
+		// A draw from the cache without its cache geometry (past what vertex ids count) has none: its plain geometry has no
+		// TEXCOORD14 and 15, so every vertex would read the cache's first
+		if ( batch.VertexCache ) return source is ISkinnedGeometry skinned && skinned.VertexCacheFor( batch.Draw.Mesh, batch.Draw.DrawCall ) is { } cache ? cache.Geometry : default;
 		return source.For( batch.Draw.Mesh, batch.Draw.DrawCall );
 	}
 

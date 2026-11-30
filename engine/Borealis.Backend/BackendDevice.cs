@@ -5442,12 +5442,16 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			var buffer = Gpu.CreateBuffer( new BufferInfo { Size = ids.Length * sizeof( float ), Usage = BufferUsage.Vertex, Name = "Borealis vertex ids" } );
 			Gpu.WriteBuffer( buffer, System.Runtime.InteropServices.MemoryMarshal.AsBytes( ids.AsSpan() ) );
 			if ( vertexIds.IsValid ) narrowerVertexIds.Add( vertexIds );
+			VertexIdBuffersMade++;
 			Volatile.Write( ref vertexIdCount, size );
 			return vertexIds = buffer;
 		}
 	}
 
 	readonly List<BufferHandle> narrowerVertexIds = new();
+
+	/// <summary>Vertex id buffers <see cref="VertexIdsFor"/> has made (for tests).</summary>
+	internal int VertexIdBuffersMade { get; private set; }
 
 	/// <summary>The frame's composite morph atlas, which <see cref="BackendMorphs"/> queue meshes in.</summary>
 	internal MorphAtlas Morphs => morphs ??= new MorphAtlas( this );
