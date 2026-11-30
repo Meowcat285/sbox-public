@@ -567,12 +567,12 @@ public class EmbeddedCompatibilityTests
 			float4 MainPs( PixelInput i ) : SV_Target0
 			{
 				float3 n = normalize( i.vNormalWs );
-				float3 c = EnvMap::From( i.vPositionWs, i.vPositionSs.xy, n, 0.5 );
-				c += AmbientLight::From( i.vPositionWs, i.vPositionSs.xy, n );
-				c *= DirectionalLightShadow::GetVisibility( i.vPositionWs, i.vPositionSs.xy );
+				float3 c = EnvMap::From( i.vPositionWithOffsetWs, i.vPositionSs.xy, n, 0.5 );
+				c += AmbientLight::From( i.vPositionWithOffsetWs, i.vPositionSs.xy, n );
+				c *= DirectionalLightShadow::GetVisibility( i.vPositionWithOffsetWs, i.vPositionSs.xy );
 				for ( uint index = 0; index < DynamicLight::Count( i.vPositionSs.xy ); index++ )
-					c += DynamicLight::From( i.vPositionSs.xy, i.vPositionWs, index ).Color;
-				c += ApplyShadowNormalOffset( i.vPositionWs, 1.0, 0.5 );
+					c += DynamicLight::From( i.vPositionSs.xy, i.vPositionWithOffsetWs, index ).Color;
+				c += ApplyShadowNormalOffset( i.vPositionWithOffsetWs, 1.0, 0.5 );
 				Material m = Material::Init( i );
 				CombinerInput combiner = ShadingModelStandard::MaterialToCombinerInput( m );
 				float3 diffuse = 0, specular = 0, transmissive = 0;
