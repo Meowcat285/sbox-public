@@ -191,6 +191,9 @@ internal sealed partial class BackendContext
 		/// <summary>Its batches' own object attributes (<see cref="GpuContext.GpuDrivenBatch.OwnAttributes"/>), one set per bucket; null for none.</summary>
 		public ShaderParameters Own;
 
+		/// <summary>The call's bucket made before it with the same <see cref="Own"/>, -1 for none (<see cref="BucketsOf"/>).</summary>
+		public int NextOfOwn;
+
 		/// <summary>With <see cref="Ids"/>: its variant has no pixel shader, so <c>borealis_gpu_driven_ids</c> draws it.</summary>
 		public bool IdsShader;
 
@@ -334,6 +337,7 @@ internal sealed partial class BackendContext
 		// come first, as it made them; no batch after them joins one
 		gpuDrivenBucketCount = 0;
 		openBucket = 0;
+		bucketsByOwn.Clear();
 		var totalCommands = 0;
 		var totalFragments = 0;
 		var prefixBuckets = 0;
@@ -3267,14 +3271,14 @@ internal sealed partial class BackendContext
 	GpuDrivenBucket FindBucket( ShaderVariant variant, ShaderParameters attributes, long key, bool depthOnly, bool noColor, uint pixelMaterial, BackendMaterial material, string mode, OverlayStencil stencil, bool skinned = false, ShaderParameters own = null )
 	{
 		// Attributes that differ only in their lighting share a bucket: the variants read it from each draw's lighting record
-		for ( int i = openBucket; i < gpuDrivenBucketCount; i++ )
+		var head = BucketsOf( own );
+		for ( int i = head; i >= openBucket; i = gpuDrivenBuckets[i].NextOfOwn )
 		{
 			var bucket = gpuDrivenBuckets[i];
-			if ( SameDrawing( bucket.Variant, variant ) && bucket.AttributesKey == key && bucket.DepthOnly == depthOnly && bucket.NoColor == noColor && bucket.Stencil == stencil && bucket.PixelMaterial == pixelMaterial && bucket.Skinned == skinned && ReferenceEquals( bucket.Own, own ) ) return bucket;
+			if ( SameDrawing( bucket.Variant, variant ) && bucket.AttributesKey == key && bucket.DepthOnly == depthOnly && bucket.NoColor == noColor && bucket.Stencil == stencil && bucket.PixelMaterial == pixelMaterial && bucket.Skinned == skinned ) return bucket;
 		}
 
-		if ( gpuDrivenBucketCount == gpuDrivenBuckets.Count ) gpuDrivenBuckets.Add( new GpuDrivenBucket() );
-		var made = gpuDrivenBuckets[gpuDrivenBucketCount++];
+		var made = NewBucket( own, head );
 		made.Variant = variant;
 		made.Surface = null;
 		made.SurfaceState = default;
@@ -3297,6 +3301,24 @@ internal sealed partial class BackendContext
 		made.Fragments = 0;
 		made.MeshletChunks32 = made.MeshletChunks16 = 0;
 		made.LargestIndices = 0;
+		return made;
+	}
+
+	// Each own attribute set's (or none's) newest bucket in the call: the finders walk only the buckets of the batch's set,
+	// rather than every bucket made before (quadratic for many objects with sets of their own)
+	readonly Dictionary<object, int> bucketsByOwn = new( ReferenceEqualityComparer.Instance );
+	static readonly object NoOwn = new();
+
+	/// <summary>The call's newest bucket of <paramref name="own"/>'s set, -1 for none; older ones follow <see cref="GpuDrivenBucket.NextOfOwn"/>.</summary>
+	int BucketsOf( ShaderParameters own ) => bucketsByOwn.TryGetValue( (object)own ?? NoOwn, out var head ) ? head : -1;
+
+	/// <summary>The call's next bucket, for <paramref name="own"/>'s set, after <paramref name="head"/> (<see cref="BucketsOf"/>).</summary>
+	GpuDrivenBucket NewBucket( ShaderParameters own, int head )
+	{
+		if ( gpuDrivenBucketCount == gpuDrivenBuckets.Count ) gpuDrivenBuckets.Add( new GpuDrivenBucket() );
+		var made = gpuDrivenBuckets[gpuDrivenBucketCount];
+		made.NextOfOwn = head;
+		bucketsByOwn[(object)own ?? NoOwn] = gpuDrivenBucketCount++;
 		return made;
 	}
 
@@ -3371,7 +3393,9 @@ internal sealed partial class BackendContext
 		if ( tables.TryMaterial( key, out var known ) ) return known;
 
 		var size = Math.Max( stage.MaterialBuffer.Size, 4 );
-		foreach ( var (_, offset) in stage.RecordTextures ) size = Math.Max( size, offset + 4 );
+		// Indexed: a foreach over the IReadOnlyList boxes its enumerator, and a ringing stage makes records every frame
+		var textures = stage.RecordTextures;
+		for ( int i = 0; i < textures.Count; i++ ) size = Math.Max( size, textures[i].Offset + 4 );
 
 		return tables.Material( key, size, (Context: this, Material: material, Stage: stage, Uncompressed: uncompressedTangentFrame), static ( s, record ) => s.Context.WriteMaterialRecord( s.Material, s.Stage, s.Uncompressed, record ) );
 	}
@@ -3410,9 +3434,19 @@ internal sealed partial class BackendContext
 		if ( known.PassEpoch == passEpoch && known.LayerEpoch == layer ) return known.Hash;
 
 		var hash = new HashCode();
-		foreach ( var token in known.Tokens ) hash.Add( Lookup( token ) );
+		foreach ( var token in known.Tokens ) AddAttributeValue( ref hash, Lookup( token ) );
 		(known.PassEpoch, known.LayerEpoch, known.Hash) = (passEpoch, layer, hash.ToHashCode());
 		return known.Hash;
+	}
+
+	/// <summary>
+	/// Add an attribute's value to a stage's attribute hash, and whether it's set: an unset one (null, the shader's default in
+	/// the record) and one set to zero hash differently, where both hashed as 0 and shared a record.
+	/// </summary>
+	internal static void AddAttributeValue( ref HashCode hash, object value )
+	{
+		hash.Add( value is not null );
+		hash.Add( value );
 	}
 
 	/// <summary>The attributes <see cref="AttributeHash"/> hashes for a stage, in order.</summary>
@@ -3448,8 +3482,10 @@ internal sealed partial class BackendContext
 		if ( constants > 0 )
 			WriteMaterialConstants( material, stage, uncompressedTangentFrame, record[..constants] );
 
-		foreach ( var (variable, offset) in stage.RecordTextures )
+		var textures = stage.RecordTextures;
+		for ( int i = 0; i < textures.Count; i++ )
 		{
+			var (variable, offset) = textures[i];
 			material.Textures.TryGetValue( variable.Name, out var texture );
 			var srgb = variable.RenderStateId == 1;
 			int slot;

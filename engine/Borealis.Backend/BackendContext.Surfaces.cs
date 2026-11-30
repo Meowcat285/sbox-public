@@ -186,15 +186,15 @@ internal sealed partial class BackendContext
 		// Buckets split by the materials' features where a pixel stage reads them, each drawn with a pipeline specialised for them
 		var depthOnly = pass.Pass.Pixel is null;
 		var features = depthOnly ? null : program.Features( material );
-		for ( int i = openBucket; i < gpuDrivenBucketCount; i++ )
+		var head = BucketsOf( own );
+		for ( int i = head; i >= openBucket; i = gpuDrivenBuckets[i].NextOfOwn )
 		{
 			var bucket = gpuDrivenBuckets[i];
 			if ( ReferenceEquals( bucket.Surface, pass ) && bucket.AttributesKey == key && bucket.NoColor == noColor && bucket.SurfaceState == state && ReferenceEquals( bucket.SurfaceFeatures, features )
-				&& bucket.Stencil == stencil && bucket.Skinned == skinned && ReferenceEquals( bucket.Own, own ) ) return bucket;
+				&& bucket.Stencil == stencil && bucket.Skinned == skinned ) return bucket;
 		}
 
-		if ( gpuDrivenBucketCount == gpuDrivenBuckets.Count ) gpuDrivenBuckets.Add( new GpuDrivenBucket() );
-		var made = gpuDrivenBuckets[gpuDrivenBucketCount++];
+		var made = NewBucket( own, head );
 		made.Variant = null;
 		made.Material = null;
 		made.Classic = null;

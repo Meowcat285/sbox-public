@@ -200,6 +200,9 @@ internal sealed class GpuDrivenTables : IDisposable
 	public GpuDrivenTables( Device gpu )
 	{
 		this.gpu = gpu;
+		FrameSlots = Math.Max( 3, gpu.FramesInFlight + 1 );
+		uploads = new( FrameSlots );
+		cullRegions = new( FrameSlots );
 		geometry = new Table( this, gpu, "Borealis GPU-driven geometry", 1 << 20 );
 		draws = new Table( this, gpu, "Borealis GPU-driven draws", 1 << 20 );
 		materials = new Table( this, gpu, "Borealis GPU-driven materials", 1 << 20 );
@@ -1506,7 +1509,7 @@ internal sealed class GpuDrivenTables : IDisposable
 				latestVersions[material] = key.Version;
 			}
 
-			var made = recordsPerStage.GetOrAdd( stage, static _ => new StageRecords() );
+			var made = recordsPerStage.GetOrAdd( stage, static ( _, slots ) => new StageRecords( slots ), FrameSlots );
 			var frame = Interlocked.Read( ref frameNumber );
 			if ( key.Material is { LetGo: true } drawn ) remade.Enqueue( drawn );
 			if ( made.Ring && !made.Classic )
@@ -1571,6 +1574,13 @@ internal sealed class GpuDrivenTables : IDisposable
 		if ( made.CopiesUsed >= MaxCopiesPerFrame ) return false;
 		if ( made.CopySize == 0 ) made.CopySize = record.Length;
 		else if ( made.CopySize != record.Length ) return false;
+
+		// Its last copy this frame: the frame's later draws of it go classic (Churns), this frame only
+		if ( made.CopiesUsed == MaxCopiesPerFrame - 1 && made.FullFrame != frame )
+		{
+			made.FullFrame = frame;
+			Interlocked.Increment( ref churning );
+		}
 
 		var copies = made.Copies[(int)(frame % FrameSlots)] ??= new();
 		if ( made.CopiesUsed < copies.Count )
@@ -1637,7 +1647,12 @@ internal sealed class GpuDrivenTables : IDisposable
 		public int Made, Frames;
 		public long Frame;
 		public volatile bool Ring, Classic;
-		public readonly List<uint>[] Copies = new List<uint>[FrameSlots];
+
+		// The last frame that used all its copies, whose later draws of the stage go classic
+		public long FullFrame = -1;
+		public readonly List<uint>[] Copies;
+
+		public StageRecords( int slots ) => Copies = new List<uint>[slots];
 		public int CopySize, CopiesUsed;
 		public long CopiesFrame = -1;
 		public ulong Keys, LastKeys;
@@ -1658,11 +1673,11 @@ internal sealed class GpuDrivenTables : IDisposable
 	readonly List<(GpuMaterial Material, ShaderStage Stage)> newlyRinging = new();
 
 	/// <summary>
-	/// Whether a material's stage draws classic: it rang (<see cref="Rings(GpuMaterial)"/>) and then read more values in a
-	/// frame than its copies hold (<see cref="MaxCopiesPerFrame"/>), each object with its own value of an attribute set each
-	/// frame, so neither made records nor copies keep up.
+	/// Whether a material's stage draws classic: it rings (<see cref="Rings(GpuMaterial)"/>) and this frame has used all its
+	/// copies (<see cref="MaxCopiesPerFrame"/>: more objects with values of their own than that), so the frame's later draws
+	/// of it go classic and the next frame starts again; or, for good, a copy of another size was asked for.
 	/// </summary>
-	public bool Churns( GpuMaterial material, ShaderStage stage ) => Volatile.Read( ref churning ) > 0 && recordsPerStage.TryGetValue( (material, stage), out var made ) && made.Classic;
+	public bool Churns( GpuMaterial material, ShaderStage stage ) => Volatile.Read( ref churning ) > 0 && recordsPerStage.TryGetValue( (material, stage), out var made ) && (made.Classic || Volatile.Read( ref made.FullFrame ) == Interlocked.Read( ref frameNumber ));
 
 	/// <summary>
 	/// Whether one of a material's stages rings: what it reads changes all the time (an attribute a game sets each frame,
@@ -1784,6 +1799,14 @@ internal sealed class GpuDrivenTables : IDisposable
 			if ( frame - made.Changed < CalmFrames || made.Same < CalmFrames )
 			{
 				next = Math.Min( next, Math.Max( made.Changed + CalmFrames, frame + CalmFrames - made.Same ) );
+				continue;
+			}
+
+			// Nor one whose values, the same every frame, are more than it may make before ringing again at once (many objects'
+			// own values that stopped changing): calmed, it would append them all, ring again, and forget them, over and over
+			if ( made.CopiesUsed >= MaxRecordsPerStage / 2 )
+			{
+				next = Math.Min( next, frame + CalmFrames );
 				continue;
 			}
 
@@ -1957,15 +1980,25 @@ internal sealed class GpuDrivenTables : IDisposable
 		}
 	}
 
-	/// <summary>Frames whose chunks and ringing stages' copies are kept apart: the device has finished the frame this many back when one begins.</summary>
-	internal const int FrameSlots = 3;
+	/// <summary>
+	/// Frames whose chunks and ringing stages' copies are kept apart: one more than the device's frames in flight (at least
+	/// three), so the frame this many back is finished when one begins and its host-visible bytes can be written again.
+	/// </summary>
+	internal int FrameSlots { get; }
+
 	sealed class FrameChunksByMemory
 	{
-		public readonly List<Chunk>[] Frames = [new(), new(), new()];
+		public readonly List<Chunk>[] Frames;
 		public Chunk Current;
+
+		public FrameChunksByMemory( int slots )
+		{
+			Frames = new List<Chunk>[slots];
+			for ( int i = 0; i < slots; i++ ) Frames[i] = new();
+		}
 	}
 
-	readonly FrameChunksByMemory uploads = new(), cullRegions = new();
+	readonly FrameChunksByMemory uploads, cullRegions;
 	int frame;
 
 	/// <summary>Start a frame: reuse the chunks of the frame <see cref="FrameSlots"/> back, which the device has finished.</summary>

@@ -308,4 +308,44 @@ public class MaterialConstantRetireTests
 			Assert.AreEqual( 0, errors.Length, string.Join( "\n", errors ) );
 		}
 	}
+
+	/// <summary>
+	/// With four frames in flight, a ringing material stage's frame copies (and the GPU-driven tables' frame chunks) keep five
+	/// frame slots apart: a copy is written again only once the frame that last read it is done. With three, frame N's copy was
+	/// rewritten at frame N + 3 while the GPU could still be drawing frame N.
+	/// </summary>
+	[TestMethod]
+	[Timeout( 60_000 )]
+	public void RingingCopiesOutlastEveryFrameInFlight()
+	{
+		var messages = new List<DeviceMessage>();
+		using var device = FourFramesInFlight( messages );
+		if ( device is null ) return;
+		using var backend = new BackendDevice( device ) { GpuDrivenGeometry = true };
+		var tables = backend.GpuDrivenTables;
+		Assert.AreEqual( device.FramesInFlight + 1, tables.FrameSlots, "a slot more than the frames in flight" );
+
+		var material = backend.CreateMaterial( "Ringing with four frames in flight", Color.White );
+		var shader = backend.Shaders.Load( "shaders/line.shader" );
+		var variant = shader is null ? null : backend.Shaders.Variant( shader, "Forward", default );
+		if ( variant?.Pixel is null ) Assert.Inconclusive( "line.shader isn't compiled" );
+		uint Record( int value ) => tables.Material( new GpuDrivenTables.MaterialRecordKey( material, 0, variant.Pixel, false, value ), 64, value, static ( v, bytes ) => System.BitConverter.TryWriteBytes( bytes, v ) );
+
+		for ( int i = 0; i < GpuDrivenTables.MaxRecordsPerStage; i++ ) Record( i );
+		Assert.IsTrue( tables.Rings( material, variant.Pixel ), "it rings" );
+
+		var copies = new List<uint>();
+		for ( int frame = 0; frame < 3 * tables.FrameSlots; frame++ )
+		{
+			tables.BeginFrame();
+			copies.Add( Record( 100_000 + frame ) );
+		}
+
+		for ( int i = 0; i + 1 < copies.Count; i++ )
+		{
+			for ( int j = i + 1; j < copies.Count && j - i <= device.FramesInFlight; j++ ) Assert.AreNotEqual( copies[i], copies[j], $"frame {i}'s copy rewritten {j - i} frames on" );
+		}
+
+		Assert.AreEqual( copies[0], copies[tables.FrameSlots], "and reused once that frame is done" );
+	}
 }

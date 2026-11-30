@@ -2572,10 +2572,14 @@ public class GpuDrivenTests : RenderGpuTest
 		Assert.IsFalse( tables.Rings( material, variant.Vertex ), "its other stage" );
 		Assert.IsFalse( tables.Rings( other, variant.Pixel ), "another material" );
 
-		for ( int i = 0; i < GpuDrivenTables.MaxCopiesPerFrame; i++ ) Record( material, variant.Pixel, 1000 + i );
-		Assert.IsFalse( tables.Churns( material, variant.Pixel ), "as many values in a frame as it has copies" );
+		for ( int i = 0; i < GpuDrivenTables.MaxCopiesPerFrame - 1; i++ ) Record( material, variant.Pixel, 1000 + i );
+		Assert.IsFalse( tables.Churns( material, variant.Pixel ), "one value short of its copies in a frame" );
 		Record( material, variant.Pixel, 1000 + GpuDrivenTables.MaxCopiesPerFrame );
-		Assert.IsTrue( tables.Churns( material, variant.Pixel ), "one more in the frame" );
+		Assert.IsTrue( tables.Churns( material, variant.Pixel ), "its last copy: the frame's later draws go classic" );
+		tables.BeginFrame();
+		Assert.IsFalse( tables.Churns( material, variant.Pixel ), "the next frame, with one object in view, is GPU-driven again" );
+		Record( material, variant.Pixel, 5000 );
+		Assert.IsTrue( tables.Rings( material, variant.Pixel ), "and still rings" );
 		Device.WaitIdle();
 	}
 
@@ -2615,6 +2619,60 @@ public class GpuDrivenTests : RenderGpuTest
 		Assert.IsFalse( tables.Churns( material, variant.Pixel ), $"{Objects} values a frame stay GPU-driven" );
 		Assert.AreEqual( bytesBefore, tables.Bytes.Materials, "no records added once its slots are made" );
 		Assert.AreEqual( 0, allocated, $"{Measured} frames of {Objects} values allocated nothing" );
+		Device.WaitIdle();
+	}
+
+	/// <summary>
+	/// A stage's material records are keyed by a hash of its attribute values: an attribute left unset (the shader's default in
+	/// the record) and one set to zero must key different records, or an object that sets 0 draws with another's default.
+	/// Hashing the values alone, null and 0 both added 0.
+	/// </summary>
+	[TestMethod]
+	public void AnUnsetAttributeAndZeroKeyDifferentRecords()
+	{
+		static int Of( params object[] values )
+		{
+			var hash = new HashCode();
+			foreach ( var value in values ) BackendContext.AddAttributeValue( ref hash, value );
+			return hash.ToHashCode();
+		}
+
+		Assert.AreNotEqual( Of( (object)null ), Of( 0f ), "unset against 0f" );
+		Assert.AreNotEqual( Of( (object)null ), Of( 0 ), "unset against 0" );
+		Assert.AreNotEqual( Of( (object)null ), Of( false ), "unset against false" );
+		Assert.AreNotEqual( Of( 1f, null ), Of( 1f, 0f ), "the second of two" );
+		Assert.AreEqual( Of( 0f ), Of( 0f ), "the same value keys the same record" );
+	}
+
+	/// <summary>
+	/// Objects with values of their own that stop changing: a ringing stage reading the same 300 values (more than it may make
+	/// before ringing again) every frame stays ringing through several calm intervals, so it doesn't append them all, ring
+	/// again and forget them over and over; the material table doesn't grow.
+	/// </summary>
+	[TestMethod]
+	public void AStableCrowdOfOwnValuesStaysRinging()
+	{
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
+		var tables = backend.GpuDrivenTables;
+		var material = backend.CreateMaterial( "Stable crowd", Color.White );
+		var shader = backend.Shaders.Load( "shaders/line.shader" );
+		var variant = shader is null ? null : backend.Shaders.Variant( shader, "Forward", default );
+		if ( variant?.Pixel is null ) Missing.Content( "line.shader isn't compiled" );
+		uint Record( int value ) =>
+			tables.Material( new GpuDrivenTables.MaterialRecordKey( material, 0, variant.Pixel, false, value ), 64, value, static ( v, bytes ) => BitConverter.TryWriteBytes( bytes, v ) );
+
+		const int Objects = GpuDrivenTables.MaxRecordsPerStage + 44;
+		long settled = 0;
+		var frames = 3 * GpuDrivenTables.CalmFrames + 2 * tables.FrameSlots;
+		for ( int frame = 0; frame < frames; frame++ )
+		{
+			tables.BeginFrame();
+			for ( int i = 0; i < Objects; i++ ) Record( i + 1 );
+			if ( frame == 2 * tables.FrameSlots ) settled = tables.Bytes.Materials;
+		}
+
+		Assert.IsTrue( tables.Rings( material, variant.Pixel ), "still rings" );
+		Assert.AreEqual( settled, tables.Bytes.Materials, $"no records added over {frames} frames of the same {Objects} values" );
 		Device.WaitIdle();
 	}
 
@@ -2664,20 +2722,20 @@ public class GpuDrivenTests : RenderGpuTest
 
 		var copies = new List<uint>();
 		long materialBytes = 0;
-		for ( int frame = 0; frame < GpuDrivenTables.FrameSlots * 4; frame++ )
+		for ( int frame = 0; frame < tables.FrameSlots * 4; frame++ )
 		{
 			tables.BeginFrame();
 			var copy = Record( windy, 1000 + frame );
 			Assert.AreEqual( copy, Record( windy, 1000 + frame ), "the frame's copy of a value is found again" );
 			DrawRanges( copy );
 			copies.Add( copy );
-			if ( frame == GpuDrivenTables.FrameSlots - 1 ) materialBytes = tables.Bytes.Materials;
+			if ( frame == tables.FrameSlots - 1 ) materialBytes = tables.Bytes.Materials;
 		}
 
 		Assert.AreEqual( GpuDrivenTables.ChurnRecords * Ranges, tables.DrawRecordsForgotten, "the records it made go, and their draw records" );
-		Assert.AreEqual( objectDraws + GpuDrivenTables.FrameSlots * Ranges, tables.Records.Draws, "a draw record per range per frame slot" );
-		Assert.AreEqual( GpuDrivenTables.FrameSlots, copies.Distinct().Count(), "a copy per frame slot" );
-		Assert.AreEqual( copies[0], copies[GpuDrivenTables.FrameSlots], "rewritten a frame slot on" );
+		Assert.AreEqual( objectDraws + tables.FrameSlots * Ranges, tables.Records.Draws, "a draw record per range per frame slot" );
+		Assert.AreEqual( tables.FrameSlots, copies.Distinct().Count(), "a copy per frame slot" );
+		Assert.AreEqual( copies[0], copies[tables.FrameSlots], "rewritten a frame slot on" );
 		Assert.AreEqual( materialBytes, tables.Bytes.Materials, "the material table stops growing" );
 		Device.WaitIdle();
 	}
@@ -2721,7 +2779,7 @@ public class GpuDrivenTests : RenderGpuTest
 		Assert.IsTrue( tables.Rings( windy ), "a new value each frame keeps it ringing" );
 		Assert.AreEqual( 1, tables.RingingCalmed );
 
-		Assert.AreEqual( 1 + GpuDrivenTables.FrameSlots, tables.Records.Draws, "its record's draw record and the windy one's copies': its own copies' went" );
+		Assert.AreEqual( 1 + tables.FrameSlots, tables.Records.Draws, "its record's draw record and the windy one's copies': its own copies' went" );
 		var record = Record( settled, -1 );
 		tables.BeginFrame();
 		Assert.AreEqual( record, Record( settled, -1 ), "a record again, found the next frame, not a frame slot's copy" );
@@ -3641,8 +3699,9 @@ public class GpuDrivenTests : RenderGpuTest
 	}
 
 	/// <summary>
-	/// A fading object that reads the frame buffer copy draws GPU-driven too, after the faded list's other objects and the
-	/// copy: nothing of it draws the classic way in the opaque pass, and the frame is the classic path's.
+	/// A fading object that reads the frame buffer copy draws GPU-driven too, in the faded list's one call: nothing of it draws
+	/// the classic way in the opaque pass, and the frame is the classic path's. The opaque pass makes no frame copy on either
+	/// path (only translucent layers do), so its order among the list's draws doesn't matter.
 	/// </summary>
 	[TestMethod]
 	public void FadedFrameBufferReadersDrawGpuDriven()
@@ -3712,7 +3771,6 @@ public class GpuDrivenTests : RenderGpuTest
 			string Classic() => string.Join( ", ", census.Draws.Where( d => d.Path == DrawCensus.Path.Classic ).Select( d => $"{d.Pass} {d.Material} {d.Kind}" ) );
 			Assert.IsFalse( census.Draws.Any( d => d.Path == DrawCensus.Path.Classic && d.Material == "Faded reader boxes" ), $"nothing of the faded reader draws the classic way: {Classic()}" );
 			Assert.IsFalse( census.Draws.Any( d => d.Path == DrawCensus.Path.Classic && d.Material == "Faded plain boxes" ), $"nor of the other faded boxes: {Classic()}" );
-			Assert.IsTrue( census.Draws.Count( d => d.Path == DrawCensus.Path.Bucket && d.Pass.EndsWith( "Opaque Forward", StringComparison.Ordinal ) ) >= 2, "the readers draw in a call of their own after the other faded boxes'" );
 		}
 		finally
 		{
