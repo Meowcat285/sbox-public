@@ -165,6 +165,17 @@ public sealed unsafe class GpuCounters
 	/// <summary>GPA's name for the GPU, its hardware generation, wave slots, VGPRs per SIMD and LDS bytes per workgroup processor.</summary>
 	public (string Name, string Generation, int WaveSlots, int Vgprs, int LdsBytes) Hardware { get; }
 
+	/// <summary>
+	/// The hardware limits of <see cref="Hardware"/> as text, each known or unknown on its own (older GPUPerfAPI copies
+	/// lack the calls, and a call can fail): "40 wave slots, VGPRs unknown, 64 KiB LDS".
+	/// </summary>
+	public static string DescribeLimits( int waveSlots, int vgprs, int ldsBytes )
+	{
+		if ( waveSlots <= 0 && vgprs <= 0 && ldsBytes <= 0 ) return "limits unknown to this GPUPerfAPI";
+		return $"{(waveSlots > 0 ? $"{waveSlots} wave slots" : "wave slots unknown")}, {(vgprs > 0 ? $"{vgprs} VGPRs" : "VGPRs unknown")}, "
+			+ (ldsBytes > 0 ? $"{ldsBytes >> 10} KiB LDS" : "LDS unknown");
+	}
+
 	/// <summary>Where GPUPerfAPI was loaded from.</summary>
 	public string Library => Gpa.LoadedFrom;
 
@@ -178,13 +189,16 @@ public sealed unsafe class GpuCounters
 
 		byte* text;
 		int generation = 0;
-		uint waveSlots = 0, vgprs = 0, lds = 0;
 		var name = Gpa.GetDeviceName( context, &text ) == Gpa.Ok ? Gpa.Text( text ) : device.Adapter.Name;
 		Gpa.GetDeviceGeneration( context, &generation );
-		if ( Gpa.GetDeviceMaxWaveSlots is not null ) Gpa.GetDeviceMaxWaveSlots( context, &waveSlots );
-		if ( Gpa.GetDeviceMaxVgprs is not null ) Gpa.GetDeviceMaxVgprs( context, &vgprs );
-		if ( Gpa.GetDeviceMaxLdsBytes is not null ) Gpa.GetDeviceMaxLdsBytes( context, &lds );
-		Hardware = (name, Gpa.Generation( generation ), (int)waveSlots, (int)vgprs, (int)lds);
+		Hardware = (name, Gpa.Generation( generation ), Limit( Gpa.GetDeviceMaxWaveSlots ), Limit( Gpa.GetDeviceMaxVgprs ), Limit( Gpa.GetDeviceMaxLdsBytes ));
+
+		// Each limit on its own: 0 (unknown) when this GPUPerfAPI lacks the call or the call fails
+		int Limit( delegate* unmanaged[Cdecl]< nint, uint*, int > call )
+		{
+			uint value = 0;
+			return call is not null && call( context, &value ) == Gpa.Ok ? (int)value : 0;
+		}
 
 		// GPA 4 lists counters per session: list them from one made for the purpose
 		nint session;
@@ -625,12 +639,21 @@ public sealed unsafe class GpuCounters
 	internal static string Prepare()
 	{
 		if ( Interlocked.CompareExchange( ref initialised, 1, 0 ) != 0 ) return "GPUPerfAPI is already in use by another device in this process";
-		var why = Gpa.Load();
-		if ( why is null )
+		string why;
+		try
 		{
-			var status = Gpa.Initialize( 0 );
-			if ( status == Gpa.Ok ) return null;
-			why = $"GpaInitialize failed: {Gpa.Status( status )}";
+			why = Gpa.Load();
+			if ( why is null )
+			{
+				var status = Gpa.Initialize( 0 );
+				if ( status == Gpa.Ok ) return null;
+				why = $"GpaInitialize failed: {Gpa.Status( status )}";
+			}
+		}
+		catch ( Exception e )
+		{
+			// Give the claim back whatever went wrong, so a later device can try again
+			why = $"GPUPerfAPI couldn't be loaded: {e.Message}";
 		}
 
 		Volatile.Write( ref initialised, 0 );

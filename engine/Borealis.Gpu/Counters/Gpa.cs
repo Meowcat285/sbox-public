@@ -1,5 +1,7 @@
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace Borealis.Gpu;
 
@@ -100,31 +102,104 @@ internal static unsafe class Gpa
 		yield return Path.Combine( programs, "RenderDoc", "plugins", "amd", "counters", LibraryName );
 	}
 
-	/// <summary>Load the library once; the reason it couldn't, or null.</summary>
+	/// <summary>
+	/// Load the library once; the reason it couldn't, or null. A copy that isn't GPUPerfAPI 4.x, or lacks a call
+	/// <see cref="GpuCounters"/> needs, is freed and the next candidate tried; nothing is bound or published until one passes.
+	/// </summary>
 	public static string Load()
 	{
 		if ( library != 0 ) return null;
 		if ( !OperatingSystem.IsWindows() ) return "GPUPerfAPI is loaded on Windows only";
 
+		string rejected = null;
 		foreach ( var path in Candidates() )
 		{
 			if ( !File.Exists( path ) || !NativeLibrary.TryLoad( path, out var handle ) ) continue;
-			library = handle;
+			if ( Check( handle ) is { } why )
+			{
+				NativeLibrary.Free( handle );
+				rejected ??= $"{path}: {why}";
+				continue;
+			}
+
+			Bind( handle );
 			LoadedFrom = path;
-			break;
+			Volatile.Write( ref library, handle );
+			return null;
 		}
 
-		if ( library == 0 ) return $"{LibraryName} wasn't found (set BOREALIS_GPA_PATH to its folder; RenderDoc ships one in plugins/amd/counters)";
+		return rejected ?? $"{LibraryName} wasn't found (set BOREALIS_GPA_PATH to its folder; RenderDoc ships one in plugins/amd/counters)";
+	}
 
-		static nint Get( string name ) => NativeLibrary.GetExport( library, name );
+	/// <summary>The major version this binding is written against; 3.x and older have a different counter-query contract.</summary>
+	public const uint SupportedMajor = 4;
+
+	/// <summary>The calls <see cref="GpuCounters"/> can't work without.</summary>
+	static readonly string[] RequiredExports =
+	[
+		"GpaInitialize",
+		"GpaDestroy",
+		"GpaOpenContext",
+		"GpaCloseContext",
+		"GpaGetDeviceName",
+		"GpaGetDeviceGeneration",
+		"GpaGetNumCounters",
+		"GpaGetCounterName",
+		"GpaGetCounterGroup",
+		"GpaGetCounterDescription",
+		"GpaGetCounterDataType",
+		"GpaGetCounterUsageType",
+		"GpaGetCounterSampleType",
+		"GpaCreateSession",
+		"GpaDeleteSession",
+		"GpaBeginSession",
+		"GpaEndSession",
+		"GpaAbortSession",
+		"GpaEnableCounter",
+		"GpaGetPassCount",
+		"GpaGetNumEnabledCounters",
+		"GpaGetEnabledIndex",
+		"GpaBeginCommandList",
+		"GpaEndCommandList",
+		"GpaBeginSample",
+		"GpaEndSample",
+		"GpaGetSampleCount",
+		"GpaGetSampleId",
+		"GpaIsSessionComplete",
+		"GpaGetSampleResultSize",
+		"GpaGetSampleResult",
+		"GpaGetStatusAsStr",
+	];
+
+	/// <summary>
+	/// Whether a loaded library is a GPUPerfAPI this binding can use: 4.x by <c>GpaGetVersion</c>, with every required call.
+	/// The reason it isn't, or null. Reads exports only; binds and publishes nothing.
+	/// </summary>
+	internal static string Check( nint handle )
+	{
+		if ( !NativeLibrary.TryGetExport( handle, "GpaGetVersion", out var getVersion ) )
+			return "no GpaGetVersion, so not GPUPerfAPI 4.x";
+		uint major = 0, minor = 0, build = 0, update = 0;
+		var status = ((delegate* unmanaged[Cdecl]< uint*, uint*, uint*, uint*, int >)getVersion)( &major, &minor, &build, &update );
+		if ( status != Ok ) return $"GpaGetVersion failed ({status})";
+		if ( major != SupportedMajor ) return $"GPUPerfAPI {major}.{minor}.{build}.{update} isn't the supported {SupportedMajor}.x";
+
+		var missing = RequiredExports.Where( name => !NativeLibrary.TryGetExport( handle, name, out _ ) ).ToArray();
+		return missing.Length == 0 ? null : $"GPUPerfAPI {major}.{minor}.{build}.{update} lacks {string.Join( ", ", missing )}";
+	}
+
+	/// <summary>Bind the calls of a library <see cref="Check"/> passed.</summary>
+	static void Bind( nint handle )
+	{
+		// GPA 4.4 added these; older 4.x copies (RenderDoc's before 1.47) lack them, and those limits are reported unknown
+		nint Optional( string name ) => NativeLibrary.TryGetExport( handle, name, out var address ) ? address : 0;
+		nint Get( string name ) => NativeLibrary.GetExport( handle, name );
 		Initialize = (delegate* unmanaged[Cdecl]< uint, int >)Get( "GpaInitialize" );
 		Destroy = (delegate* unmanaged[Cdecl]< int >)Get( "GpaDestroy" );
 		OpenContext = (delegate* unmanaged[Cdecl]< void*, uint, nint*, int >)Get( "GpaOpenContext" );
 		CloseContext = (delegate* unmanaged[Cdecl]< nint, int >)Get( "GpaCloseContext" );
 		GetDeviceName = (delegate* unmanaged[Cdecl]< nint, byte**, int >)Get( "GpaGetDeviceName" );
 		GetDeviceGeneration = (delegate* unmanaged[Cdecl]< nint, int*, int >)Get( "GpaGetDeviceGeneration" );
-		// GPA 4.4 added these; older copies (RenderDoc's before 1.47) lack them, and the hardware's limits read 0
-		static nint Optional( string name ) => NativeLibrary.TryGetExport( library, name, out var address ) ? address : 0;
 		GetDeviceMaxWaveSlots = (delegate* unmanaged[Cdecl]< nint, uint*, int >)Optional( "GpaGetDeviceMaxWaveSlots" );
 		GetDeviceMaxVgprs = (delegate* unmanaged[Cdecl]< nint, uint*, int >)Optional( "GpaGetDeviceMaxVgprs" );
 		GetDeviceMaxLdsBytes = (delegate* unmanaged[Cdecl]< nint, uint*, int >)Optional( "GpaGetDeviceMaxLdsBytes" );
@@ -154,7 +229,6 @@ internal static unsafe class Gpa
 		GetSampleResultSize = (delegate* unmanaged[Cdecl]< nint, uint, nuint*, int >)Get( "GpaGetSampleResultSize" );
 		GetSampleResult = (delegate* unmanaged[Cdecl]< nint, uint, nuint, void*, int >)Get( "GpaGetSampleResult" );
 		GetStatusAsStr = (delegate* unmanaged[Cdecl]< int, byte* >)Get( "GpaGetStatusAsStr" );
-		return null;
 	}
 
 	public static string Text( byte* text ) => text is null ? "" : Marshal.PtrToStringUTF8( (nint)text ) ?? "";

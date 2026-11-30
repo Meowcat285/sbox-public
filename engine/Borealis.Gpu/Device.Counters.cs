@@ -35,7 +35,7 @@ public sealed partial class Device
 
 		var (name, generation, waves, vgprs, lds) = Counters.Hardware;
 		message?.Invoke( new DeviceMessage( MessageSeverity.Info, "Borealis.Gpu.Counters",
-			$"GPU counters on {name}, {generation} ({(waves == 0 ? "limits unknown to this GPUPerfAPI" : $"{waves} wave slots, {vgprs} VGPRs, {lds >> 10} KiB LDS")}), GPUPerfAPI from {Counters.Library}: " +
+			$"GPU counters on {name}, {generation} ({GpuCounters.DescribeLimits( waves, vgprs, lds )}), GPUPerfAPI from {Counters.Library}: " +
 			$"{Counters.Counters.Count} counters in {Counters.PassCount} passes" +
 			(Counters.Missing.Count > 0 ? $"; not on this GPU: {string.Join( ", ", Counters.Missing )}" : "") ) );
 	}

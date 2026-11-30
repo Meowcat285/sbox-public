@@ -153,5 +153,44 @@ public class GpuCounterTests : GpuTest
 		device.Destroy( buffer );
 	}
 
+	/// <summary>Each hardware limit is known or unknown on its own: an older GPUPerfAPI lacks the calls, and a call can fail.</summary>
+	[TestMethod]
+	public void EachHardwareLimitIsKnownOrUnknownOnItsOwn()
+	{
+		Assert.AreEqual( "40 wave slots, 1536 VGPRs, 64 KiB LDS", GpuCounters.DescribeLimits( 40, 1536, 64 << 10 ) );
+		Assert.AreEqual( "limits unknown to this GPUPerfAPI", GpuCounters.DescribeLimits( 0, 0, 0 ) );
+		Assert.AreEqual( "40 wave slots, VGPRs unknown, 64 KiB LDS", GpuCounters.DescribeLimits( 40, 0, 64 << 10 ) );
+		Assert.AreEqual( "wave slots unknown, 1536 VGPRs, 64 KiB LDS", GpuCounters.DescribeLimits( 0, 1536, 64 << 10 ) );
+		Assert.AreEqual( "40 wave slots, 1536 VGPRs, LDS unknown", GpuCounters.DescribeLimits( 40, 1536, 0 ) );
+	}
+
+	/// <summary>
+	/// A library that isn't GPUPerfAPI 4.x is turned away before anything is bound, and a failed start gives back its claim:
+	/// the next try gets the same answer, not "already in use".
+	/// </summary>
+	[TestMethod]
+	public void AnIncompatibleLibraryIsRejectedAndTheClaimIsGivenBack()
+	{
+		var other = OperatingSystem.IsWindows() ? "kernel32.dll" : "libc.so.6";
+		Assert.IsTrue( System.Runtime.InteropServices.NativeLibrary.TryLoad( other, out var handle ), other );
+		try
+		{
+			StringAssert.Contains( Gpa.Check( handle ), "GpaGetVersion" );
+		}
+		finally
+		{
+			System.Runtime.InteropServices.NativeLibrary.Free( handle );
+		}
+
+		var first = GpuCounters.Prepare();
+		if ( first is null )
+		{
+			GpuCounters.Release();
+			Assert.Inconclusive( "GPUPerfAPI started here, so there's no failure to retry" );
+		}
+
+		Assert.AreEqual( first, GpuCounters.Prepare(), "a failed start released its claim" );
+	}
+
 	static string GpuCountersAvailable() => Gpa.Candidates().Any( System.IO.File.Exists ) ? null : "GPUPerfAPIVK-x64.dll isn't here";
 }

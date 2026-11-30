@@ -86,7 +86,7 @@ internal static class GpuCounterRun
 	public static string Describe( GpuCounters counters )
 	{
 		var (name, generation, waves, vgprs, lds) = counters.Hardware;
-		return $"GPU counters on {name}, {generation} ({(waves == 0 ? "limits unknown to this GPUPerfAPI" : $"{waves} wave slots, {vgprs} VGPRs, {lds >> 10} KiB LDS")}), GPUPerfAPI from {counters.Library}: "
+		return $"GPU counters on {name}, {generation} ({GpuCounters.DescribeLimits( waves, vgprs, lds )}), GPUPerfAPI from {counters.Library}: "
 			+ $"{counters.Counters.Count} counters ({string.Join( ", ", counters.Counters.Select( c => c.Name ) )}) in {counters.PassCount} passes"
 			+ (counters.Missing.Count > 0 ? $"; not on this GPU: {string.Join( ", ", counters.Missing )}" : "");
 	}
