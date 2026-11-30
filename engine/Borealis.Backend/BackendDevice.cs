@@ -3354,6 +3354,12 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 
 	internal override bool DrawsMeshesGpuDriven => GpuDrivenMeshes && DrawsAggregatesGpuDriven;
 
+	/// <summary>
+	/// Drawing meshes GPU-driven, occlusion is the Hi-Z's (<see cref="HiZOcclusion"/>): a view asked to occlusion cull draws its
+	/// resident lists and meshes GPU-driven rather than through the CPU culler's classic runs.
+	/// </summary>
+	internal override bool CullsOcclusionGpuDriven => DrawsMeshesGpuDriven;
+
 	/// <summary>Its materials read their shaders' stencil state (<see cref="BackendMaterial.NeedsStencil"/>).</summary>
 	internal override bool KnowsStencilUse => true;
 

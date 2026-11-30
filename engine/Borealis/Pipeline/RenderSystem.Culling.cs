@@ -39,8 +39,9 @@ public sealed partial class RenderSystem
 			mainPass.CullReasons = cullReasons;
 		}
 
-		// Shadows, skyboxes and views without a prepass never use occlusion culling.
-		occlusionWanted = frame.Settings.OcclusionCulling && DepthPrepass && !isSkybox && !view.Capture;
+		// Shadows, skyboxes and views without a prepass never use occlusion culling, nor a device whose GPU-driven draws cull it
+		// themselves (Hi-Z)
+		occlusionWanted = frame.Settings.OcclusionCulling && DepthPrepass && !isSkybox && !view.Capture && RenderHost.Current?.Device is not { CullsOcclusionGpuDriven: true };
 
 		// Start the frame's transforms here if the GPU will cull the resident list instead of Collect.
 		collectedResident = CollectSkipsResident && !reasons && frame.DebugViews == DebugViews.None && !occlusionWanted;

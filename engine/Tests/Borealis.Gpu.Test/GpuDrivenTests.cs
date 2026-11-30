@@ -1509,6 +1509,83 @@ public class GpuDrivenTests : RenderGpuTest
 	}
 
 	/// <summary>
+	/// Occlusion culling asked for on a device drawing meshes GPU-driven leaves the CPU occlusion culler off, whose culled runs
+	/// drew the classic way: every mesh draws GPU-driven (the Hi-Z culls them) and the frame is the one drawn without it.
+	/// </summary>
+	[TestMethod]
+	public void OcclusionCullingDrawsGpuDriven()
+	{
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, GpuDrivenMeshes = true };
+		RequireGpuDrivenDepth( backend );
+
+		var previousHost = RenderHost.Current;
+		var host = new BackendRenderHost( backend );
+		RenderHost.Current = host;
+		try
+		{
+			using var system = new RenderSystem { ParallelRecording = false };
+			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Occlusion GPU-driven test" );
+
+			var world = new RenderWorld();
+			world.Lighting.SunDirection = new Vector3( 0.5f, 0.35f, -0.8f ).Normal;
+			world.Lighting.SunColor = new Color( 1.25f, 1.15f, 1.0f );
+			world.Lighting.AmbientColor = new Color( 0.12f, 0.15f, 0.2f, 1 );
+			world.Lighting.SunShadowCascades = 0;
+
+			var (front, _) = Boxes( backend, backend.CreateMaterial( "Occlusion front boxes", new Color( 0.8f, 0.6f, 0.4f ) ), -120 );
+			var (back, _) = Boxes( backend, backend.CreateMaterial( "Occlusion back boxes", new Color( 0.3f, 0.7f, 0.4f ) ), 120 );
+			world.Add( new MeshObject( front, Transform.Zero ) { IsStatic = true } );
+			world.Add( new MeshObject( back, Transform.Zero ) { IsStatic = true } );
+			world.Add( new MeshObject( back, new Transform( new Vector3( 0, 0, 200 ) ) ) );
+
+			var view = new RenderView { Name = "Occlusion GPU-driven", FieldOfView = 70, ZNear = 4, ZFar = 4000, ClearColor = new Color( 0.3f, 0.4f, 0.5f ), Viewport = new Rect( 0, 0, Width, Height ) };
+			view.Position = new Vector3( -500, -300, 300 );
+			view.Rotation = Rotation.LookAt( -view.Position.WithZ( view.Position.z - 40 ) );
+
+			byte[] Frame( bool occlusion, DrawCensus census = null )
+			{
+				host.Occlusion = occlusion;
+				backend.BeginFrame();
+				RenderHost.Current.NextFrame();
+				backend.Census = census;
+				try
+				{
+					system.Render( world, view, target );
+				}
+				finally
+				{
+					backend.Census = null;
+				}
+
+				Device.WaitIdle();
+				var (texture, layout) = BackendDevice.Unwrap( target.Color );
+				var pixels = ReadBack( texture, layout );
+				BackendDevice.SetLayout( target.Color, ImageLayout.CopySource );
+				return pixels;
+			}
+
+			for ( int i = 0; i < 4; i++ ) Frame( false );
+			var plain = Frame( false );
+			for ( int i = 0; i < 4; i++ ) Frame( true );
+			var census = new DrawCensus();
+			var culled = Frame( true, census );
+			census.Resolve( Device );
+
+			Assert.AreEqual( 0, Device.ValidationErrors, "no validation errors" );
+			Assert.IsFalse( system.OcclusionActive, "the CPU occlusion culler didn't run" );
+			var classic = census.Draws.Where( d => d.Path == DrawCensus.Path.Classic && d.Material is "Occlusion front boxes" or "Occlusion back boxes" ).ToArray();
+			Assert.AreEqual( 0, classic.Length, $"no mesh drew classic ({string.Join( ", ", classic.Select( d => d.Kind ).Distinct() )})" );
+			Assert.IsTrue( census.Draws.Any( d => d.Path == DrawCensus.Path.Bucket ), "the meshes drew GPU-driven" );
+			Assert.AreEqual( 0, Different( plain, culled ), "and drew the frame drawn without occlusion culling" );
+		}
+		finally
+		{
+			Device.WaitIdle();
+			RenderHost.Current = previousHost;
+		}
+	}
+
+	/// <summary>
 	/// A GPU-driven table that grows while a frame records keeps its old buffer: draws recorded earlier in the frame read it
 	/// at its slot once the frame is submitted, which was a GPU page fault and a lost device when it was destroyed at once.
 	/// </summary>

@@ -217,6 +217,12 @@ public abstract class GpuDevice
 	internal virtual bool DrawsMeshesGpuDriven => false;
 
 	/// <summary>
+	/// Whether its GPU-driven draws cull occlusion themselves (Hi-Z), so views never use the <see cref="Culling.OcclusionCuller"/>:
+	/// the runs and fragments it culls draw the classic way.
+	/// </summary>
+	internal virtual bool CullsOcclusionGpuDriven => false;
+
+	/// <summary>
 	/// Whether skinned meshes' opaque draws join them too (<see cref="DrawsMeshesGpuDriven"/> as well): their instances' base
 	/// entries as transforms, drawn from the vertex cache or skinned in the vertex shader as their classic draws are.
 	/// </summary>

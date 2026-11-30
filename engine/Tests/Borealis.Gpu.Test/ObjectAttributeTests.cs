@@ -348,12 +348,13 @@ public class ObjectAttributeTests : RenderGpuTest
 	/// With GPU occlusion culling on, draws come from the culler's arguments and surviving instance ids (one indirect draw
 	/// each) and the frame is the one drawn without culling, through material objects as by reflection. Nothing is hidden
 	/// yet: the depth chain the cull tests against is built by compute dispatches with their own parameters, which this
-	/// backend doesn't run, so every instance survives.
+	/// backend doesn't run, so every instance survives. Classic drawing only: a device drawing GPU-driven culls occlusion with
+	/// its Hi-Z instead.
 	/// </summary>
 	[TestMethod]
 	public void OcclusionCulledDrawsDrawWhatUnculledDrawsDraw()
 	{
-		using var backend = new BackendDevice( Device );
+		using var backend = new BackendDevice( Device ) { GpuDriven = false };
 		var previousHost = RenderHost.Current;
 		var host = new BackendRenderHost( backend );
 		RenderHost.Current = host;
