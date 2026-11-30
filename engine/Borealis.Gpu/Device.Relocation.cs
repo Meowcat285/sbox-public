@@ -266,6 +266,7 @@ public sealed unsafe partial class Device
 
 			// Each handle takes its copy's memory, its bindless slots with it; a failure part way swaps back what it swapped
 			Relocations++;
+			Breadcrumb( "block moves swap in, buffers*65536+textures:", bufferMoves.Count * 65536L + textureMoves.Count );
 			try
 			{
 				foreach ( var (moving, copy) in bufferMoves ) MoveBuffer( moving, copy );

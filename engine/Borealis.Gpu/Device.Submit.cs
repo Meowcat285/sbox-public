@@ -992,6 +992,10 @@ public sealed unsafe partial class Device
 		var signals = stackalloc VkSemaphoreSubmitInfo[2];
 		var signalCount = 1u;
 
+		// The window system can hold an image a while after the acquire returns it: waited for here, on the CPU and before the
+		// queue's locks (the present that gives an image back takes one), the GPU never waits for the presentation engine
+		if ( swapChain is not null && swapChain.WaitsForImages && swapChain.SubmitsForImage == 0 && !AcquireDoneOnReturn ) swapChain.WaitForAcquired();
+
 		lock ( queue.SubmitLock )
 		{
 			// Nothing about the queue, the swap chain or the list's layouts changes until Vulkan has taken the submission: a
@@ -1421,6 +1425,7 @@ public sealed unsafe partial class Device
 			}
 		}
 
+		text.Append( '\n' ).Append( DescribeBreadcrumbs() );
 		return text.ToString();
 	}
 

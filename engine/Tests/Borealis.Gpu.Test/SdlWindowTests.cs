@@ -107,8 +107,9 @@ public class SdlWindowTests
 
 	/// <summary>
 	/// Each acquire's fence says whether the window system gave the image back (what the hang watch notes for an image the
-	/// GPU waits for), and with <see cref="SwapChain.WaitsForImages"/> the acquire waits for it on the CPU: frames go on,
-	/// presented on the swap chain's thread, with validation seeing nothing wrong.
+	/// GPU waits for). With <see cref="SwapChain.WaitsForImages"/> the submission for the image waits for it on the CPU, so
+	/// it's back by the time the GPU sees the submission; frames go on either way, presented on the swap chain's thread, with
+	/// validation seeing nothing wrong.
 	/// </summary>
 	[TestMethod]
 	public void AcquiresSayWhetherTheirImageCameBack()
@@ -126,8 +127,10 @@ public class SdlWindowTests
 				using ( var swapChain = device.CreateSwapChain( new SwapChainInfo { Surface = SurfaceSource.Custom( window.CreateVulkanSurface ), Width = 320, Height = 240, PresentMode = PresentMode.Immediate } ) )
 				{
 					swapChain.PresentOnThread = true;
+					swapChain.WaitsForImages = false;
 					for ( int i = 0; i < 10; i++ ) Present( device, swapChain, new Vector4( i % 2, 0, 1, 1 ) );
 
+					swapChain.WaitsForImages = true;
 					device.BeginFrame();
 					Assert.IsTrue( swapChain.Acquire( out var image ) );
 					var described = swapChain.DescribeAcquires();
@@ -136,9 +139,11 @@ public class SdlWindowTests
 					var list = device.BeginCommandList( QueueType.Graphics, "Frame" );
 					list.Barrier( TextureBarrier.Transition( image, ImageLayout.Undefined, ImageLayout.Present, PipelineStage.AllCommands, MemoryAccess.None, PipelineStage.BottomOfPipe, MemoryAccess.None ) );
 					device.Submit( list, swapChain: swapChain );
+					// Listed only while the GPU hasn't finished the submission
+					var submitted = swapChain.DescribeAcquires();
+					Assert.IsFalse( submitted.Contains( "NOT given back" ), submitted );
 					swapChain.Present();
 
-					swapChain.WaitsForImages = true;
 					for ( int i = 0; i < 20; i++ ) Present( device, swapChain, new Vector4( 0, i % 2, 1, 1 ) );
 				}
 

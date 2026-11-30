@@ -1424,6 +1424,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		block.Draining = true;
 		block.DrainFrame = frame;
 		kind.Draining = block;
+		Owner?.Breadcrumb( block.Content ? "drain of a content block begins, KiB used:" : "drain of a block begins, KiB used:", (long)(block.Used >> 10) );
 		drainingCount++;
 		if ( !block.Content ) drainingToMove++;
 		DrainsBegun++;
@@ -1606,6 +1607,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 
 			result.Check( "vkAllocateMemory" );
 		}
+		Owner?.Breadcrumb( image ? "vkAllocateMemory for images, KiB:" : "vkAllocateMemory, KiB:", (long)(size >> 10) );
 		var ticks = System.Diagnostics.Stopwatch.GetTimestamp() - start;
 		System.Threading.Interlocked.Add( ref driverAllocationTicks, ticks );
 		long longest;
@@ -1754,6 +1756,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	void FreeBlock( MemoryBlock block, bool counted = true )
 	{
 		System.Threading.Interlocked.Increment( ref driverFrees );
+		Owner?.Breadcrumb( block.Images ? "driver block for images let go, KiB:" : "driver block let go, KiB:", (long)(block.Size >> 10) );
 
 		// Freeing memory unmaps it. The block is in no list any more, so nothing reads or maps it: the driver's free (slow, and
 		// made under the lock on whichever thread let the block go, the frame thread's frame start mostly) goes to a worker,
@@ -1831,8 +1834,11 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 			{
 				while ( releasing.TryDequeue( out var queued ) )
 				{
+					var count = System.Threading.Interlocked.Read( ref freesOnWorker );
+					Owner?.Breadcrumb( "vkFreeMemory on a worker begins, frees there so far:", count );
 					FreeQueued( queued );
 					System.Threading.Interlocked.Increment( ref freesOnWorker );
+					Owner?.Breadcrumb( "vkFreeMemory on a worker done, frees there so far:", count + 1 );
 				}
 
 				System.Threading.Volatile.Write( ref releaserQueued, 0 );

@@ -240,6 +240,7 @@ public sealed unsafe partial class Device
 			}
 
 			// Views made of them over the new images, and every set that names them, in their slots
+			if ( movedTextures.Count > 0 ) Breadcrumb( "replacement images swap in, textures:", movedTextures.Count );
 			PutViewsIn();
 			if ( movedTextures.Count > 0 )
 			{

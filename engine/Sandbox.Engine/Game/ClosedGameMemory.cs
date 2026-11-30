@@ -38,6 +38,7 @@ internal static class ClosedGameMemory
 	internal static void GameClosed()
 	{
 		closes++;
+		BorealisGpuRenderBackend.Breadcrumb( "game closed to the menu, closes:", closes );
 		if ( Enabled ) _ = ReturnLater( closes );
 	}
 
@@ -52,6 +53,7 @@ internal static class ClosedGameMemory
 			var live = info.HeapSizeBytes - info.FragmentedBytes;
 			if ( step > 0 && live > lastLive - Threshold / 4 ) break;
 			lastLive = live;
+			BorealisGpuRenderBackend.Breadcrumb( "background collection after a close, live MiB:", live >> 20 );
 			GC.Collect( GC.MaxGeneration, GCCollectionMode.Forced, blocking: false );
 			await Task.Delay( TimeSpan.FromSeconds( StepSeconds ) );
 		}

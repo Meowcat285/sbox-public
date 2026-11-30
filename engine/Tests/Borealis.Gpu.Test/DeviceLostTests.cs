@@ -40,6 +40,30 @@ public class DeviceLostTests : GpuTest
 	}
 
 	/// <summary>
+	/// A loss report lists the breadcrumbs of the seconds before it, the process's own and the allocator's (the block made for
+	/// a big buffer), with their threads: the submissions only reach back a fraction of a second at a menu's frame rate.
+	/// </summary>
+	[TestMethod]
+	[Timeout( 30_000 )]
+	public void ALossReportListsTheBreadcrumbs()
+	{
+		var noted = Device.BreadcrumbsNoted;
+		Device.Breadcrumb( "a game closed on purpose:", 7 );
+		var big = Device.CreateBuffer( new BufferInfo { Size = 300L << 20, Usage = BufferUsage.Storage, Name = "Big" } );
+		Device.Destroy( big );
+		for ( int i = 0; i < 3; i++ ) Device.BeginFrame();
+		Device.WaitIdle();
+		Assert.IsTrue( Device.BreadcrumbsNoted >= noted + 2, $"{Device.BreadcrumbsNoted - noted} breadcrumbs" );
+
+		Device.MarkLost( "Lost on purpose" );
+		StringAssert.Contains( Device.LostReport, "breadcrumbs of the last" );
+		StringAssert.Contains( Device.LostReport, "a game closed on purpose: 7" );
+		StringAssert.Contains( Device.LostReport, "vkAllocateMemory, KiB:" );
+		StringAssert.Contains( Device.LostReport, $"thread {Environment.CurrentManagedThreadId}" );
+		TakeValidationErrors();
+	}
+
+	/// <summary>
 	/// Once the device is lost, it says why and what it was doing, waits and frames don't block, a submission throws a
 	/// device-lost error, and it still disposes.
 	/// </summary>

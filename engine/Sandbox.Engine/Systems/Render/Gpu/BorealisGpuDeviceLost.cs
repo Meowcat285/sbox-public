@@ -15,6 +15,9 @@ internal static class BorealisGpuDeviceLost
 {
 	static int handled;
 
+	/// <summary>Seconds to wait for the device's loss report (<see cref="GpuDevice.LostReport"/>) before logging without it.</summary>
+	const double ReportWaitSeconds = 5;
+
 	/// <summary>Whether a lost device was handled: said and, unless kept running, the process exiting.</summary>
 	public static bool Handled => Volatile.Read( ref handled ) != 0;
 
@@ -28,6 +31,10 @@ internal static class BorealisGpuDeviceLost
 	public static void Check( GpuDevice device )
 	{
 		if ( device is null || !device.IsLost || Interlocked.Exchange( ref handled, 1 ) != 0 ) return;
+
+		// The thread that saw the loss writes the report after it marks the device lost: give it a moment
+		var waited = System.Diagnostics.Stopwatch.StartNew();
+		while ( device.LostReport is null && waited.Elapsed.TotalSeconds < ReportWaitSeconds ) Thread.Sleep( 10 );
 
 		// Native's report (BuildGpuCrashReport): the verdict first, because everything below it is evidence for it, then the
 		// whole report a line at a time so a long one isn't cut. The crash reporter gets it as one breadcrumb with native's

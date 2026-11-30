@@ -1402,6 +1402,9 @@ public sealed unsafe partial class Device
 
 	long retiringBytes;
 
+	/// <summary>Retired resources freed at once that leave a breadcrumb (<see cref="Breadcrumb"/>): a bulk unload's, not a frame's few.</summary>
+	const int BulkFreeBreadcrumb = 64;
+
 	/// <summary>
 	/// An allocation's bytes if its memory type is device-local, mapped or not (an integrated GPU's memory, host-visible
 	/// video memory); 0 for system memory. What <see cref="RetiringBytes"/> and the replacements' bytes count.
@@ -1479,6 +1482,7 @@ public sealed unsafe partial class Device
 				}
 			}
 
+			if ( due.Count >= BulkFreeBreadcrumb ) Breadcrumb( "retired resources freed, KiB of video memory:", freed >> 10 );
 			due.Clear();
 			if ( freed > 0 ) Interlocked.Add( ref retiringBytes, -freed );
 		}

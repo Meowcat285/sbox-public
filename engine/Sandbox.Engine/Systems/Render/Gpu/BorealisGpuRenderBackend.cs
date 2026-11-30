@@ -95,6 +95,8 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	/// </summary>
 	internal void FreeCollectedBackings()
 	{
+		NoteCollections();
+		var before = CollectedBackingsFreed;
 		while ( collectedBuffers.TryDequeue( out var buffer ) )
 		{
 			if ( !ownedBuffers.Remove( buffer ) ) continue;
@@ -102,18 +104,36 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 			CollectedBackingsFreed++;
 		}
 
-		if ( collectedTextures.IsEmpty && leases.Ended.IsEmpty ) return;
-		lock ( textureOwners )
+		if ( !collectedTextures.IsEmpty || !leases.Ended.IsEmpty )
 		{
-			while ( collectedTextures.TryDequeue( out var texture ) )
+			lock ( textureOwners )
 			{
-				if ( !textureOwners.Remove( texture ) ) continue;
-				if ( LetGoOfImage( texture ) ) CollectedBackingsFreed++;
-			}
+				while ( collectedTextures.TryDequeue( out var texture ) )
+				{
+					if ( !textureOwners.Remove( texture ) ) continue;
+					if ( LetGoOfImage( texture ) ) CollectedBackingsFreed++;
+				}
 
-			EndViewHolds();
+				EndViewHolds();
+			}
 		}
+
+		if ( CollectedBackingsFreed != before ) gpu.Breadcrumb( "collected backings destroyed:", CollectedBackingsFreed - before );
 	}
+
+	int fullCollectionsSeen;
+
+	/// <summary>A breadcrumb for each full collection that finished since the last frame: its finalizers free GPU memory next.</summary>
+	void NoteCollections()
+	{
+		var full = GC.CollectionCount( GC.MaxGeneration );
+		if ( full == fullCollectionsSeen ) return;
+		fullCollectionsSeen = full;
+		gpu.Breadcrumb( "full managed collections so far:", full );
+	}
+
+	/// <summary>Note something rare the engine did in the device's breadcrumbs, for a loss report (<see cref="GpuDevice.Breadcrumb"/>).</summary>
+	internal static void Breadcrumb( string what, long detail = 0 ) => (RenderBackend.Default as BorealisGpuRenderBackend)?.gpu.Breadcrumb( what, detail );
 
 	/// <summary>
 	/// A backend on a device of its own, introduced to the driver with Source 2's application and engine names so it gets
