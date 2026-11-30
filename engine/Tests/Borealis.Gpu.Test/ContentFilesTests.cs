@@ -55,11 +55,12 @@ public class ContentFilesTests
 	}
 
 	/// <summary>
-	/// Fallback folders (the rest of the engine's GAME search path: the menu's compiled files) are searched last: a folder
-	/// or a package's file the resolver finds wins over them, and what only they have is found there.
+	/// Fallback folders (the rest of the engine's GAME search path: the menu's compiled files) come after the folders, and
+	/// for a resource before a package's file the resolver finds, as the engine resolves one; a shader looks in the package
+	/// first, so a game's shadows the engine's. What only they have is found there.
 	/// </summary>
 	[TestMethod]
-	public void FallbacksAreSearchedLast()
+	public void FallbacksAreSearchedAfterTheFolders()
 	{
 		var folder = Path.Combine( Path.GetTempPath(), $"borealis-content-{Guid.NewGuid():N}" );
 		var loose = Path.Combine( folder, "loose" );
@@ -83,7 +84,9 @@ public class ContentFilesTests
 
 			Assert.AreEqual( 1, files.Fallbacks.Count, "a folder that isn't there isn't searched" );
 			Assert.AreEqual( "loose", System.Text.Encoding.UTF8.GetString( files.TryRead( "models/both.vmdl" ) ), "the folders win" );
-			Assert.AreEqual( packaged, files.Find( "models/packaged.vmdl" ), "a package's file wins" );
+			Assert.AreEqual( Path.GetFullPath( Path.Combine( menu, "models", "packaged.vmdl_c" ) ), Path.GetFullPath( files.Find( "models/packaged.vmdl" ) ), "a fallback's resource comes before a package's" );
+			Assert.AreEqual( packaged, files.Find( "models/packaged.vmdl", out var fromRoot ), "a package's comes first where a shader is looked for" );
+			Assert.IsFalse( fromRoot );
 			Assert.AreEqual( Path.GetFullPath( Path.Combine( menu, "models", "grass.vmdl_c" ) ), Path.GetFullPath( files.Find( "models/grass.vmdl" ) ), "what only a fallback has is found there" );
 			Assert.IsNull( files.Find( "models/none.vmdl" ) );
 		}
