@@ -230,9 +230,9 @@ public class MaterialReloadTests : GpuTest
 	[TestMethod]
 	public void RepeatedShaderReloadsKeepOneSetOfHolds()
 	{
-		// Content with no error material to fall back to, so it draws its own file's textures meanwhile; a game shader's
-		// compiled bytes to add
-		if ( ContentFiles.FindGame().TryRead( "shaders/ui_borderwrap.shader" ) is not { } compiled ) { Missing.Content( "No compiled game shader" ); return; }
+		// Content with no error material to fall back to, so it draws its own file's textures meanwhile; a vfx shader's
+		// compiled bytes to add (the test project's own: the game's shaders are all Slang)
+		if ( Fixtures.WithCompiledShaders().TryRead( "shaders/unlit.shader" ) is not { } compiled ) { Missing.Content( "No compiled vfx test shader" ); return; }
 		var empty = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-held-reload-{Guid.NewGuid():N}" );
 		System.IO.Directory.CreateDirectory( empty );
 		using var backend = new BackendDevice( Device, new ContentFiles( empty ) );
@@ -298,7 +298,7 @@ public class MaterialReloadTests : GpuTest
 	public void APendingStandInIsMadeOnceItsShaderIsReady()
 	{
 		using var backend = new BackendDevice( Device );
-		if ( ContentFiles.FindGame().TryRead( "shaders/ui_borderwrap.shader" ) is not { } compiled ) { Missing.Content( "No compiled game shader" ); return; }
+		if ( Fixtures.WithCompiledShaders().TryRead( "shaders/unlit.shader" ) is not { } compiled ) { Missing.Content( "No compiled vfx test shader" ); return; }
 		if ( !backend.Surfaces.HasConversions ) { Assert.Inconclusive( "no surfaces here" ); return; }
 		var shader = Borealis.Source2.Shaders.ShaderFile.ReadOutdated( EmbeddedSourceTests.Outdated( compiled, null ), "shaders/standin_pending_test.shader" );
 		if ( shader.Outdated is null || shader.Modes.Count == 0 ) { Assert.Inconclusive( "the shader isn't read as outdated" ); return; }

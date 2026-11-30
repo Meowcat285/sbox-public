@@ -192,8 +192,12 @@ public class ShaderFormatTests
 
 		var compiled = slang.Where( s => s.EndsWith( ".shader", StringComparison.OrdinalIgnoreCase ) ).Select( SlangOutput.PathOf ).Where( File.Exists ).ToList();
 		if ( compiled.Count > 0 ) Assert.IsTrue( compiled.TrueForAll( ShaderFormat.IsSlangCompiledFile ), "an offline compile is SLGC" );
-		var vcs = Directory.GetFiles( game, "*.shader_c", SearchOption.AllDirectories ).Take( 20 ).ToList();
-		Assert.IsFalse( vcs.Exists( ShaderFormat.IsSlangCompiledFile ), "a vfx .shader_c isn't" );
+
+		// A compiled file beside a vfx source is a vfx compile (Slang sources compile to .shader_c too, so which the first few
+		// files are depends on the folder's order)
+		var vcs = Directory.GetFiles( game, "*.shader_c", SearchOption.AllDirectories )
+			.Where( c => ShaderFormat.IsVfxSourceFile( c[..^SlangOutput.Suffix.Length] ) ).Take( 20 ).ToList();
+		Assert.IsFalse( vcs.Exists( ShaderFormat.IsSlangCompiledFile ), "a vfx .shader_c isn't: " + string.Join( ", ", vcs.Where( ShaderFormat.IsSlangCompiledFile ) ) );
 	}
 
 	[TestMethod]

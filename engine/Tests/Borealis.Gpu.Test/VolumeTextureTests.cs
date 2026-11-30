@@ -200,7 +200,7 @@ public class VolumeTextureTests : GpuTest
 			Layers = Layers,
 			Mips = 2,
 			Samples = 1,
-			Dimension = TextureDimension.Texture2D,
+			Dimension = TextureDimension.Texture2DArray,
 			Format = Format.RGBA8Unorm,
 			Usage = TextureUsage.Sampled | TextureUsage.CopyDestination | TextureUsage.CopySource,
 			Name = name,
