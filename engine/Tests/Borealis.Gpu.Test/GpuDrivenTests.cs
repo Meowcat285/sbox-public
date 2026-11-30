@@ -677,7 +677,9 @@ public class GpuDrivenTests : RenderGpuTest
 				var own = Frame( false );
 				var hits = backend.GpuDrivenPlanHits;
 				byte[] resident = null;
-				for ( int i = 0; i < 4 && backend.GpuDrivenPlanHits == hits; i++ ) resident = Frame( true );
+				// Until the main view's meshes are resident too: a shadow view's call can draw from its plan a frame before the main
+				// view's resident cull has its call to cull for (Lavapipe draws every cascade on the first resident frame)
+				for ( int i = 0; i < 8 && (backend.GpuDrivenPlanHits == hits || meshes.RunsFor( system.MainPass ).GpuDriven.Count > 0); i++ ) resident = Frame( true );
 				Assert.IsTrue( backend.GpuDrivenPlanHits > hits, $"{change}: a call drawn from a plan" );
 				Assert.IsTrue( aggregates.ResidentFor( system.MainPass ) is { MeshGroups.Count: > 0 }, $"{change}: the main view's list holds meshes" );
 				Assert.AreEqual( 0, meshes.RunsFor( system.MainPass ).GpuDriven.Count, $"{change}: the main view prepared none of them" );
