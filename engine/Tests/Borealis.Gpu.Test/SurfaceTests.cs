@@ -3385,6 +3385,66 @@ public class SurfaceTests : GpuTest
 	}
 
 	/// <summary>
+	/// A draw finds its material's record without the records' lock (<see cref="SurfaceRecords.LockFreeReads"/>) where it's
+	/// current: the same offset and buffer the lock gives, through a change of the material, the records growing into a new
+	/// buffer and starting again, and only while the record is the one at the material's version.
+	/// </summary>
+	[TestMethod]
+	public void RecordsFoundWithoutTheLockAreTheLocksRecords()
+	{
+		using var records = new SurfaceRecords( Device );
+		using var rock = new Rock();
+		var others = new List<Rock>();
+		try
+		{
+			void Same( string when )
+			{
+				SurfaceRecords.LockFreeReads = false;
+				var locked = records.Offset( rock, out var lockedBuffer );
+				SurfaceRecords.LockFreeReads = true;
+				var free = records.Offset( rock, out var freeBuffer );
+				Assert.AreEqual( locked, free, $"{when}: the offset" );
+				Assert.AreEqual( lockedBuffer, freeBuffer, $"{when}: the buffer" );
+				Assert.AreEqual( records.Buffer, freeBuffer, $"{when}: the records' buffer now" );
+			}
+
+			var first = records.Offset( rock );
+			Same( "written" );
+
+			rock.Tint = new Vector3( 0.2f, 0.4f, 0.6f );
+			var changed = records.Offset( rock );
+			Assert.AreNotEqual( first, changed, "a changed material's record is written again" );
+			Same( "changed" );
+
+			var before = records.Buffer;
+			for ( int i = 0; i < 12000; i++ )
+			{
+				var other = new Rock { Tint = new Vector3( i / 12000f, 0.5f, 0.5f ) };
+				others.Add( other );
+				records.Offset( other );
+			}
+
+			Assert.AreNotEqual( before, records.Buffer, "the records grew into a new buffer" );
+			Same( "grown" );
+
+			for ( int frame = 0; frame < SurfaceRecords.IdleFrames + 120; frame++ )
+			{
+				records.BeginFrame();
+				records.Offset( rock );
+			}
+
+			Assert.AreEqual( 1, records.Restarts );
+			Same( "started again" );
+			Assert.AreEqual( 0u, records.Offset( rock ), "written again at the start" );
+		}
+		finally
+		{
+			SurfaceRecords.LockFreeReads = true;
+			foreach ( var other in others ) other.Dispose();
+		}
+	}
+
+	/// <summary>
 	/// A draw whose material's record grows the records buffer binds the grown buffer, though earlier draws of the same pass
 	/// state bound the old one. Bound as the pass state first resolved it, the draws after the growth read past the old
 	/// buffer's end (a GPU page fault where it ended its memory block, a wrong material otherwise).

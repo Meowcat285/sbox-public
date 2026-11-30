@@ -4,6 +4,7 @@ using Sandbox.ShaderCompiler;
 using System.Collections.Concurrent;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using SurfaceManifestRequest = Borealis.Backend.SurfacePipelineManifest.Request;
 
@@ -1890,12 +1891,66 @@ internal sealed class SurfaceFeatures( ulong key, SpecializationConstant[] const
 /// </summary>
 internal sealed class SurfaceRecords( Device gpu ) : IDisposable
 {
-	sealed class Written
+	/// <summary>
+	/// A material's record. Its version, offset and generation are written under the records' lock between two moves of
+	/// <see cref="Sequence"/> (odd while they're being written), so a draw reads them without the lock (<see cref="TryCurrent"/>).
+	/// </summary>
+	internal sealed class Written
 	{
+		public SurfaceRecords Owner;
+		public int Sequence;
 		public int Version;
 		public uint Offset;
+		public int Generation;
 		public int Bytes;
 		public long Frame;
+
+		public void Set( int version, uint offset, int generation )
+		{
+			Volatile.Write( ref Sequence, Sequence + 1 );
+			Interlocked.MemoryBarrier();
+			Version = version;
+			Offset = offset;
+			Generation = generation;
+			Volatile.Write( ref Sequence, Sequence + 1 );
+		}
+	}
+
+	/// <summary>The buffer the records are in and its generation, replaced whole when the records move (<see cref="Grow"/>, a restart).</summary>
+	sealed class Place( BufferHandle buffer, int generation )
+	{
+		public readonly BufferHandle Buffer = buffer;
+		public readonly int Generation = generation;
+	}
+
+	Place place = new( default, 0 );
+
+	/// <summary>
+	/// Draws find a material's current record without the lock (on: the default), or take the lock for every draw (off), for
+	/// the benchmark's comparison.
+	/// </summary>
+	internal static bool LockFreeReads { get; set; } = true;
+
+	/// <summary>
+	/// <paramref name="material"/>'s record without the lock: when it was written at the material's version into the buffer
+	/// the records are in now. False when it wasn't, or was being written: the caller takes the lock.
+	/// </summary>
+	bool TryCurrent( SurfaceMaterial material, out uint offset, out BufferHandle holder )
+	{
+		offset = 0;
+		holder = default;
+		if ( Volatile.Read( ref material.RecordSlot ) is not Written known || known.Owner != this ) return false;
+		var now = Volatile.Read( ref place );
+		var before = Volatile.Read( ref known.Sequence );
+		if ( (before & 1) != 0 ) return false;
+		var version = known.Version;
+		offset = known.Offset;
+		var generation = known.Generation;
+		Interlocked.MemoryBarrier();
+		if ( Volatile.Read( ref known.Sequence ) != before || version != material.Version || generation != now.Generation ) return false;
+		known.Frame = Volatile.Read( ref frame );
+		holder = now.Buffer;
+		return true;
 	}
 
 	readonly Dictionary<SurfaceMaterial, Written> written = new( ReferenceEqualityComparer.Instance );
@@ -1929,6 +1984,7 @@ internal sealed class SurfaceRecords( Device gpu ) : IDisposable
 	/// </summary>
 	public uint Offset( SurfaceMaterial material, out BufferHandle holder )
 	{
+		if ( LockFreeReads && TryCurrent( material, out var current, out holder ) ) return current;
 		var asked = TimeLock ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
 		lock ( written )
 		{
@@ -1938,6 +1994,7 @@ internal sealed class SurfaceRecords( Device gpu ) : IDisposable
 			{
 				known.Frame = frame;
 				holder = buffer;
+				if ( known.Generation != place.Generation ) known.Set( version, known.Offset, place.Generation );
 				return known.Offset;
 			}
 
@@ -1951,9 +2008,13 @@ internal sealed class SurfaceRecords( Device gpu ) : IDisposable
 			record.CopyTo( gpu.Map( buffer )[(int)offset..] );
 			used += bytes;
 			BytesWritten += bytes;
-			known ??= written[material] = new Written();
-			known.Version = version;
-			known.Offset = offset;
+			if ( known is null )
+			{
+				known = written[material] = new Written { Owner = this };
+				Volatile.Write( ref material.RecordSlot, known );
+			}
+
+			known.Set( version, offset, place.Generation );
 			known.Bytes = bytes;
 			known.Frame = frame;
 			holder = buffer;
@@ -1978,6 +2039,9 @@ internal sealed class SurfaceRecords( Device gpu ) : IDisposable
 		buffer = grown;
 		size = next;
 		Grows++;
+
+		// Records found without the lock are read from the new buffer once they're written in it (or seen again under the lock)
+		Volatile.Write( ref place, new Place( buffer, place.Generation + 1 ) );
 	}
 
 	/// <summary>

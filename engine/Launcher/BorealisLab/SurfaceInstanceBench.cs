@@ -14,7 +14,8 @@ namespace Sandbox.BorealisLab;
 /// animated (every instance's tint set every frame) and copied (an eighth of the instances replaced by new copies every
 /// frame), each classic and GPU-driven. Prints per frame: <c>Render()</c> CPU ms, GPU ms (the frame's span of timed scopes),
 /// and for classic draws the surface records' bytes written, bytes copied by growth, growths and restarts, and the time
-/// recording threads waited for the records' lock. See docs/reference/borealis-materials.md.
+/// recording threads waited for the records' lock. <c>-compare-lock</c> runs classic draws finding their records with and
+/// without the lock (<see cref="SurfaceRecords.LockFreeReads"/>) too. See docs/reference/borealis-materials.md.
 /// </summary>
 internal static class SurfaceInstanceBench
 {
@@ -153,19 +154,22 @@ internal static class SurfaceInstanceBench
 			}
 
 			SurfaceRecords.TimeLock = true;
-			Console.WriteLine( "path | workload | CPU ms/frame | GPU ms/frame | record KB written/frame | KB copied by growth/frame | growths | restarts | lock wait ms/frame | records MB" );
+			var lockFree = Args.Has( "-compare-lock" ) ? new[] { true, false } : new[] { SurfaceRecords.LockFreeReads };
+			Console.WriteLine( "path | reads | workload | CPU ms/frame | GPU ms/frame | record KB written/frame | KB copied by growth/frame | growths | restarts | lock wait ms/frame | records MB" );
 			for ( int run = 0; run < runs; run++ )
 			{
 				foreach ( var driven in run % 2 == 0 ? (ReadOnlySpan<bool>)[false, true] : [true, false] )
-				{
-					backend.GpuDriven = driven;
-					foreach ( var workload in Enum.GetValues<Workload>() )
+					foreach ( var free in run % 2 == 0 ? lockFree : lockFree.Reverse().ToArray() )
 					{
-						var (written, copied, grows, restarts, wait) = (records.BytesWritten, records.BytesCopied, records.Grows, records.Restarts, records.LockWaitTicks);
-						var (cpu, gpuMs) = Frames( workload, frames );
-						Console.WriteLine( $"{(driven ? "GPU-driven" : "classic")} | {workload} | {cpu:F3} | {gpuMs:F3} | {(records.BytesWritten - written) / 1024.0 / frames:F1} | {(records.BytesCopied - copied) / 1024.0 / frames:F1} | {records.Grows - grows} | {records.Restarts - restarts} | {(records.LockWaitTicks - wait) * 1000.0 / Stopwatch.Frequency / frames:F4} | {records.Use.Size / 1048576.0:F1}" );
+						backend.GpuDriven = driven;
+						SurfaceRecords.LockFreeReads = free;
+						foreach ( var workload in Enum.GetValues<Workload>() )
+						{
+							var (written, copied, grows, restarts, wait) = (records.BytesWritten, records.BytesCopied, records.Grows, records.Restarts, records.LockWaitTicks);
+							var (cpu, gpuMs) = Frames( workload, frames );
+							Console.WriteLine( $"{(driven ? "GPU-driven" : "classic")} | {(free ? "lock-free" : "locked")} | {workload} | {cpu:F3} | {gpuMs:F3} | {(records.BytesWritten - written) / 1024.0 / frames:F1} | {(records.BytesCopied - copied) / 1024.0 / frames:F1} | {records.Grows - grows} | {records.Restarts - restarts} | {(records.LockWaitTicks - wait) * 1000.0 / Stopwatch.Frequency / frames:F4} | {records.Use.Size / 1048576.0:F1}" );
+						}
 					}
-				}
 			}
 
 			return 0;
@@ -173,6 +177,7 @@ internal static class SurfaceInstanceBench
 		finally
 		{
 			SurfaceRecords.TimeLock = false;
+			SurfaceRecords.LockFreeReads = true;
 			gpu.WaitIdle();
 			backend.PassTimer = null;
 			target?.Dispose();

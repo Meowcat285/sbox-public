@@ -210,6 +210,9 @@ public abstract class SurfaceMaterial : GpuMaterial, IStreamDependent
 	/// <summary>Moves on whenever a field changes.</summary>
 	public int Version => Volatile.Read( ref version );
 
+	/// <summary>Its record in a device's classic surface records (<see cref="SurfaceRecords"/>), found there without a lock.</summary>
+	internal object RecordSlot;
+
 	/// <summary>
 	/// Moves on when a field its render state or feature values read changes (<see cref="AffectsState"/>), a texture, or
 	/// <see cref="AlphaTest"/> and <see cref="TwoSided"/>; not when other values change. What's worked out from those
