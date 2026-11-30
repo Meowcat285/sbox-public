@@ -58,6 +58,9 @@ internal sealed partial class BackendContext
 
 		/// <summary>The frame's transforms' bindless slot, for a mesh draw's instances tested against a receiver mask; none otherwise.</summary>
 		public uint Transforms;
+		/// <summary>The cull dispatch's groups a row (a group a batch): <see cref="BackendDevice.CullRowGroups"/>.</summary>
+		public uint RowGroups;
+		public uint Pad0, Pad1, Pad2;
 	}
 
 	/// <summary><c>borealis_meshlet_cull_cs</c>'s <c>BorealisMeshletCull_t</c> (<see cref="HandFilledConstants"/>).</summary>
@@ -1368,6 +1371,7 @@ internal sealed partial class BackendContext
 				LodFadeNow = device.LodFadeNow,
 				LodFadeTicks = fades.Ticks,
 				Transforms = ReceiverMaskSlot( cull ) >= 0 && attributes.Get( TransformBufferName ) is GpuBuffer { Resource: BackendBuffer { Live: true } transformBuffer } ? (uint)Gpu.BindlessIndex( transformBuffer.Handle ) : uint.MaxValue,
+				RowGroups = (uint)device.CullRowGroups,
 			} );
 			cullAttributes.Clear();
 			cullAttributes.SetById( CullAttribute.Frame, frameBuffer );
@@ -1398,7 +1402,9 @@ internal sealed partial class BackendContext
 		{
 			var cullScope = timer?.Begin( r.List, ids ? "GPU-driven cull (ids)" : lists ? "GPU-driven cull (lists)" : "GPU-driven cull", PassTimer.ScopeKind.Own, count: false ) ?? -1;
 			r.List.Marker( "GPU-driven cull" );
-			cullDrawer.Dispatch( r.List, CullShader, cullAttributes, batchCount * 64, 1, 1 );
+			// A group a batch, in rows within the device's dispatch limits
+			var rowGroups = device.CullRowGroups;
+			cullDrawer.Dispatch( r.List, CullShader, cullAttributes, Math.Min( batchCount, rowGroups ) * 64, (batchCount + rowGroups - 1) / rowGroups, 1 );
 			r.List.Marker( "end GPU-driven cull" );
 			timer?.End( r.List, cullScope );
 		}
@@ -1409,6 +1415,7 @@ internal sealed partial class BackendContext
 			if ( dispatch ) r.List.Barrier( PipelineStage.ComputeShader, MemoryAccess.ShaderWrite, PipelineStage.DrawIndirect | PipelineStage.ComputeShader, MemoryAccess.IndirectRead | MemoryAccess.ShaderRead | MemoryAccess.ShaderWrite );
 			var compactScope = timer?.Begin( r.List, "GPU-driven compact", PassTimer.ScopeKind.Own, count: false ) ?? -1;
 			r.List.Marker( "GPU-driven compact" );
+			System.Threading.Interlocked.Increment( ref device.ForwardCompactions );
 
 			// The view's list of large fragments: none listed, then a group a fragment (the cull's arguments), each large one
 			// listed instead; then a group a part of each listed, to count, decide and copy
@@ -1418,7 +1425,7 @@ internal sealed partial class BackendContext
 			if ( large )
 			{
 				r.List.Barrier( PipelineStage.ComputeShader | PipelineStage.DrawIndirect, MemoryAccess.ShaderRead | MemoryAccess.ShaderWrite | MemoryAccess.IndirectRead, PipelineStage.Transfer, MemoryAccess.TransferWrite );
-				r.List.UpdateBuffer<uint>( largeList, [0u, 1u, 1u, (uint)visibility.CompactParts, 0u, 1u, 1u, 0u, (uint)visibility.CompactLargeFragments, (uint)CompactBitsParts( visibility.CompactParts ), 0u, 0u] );
+				r.List.UpdateBuffer<uint>( largeList, [0u, 1u, 1u, (uint)Math.Min( visibility.CompactParts, device.CompactPartLimit ), 0u, 1u, 1u, 0u, (uint)visibility.CompactLargeFragments, (uint)CompactBitsParts( visibility.CompactParts ), 0u, 0u] );
 				r.List.Barrier( PipelineStage.Transfer, MemoryAccess.TransferWrite, PipelineStage.ComputeShader, MemoryAccess.ShaderRead | MemoryAccess.ShaderWrite );
 			}
 

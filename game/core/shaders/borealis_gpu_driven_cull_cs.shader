@@ -50,6 +50,10 @@ cbuffer BorealisGpuDrivenCull_t
 	uint g_nCullLodFadeNow;		// this frame's stamp for LOD fades: time in ticks of 1/256 s (bits 0-13) and frame (bits 14-23) (sbox/lod_fade.slangh)
 	uint g_nCullLodFadeTicks;	// how long a LOD fade lasts, in ticks; 0: LODs switch at once
 	uint g_nCullTransforms;	// bindless slot of the frame's transforms (g_TransformBuffer), for a mesh draw's instances against a receiver mask; else None
+	uint g_nCullRowGroups;		// the dispatch's groups a row: a group per batch, in rows within the device's dispatch limits
+	uint g_nCullPad0;
+	uint g_nCullPad1;
+	uint g_nCullPad2;
 };
 
 groupshared uint g_nGroupSurvivors;
@@ -104,7 +108,7 @@ uint TakeSlot( uint nRun )
 [numthreads( 64, 1, 1 )]
 [shader( "compute" )] void MainCs( uint3 vGroupId : SV_GroupID, uint nThread : SV_GroupIndex )
 {
-	uint nBatch = vGroupId.x;
+	uint nBatch = vGroupId.y * g_nCullRowGroups + vGroupId.x;
 	if ( nBatch >= g_nCullBatches )
 		return;
 

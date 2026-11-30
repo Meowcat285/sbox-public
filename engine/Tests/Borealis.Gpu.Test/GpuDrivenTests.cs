@@ -3777,11 +3777,11 @@ public class GpuDrivenTests : RenderGpuTest
 	}
 
 	/// <summary>
-	/// A prepass whose meshlet pass asks for more copy jobs than a call may take (three), with its copy dispatch narrowed to
-	/// rows of two groups, and a call of more fragments than a dispatch may list: the fragments past the room draw whole, so the
-	/// frame is the one drawn with room; the jobs buffer counts every job asked for, past the limit, while the copy
-	/// dispatch's groups stay within the rows the limit allows; and the call over the listing limit lists nothing and draws
-	/// the same frame.
+	/// A prepass's meshlet copy jobs in narrowed rows and past their room, and a call of more fragments than a dispatch may
+	/// list. With room for exactly the jobs asked for in rows of one group, the copy runs a row a job and the frame (its
+	/// compacted indices zeroed first) is the one drawn in one row. With one job less room in rows of two, every job asked for
+	/// is counted while the dispatch covers only the room's rows, and the fragments without room draw whole, the same frame.
+	/// A call over the listing limit runs neither the meshlet pass nor forward's compaction, and draws the same frame.
 	/// </summary>
 	[TestMethod]
 	public void MeshletJobsPastTheirRoomDrawWhole()
@@ -3891,26 +3891,230 @@ public class GpuDrivenTests : RenderGpuTest
 			Assert.IsTrue( asked.Asked > 3, $"the cans' meshlets left copy jobs ({asked.Asked})" );
 			Assert.AreEqual( (asked.Asked, 1u, 1u), (asked.X, asked.Y, asked.Z), "with room, a group per job in one row" );
 
-			// Room for three jobs in rows of two: the rest draw whole
-			backend.MeshletJobLimit = 3;
+			// The view's compacted indices zeroed before a frame, so only indices this frame's copy wrote draw: what an earlier
+			// frame copied to the same place can't stand in for a row the copy left out
+			void ZeroCompacted()
+			{
+				var list = Device.BeginCommandList( QueueType.Graphics, "Zero the meshlet compacted indices" );
+				list.Barrier( PipelineStage.AllCommands, MemoryAccess.MemoryRead | MemoryAccess.MemoryWrite, PipelineStage.Transfer, MemoryAccess.TransferWrite );
+				foreach ( var (_, state) in (IEnumerable<KeyValuePair<object, BackendDevice.VisibilityView>>)views.GetValue( backend ) )
+				{
+					if ( state.PrepassCompacted.IsValid ) list.FillBuffer( state.PrepassCompacted, 0 );
+					if ( state.PrepassCompacted16.IsValid ) list.FillBuffer( state.PrepassCompacted16, 0 );
+				}
+				list.Barrier( PipelineStage.Transfer, MemoryAccess.TransferWrite, PipelineStage.AllCommands, MemoryAccess.MemoryRead | MemoryAccess.MemoryWrite );
+				Device.Wait( Device.Submit( list ) );
+			}
+
+			// How many of the jobs a frame left copied indices to their destination: each job (destination, source, indices,
+			// page with bit 31 for 32-bit indices) read back, then its destination range, which ZeroCompacted cleared before
+			(int Jobs, int Copied) CopiedJobs( uint count )
+			{
+				var state = ((IEnumerable<KeyValuePair<object, BackendDevice.VisibilityView>>)views.GetValue( backend )).Single( v => v.Value.MeshletJobs.IsValid ).Value;
+				var jobBytes = 16 + count * 16;
+				var readback = Device.CreateBuffer( new BufferInfo { Size = jobBytes, Memory = MemoryLocation.Readback, Name = "Meshlet jobs" } );
+				var list = Device.BeginCommandList( QueueType.Graphics, "Read the meshlet jobs" );
+				list.Barrier( PipelineStage.AllCommands, MemoryAccess.MemoryWrite, PipelineStage.Transfer, MemoryAccess.TransferRead );
+				list.CopyBuffer( state.MeshletJobs, 0, readback, 0, jobBytes );
+				list.Barrier( PipelineStage.Transfer, MemoryAccess.TransferWrite, PipelineStage.Host, MemoryAccess.HostRead );
+				Device.Wait( Device.Submit( list ) );
+				var jobs = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>( Device.Map( readback ) ).ToArray();
+				Device.Destroy( readback );
+
+				var (total, copied) = (0, 0);
+				for ( int j = 0; j < count; j++ )
+				{
+					var (destination, indices, page) = (jobs[4 + j * 4], jobs[4 + j * 4 + 2], jobs[4 + j * 4 + 3]);
+					if ( indices == 0 ) continue;
+					total++;
+					var wide = (page & 0x80000000u) != 0;
+					var (buffer, at, bytes) = wide ? (state.PrepassCompacted, destination * 4L, indices * 4L) : (state.PrepassCompacted16, destination / 2 * 4L, (indices + 1) / 2 * 4L);
+					var range = Device.CreateBuffer( new BufferInfo { Size = bytes, Memory = MemoryLocation.Readback, Name = "Meshlet job's indices" } );
+					list = Device.BeginCommandList( QueueType.Graphics, "Read a meshlet job's indices" );
+					list.CopyBuffer( buffer, at, range, 0, bytes );
+					list.Barrier( PipelineStage.Transfer, MemoryAccess.TransferWrite, PipelineStage.Host, MemoryAccess.HostRead );
+					Device.Wait( Device.Submit( list ) );
+					if ( Device.Map( range ).ToArray().Any( b => b != 0 ) ) copied++;
+					Device.Destroy( range );
+				}
+				return (total, copied);
+			}
+
+			// Room for exactly the jobs asked for, a group a row: every job after the first is copied by a row of its own
+			backend.MeshletJobLimit = (int)asked.Asked;
+			backend.MeshletCopyWidth = 1;
+			Frame();
+			ZeroCompacted();
+			var rows = Frame();
+			var rowJobs = Jobs();
+			Assert.AreEqual( (asked.Asked, 1u, asked.Asked, 1u), rowJobs, "a group a row, a row a job" );
+			var (jobsWritten, jobsCopied) = CopiedJobs( asked.Asked );
+			Assert.IsTrue( jobsWritten > 1, $"several jobs had indices to copy ({jobsWritten})" );
+			Assert.AreEqual( jobsWritten, jobsCopied, "every row's job copied its indices" );
+			Assert.IsTrue( Same( roomy, rows ), $"and every row's job copied its meshlet ({Differences( roomy, rows )})" );
+
+			// One job less room than asked for, in rows of two: those past the room draw whole, the dispatch covers the jobs
+			// that fit and no more (the asked count passes the room)
+			backend.MeshletJobLimit = (int)asked.Asked - 1;
 			backend.MeshletCopyWidth = 2;
 			Frame();
+			ZeroCompacted();
 			var tight = Frame();
 			var held = Jobs();
-			Assert.IsTrue( held.Asked > 3, $"more jobs were asked for than there's room for ({held.Asked})" );
-			Assert.IsTrue( held.X <= 2 && held.Y <= 2 && held.Z == 1, $"the copy dispatch stays within its rows ({held.X} x {held.Y} x {held.Z} for {held.Asked} asked)" );
-			Assert.IsTrue( held.X * held.Y >= 1, "and copies the jobs that fit" );
+			Assert.AreEqual( asked.Asked, held.Asked, "every job asked for is counted, past the room" );
+			Assert.IsTrue( held.X <= 2 && held.Z == 1 && held.Y <= asked.Asked / 2, $"the copy dispatch stays within the room's rows ({held.X} x {held.Y} x {held.Z} for {held.Asked} asked)" );
+			Assert.IsTrue( held.Y >= 1 && held.X >= 1, $"and copies the jobs that fit ({held.X} x {held.Y})" );
 			Assert.IsTrue( Same( roomy, tight ), $"the fragments without room drew whole, as they'd have drawn kept ({Differences( roomy, tight )})" );
 
 			// A call of more fragments than a dispatch may list lists none: no meshlet pass, the same frame
 			backend.MeshletJobLimit = BackendDevice.MeshletJobCapacity;
 			backend.MeshletCopyWidth = 1 << 15;
+			var (passes, compactions) = (backend.MeshletPasses, backend.ForwardCompactions);
+			Frame();
+			Assert.IsTrue( backend.ForwardCompactions > compactions, "below the limit, forward compacts its listed fragments" );
 			backend.ListedFragmentLimit = cans.Count - 1;
-			var passes = backend.MeshletPasses;
+			(passes, compactions) = (backend.MeshletPasses, backend.ForwardCompactions);
 			Frame();
 			var unlisted = Frame();
-			Assert.AreEqual( passes, backend.MeshletPasses, "the call over the limit listed nothing" );
+			Assert.AreEqual( passes, backend.MeshletPasses, "the call over the limit ran no meshlet pass" );
+			Assert.AreEqual( compactions, backend.ForwardCompactions, "and forward compacted nothing" );
 			Assert.IsTrue( Same( roomy, unlisted ), $"and drew its fragments whole ({Differences( roomy, unlisted )})" );
+			Assert.AreEqual( 0, Device.ValidationErrors, "no validation errors" );
+		}
+		finally
+		{
+			Device.WaitIdle();
+			RenderHost.Current = previousHost;
+		}
+	}
+
+	/// <summary>
+	/// The cull's and forward compaction's dispatches within their limits. Walls of over 4,096 triangles a fragment go to
+	/// forward's list of large fragments; with less room for their parts than they ask for, the large list counts every part
+	/// asked for while the parts' dispatch covers only those that fit, and the fragments without room take their own groups:
+	/// the frame is the one drawn with room. Then with the cull narrowed to a group a row, every batch (many small aggregates
+	/// and the walls) is culled in a row of its own: the same frame again.
+	/// </summary>
+	[TestMethod]
+	public void CullRowsAndCompactionPartsStayWithinTheirRoom()
+	{
+		// Not resident: each call culls its own batches (the resident cull is a thread an entry, not a group a batch)
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, GpuDrivenResident = false, GpuDrivenResidentCull = false };
+		RequireGpuDrivenDepth( backend );
+
+		var previousHost = RenderHost.Current;
+		RenderHost.Current = new BackendRenderHost( backend );
+		try
+		{
+			using var system = new RenderSystem { ParallelRecording = false };
+			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 4, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Compaction parts test" );
+
+			var world = new RenderWorld();
+			world.Lighting.SunDirection = new Vector3( 0.5f, 0.35f, -0.8f ).Normal;
+			world.Lighting.SunColor = new Color( 1.25f, 1.15f, 1.0f );
+			world.Lighting.AmbientColor = new Color( 0.12f, 0.15f, 0.2f, 1 );
+			world.Lighting.SunShadowCascades = 0;
+
+			// Six walls facing the camera, a fragment each of 72 x 36 quads (5,184 triangles), in one mesh
+			const int walls = 6, across = 72, up = 36;
+			var vertices = new List<MeshVertex>();
+			var indices = new List<uint>();
+			var wallFragments = new AggregateObject.FragmentDraw[walls];
+			for ( int w = 0; w < walls; w++ )
+			{
+				var origin = new Vector3( 400 + (w % 2) * 300, (w / 2 - 1) * 260 - 110, -60 );
+				var (first, firstVertex) = (indices.Count, (uint)vertices.Count);
+				for ( int j = 0; j <= up; j++ )
+					for ( int i = 0; i <= across; i++ )
+						vertices.Add( new MeshVertex( origin + new Vector3( 0, i * 3f, j * 4f ), Vector3.Backward, new Vector2( i / (float)across, j / (float)up ) ) );
+				for ( int j = 0; j < up; j++ )
+					for ( int i = 0; i < across; i++ )
+					{
+						var a = firstVertex + (uint)(j * (across + 1) + i);
+						var b = a + (uint)(across + 1);
+						indices.AddRange( [a, b, a + 1, a + 1, b, b + 1] );
+					}
+				wallFragments[w] = new AggregateObject.FragmentDraw
+				{
+					Transform = Matrix3x4.Identity,
+					BoundsMin = origin - new Vector3( 1, 0, 0 ),
+					BoundsMax = origin + new Vector3( 1, across * 3f, up * 4f ),
+					DrawTint = Vector3.One,
+					Args = new GpuBuffer.IndirectDrawIndexedArguments { IndexCount = (uint)(indices.Count - first), InstanceCount = 1, FirstIndex = (uint)first, BaseVertex = 0, FirstInstance = (uint)w },
+				};
+			}
+			var wallMesh = BackendMesh.Create( backend, vertices.ToArray(), indices.ToArray(), backend.CreateMaterial( "Compaction parts walls", new Color( 0.6f, 0.55f, 0.5f ) ), "Walls" );
+			world.Add( new AggregateObject( wallMesh, wallFragments ) { IsStatic = true } );
+
+			// And many small batches: an aggregate of boxes per row, each its own batch
+			for ( int row = 0; row < 8; row++ )
+			{
+				var (boxes, fragments) = Boxes( backend, backend.CreateMaterial( $"Compaction parts boxes {row}", new Color( 0.2f + row * 0.08f, 0.5f, 0.7f ) ), -300 + row * 85 );
+				world.Add( new AggregateObject( boxes, fragments ) { IsStatic = true } );
+			}
+
+			var view = new RenderView { Name = "Compaction parts test", FieldOfView = 70, ZNear = 4, ZFar = 8000, ClearColor = new Color( 0.3f, 0.4f, 0.5f ), Viewport = new Rect( 0, 0, Width, Height ) };
+			view.Position = new Vector3( -250, 0, 60 );
+			view.Rotation = Rotation.LookAt( new Vector3( 1, 0, -0.05f ) );
+
+			byte[] Frame()
+			{
+				backend.BeginFrame();
+				RenderHost.Current.NextFrame();
+				system.Render( world, view, target );
+				Device.WaitIdle();
+				var (texture, layout) = BackendDevice.Unwrap( target.Resolved );
+				var pixels = ReadBack( texture, layout );
+				BackendDevice.SetLayout( target.Resolved, ImageLayout.CopySource );
+				return pixels;
+			}
+
+			// The view's large list header: the parts' dispatch (X, Y, Z), the room, and (word 10) the parts asked for
+			var views = typeof( BackendDevice ).GetField( "visibilityViews", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance );
+			Assert.IsNotNull( views, "BackendDevice keeps its views' visibility in a field named visibilityViews" );
+			(uint X, uint Y, uint Z, uint Room, uint Asked) Large()
+			{
+				var headers = new List<(uint, uint, uint, uint, uint)>();
+				foreach ( var (_, state) in (IEnumerable<KeyValuePair<object, BackendDevice.VisibilityView>>)views.GetValue( backend ) )
+				{
+					if ( !state.CompactLarge.IsValid ) continue;
+					var readback = Device.CreateBuffer( new BufferInfo { Size = 48, Memory = MemoryLocation.Readback, Name = "Large list header" } );
+					var list = Device.BeginCommandList( QueueType.Graphics, "Read the large list header" );
+					list.Barrier( PipelineStage.AllCommands, MemoryAccess.MemoryWrite, PipelineStage.Transfer, MemoryAccess.TransferRead );
+					list.CopyBuffer( state.CompactLarge, 0, readback, 0, 48 );
+					list.Barrier( PipelineStage.Transfer, MemoryAccess.TransferWrite, PipelineStage.Host, MemoryAccess.HostRead );
+					Device.Wait( Device.Submit( list ) );
+					var words = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>( Device.Map( readback ) );
+					headers.Add( (words[0], words[1], words[2], words[3], words[10]) );
+					Device.Destroy( readback );
+				}
+				Assert.AreEqual( 1, headers.Count, "one view compacted large fragments" );
+				return headers[0];
+			}
+
+			for ( int i = 0; i < 6; i++ ) Frame();
+			var roomy = Frame();
+			var asked = Large();
+			Assert.IsTrue( asked.Asked >= walls * 2, $"the walls' parts were listed ({asked.Asked})" );
+			Assert.AreEqual( (asked.Asked, 1u, 1u), (asked.X, asked.Y, asked.Z), "with room, a group a part" );
+
+			// Room for one part less than asked for: the last wall to ask takes its own group
+			backend.CompactPartLimit = (int)asked.Asked - 1;
+			Frame();
+			var tight = Frame();
+			var held = Large();
+			Assert.AreEqual( asked.Asked - 1, held.Room, "the room was narrowed" );
+			Assert.AreEqual( asked.Asked, held.Asked, "every part asked for is counted, past the room" );
+			Assert.IsTrue( held.X <= held.Room && held.X > 0 && (held.Y, held.Z) == (1u, 1u), $"the parts' dispatch covers only the parts that fit ({held.X} of {held.Room})" );
+			Assert.IsTrue( Same( roomy, tight ), $"the wall without room drew from its own group, the same frame ({Differences( roomy, tight )})" );
+
+			// The cull a group a row: every batch in a row of its own
+			backend.CompactPartLimit = int.MaxValue;
+			backend.CullRowGroups = 1;
+			Frame();
+			var rows = Frame();
+			Assert.IsTrue( Same( roomy, rows ), $"every batch was culled from its own row ({Differences( roomy, rows )})" );
+			Assert.IsTrue( backend.ResidentCullCalls == 0, "each call culled its own batches" );
 			Assert.AreEqual( 0, Device.ValidationErrors, "no validation errors" );
 		}
 		finally

@@ -75,6 +75,10 @@ cbuffer BorealisGpuDrivenCull_t
 	uint g_nCullLodFadeNow;
 	uint g_nCullLodFadeTicks;
 	uint g_nCullTransforms;
+	uint g_nCullRowGroups;		// the cull's (borealis_gpu_driven_cull_cs)
+	uint g_nCullPad0;
+	uint g_nCullPad1;
+	uint g_nCullPad2;
 };
 
 static const uint None = 0xffffffffu;
@@ -116,9 +120,10 @@ static const uint GroupSize = 256;
 // Triangles a group scans at once: a fragment of more goes in the list of large fragments
 static const uint Chunk = GroupSize * Batch;
 
-// The list of large fragments (g_Large): the parts' dispatch arguments (a group a part: the parts listed, 1, 1) and the
-// parts it has room for; the decision's (a thread a fragment: its groups, 1, 1) and the fragments listed; the fragments it
-// has room for and three words. Then each part (its fragment's number times MaxParts, plus the part's); then per fragment
+// The list of large fragments (g_Large): the parts' dispatch arguments (a group a part: the parts listed that fit, 1, 1)
+// and the parts it has room for; the decision's (a thread a fragment: its groups, 1, 1) and the fragments listed; the
+// fragments it has room for, the first parts with bits, the parts asked for (which may pass the room) and a word. The
+// dispatches' counts stay within the room, so within the device's dispatch limits. Then each part (its fragment's number times MaxParts, plus the part's); then per fragment
 // its entry (None: taken by its own group after all), owned triangles, where its copy starts (None: drawn whole or not at
 // all), a word, and each part's owned triangles. Sized to the view (BackendDevice.CompactLargeFor): where it's full a
 // fragment takes its own group
@@ -453,12 +458,17 @@ void PartRange( Fragment f, uint nParts, uint nPart, out uint nLo, out uint nHi 
 			uint nPartCapacity = PartCapacity();
 			uint nLarge, nFirst = nPartCapacity;
 			g_Large.InterlockedAdd( 28, 1, nLarge );
-			if ( nLarge % GroupSize == 0 )
-				g_Large.InterlockedAdd( 16, 1 );
 			if ( nLarge < LargeCapacity() )
 			{
-				g_Large.InterlockedAdd( 0, nParts, nFirst );
+				if ( nLarge % GroupSize == 0 )
+					g_Large.InterlockedAdd( 16, 1 );
+				g_Large.InterlockedAdd( 40, nParts, nFirst );
 				bool bRoom = nFirst <= nPartCapacity && nParts <= nPartCapacity - nFirst;
+				if ( bRoom )
+				{
+					uint nBefore;
+					g_Large.InterlockedMax( 0, nFirst + nParts, nBefore );
+				}
 				g_Large.Store( LargeRecord( nLarge ), bRoom ? nEntry : None );
 				g_Large.Store( LargeRecord( nLarge ) + 4, 0 );
 				if ( !bRoom )

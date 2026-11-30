@@ -495,6 +495,15 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// <summary>Calls that ran the meshlet pass (<c>borealis_meshlet_cull_cs</c>'s test and copy), for tests.</summary>
 	internal long MeshletPasses;
 
+	/// <summary>Calls whose forward pass compacted its listed fragments (<c>borealis_gpu_driven_compact_cs</c>), for tests.</summary>
+	internal long ForwardCompactions;
+
+	/// <summary>
+	/// Parts of large fragments a forward compaction may list, at most its view's room (<see cref="VisibilityView.CompactParts"/>):
+	/// tests lower it to overflow it. The parts asked for past it take their fragments' own groups.
+	/// </summary>
+	internal int CompactPartLimit { get; set; } = int.MaxValue;
+
 	/// <summary>Marks left out by <see cref="MergedMarks"/>: a resident call's ids marked with the next call's, for tests.</summary>
 	internal long MarksMerged;
 
@@ -858,6 +867,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		Gpu = gpu;
 		Uploads = new UploadBudget( gpu );
 		MeshletCopyWidth = meshletCopyWidth;
+		CullRowGroups = cullRowGroups;
 		ListedFragmentLimit = (int)Math.Min( int.MaxValue, gpu.Capabilities.MaxComputeGroups.X );
 		workItems = new WorkerLifetime( gpu, "backend work item" );
 		SurfacePassBindings = !HasSwitch( "-no-pass-bindings" );
@@ -3785,6 +3795,17 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 		set => meshletCopyWidth = Math.Clamp( value, 1, (int)Math.Min( 1u << 15, Gpu.Capabilities.MaxComputeGroups.X ) );
 	}
 	int meshletCopyWidth = 1 << 15;
+
+	/// <summary>
+	/// The GPU-driven cull's groups a row (a group a batch): a call of more batches culls in several rows, so none passes the
+	/// device's X limit. Tests narrow it.
+	/// </summary>
+	internal int CullRowGroups
+	{
+		get => cullRowGroups;
+		set => cullRowGroups = Math.Clamp( value, 1, (int)Math.Min( 1u << 15, Gpu.Capabilities.MaxComputeGroups.X ) );
+	}
+	int cullRowGroups = 1 << 15;
 
 	/// <summary>
 	/// The most fragments a GPU-culled call lists for forward's compaction or the meshlet pass, which run a group per listed
