@@ -509,8 +509,8 @@ internal class ConsoleWidget : Widget
 	{
 		const int MaxDisplayedLines = 1000;
 
-		// Store these here again (it doesn't fucking matter), we do a 1 <-> 1 of the blocks to events
-		static List<LogEvent> Events = new( MaxDisplayedLines );
+		// One per text block, this output's own: the history every console filters is ConsoleWidget.Events
+		readonly ConsoleLines Events = new( MaxDisplayedLines );
 
 		public List<string> FilterTerms { get; set; }
 
@@ -539,34 +539,44 @@ internal class ConsoleWidget : Widget
 		{
 			ThreadSafe.AssertIsMainThread();
 
+			FlushRepeats();
+
 			Events.Add( e );
 
 			AppendHtml( html );
-
-			if ( Events.Count > MaxDisplayedLines )
-			{
-				Events.RemoveAt( 0 );
-			}
 		}
 
 		public void AddEvent( LogEvent e )
 		{
 			ThreadSafe.AssertIsMainThread();
 
-			var lastEvent = Events.LastOrDefault();
-			if ( lastEvent.Message == e.Message && lastEvent.Logger == e.Logger && lastEvent.Stack == e.Stack )
-			{
-				e.Repeats = lastEvent.Repeats + 1;
+			// A repeat of the last line only counts here. Rewriting the line for each (a native assert logged dozens of times a
+			// frame) laid the document out again every time; it's rewritten once a frame instead
+			if ( Events.Repeat( e ) )
+				return;
 
-				var cursor = GetCursorAtBlock( Events.Count() - 1 );
-				cursor.SelectBlockUnderCursor();
-				cursor.RemoveSelectedText();
-				cursor.deleteChar();
-				(cursor as IDisposable).Dispose();
+			AddEvent( LineHtml( e ), e );
+		}
 
-				Events.RemoveAt( Events.Count() - 1 );
-			}
+		/// <summary>
+		/// Rewrite the last line with the repeats counted since it was written.
+		/// </summary>
+		[EditorEvent.Frame]
+		protected void FlushRepeats()
+		{
+			if ( !Events.TakeRepeat( out var e ) ) return;
 
+			var cursor = GetCursorAtBlock( Events.Count );
+			cursor.SelectBlockUnderCursor();
+			cursor.RemoveSelectedText();
+			cursor.deleteChar();
+			(cursor as IDisposable).Dispose();
+
+			AddEvent( LineHtml( e ), e );
+		}
+
+		string LineHtml( LogEvent e )
+		{
 			var textcolor = "#ccc";
 
 			if ( e.Level == LogLevel.Warn ) textcolor = "#ff9770";
@@ -596,7 +606,7 @@ internal class ConsoleWidget : Widget
 				$"<span style=\"color: {textcolor}\">&nbsp;{message}</span>" +
 				$"</div>";
 
-			AddEvent( html, e );
+			return html;
 		}
 
 		private string HighlightFilterText( string str )
