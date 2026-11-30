@@ -27,9 +27,10 @@ public class MaterialShaderDependencyTests
 	public void WhatAMaterialReadsOfItsShaderAndHeaders()
 	{
 		var folder = Path.Combine( Path.GetTempPath(), $"material-dependency-{Guid.NewGuid():N}" );
-		var first = Path.Combine( folder, "first|root" );
+		// The first root has no shaders folder yet: a creator's first override makes it
+		var first = Path.Combine( folder, "first" );
 		var second = Path.Combine( folder, "second" );
-		Directory.CreateDirectory( Path.Combine( first, "shaders" ) );
+		Directory.CreateDirectory( first );
 		Directory.CreateDirectory( Path.Combine( second, "shaders", "lib" ) );
 		Directory.CreateDirectory( Path.Combine( second, "shaders", "test" ) );
 		var check = SlangMaterialCompiler.SourcesCheckMs;
@@ -45,7 +46,6 @@ public class MaterialShaderDependencyTests
 
 			var (name, fingerprint) = SlangMaterialCompiler.ShaderDependency( module, roots, features, out var sources );
 			Assert.AreEqual( fingerprint, SlangMaterialCompiler.ShaderFingerprint( sources, name ), "unchanged" );
-			Assert.AreEqual( 5, name.Split( '|' ).Length, $"the root's separator is escaped ({name})" );
 
 			// Code alone: the material reads the same
 			File.WriteAllText( module, Module.Replace( "return 1;", "return 0.5;" ) );
@@ -56,8 +56,9 @@ public class MaterialShaderDependencyTests
 			var edited = SlangMaterialCompiler.ShaderFingerprint( sources, name );
 			Assert.AreNotEqual( fingerprint, edited, "a header edit that changes what it reads moves it" );
 
-			// A header found in front of the one it read, in the first root
+			// A header found in front of the one it read, in the first root's shaders folder made only now
 			(name, fingerprint) = SlangMaterialCompiler.ShaderDependency( module, roots, features, out sources );
+			Assert.AreEqual( fingerprint, SlangMaterialCompiler.ShaderFingerprint( sources, name ) );
 			Directory.CreateDirectory( Path.Combine( first, "shaders", "lib" ) );
 			File.WriteAllText( Path.Combine( first, "shaders", "lib", "inputs.slangh" ), Header( "Uv" ) );
 			Assert.AreNotEqual( fingerprint, SlangMaterialCompiler.ShaderFingerprint( sources, name ), "a header in front of it moves it" );
@@ -65,6 +66,60 @@ public class MaterialShaderDependencyTests
 		finally
 		{
 			SlangMaterialCompiler.SourcesCheckMs = check;
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// A material's compiled file isn't adopted into a build (its edit info names its shader alone, not the headers its
+	/// special dependency covers): the adopt job fails at once, so the build compiles it and records that dependency. Other
+	/// sources are still adopted.
+	/// </summary>
+	[TestMethod]
+	public void MaterialsAreCompiledRatherThanAdopted()
+	{
+		Assert.IsFalse( ContentCompilerHost.Adoptable( "/content/materials/rock.vmat" ) );
+		Assert.IsFalse( ContentCompilerHost.Adoptable( "/content/materials/ROCK.VMAT" ) );
+		Assert.IsTrue( ContentCompilerHost.Adoptable( "/content/textures/rock.vtex" ) );
+
+		var folder = Path.Combine( Path.GetTempPath(), $"material-adopt-{Guid.NewGuid():N}" );
+		Directory.CreateDirectory( folder );
+		try
+		{
+			var material = Path.Combine( folder, "rock.vmat" );
+			File.WriteAllText( material, "" );
+			Assert.IsFalse( ContentCompilerHost.RunJob( "adopt", material, null, folder, Path.Combine( folder, "report.txt" ), [] ), "not adopted" );
+			Assert.IsFalse( File.Exists( Path.Combine( folder, "report.txt" ) ), "nothing ran" );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// A root whose path has the name's separator in it (<c>|</c>, which Linux allows, never made here): its dependency's name
+	/// keeps it as one part, and reads back to the same roots, so the recorded fingerprint answers.
+	/// </summary>
+	[TestMethod]
+	public void ASeparatorInARootsPathReadsBack()
+	{
+		var folder = Path.Combine( Path.GetTempPath(), $"material-dependency-{Guid.NewGuid():N}" );
+		Directory.CreateDirectory( Path.Combine( folder, "shaders", "lib" ) );
+		try
+		{
+			var module = Path.Combine( folder, "shaders", "dependency_test.shader" );
+			File.WriteAllText( module, Module );
+			File.WriteAllText( Path.Combine( folder, "shaders", "lib", "inputs.slangh" ), Header( "LowPrecisionUv" ) );
+			List<string> roots = [Path.Combine( folder, "odd|root%7C" ), folder];
+
+			var (name, fingerprint) = SlangMaterialCompiler.ShaderDependency( module, roots, new Dictionary<string, int>(), out var sources );
+			Assert.AreEqual( 5, name.Split( '|' ).Length, $"each root one part ({name})" );
+			Assert.AreEqual( fingerprint, SlangMaterialCompiler.ShaderFingerprint( sources, name ), "the same roots read back" );
+			Assert.AreEqual( "odd|root%7C", Uri.UnescapeDataString( SlangMaterialCompiler.EscapeName( "odd|root%7C" ) ) );
+		}
+		finally
+		{
 			Directory.Delete( folder, true );
 		}
 	}

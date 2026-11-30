@@ -55,18 +55,22 @@ internal class SlangMaterialCompiler : ResourceCompiler
 		// A name standing for another shader (complex for standard) compiles as that one's material
 		shader = standsFor;
 		var relative = Context.RelativePath.Replace( '\\', '/' );
-		Context.AddCompileReference( shader );
 
 		var (module, _) = Module( modulePath, roots );
 		var inputs = Inputs( module, material.Features );
 
 		// The build compiles the material again when what it reads of the shader changes, not whenever the shader's bytes
-		// do: an edit to its code alone makes the shader again, not every material using it (ShaderFingerprint). Only in a
-		// build job, whose report takes it
+		// do: an edit to its code alone makes the shader again, not every material using it (ShaderFingerprint). In a build
+		// job that dependency stands for this read, which is no input then: any other read of the file still is one. Outside
+		// one (the editor's own compiles) the shader's bytes are the dependency
 		if ( ContentCompilerHost.InBuildJob )
 		{
 			var (name, fingerprint) = ShaderDependency( modulePath, roots, material.Features, out var sources );
 			ContentCompilerHost.AddSpecialDependency( modulePath, ShaderSpecial, sources, name, fingerprint );
+		}
+		else
+		{
+			Context.AddCompileReference( shader );
 		}
 
 		var compiled = MaterialCompile.Compile( material, relative, shader, inputs, file => roots.Exists( r => File.Exists( Path.Combine( r, file ) ) ), file => ImageSize( file, roots ) );
@@ -229,7 +233,8 @@ internal class SlangMaterialCompiler : ResourceCompiler
 				}
 			}
 
-			var folders = roots.SelectMany( r => new[] { Path.Combine( r, "shaders" ), r } ).Where( Directory.Exists ).ToList();
+			// Every root's folders, there or not yet: a creator's first shaders folder in front of a library's is looked in from then on
+			var folders = roots.SelectMany( r => new[] { Path.Combine( r, "shaders" ), r } ).ToList();
 			var text = File.ReadAllText( path );
 			PassModule module;
 			if ( ShaderFormat.IsVfxSource( text ) )

@@ -173,9 +173,8 @@ public class ContentBuilderTests
 					case "anycase": inputs.Add( AnyCase( job, Resolve( job, f[1] ) ) ); break;
 					case "version": special.Add( new SpecialDependency( "Script", 0, "version", Versions["version"] ) ); break;
 					case "covers":
-						// Reads a file whose version stands for it, as a material what it reads of its shader
+						// Reads a file through a version that stands for it, as a material what it reads of its shader: no input
 						var file = Resolve( job, f[1] );
-						inputs.Add( Input( file ) );
 						special.Add( new SpecialDependency( "Script", 0, f[2], Versions.GetOrAdd( f[2], 1 ) ) );
 						covered.Add( file );
 						break;
@@ -1439,6 +1438,24 @@ public class ContentBuilderTests
 		fx.Write( "a.vtex", "covers shader.txt reads", "again" );
 		AssertJobs( fx.Build(), "a.vtex" );
 		fx.Compiler.During = null;
+		AssertJobs( fx.Build(), "a.vtex" );
+		AssertJobs( fx.Build() );
+	}
+
+	/// <summary>
+	/// One job reading a file both through a special dependency and as bytes (an ordinary input): the ordinary read stays, so
+	/// an edit to the file builds it again even though the dependency's fingerprint is the same.
+	/// </summary>
+	[TestMethod]
+	public void AnOrdinaryReadOfACoveredFileStays()
+	{
+		using var fx = new Fixture();
+		fx.Write( "shader.txt", "one" );
+		fx.Write( "a.vtex", "covers shader.txt reads", "input shader.txt" );
+		Assert.IsTrue( fx.Build().Success );
+		AssertJobs( fx.Build() );
+
+		fx.Write( "shader.txt", "two" );
 		AssertJobs( fx.Build(), "a.vtex" );
 		AssertJobs( fx.Build() );
 	}

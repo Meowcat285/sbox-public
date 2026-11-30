@@ -79,8 +79,9 @@ public sealed record CompileJob( ContentRoot Root, IReadOnlyList<(string Mod, st
 /// <param name="Arguments">Names of the compiler arguments the compile asked for.</param>
 /// <param name="Prerequisites">Other assets' compiled outputs the compile read.</param>
 /// <param name="Sources">Children the compile would make from bytes, which the build compiles as sources of their own.</param>
-/// <param name="Covered">Inputs a special dependency stands for (<see cref="BuildReportParser.SpecialPath"/>): the record checks
-/// them by its fingerprint rather than their bytes, though a change to one while compiling still counts.</param>
+/// <param name="Covered">Files a special dependency stands for (<see cref="BuildReportParser.SpecialPath"/>), which the compile read
+/// through it rather than as inputs: the record checks them by its fingerprint, though a change to one while compiling still
+/// counts. Another read of the same file is an input of its own, checked by its bytes.</param>
 public sealed record CompileResult(
 	bool Success,
 	string Log,
@@ -167,9 +168,9 @@ public static class BuildReportParser
 	}
 
 	/// <summary>
-	/// The file beside a job's report with the special dependencies its managed compiles registered in place of an input (a
-	/// material's on what it reads of its shader, rather than the shader's bytes). The report is native's: it keeps the input
-	/// as it was read, and this says which special dependency stands for it.
+	/// The file beside a job's report with the special dependencies its managed compiles registered in place of a read (a
+	/// material's on what it reads of its shader, rather than the shader's bytes), each with the file it stands for. The report
+	/// is native's: that read isn't an input there, and any other read of the file is.
 	/// </summary>
 	public static string SpecialPath( string report ) => $"{report}.special";
 
@@ -177,7 +178,7 @@ public static class BuildReportParser
 	public static string SpecialLine( SpecialDependency dependency, string covers ) => $"special\t{dependency.Compiler}\t{dependency.Data}\t{dependency.Fingerprint:x8}\t{dependency.Name}\t{covers}";
 
 	/// <summary>
-	/// A result with the special dependencies of <see cref="SpecialPath"/>'s lines, and the inputs they stand for as
+	/// A result with the special dependencies of <see cref="SpecialPath"/>'s lines, and the files they stand for as
 	/// <see cref="CompileResult.Covered"/>. A line it can't read fails the job, as a report's would.
 	/// </summary>
 	public static CompileResult WithSpecial( CompileResult result, IEnumerable<string> lines )
