@@ -112,8 +112,16 @@ public class GpuCounterTests : GpuTest
 		} );
 
 		var counters = device.Counters;
-		if ( counters is null && notes.Any( x => x.Contains( "Hardware Not Supported" ) ) ) Assert.Inconclusive( "GPUPerfAPI doesn't support this GPU" );
-		Assert.IsNotNull( counters, string.Join( "\n", notes ) );
+		if ( counters is null )
+		{
+			// Inconclusive only for GPA's own answer that it doesn't support this GPU (GCN 4, the RX 580), when the context
+			// opens; any other failure fails
+			string[] seen;
+			lock ( notes ) seen = notes.ToArray();
+			if ( seen.Any( IsHardwareNotSupported ) ) Assert.Inconclusive( "GPUPerfAPI doesn't support this GPU" );
+			Assert.Fail( "GPU counters didn't open:\n" + string.Join( "\n", seen ) );
+		}
+
 		Assert.IsTrue( counters.PassCount >= 1 );
 		Assert.AreEqual( "GPUTime", counters.Counters[0].Name );
 
@@ -151,6 +159,20 @@ public class GpuCounterTests : GpuTest
 		Assert.AreEqual( 0, results.Value( "Fill", "PSPixelsOut" ), "a fill shades no pixels" );
 		device.Destroy( texture );
 		device.Destroy( buffer );
+	}
+
+	/// <summary>GPA's hardware-unsupported result from opening its context, as <see cref="GpuCounters"/> reports it.</summary>
+	static bool IsHardwareNotSupported( string note ) =>
+		note.StartsWith( "Warning Borealis.Gpu.Counters: GpaOpenContext failed: ", StringComparison.Ordinal )
+		&& note.Contains( "Hardware Not Supported", StringComparison.OrdinalIgnoreCase );
+
+	[TestMethod]
+	public void OnlyTheOpenContextHardwareResultIsUnsupported()
+	{
+		Assert.IsTrue( IsHardwareNotSupported( "Warning Borealis.Gpu.Counters: GpaOpenContext failed: GPA Error: Hardware Not Supported. (-24)" ) );
+		Assert.IsFalse( IsHardwareNotSupported( "Warning Borealis.Gpu.Counters: GpaCreateSession failed: GPA Error: Hardware Not Supported. (-24)" ) );
+		Assert.IsFalse( IsHardwareNotSupported( "Warning Borealis.Gpu.Counters: GpaOpenContext failed: GPA Error: Context Not Open. (-2)" ) );
+		Assert.IsFalse( IsHardwareNotSupported( "Info Borealis.Gpu: Hardware Not Supported by something else" ) );
 	}
 
 	/// <summary>Each hardware limit is known or unknown on its own: an older GPUPerfAPI lacks the calls, and a call can fail.</summary>
