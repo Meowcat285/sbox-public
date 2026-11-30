@@ -524,9 +524,12 @@ internal sealed partial class SceneBridge
 				// Borealis drew nothing into the frame: post processing starts from its clear colour (not upscaled)
 				camera.FrameUniform = frame.DrewNothing && !upscaling;
 
+				// Whether a step has drawn over the frame since Borealis (the exposure count only reads it)
+				var drawnOver = false;
 				foreach ( ref readonly var step in plan.FrameSteps )
 				{
 					if ( !step.Runs ) continue;
+					drawnOver |= step.Draws && step.Kind != StageStepKind.Exposure;
 					switch ( step.Kind )
 					{
 						case StageStepKind.Stage:
@@ -542,7 +545,9 @@ internal sealed partial class SceneBridge
 
 						case StageStepKind.Exposure:
 							var timed = backend.BeginTimed( "Exposure count" );
-							frame.CountExposure( exposure, exposureBucket );
+							// A frame still its clear colour everywhere is counted without drawing
+							if ( camera.FrameUniform && !drawnOver ) frame.CountExposure( exposure, CopiedColor( state.System.Frame.Clear, encode: false ), exposureBucket );
+							else frame.CountExposure( exposure, exposureBucket );
 							backend.EndTimed( timed );
 							break;
 
@@ -554,6 +559,9 @@ internal sealed partial class SceneBridge
 				}
 
 				gpuView.DisplayViewport = null;
+
+				// Still the clear colour everywhere when nothing drew since: what the output copy would write is then known
+				frame.Uniform = camera.FrameUniform && !DrawsOver( plan.FrameSteps ) ? (Color?)state.System.Frame.Clear : null;
 			}
 		}
 		finally
@@ -565,6 +573,17 @@ internal sealed partial class SceneBridge
 
 		frame.End();
 		return frame;
+	}
+
+	/// <summary>Whether any of the frame block's <paramref name="steps"/> that run draws into the frame (the exposure count only reads it).</summary>
+	static bool DrawsOver( ReadOnlySpan<StageStep> steps )
+	{
+		foreach ( ref readonly var step in steps )
+		{
+			if ( step.Runs && step.Draws && step.Kind != StageStepKind.Exposure ) return true;
+		}
+
+		return false;
 	}
 
 	// The frame's window camera's view as it will draw, for a texture camera drawn before it (LeadView)
@@ -786,6 +805,17 @@ internal sealed partial class SceneBridge
 			return;
 		}
 
+		// A frame of one colour (BorealisGpuFrame.Uniform) copied plainly over the whole output: the output is cleared to what the
+		// copy would write, the colour as the float frame stores it, encoded as the copy encodes it. Blended over what's there,
+		// only an opaque one, which replaces it exactly
+		if ( frame.Uniform is { } uniform && !gpuView.SrgbWrite && FillsOutput() && (over == 0 || (float)(Half)uniform.a >= 1.0f) )
+		{
+			var clearTimed = Gpu?.BeginTimed( "Output clear" ) ?? default;
+			Graphics.Clear( CopiedColor( uniform, encode ), true, false, false );
+			Gpu?.EndTimed( clearTimed );
+			return;
+		}
+
 		var copyAttributes = output.CopyAttributes ??= RenderAttributes.CreateManaged();
 		copyAttributes.Set( CopySource, frame.Color );
 		copyAttributes.Set( FlipXName, flipX );
@@ -795,6 +825,32 @@ internal sealed partial class SceneBridge
 		var timed = Gpu?.BeginTimed( "Output copy" ) ?? default;
 		Graphics.Blit( copyMaterial, copyAttributes );
 		Gpu?.EndTimed( timed );
+	}
+
+	/// <summary>
+	/// Whether the view's viewport covers all of its output target, which a clear of the target covers: from its corner, at
+	/// least its size (a scaled widget's is a fraction of a pixel over, which its draws are clipped to).
+	/// </summary>
+	bool FillsOutput()
+	{
+		if ( gpuView.Target?.ColorTarget is not { } output ) return false;
+		var viewport = gpuView.Viewport;
+		return viewport.Left <= 0 && viewport.Top <= 0 && viewport.Right >= output.Width && viewport.Bottom >= output.Height;
+	}
+
+	/// <summary>
+	/// What <c>copytexture.shader</c> writes for a frame texel of <paramref name="color"/>: the colour as the frame's half float
+	/// stores it, sRGB-encoded with alpha 1 when <paramref name="encode"/> (<c>SrgbLinearToGamma</c>), else as it is.
+	/// </summary>
+	internal static Color CopiedColor( Color color, bool encode )
+	{
+		static float Stored( float value ) => (float)(Half)value;
+		static float Encoded( float c ) => c <= 0.0031308f ? c * 12.92f : 1.055f * MathF.Pow( c, 1.0f / 2.4f ) - 0.055f;
+
+		var r = Stored( color.r );
+		var g = Stored( color.g );
+		var b = Stored( color.b );
+		return encode ? new Color( Encoded( r ), Encoded( g ), Encoded( b ), 1.0f ) : new Color( r, g, b, Stored( color.a ) );
 	}
 
 	/// <summary>A camera's stage, in the block being recorded. One that throws is logged once, and the frame goes on.</summary>

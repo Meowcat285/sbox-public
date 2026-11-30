@@ -83,6 +83,9 @@ public sealed class AutoExposure : IDisposable
 		// The samples a pixel of its last count stands for: native's query counts every sample of a multisampled target
 		public int Samples;
 
+		// A count known without a query (CountUniform), taken when a query's would be read; -1 for none
+		public long Known;
+
 		public readonly bool Valid => State is not (State.Initial or State.FirstQueryInFlight) && Pixels >= 0;
 	}
 
@@ -123,7 +126,7 @@ public sealed class AutoExposure : IDisposable
 		Buckets = logLuminance ? 16 : 8;
 		buckets = new Bucket[Buckets];
 		queries = gpu.CreateOcclusionQueries( Buckets );
-		for ( int i = 0; i < Buckets; i++ ) buckets[i].Pixels = -1;
+		for ( int i = 0; i < Buckets; i++ ) (buckets[i].Pixels, buckets[i].Known) = (-1, -1);
 		for ( int i = 0; i < movingAverage.Length - 1; i++ ) movingAverage[i] = 1.0f;
 		UpdateParameters();
 		UpdateBucketRanges();
@@ -183,6 +186,7 @@ public sealed class AutoExposure : IDisposable
 
 		var multisampled = samples > 1;
 		buckets[bucket].Samples = Math.Max( samples, 1 );
+		buckets[bucket].Known = -1;
 
 		var info = gpu.InfoOf( color );
 		int aw = (int)(width * 0.9f), ah = (int)(height * 0.9f);
@@ -211,6 +215,51 @@ public sealed class AutoExposure : IDisposable
 		attributes.Set( "ColorBuffer", color );
 
 		return context.DrawCounted( shader, attributes, MemoryMarshal.AsBytes( vertices ), QueryLayout, 4, PrimitiveTopology.TriangleStrip, queries, bucket );
+	}
+
+	/// <summary>
+	/// <see cref="Draw"/> for a frame of one colour everywhere, <paramref name="color"/> as its texels hold it (an empty scene's
+	/// clear): the count is known without drawing - every pixel of the metered middle 90% of the <paramref name="width"/> by
+	/// <paramref name="height"/> viewport, or none, as <c>tonemap_query</c> would find - and is taken as the query's would be,
+	/// the same frames later. False, with nothing picked or counted, when the luminance is too near the bucket's edges to be
+	/// sure which side the shader's arithmetic puts it: <see cref="Draw"/> it then.
+	/// </summary>
+	public bool CountUniform( System.Numerics.Vector4 color, int width, int height, int samples = 1, int bucket = -1 )
+	{
+		// As Draw: a reservation given back since has nothing to count into
+		if ( bucket >= 0 && bucket != reserved ) return true;
+		var pick = bucket >= 0 ? bucket : PickBucket();
+		if ( pick < 0 ) return true;
+		if ( !InRange( color, samples > 1, buckets[pick].Min, buckets[pick].Max, out var inRange ) ) return false;
+
+		if ( bucket >= 0 ) reserved = -1;
+		else Queue( pick );
+		ref var counted = ref buckets[pick];
+		counted.Samples = Math.Max( samples, 1 );
+		counted.Known = inRange ? (long)(int)(width * 0.9f) * (int)(height * 0.9f) : 0;
+		return true;
+	}
+
+	/// <summary>
+	/// Whether <c>tonemap_query</c> counts a texel of <paramref name="color"/> in a bucket from <paramref name="min"/> to
+	/// <paramref name="max"/>: its luminance (red alone when <paramref name="red"/>, as a multisampled frame is metered), its
+	/// log with the log histogram, a black texel never. False when it's within a margin of either edge.
+	/// </summary>
+	bool InRange( System.Numerics.Vector4 color, bool red, float min, float max, out bool inRange )
+	{
+		var luminance = red ? color.X * (0.2125f + 0.7154f + 0.0721f) : color.X * 0.2125f + color.Y * 0.7154f + color.Z * 0.0721f;
+		inRange = false;
+		if ( LogLuminance )
+		{
+			if ( luminance == 0.0f ) return true;
+			luminance = MathF.Log2( MathF.Max( 0.0001f, luminance ) );
+		}
+
+		const float Margin = 1.0f / 1024.0f;
+		if ( MathF.Abs( luminance - min ) <= Margin * MathF.Max( 1.0f, MathF.Abs( min ) ) ) return false;
+		if ( MathF.Abs( luminance - max ) <= Margin * MathF.Max( 1.0f, MathF.Abs( max ) ) ) return false;
+		inRange = luminance >= min && luminance <= max;
+		return true;
 	}
 
 	// The count draw's attributes, emptied and set again for each: drawn at once, so one set serves every frame
@@ -376,7 +425,10 @@ public sealed class AutoExposure : IDisposable
 		{
 			ref var bucket = ref buckets[i];
 			if ( !bucket.Queried || bucket.State is not (State.FirstQueryInFlight or State.QueryInFlight) ) continue;
-			if ( queryFrame <= bucket.FrameQueued + 2 || !queries.TryRead( i, out var pixels ) ) continue;
+			if ( queryFrame <= bucket.FrameQueued + 2 ) continue;
+			ulong pixels;
+			if ( bucket.Known >= 0 ) (pixels, bucket.Known) = ((ulong)bucket.Known, -1);
+			else if ( !queries.TryRead( i, out pixels ) ) continue;
 
 			if ( !bucket.IgnoreNext ) bucket.Pixels = (int)(pixels * (ulong)Math.Max( bucket.Samples, 1 ));
 			bucket.IgnoreNext = false;

@@ -3506,6 +3506,16 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		exposure.Draw( context, Shader( "shaders/tonemap_query.shader" ), TextureOf( color ), (int)viewport.Left, (int)viewport.Top, (int)viewport.Width, (int)viewport.Height, samples, bucket );
 	}
 
+	/// <summary>
+	/// <see cref="CountExposure(AutoExposure, Texture, Rect, int, int)"/> for a frame of one colour everywhere (<paramref name="uniform"/>, as its texels hold it): counted
+	/// without drawing where that's sure (<see cref="AutoExposure.CountUniform"/>), else drawn.
+	/// </summary>
+	internal void CountExposure( AutoExposure exposure, Color uniform, Texture color, Rect viewport, int samples, int bucket )
+	{
+		if ( exposure.CountUniform( new Num.Vector4( uniform.r, uniform.g, uniform.b, uniform.a ), (int)viewport.Width, (int)viewport.Height, samples, bucket ) ) return;
+		CountExposure( exposure, color, viewport, samples, bucket );
+	}
+
 	//
 	// Barriers: layouts are tracked, so a transition only orders memory
 	//

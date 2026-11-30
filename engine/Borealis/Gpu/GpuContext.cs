@@ -649,6 +649,12 @@ internal abstract class GpuContext : IDisposable
 	public abstract void UploadBuffer<T>( GpuBuffer buffer, ReadOnlySpan<T> data, int offsetBytes ) where T : unmanaged;
 
 	/// <summary>
+	/// Fill every 32-bit word of <paramref name="buffer"/> with <paramref name="value"/> at this point in the work, readable
+	/// after. False where the context can't, and the caller writes it another way.
+	/// </summary>
+	public virtual bool FillBuffer( GpuBuffer buffer, uint value ) => false;
+
+	/// <summary>
 	/// Record consecutive uploads to distinct buffers without synchronizing them with one another.
 	/// Only uploads to those buffers may be recorded between this and <see cref="EndBufferUploadBatch"/>.
 	/// </summary>

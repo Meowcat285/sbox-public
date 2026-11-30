@@ -230,7 +230,15 @@ internal sealed class BorealisGpuFrame : IDisposable, IDeferredFrameDepth
 		if ( Multisampled ) depthResolve ??= Material.FromShader( "shaders/depthresolve.shader" );
 		depthResolved = false;
 		DrewNothing = false;
+		Uniform = null;
 	}
+
+	/// <summary>
+	/// The one colour the frame still holds everywhere after its block's steps, when Borealis drew nothing into it and none of
+	/// the steps drew over it (an empty scene): the clear colour Borealis wrote. Null otherwise. Set by the renderer after
+	/// the block; <see cref="Adopt"/> resets it.
+	/// </summary>
+	internal Color? Uniform { get; set; }
 
 	/// <summary>
 	/// Borealis drew nothing into the frame (<c>RenderFrame.DrawsNothing</c>, an empty scene): its depth is far everywhere, so
@@ -792,6 +800,12 @@ internal sealed class BorealisGpuFrame : IDisposable, IDeferredFrameDepth
 	/// the one <see cref="AutoExposure.Reserve"/> picked as the frame began, as native picks it when its pipeline adds the layer.
 	/// </summary>
 	public void CountExposure( AutoExposure exposure, int bucket = -1 ) => backend.CountExposure( exposure, SceneColor, new Rect( 0, 0, SceneColor.Width, SceneColor.Height ), Math.Max( target?.Samples ?? 1, 1 ), bucket );
+
+	/// <summary>
+	/// <see cref="CountExposure(AutoExposure, int)"/> for a frame still <paramref name="uniform"/> everywhere (as its texels hold
+	/// it), counted without drawing where that's sure.
+	/// </summary>
+	public void CountExposure( AutoExposure exposure, Color uniform, int bucket ) => backend.CountExposure( exposure, uniform, SceneColor, new Rect( 0, 0, SceneColor.Width, SceneColor.Height ), Math.Max( target?.Samples ?? 1, 1 ), bucket );
 
 	/// <summary>
 	/// In the block from <see cref="Begin(BorealisGpuView)"/>, once an upscaler has written <paramref name="color"/> and

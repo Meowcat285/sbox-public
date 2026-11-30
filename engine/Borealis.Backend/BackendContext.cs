@@ -1512,6 +1512,16 @@ internal sealed partial class BackendContext : GpuContext
 		List.Barrier( PipelineStage.Transfer, MemoryAccess.TransferWrite, PipelineStage.AllCommands, MemoryAccess.MemoryRead );
 	}
 
+	public override bool FillBuffer( GpuBuffer buffer, uint value )
+	{
+		if ( recording is null || buffer.Resource is not BackendBuffer target ) return false;
+		CloseScope();
+		List.Barrier( PipelineStage.AllCommands, MemoryAccess.MemoryRead, PipelineStage.Transfer, MemoryAccess.TransferWrite );
+		List.FillBuffer( target.Handle, value );
+		List.Barrier( PipelineStage.Transfer, MemoryAccess.TransferWrite, PipelineStage.AllCommands, MemoryAccess.MemoryRead );
+		return true;
+	}
+
 	public override void ReadBuffer( GpuBuffer buffer, int offset, int bytes, GpuReadback callback )
 	{
 		if ( recording is null || buffer.Resource is not BackendBuffer source ) return;

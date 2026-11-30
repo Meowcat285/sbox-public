@@ -341,8 +341,10 @@ internal sealed partial class LightBinnerFeature : RenderFeature
 
 		// One thread per cluster - the dispatch divides by the shader's 4x4x4 group size, which grouped culling relies on (64 threads = two mask words).
 		// Timed on its own (borealislab -passes): 0.030 ms for Construct's overview on an A10, 0.009 ms for its 3D skybox
+		// With nothing to bin every cluster's counts are 0, as the dispatch would write them: filled instead
 		var scope = context.BeginGpuScope( "Light binning" );
-		context.Dispatch( cullingShader, ClusterCountX, ClusterCountY, ClusterCountZ );
+		var nothing = DynamicCount == 0 && EnvMapCount == 0 && DecalCount == 0;
+		if ( !nothing || !context.FillBuffer( clusterCounts, 0 ) ) context.Dispatch( cullingShader, ClusterCountX, ClusterCountY, ClusterCountZ );
 		context.EndGpuScope( scope );
 
 		foreach ( var buffer in ClusterBuffers() )
