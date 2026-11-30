@@ -4,7 +4,7 @@
 // projected from the object's attribute over the whole lit colour. It lights itself through the engine's lighting
 // (ILayeredSurface) with eyeball.shader's lighting features ([Combiner]), as eyeball.shader does.
 import sbox.surface;
-import eyeball_surface_layers;
+import eyeball.eyeball_surface_layers;
 
 [Material, Combiner( "S_SUBSURFACE_SCATTERING = SUBSURFACE_SCATTERING_WRAP, S_SPECULAR = 1" )]
 public struct Eyeball : ILayeredSurface

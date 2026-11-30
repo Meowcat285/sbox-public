@@ -312,7 +312,7 @@ public class PassModuleTests : GpuTest
 	{
 		using var backend = new BackendDevice( Device, ShaderFileTests.Files );
 		using var drawer = new ShaderDrawer( backend );
-		var filter = backend.Shaders.Load( "shaders/ui_filter.shader" );
+		var filter = backend.Shaders.Load( "shaders/ui/ui_filter.shader" );
 		if ( filter is null ) Missing.Content( "ui_filter isn't compiled" );
 
 		var attributes = new ShaderAttributes();

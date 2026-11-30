@@ -154,10 +154,11 @@ sealed class VmdlWriter
 	/// (<c>CResourceStream</c>: each array aligned to its element, offsets relative to where they're stored, empty arrays
 	/// at offset 0): the header, the vertex then index buffers' descriptions, then each one's layout fields and bytes.
 	/// </summary>
-	internal static byte[] MeshBuffersBlock( Mesh mesh )
+	internal static byte[] MeshBuffersBlock( MeshBuffers mesh )
 	{
-		var vb = mesh.VertexData;
-		var ib = mesh.IndexData;
+		var (vbs, ibs) = mesh.SnapshotRenderBuffers();
+		var vb = vbs.Length > 0 ? vbs[0] : null;
+		var ib = ibs.Length > 0 ? ibs[0] : null;
 		var vbCount = vb is null ? 0 : 1;
 		var ibCount = ib is null ? 0 : 1;
 
@@ -184,7 +185,7 @@ sealed class VmdlWriter
 		{
 			at = Align4( at ); // its empty layout array is still aligned
 			ibData = at;
-			at += ib.Length * sizeof( int );
+			at += ib.Data.Length;
 		}
 
 		var block = new byte[at];
@@ -229,8 +230,8 @@ sealed class VmdlWriter
 
 		if ( ib is not null )
 		{
-			Buffer( span, ibArray, ib.Length, sizeof( int ), 0, 0, ibData, ib.Length * sizeof( int ) );
-			System.Runtime.InteropServices.MemoryMarshal.AsBytes( ib.AsSpan() ).CopyTo( span[ibData..] );
+			Buffer( span, ibArray, ib.Count, sizeof( int ), 0, 0, ibData, ib.Data.Length );
+			ib.Data.CopyTo( span[ibData..] );
 		}
 
 		return block;

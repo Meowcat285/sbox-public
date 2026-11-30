@@ -710,7 +710,7 @@ public class EmbeddedSourceTests : GpuTest
 
 			var core = ShaderFileTests.Files.Roots.First( r => File.Exists( Path.Combine( r, "shaders", "sbox", "pass.slangh" ) ) );
 			var module = Path.Combine( folder, "shaders", "package_rejected.shader" );
-			File.WriteAllText( module, File.ReadAllText( Path.Combine( core, "shaders", "ui_basic.shader" ) ) );
+			File.WriteAllText( module, File.ReadAllText( Path.Combine( core, "shaders", "ui", "ui_basic.shader" ) ) );
 			backend.Shaders.FileWritten( module );
 			var loaded = backend.Shaders.Load( "shaders/package_rejected.shader" );
 			Assert.IsNotNull( loaded, "the module written for it loads" );

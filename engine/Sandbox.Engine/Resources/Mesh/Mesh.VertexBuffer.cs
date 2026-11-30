@@ -130,8 +130,8 @@ namespace Sandbox
 	}
 
 	/// <summary>
-	/// A mesh's vertex buffer. Its bytes and the fields each vertex carries live here, and only here: the mesh reads back,
-	/// saves and draws from them, and no render device holds a copy.
+	/// A mesh's vertex buffer. Its bytes (in native memory, <see cref="NativeBytes"/>) and the fields each vertex carries live
+	/// here, and only here: the mesh reads back, saves and draws from them, and no render device holds a copy.
 	/// </summary>
 	internal struct VertexBufferHandle
 	{
@@ -139,13 +139,13 @@ namespace Sandbox
 		public readonly int ElementCount => _elementCount;
 		public readonly int ElementSize => _elementSize;
 
-		/// <summary>The buffer's bytes: <see cref="ElementCount"/> vertices of <see cref="ElementSize"/> bytes.</summary>
-		internal readonly byte[] Data => _data;
+		/// <summary>The buffer's bytes: <see cref="ElementCount"/> vertices of <see cref="ElementSize"/> bytes. Keep it alive while reading its span.</summary>
+		internal readonly NativeBytes Data => _data;
 
 		/// <summary>The fields each vertex carries, as its layout names them.</summary>
 		internal readonly MeshField[] Fields => _fields;
 
-		private byte[] _data;
+		private NativeBytes _data;
 		private MeshField[] _fields;
 		private int _elementCount;
 		private int _elementSize;
@@ -198,9 +198,9 @@ namespace Sandbox
 			if ( vertexCount > elementMax )
 				throw new ArgumentException( $"Too many elements for the vertex buffer. Maximum allowed is {elementMax}" );
 
-			var bytes = new byte[vertexCount * vertexSize];
+			var bytes = new NativeBytes( vertexCount * vertexSize );
 			if ( data != IntPtr.Zero )
-				new ReadOnlySpan<byte>( (void*)data, bytes.Length ).CopyTo( bytes );
+				new ReadOnlySpan<byte>( (void*)data, bytes.Length ).CopyTo( bytes.Span );
 
 			return new VertexBufferHandle()
 			{
@@ -268,9 +268,9 @@ namespace Sandbox
 			if ( dataLength > vertexCount )
 				dataLength = vertexCount;
 
-			var bytes = new byte[vertexCount * vertexSize];
+			var bytes = new NativeBytes( vertexCount * vertexSize );
 			if ( data != IntPtr.Zero && dataLength > 0 )
-				new ReadOnlySpan<byte>( (void*)data, dataLength * vertexSize ).CopyTo( bytes );
+				new ReadOnlySpan<byte>( (void*)data, dataLength * vertexSize ).CopyTo( bytes.Span );
 
 			return new VertexBufferHandle()
 			{
@@ -303,7 +303,7 @@ namespace Sandbox
 			if ( _elementCount == elementCount )
 				return;
 
-			_data = new byte[elementCount * _elementSize];
+			_data = new NativeBytes( elementCount * _elementSize );
 			_elementCount = elementCount;
 		}
 
@@ -357,7 +357,7 @@ namespace Sandbox
 			// What the buffer holds is its element type's bytes, however big T is
 			var bytes = MemoryMarshal.AsBytes( data );
 			if ( bytes.Length > dataSize ) bytes = bytes[..(int)dataSize];
-			bytes.CopyTo( _data.AsSpan( (int)dataOffset ) );
+			bytes.CopyTo( _data.Span[(int)dataOffset..] );
 		}
 
 		private void Unlock()
@@ -409,7 +409,7 @@ namespace Sandbox
 			_locked = true;
 
 			// A locked region starts from zero
-			var region = _data.AsSpan( _lockDataOffset, _lockDataSize );
+			var region = _data.Span.Slice( _lockDataOffset, _lockDataSize );
 			region.Clear();
 
 			return MemoryMarshal.CreateSpan( ref Unsafe.As<byte, T>( ref region[0] ), elementCount );
@@ -549,7 +549,7 @@ namespace Sandbox
 
 	public partial class Mesh
 	{
-		private VertexBufferHandle vb;
+		private ref VertexBufferHandle vb => ref Buffers.Vertices;
 
 		/// <summary>
 		/// Whether this mesh has a vertex buffer.

@@ -7,7 +7,7 @@ namespace Sandbox;
 /// </summary>
 internal static class BorealisGpuErrors
 {
-	static readonly HashSet<string> said = new();
+	static readonly HashSet<int> said = new();
 
 	/// <summary>Call sites remembered at most; past it, nothing more is said.</summary>
 	const int MaxSites = 4096;
@@ -17,10 +17,19 @@ internal static class BorealisGpuErrors
 	{
 		if ( RenderBackend.Default is not BorealisGpuRenderBackend ) return true;
 
-		var site = $"{e.GetType().FullName}\n{e.StackTrace}";
+		// The type and the frames' methods and offsets, without file and line (formatting e.StackTrace reads them, a hundred
+		// kilobytes or more of garbage for each throw of a failure that repeats every frame)
+		var site = new HashCode();
+		site.Add( e.GetType() );
+		foreach ( var frame in new System.Diagnostics.StackTrace( e, false ).GetFrames() )
+		{
+			site.Add( frame.GetMethod()?.MethodHandle.Value ?? IntPtr.Zero );
+			site.Add( frame.GetILOffset() );
+		}
+
 		lock ( said )
 		{
-			return said.Count < MaxSites && said.Add( site );
+			return said.Count < MaxSites && said.Add( site.ToHashCode() );
 		}
 	}
 }

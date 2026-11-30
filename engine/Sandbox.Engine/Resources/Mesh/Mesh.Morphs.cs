@@ -10,7 +10,7 @@ public readonly record struct MorphDelta( int VertexIndex, Vector3 PositionDelta
 
 public partial class Mesh
 {
-	private Dictionary<string, MorphDelta[]> _morphTargets;
+	private ref Dictionary<string, MorphDelta[]> _morphTargets => ref Buffers.Morphs;
 
 	internal IReadOnlyDictionary<string, MorphDelta[]> MorphTargets => _morphTargets;
 
@@ -39,22 +39,6 @@ public partial class Mesh
 		_morphTargets[name] = deltas.ToArray();
 
 		return this;
-	}
-
-	/// <summary>
-	/// The morphs the renderer draws this mesh with, made from its deltas as <see cref="ModelBuilder"/> gives Source 2 their
-	/// layout; null when it has none, or ModelBuilder skipped them.
-	/// </summary>
-	internal Borealis.Source2.Models.MorphSet RenderMorphs()
-	{
-		if ( _morphTargets is not { Count: > 0 } targets || !MorphsFit( VertexCount, targets ) ) return null;
-
-		var morphs = new (string Name, Borealis.Source2.Models.MorphVertexDelta[] Deltas)[targets.Count];
-		var index = 0;
-		foreach ( var (name, deltas) in targets )
-			morphs[index++] = (name, MemoryMarshal.Cast<MorphDelta, Borealis.Source2.Models.MorphVertexDelta>( deltas ).ToArray());
-
-		return Borealis.Source2.Models.MorphSet.FromDeltas( VertexCount, morphs );
 	}
 
 	/// <summary>Whether <see cref="ModelBuilder"/> applies these morphs: their atlas fits a texture and they're not too many deltas.</summary>

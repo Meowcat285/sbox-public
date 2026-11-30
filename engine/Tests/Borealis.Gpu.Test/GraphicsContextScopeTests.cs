@@ -27,7 +27,7 @@ public class GraphicsContextScopeTests : GpuTest
 		backend = new BackendDevice( Device );
 		library = backend.Shaders;
 		drawer = new ShaderDrawer( backend );
-		if ( library.Load( "shaders/ui_filter.shader" ) is null ) Missing.Content( "ui_filter isn't there" );
+		if ( library.Load( "shaders/ui/ui_filter.shader" ) is null ) Missing.Content( "ui_filter isn't there" );
 	}
 
 	[TestCleanup]
@@ -55,7 +55,7 @@ public class GraphicsContextScopeTests : GpuTest
 		context.SetTarget( other );
 		context.Clear( new Vector4( 1, 1, 1, 1 ) );
 
-		var filter = library.Load( "shaders/ui_filter.shader" );
+		var filter = library.Load( "shaders/ui/ui_filter.shader" );
 		var feedback = Composite( main, 0, 0 );
 		feedback.SetCombo( "D_BLENDMODE", 1 );
 		// Twice: the second finds them readable with every layout as it stays, and keeps them so
@@ -91,7 +91,7 @@ public class GraphicsContextScopeTests : GpuTest
 		context.SetTarget( main );
 		context.Clear( new Vector4( 0.5f, 0.25f, 1, 1 ) );
 		context.CopyTexture( half, 0, 0, main, 1, 0 );
-		var filter = library.Load( "shaders/ui_filter.shader" );
+		var filter = library.Load( "shaders/ui/ui_filter.shader" );
 
 		// Mip 1 over the left half: multiplied in place by the grey it holds
 		var disjoint = Composite( main, 0, 0 );
@@ -211,7 +211,7 @@ public class GraphicsContextScopeTests : GpuTest
 		context.Clear( new Vector4( 1, 1, 1, 1 ) );
 		context.SetTarget( main );
 		context.Clear( new Vector4( 0.5f, 0.25f, 1, 1 ) );
-		var filter = library.Load( "shaders/ui_filter.shader" );
+		var filter = library.Load( "shaders/ui/ui_filter.shader" );
 		var plain = Composite( source, 0, 0 );
 		plain.SetCombo( "D_BLENDMODE", 1 );
 		Assert.IsTrue( context.DrawQuad( filter, plain, new Vector4( 0, 0, Size, Size ), 0xFFFFFFFF ) );

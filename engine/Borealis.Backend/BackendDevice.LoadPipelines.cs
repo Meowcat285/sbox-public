@@ -143,7 +143,7 @@ public sealed partial class BackendDevice
 	// menu showed with an empty driver cache
 	static readonly (string Shader, (string Name, int Value)[] Combos, Format Color, VertexStreamLayout Layout)[] startupDraws =
 	[
-		("shaders/ui_cssbox_batched.shader", [], Format.RGBA8Unorm, null),
+		("shaders/ui/ui_cssbox_batched.shader", [], Format.RGBA8Unorm, null),
 	];
 
 	Task startupPipelines;

@@ -157,7 +157,7 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 
 		foreach ( var (key, pass) in passPool )
 		{
-			if ( !key.Map.IsDisposed ) continue;
+			if ( key.Map is { IsDisposed: false } ) continue;
 			system.Device.ReleaseView( pass );
 			passPool.Remove( key );
 		}

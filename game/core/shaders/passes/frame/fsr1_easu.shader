@@ -25,14 +25,14 @@ SamplerState g_sFsrLinearClamp < Filter( BILINEAR ); AddressU( CLAMP ); AddressV
 
 #define A_GPU 1
 #define A_HLSL 1
-#include "common/ffx/ffx_a.h"
+#include "passes/frame/ffx/ffx_a.h"
 
 #define FSR_EASU_F 1
 AF4 FsrEasuRF( AF2 p ) { return g_tFsrInput.GatherRed  ( g_sFsrLinearClamp, p ); }
 AF4 FsrEasuGF( AF2 p ) { return g_tFsrInput.GatherGreen( g_sFsrLinearClamp, p ); }
 AF4 FsrEasuBF( AF2 p ) { return g_tFsrInput.GatherBlue ( g_sFsrLinearClamp, p ); }
 
-#include "common/ffx/ffx_fsr1.h"
+#include "passes/frame/ffx/ffx_fsr1.h"
 
 void FsrEasuFilter( int2 pos, AU4 con0, AU4 con1, AU4 con2, AU4 con3 )
 {

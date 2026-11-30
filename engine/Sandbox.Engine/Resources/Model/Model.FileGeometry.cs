@@ -94,13 +94,17 @@ internal static class ModelFileGeometry
 	/// coordinates as a vertex shader gets them instead (<see cref="FieldsOf"/>).
 	/// </summary>
 	public static void Read( MeshVertexBuffer buffer, Span<Vertex> vertices, int first = 0, ReadOnlySpan<uint> which = default, bool asDrawn = false )
+		=> Read( buffer.Data, buffer.Stride, buffer.Fields, vertices, first, which, asDrawn );
+
+	/// <summary><see cref="Read(MeshVertexBuffer, Span{Vertex}, int, ReadOnlySpan{uint}, bool)"/> from a buffer's bytes, <paramref name="stride"/> bytes a vertex.</summary>
+	public static void Read( ReadOnlySpan<byte> bytes, int stride, VertexField[] fields, Span<Vertex> vertices, int first = 0, ReadOnlySpan<uint> which = default, bool asDrawn = false )
 	{
-		var (position, normal, tangent, color, uv0, uv1) = FieldsOf( buffer, asDrawn );
+		var (position, normal, tangent, color, uv0, uv1) = FieldsOf( fields, asDrawn );
 
 		for ( int v = 0; v < vertices.Length; v++ )
 		{
 			var source = first + (which.IsEmpty ? v : (int)which[v]);
-			var data = buffer.Data.AsSpan( source * buffer.Stride, buffer.Stride );
+			var data = bytes.Slice( source * stride, stride );
 			ref var vertex = ref vertices[v];
 			vertex.Color = Color32.White;
 
@@ -193,9 +197,12 @@ internal static class ModelFileGeometry
 	}
 
 	/// <summary>Which of a vertex's attributes a buffer carries, as native's <c>GetDrawCallStreams</c> tells them.</summary>
-	public static VertexStreams Streams( MeshVertexBuffer buffer, bool asDrawn = false )
+	public static VertexStreams Streams( MeshVertexBuffer buffer, bool asDrawn = false ) => Streams( buffer.Fields, asDrawn );
+
+	/// <summary><see cref="Streams(MeshVertexBuffer, bool)"/> for a buffer's fields.</summary>
+	public static VertexStreams Streams( VertexField[] fields, bool asDrawn = false )
 	{
-		var (position, normal, tangent, color, uv0, uv1) = FieldsOf( buffer, asDrawn );
+		var (position, normal, tangent, color, uv0, uv1) = FieldsOf( fields, asDrawn );
 		var streams = (VertexStreams)0;
 		if ( position is not null ) streams |= VertexStreams.Position;
 		if ( normal is not null ) streams |= VertexStreams.Normal;
@@ -218,10 +225,10 @@ internal static class ModelFileGeometry
 	/// <c>TEXCOORD0</c> and <c>TEXCOORD1</c> get them, by semantic index, at any width: a mesh made from the engine's
 	/// <see cref="Vertex"/> carries four-component coordinates, which native's reader skips but its draws read.
 	/// </summary>
-	static (VertexField? Position, VertexField? Normal, VertexField? Tangent, VertexField? Color, VertexField? Uv0, VertexField? Uv1) FieldsOf( MeshVertexBuffer buffer, bool asDrawn = false )
+	static (VertexField? Position, VertexField? Normal, VertexField? Tangent, VertexField? Color, VertexField? Uv0, VertexField? Uv1) FieldsOf( VertexField[] fields, bool asDrawn = false )
 	{
 		VertexField? position = null, normal = null, tangent = null, color = null, uv0 = null, uv1 = null;
-		foreach ( var field in buffer.Fields )
+		foreach ( var field in fields )
 		{
 			switch ( field.Semantic.ToUpperInvariant() )
 			{

@@ -127,6 +127,17 @@ public sealed unsafe partial class Device
 			$"{name}: {skipped.Draws} draws skipped over {(long)FrameNumber - skipped.FirstFrame + 1} frames while a worker made its pipeline ({ms:F0} ms)" ) );
 	}
 
+	/// <summary>
+	/// Say that <paramref name="draws"/> draws of <paramref name="name"/> were skipped over <paramref name="frames"/> frames while
+	/// something other than its pipeline was made (<paramref name="what"/>: its shader variant), as <see cref="NameSkippedDraws"/>
+	/// says for a pipeline (<c>Borealis.Gpu.DrawsSkipped</c>).
+	/// </summary>
+	public void SayDrawsSkipped( string name, string what, int draws, long frames, double ms )
+	{
+		if ( draws == 0 ) return;
+		message?.Invoke( new DeviceMessage( MessageSeverity.Info, "Borealis.Gpu.DrawsSkipped", $"{name}: {draws} draws skipped over {frames} frames while a worker made its {what} ({ms:F0} ms)" ) );
+	}
+
 	/// <summary>Whether the parts a pipeline links are all made, so linking it is quick.</summary>
 	bool PartsReady( in GraphicsPipelineInfo info, ulong layout )
 	{

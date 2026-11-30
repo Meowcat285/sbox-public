@@ -25,7 +25,7 @@ public class OfflineUniformityTests
 	};
 
 	/// <summary>The engine's ui_basic pass module, with <paramref name="pixel"/> added to its pixel stage before it returns.</summary>
-	static string Module( string pixel = "" ) => File.ReadAllText( Path.Combine( Core, "shaders", "ui_basic.shader" ) )
+	static string Module( string pixel = "" ) => File.ReadAllText( Path.Combine( Core, "shaders", "ui", "ui_basic.shader" ) )
 		.Replace( "\treturn UI_CommonProcessing_Post(", pixel + "\treturn UI_CommonProcessing_Post(", StringComparison.Ordinal );
 
 	static string Folder()

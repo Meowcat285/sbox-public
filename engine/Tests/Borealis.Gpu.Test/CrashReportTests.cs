@@ -87,7 +87,10 @@ public class CrashReportTests
 			Assert.AreEqual( "unavailable", reporter.Tag( "gpu_crash_fault" ) );
 			Assert.IsNull( reporter.Tag( "gpu_crash_shader" ) );
 			Assert.IsNull( reporter.Tag( "gpu_crash_shader_source" ) );
-			Assert.AreEqual( "no", reporter.Tag( "gpu_vram_over_budget" ) );
+			// Lavapipe's device-local heap is the system's memory, which a busy machine (CI's runner beside three other test
+			// processes) can have 95% used: near is a true answer there
+			if ( device.Adapter.Software ) CollectionAssert.Contains( new[] { "no", "near" }, reporter.Tag( "gpu_vram_over_budget" ) );
+			else Assert.AreEqual( "no", reporter.Tag( "gpu_vram_over_budget" ) );
 			Assert.AreEqual( "no", reporter.Tag( "gpu_bindless_ring_lapped" ) );
 			Assert.AreEqual( "1", reporter.Tag( "gpu_bindless_ring_depth" ) );
 			CollectionAssert.AreEqual( new[] { "gpu_crash", "unavailable", "vkQueueSubmit2" }, reporter.Fingerprint );

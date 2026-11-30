@@ -187,7 +187,7 @@ struct PS_OUTPUT
 };
 
 // How much of the pixel the line covers: 1 inside, 0 half a pixel past its edge, a one-pixel ramp centred on the edge
-// (as Hud/line.shader's analytical antialiasing), so lines are smooth without multisampling and keep their thickness
+// (as ui/hud/line.shader's analytical antialiasing), so lines are smooth without multisampling and keep their thickness
 float LineCoverage( float2 vAcross )
 {
 	return saturate( vAcross.y + 0.5 - abs( vAcross.x ) );

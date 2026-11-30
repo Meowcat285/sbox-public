@@ -47,7 +47,7 @@ public class GraphicsContextTests : GpuTest
 	[TestMethod]
 	public void TextureSizeSourceNamesItsTexture()
 	{
-		var shader = library.Load( "shaders/ui_filter.shader" );
+		var shader = library.Load( "shaders/ui/ui_filter.shader" );
 		var program = library.Variant( shader, shader.Modes[0].Name, [] ).Pixel.Program;
 		var size = program.Variables.Single( v => v.Name == "g_vInvTextureDim" );
 		Assert.AreEqual( VariableSource.InvTextureDimensions, size.Source );
@@ -95,7 +95,7 @@ public class GraphicsContextTests : GpuTest
 
 		context.SetTarget( main );
 		var attributes = Composite( layer, 16, 8 );
-		Assert.IsTrue( context.DrawQuad( library.Load( "shaders/ui_filter.shader" ), attributes, new Vector4( 16, 8, 16, 16 ), 0xFFFFFFFF ) );
+		Assert.IsTrue( context.DrawQuad( library.Load( "shaders/ui/ui_filter.shader" ), attributes, new Vector4( 16, 8, 16, 16 ), 0xFFFFFFFF ) );
 
 		var pixels = Finish( context, main );
 		Save( pixels, Size, Size, "graphics-layer-composite" );
@@ -120,7 +120,7 @@ public class GraphicsContextTests : GpuTest
 		context.Clear( new Vector4( 0.25f, 0.5f, 0.75f, 1 ) );
 		context.Begin( list );
 
-		var shader = library.Load( "shaders/ui_filter.shader" );
+		var shader = library.Load( "shaders/ui/ui_filter.shader" );
 		Assert.IsFalse( context.DrawQuad( shader, Composite( layer, 16, 8 ), new Vector4( 16, 8, 16, 16 ), 0xFFFFFFFF ), "skipped with no target" );
 		Assert.IsFalse( context.DrawQuad( shader, Composite( layer, 16, 8 ), new Vector4( 16, 8, 16, 16 ), 0xFFFFFFFF ), "again" );
 		Assert.AreEqual( 1, warnings.Count, "said once" );
@@ -158,7 +158,7 @@ public class GraphicsContextTests : GpuTest
 		Device.WriteBuffer<EngineVertex>( vertexBuffer, vertices );
 		Device.WriteBuffer<uint>( indexBuffer, [7, 7, 7, 7, 7, 7, 0, 1, 2, 2, 1, 3] );
 
-		Assert.IsTrue( context.DrawIndexed( library.Load( "shaders/ui_filter.shader" ), Composite( layer, 16, 8 ), vertexBuffer, VertexStreamLayout.EngineVertex, indexBuffer, 6, 6, 4, 2 ) );
+		Assert.IsTrue( context.DrawIndexed( library.Load( "shaders/ui/ui_filter.shader" ), Composite( layer, 16, 8 ), vertexBuffer, VertexStreamLayout.EngineVertex, indexBuffer, 6, 6, 4, 2 ) );
 
 		var pixels = Finish( context, main );
 		Save( pixels, Size, Size, "graphics-indexed" );
@@ -201,7 +201,7 @@ public class GraphicsContextTests : GpuTest
 		context.SetTarget( layer );
 		context.Clear( new Vector4( 1, 1, 1, 1 ) );
 		context.SetTarget( main );
-		Assert.IsTrue( context.DrawQuad( library.Load( "shaders/ui_filter.shader" ), Composite( layer, 0, 0 ), new Vector4( 0, 0, 16, 16 ), 0xFFFFFFFF ) );
+		Assert.IsTrue( context.DrawQuad( library.Load( "shaders/ui/ui_filter.shader" ), Composite( layer, 0, 0 ), new Vector4( 0, 0, 16, 16 ), 0xFFFFFFFF ) );
 		Assert.AreEqual( ImageLayout.ShaderRead, context.LayoutOf( normals ), "readable for the draw, which may sample it by bindless index" );
 		Assert.AreEqual( ImageLayout.ShaderRead, context.LayoutOf( height ) );
 
@@ -1150,7 +1150,7 @@ public class GraphicsContextTests : GpuTest
 		context.Clear( new Vector4( 0, 0, 1, 1 ) );
 
 		// Composite the grab back over half the target
-		Assert.IsTrue( context.DrawQuad( library.Load( "shaders/ui_filter.shader" ), Composite( grab, 0, 0 ), new Vector4( 0, 0, Size / 2, Size ), 0xFFFFFFFF ) );
+		Assert.IsTrue( context.DrawQuad( library.Load( "shaders/ui/ui_filter.shader" ), Composite( grab, 0, 0 ), new Vector4( 0, 0, Size / 2, Size ), 0xFFFFFFFF ) );
 		var pixels = Finish( context, main );
 		Near( (255, 0, 0, 255), Pixel( pixels, Size, 8, 8 ), "the grab, drawn back" );
 		Assert.AreEqual( ((byte)0, (byte)0, (byte)255, (byte)255), Pixel( pixels, Size, 48, 8 ), "drawn after the grab" );
@@ -1246,7 +1246,7 @@ public class GraphicsContextTests : GpuTest
 
 		var feedback = Composite( main, 0, 0 );
 		feedback.SetCombo( "D_BLENDMODE", 1 );
-		Assert.IsTrue( context.DrawQuad( library.Load( "shaders/ui_filter.shader" ), feedback, new Vector4( 0, 0, Size / 2, Size ), 0xFFFFFFFF ) );
+		Assert.IsTrue( context.DrawQuad( library.Load( "shaders/ui/ui_filter.shader" ), feedback, new Vector4( 0, 0, Size / 2, Size ), 0xFFFFFFFF ) );
 		Assert.AreEqual( main, (TextureHandle)feedback.Get( "Texture" ) );
 
 		var pixels = Finish( context, main );
@@ -1273,7 +1273,7 @@ public class GraphicsContextTests : GpuTest
 			context.Clear( new Vector4( 0.5f, 0.25f, 1, 1 ) );
 			var feedback = Composite( main, 0, 0 );
 			feedback.SetCombo( "D_BLENDMODE", 1 );
-			Assert.IsTrue( context.DrawQuad( library.Load( "shaders/ui_filter.shader" ), feedback, new Vector4( 0, 0, Size / 2, Size ), 0xFFFFFFFF ) );
+			Assert.IsTrue( context.DrawQuad( library.Load( "shaders/ui/ui_filter.shader" ), feedback, new Vector4( 0, 0, Size / 2, Size ), 0xFFFFFFFF ) );
 			Finish( context, main );
 			Assert.AreEqual( 1, context.ScratchTextures, "the sampled target's copy" );
 
@@ -1310,7 +1310,7 @@ public class GraphicsContextTests : GpuTest
 		context.SetTarget( main );
 		context.Clear( new Vector4( 0.5f, 0.25f, 1, 1 ) );
 
-		var filter = library.Load( "shaders/ui_filter.shader" );
+		var filter = library.Load( "shaders/ui/ui_filter.shader" );
 		var multiply = Composite( source, 0, 0 );
 		multiply.SetCombo( "D_BLENDMODE", 1 );
 		Assert.IsTrue( context.DrawQuad( filter, multiply, new Vector4( 0, 0, 32, 64 ), 0xFFFFFFFF ) );
@@ -1471,7 +1471,7 @@ public class GraphicsContextTests : GpuTest
 		context.SetTarget( default, depth, false, 1 );
 		context.Mode = "Depth";
 		Assert.IsTrue( context.DrawVertices( color, attributes, System.Runtime.InteropServices.MemoryMarshal.AsBytes( left.AsSpan() ), VertexStreamLayout.EngineVertex, 4, PrimitiveTopology.TriangleStrip ), "scene_renderer_attribute_test draws its Depth mode" );
-		Assert.IsFalse( context.DrawQuad( library.Load( "shaders/ui_filter.shader" ), Composite( depth, 0, 0 ), new Vector4( 0, 0, Size, Size ), 0xFFFFFFFF ), "ui_filter has no Depth mode" );
+		Assert.IsFalse( context.DrawQuad( library.Load( "shaders/ui/ui_filter.shader" ), Composite( depth, 0, 0 ), new Vector4( 0, 0, Size, Size ), 0xFFFFFFFF ), "ui_filter has no Depth mode" );
 		drawer.DepthBias = (1000, 0);
 		Assert.IsTrue( context.DrawVertices( color, attributes, System.Runtime.InteropServices.MemoryMarshal.AsBytes( right.AsSpan() ), VertexStreamLayout.EngineVertex, 4, PrimitiveTopology.TriangleStrip ) );
 		drawer.DepthBias = default;
@@ -1517,7 +1517,7 @@ public class GraphicsContextTests : GpuTest
 		// Index count, instances, first index, base vertex, first instance: the first draw's would draw the quad at 40, 40
 		Device.WriteBuffer<int>( arguments, [6, 1, 0, 0, 0, 6, 1, 2, 4, 0] );
 
-		Assert.IsTrue( context.Draw( library.Load( "shaders/ui_filter.shader" ), Composite( layer, 16, 8 ), new GeometryDraw
+		Assert.IsTrue( context.Draw( library.Load( "shaders/ui/ui_filter.shader" ), Composite( layer, 16, 8 ), new GeometryDraw
 		{
 			Vertices = vertexBuffer,
 			Layout = VertexStreamLayout.EngineVertex,
@@ -1572,7 +1572,7 @@ public class GraphicsContextTests : GpuTest
 		// Vertex count, instances, first vertex, first instance
 		Device.WriteBuffer<int>( arguments, [6, 1, 12, 0] );
 
-		var shader = library.Load( "shaders/ui_filter.shader" );
+		var shader = library.Load( "shaders/ui/ui_filter.shader" );
 		var draw = new GeometryDraw { Vertices = vertexBuffer, VertexOffset = 4, Layout = layout, Topology = PrimitiveTopology.TriangleList, First = 6, Count = 6 };
 		Assert.IsTrue( context.Draw( shader, Composite( layer, 16, 8 ), draw ) );
 		Assert.IsTrue( context.Draw( shader, Composite( layer, 40, 40 ), draw with { Arguments = arguments, DrawCount = 1 } ) );

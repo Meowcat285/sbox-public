@@ -11,7 +11,7 @@ Mode( Forward );
 
     #include "sbox/classes/depth.slangh"
 
-    #include "common\thirdparty\XeGTAO.h"
+    #include "passes/lighting/XeGTAO.h"
     #include "sbox/thirdparty/xe_gtao.slangh"
 
     //-------------------------------------------------------------------------------------------------------------------
