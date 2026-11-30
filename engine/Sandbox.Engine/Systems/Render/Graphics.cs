@@ -687,7 +687,11 @@ public static partial class Graphics
 	/// </summary>
 	internal static int CopyDepth( bool volume, int depth, int mip ) => volume ? Math.Max( 1, depth >> mip ) : 1;
 
-	static int CopyDepth( Texture texture, int mip ) => CopyDepth( texture.Desc.m_nFlags.HasFlag( RuntimeTextureSpecificationFlags.TSPEC_VOLUME_TEXTURE ), texture.Desc.m_nDepth, mip );
+	static int CopyDepth( Texture texture, int mip ) => CopyDepth( texture.Desc, mip );
+
+	/// <summary>The slices a copy of one mip of a texture so described moves (<see cref="CopyDepth(bool, int, int)"/>).</summary>
+	internal static int CopyDepth( in CTextureDesc desc, int mip ) => CopyDepth( desc.m_nFlags.HasFlag( RuntimeTextureSpecificationFlags.TSPEC_VOLUME_TEXTURE ), desc.m_nDepth, mip );
+
 	/// <summary>Compatibility overload that copies one subresource. The legacy mip-count arguments are ignored.</summary>
 	[Obsolete( "Use the CopyTexture overload without 'srcMipLevels' and 'dstMipLevels' parameters instead." )]
 	public static void CopyTexture( Texture srcTexture, Texture dstTexture, int srcMipSlice = 0, int srcArraySlice = 0, int srcMipLevels = 1, int dstMipSlice = 0, int dstArraySlice = 0, int dstMipLevels = 1 )

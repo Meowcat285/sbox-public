@@ -99,6 +99,39 @@ public class GameDrawExtractTests
 	}
 
 	/// <summary>
+	/// A recorded drawing's texture copies between real volume textures are checked where the game calls them: each public
+	/// <see cref="Graphics.CopyTexture(Texture, Texture)"/> overload throws at the call for mips that differ in depth alone,
+	/// and records nothing (the replay would have thrown at the device and skipped the rest of the recording); a copy of
+	/// mip 0 of a 4x4x4 volume into mip 1 of an 8x8x8 one, the same extent, is recorded.
+	/// </summary>
+	[TestMethod]
+	public void RecordedVolumeCopiesCheckTheirDepthsAtTheCall()
+	{
+		ThreadSafe.MarkMainThread();
+		using var small = Texture.CreateVolume( 4, 4, 4 ).WithName( "test volume 4x4x4" ).Finish();
+		using var big = Texture.CreateVolume( 8, 8, 8 ).WithMips( 2 ).WithName( "test volume 8x8x8" ).Finish();
+		using var shallow = Texture.CreateVolume( 4, 4, 2 ).WithName( "test volume 4x4x2" ).Finish();
+		using var half = Texture.CreateVolume( 8, 8, 4 ).WithName( "test volume 8x8x4" ).Finish();
+
+		var recording = new DrawRecording();
+		Record( recording, () =>
+		{
+			Assert.ThrowsException<ArgumentException>( () => Graphics.CopyTexture( big, half ), "8x8x8 into 8x8x4" );
+			Assert.ThrowsException<ArgumentException>( () => Graphics.CopyTexture( shallow, big, 0, 0, 1, 0 ), "4x4x2 into mip 1 of 8x8x8" );
+#pragma warning disable CS0618 // the obsolete overload goes through the same checks
+			Assert.ThrowsException<ArgumentException>( () => Graphics.CopyTexture( shallow, big, 0, 0, 1, 1, 0, 1 ), "the obsolete overload" );
+#pragma warning restore CS0618
+		} );
+		Assert.AreEqual( 0, recording.Count, "a refused copy records nothing" );
+
+		Record( recording, () => Graphics.CopyTexture( small, big, 0, 0, 1, 0 ) );
+		Assert.AreEqual( 1, recording.Count, "the copy of matching extents is recorded" );
+		Assert.AreEqual( DrawRecording.Op.CopyTexture, recording.Entries[0].Op );
+		Assert.AreEqual( 1, recording.Entries[0].I2, "into mip 1" );
+		recording.Clear();
+	}
+
+	/// <summary>
 	/// A pooled target a recorded drawing takes and gives back stays the drawing's until the recording is let go (the
 	/// replay draws into it later): the pool doesn't lend it to anyone else meanwhile.
 	/// </summary>

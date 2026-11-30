@@ -949,17 +949,36 @@ public class PipelineLibraryTests : GpuTest
 		{
 			if ( waiting == line && System.Threading.Interlocked.Increment( ref waits ) <= 2 ) bothWaiting.Signal();
 		};
-		var callers = Enumerable.Range( 0, 2 ).Select( i => new System.Threading.Thread( () => created[i] = Device.CreateComputePipeline( info ) ) { IsBackground = true } ).ToArray();
-		var published = false;
+		// A caller that fails keeps its exception for the test thread to report, rather than taking down the test host
+		var failures = new Exception[2];
+		var callers = Enumerable.Range( 0, 2 ).Select( i => new System.Threading.Thread( () =>
+		{
+			try
+			{
+				created[i] = Device.CreateComputePipeline( info );
+			}
+			catch ( Exception e )
+			{
+				failures[i] = e;
+			}
+		} ) { IsBackground = true } ).ToArray();
+		var started = new bool[2];
+		var returned = new bool[2];
+		var bothWaited = false;
 		ulong first = 0, second = 0;
 		try
 		{
-			foreach ( var caller in callers ) caller.Start();
-			Assert.IsTrue( bothWaiting.Wait( TimeSpan.FromSeconds( 30 ) ), "both callers wait for the pipeline being made ahead" );
+			for ( int i = 0; i < callers.Length; i++ )
+			{
+				callers[i].Start();
+				started[i] = true;
+			}
+
+			bothWaited = System.Threading.SpinWait.SpinUntil( () => bothWaiting.IsSet || failures.Any( f => f is not null ), TimeSpan.FromSeconds( 30 ) ) && bothWaiting.IsSet;
 		}
 		finally
 		{
-			// Whatever happened, the builder finishes: no caller is left waiting for it
+			// Whatever happened, the builder finishes: no caller is left waiting for it, and each started one is joined
 			lock ( entries )
 			{
 				ahead.GetType().GetField( "Pipeline" ).SetValue( ahead, made );
@@ -967,23 +986,27 @@ public class PipelineLibraryTests : GpuTest
 				System.Threading.Monitor.PulseAll( entries );
 			}
 
-			published = callers.All( c => !c.IsAlive || c.Join( TimeSpan.FromSeconds( 60 ) ) );
+			for ( int i = 0; i < callers.Length; i++ ) returned[i] = !started[i] || callers[i].Join( TimeSpan.FromSeconds( 60 ) );
 			Device.WaitingForComputeAheadForTests = null;
 
-			// Both handles are destroyed; one sharing the other's pipeline gives it up first, so it's destroyed once
-			if ( published )
+			// Both handles are destroyed; one sharing the other's pipeline gives it up first, so it's destroyed once. A caller
+			// still running keeps its handle
+			first = returned[0] && created[0].IsValid ? Device.Get( created[0] ).Pipeline : 0;
+			second = returned[1] && created[1].IsValid ? Device.Get( created[1] ).Pipeline : 0;
+			if ( first != 0 && first == second ) Device.Get( created[1] ).Pipeline = 0;
+			for ( int i = 0; i < created.Length; i++ )
 			{
-				first = created[0].IsValid ? Device.Get( created[0] ).Pipeline : 0;
-				second = created[1].IsValid ? Device.Get( created[1] ).Pipeline : 0;
-				if ( first != 0 && first == second ) Device.Get( created[1] ).Pipeline = 0;
-				foreach ( var handle in created )
-				{
-					if ( handle.IsValid ) Device.Destroy( handle );
-				}
+				if ( returned[i] && created[i].IsValid ) Device.Destroy( created[i] );
 			}
 		}
 
-		Assert.IsTrue( published, "each caller returns" );
+		for ( int i = 0; i < failures.Length; i++ )
+		{
+			if ( failures[i] is { } failure ) Assert.Fail( $"caller {i} failed: {failure}" );
+		}
+
+		Assert.IsTrue( returned.All( r => r ), "each caller returns" );
+		Assert.IsTrue( bothWaited, "both callers wait for the pipeline being made ahead" );
 		Assert.AreNotEqual( 0ul, first );
 		Assert.AreNotEqual( 0ul, second );
 		Assert.AreNotEqual( first, second, "the callers don't share one pipeline" );

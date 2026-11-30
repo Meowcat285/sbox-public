@@ -116,4 +116,28 @@ public class GpuGraphicsTests
 		Assert.AreEqual( 1, Sandbox.Graphics.CopyDepth( true, 3, 5 ), "at least one slice" );
 		Assert.AreEqual( 1, Sandbox.Graphics.CopyDepth( false, 6, 0 ), "an array or cube copies one slice per layer" );
 	}
+
+	/// <summary>
+	/// What <c>Graphics.CopyTexture</c> compares, read from textures' descriptions: a volume's depth at the mip (8x8x8 at
+	/// mip 1 is 4x4x4's mip 0, not 4x4x2's), and one slice for an array, whatever its slice count.
+	/// </summary>
+	[TestMethod]
+	public void CopyDepthsComeFromTheDescription()
+	{
+		static NativeEngine.CTextureDesc Desc( int size, int depth, NativeEngine.RuntimeTextureSpecificationFlags flags ) => new()
+		{
+			m_nWidth = (short)size,
+			m_nHeight = (short)size,
+			m_nDepth = (short)depth,
+			m_nNumMipLevels = 2,
+			m_nImageFormat = ImageFormat.RGBA8888,
+			m_nFlags = flags,
+		};
+
+		const NativeEngine.RuntimeTextureSpecificationFlags Volume = NativeEngine.RuntimeTextureSpecificationFlags.TSPEC_VOLUME_TEXTURE;
+		Assert.AreEqual( 4, Sandbox.Graphics.CopyDepth( Desc( 8, 8, Volume ), 1 ), "8x8x8 at mip 1" );
+		Assert.AreEqual( Sandbox.Graphics.CopyDepth( Desc( 4, 4, Volume ), 0 ), Sandbox.Graphics.CopyDepth( Desc( 8, 8, Volume ), 1 ) );
+		Assert.AreNotEqual( Sandbox.Graphics.CopyDepth( Desc( 4, 2, Volume ), 0 ), Sandbox.Graphics.CopyDepth( Desc( 8, 8, Volume ), 1 ) );
+		Assert.AreEqual( 1, Sandbox.Graphics.CopyDepth( Desc( 8, 6, NativeEngine.RuntimeTextureSpecificationFlags.TSPEC_TEXTURE_ARRAY ), 0 ), "an array's slice count isn't depth" );
+	}
 }
