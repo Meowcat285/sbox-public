@@ -1034,25 +1034,25 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 		var extras = lighting.ExtraSuns;
 		extras.Clear();
 
+		// A report belongs to the light whose role it was: a role taken by another light gets a fresh report, so a view of the
+		// old owner still to publish writes into the old one
+		if ( reportedSun != sun ) lighting.SunShadowReport = new();
+		reportedSun = sun;
+
 		// What each is, for the inspector (SceneDirectionalLight.ShadowStatus)
 		foreach ( var light in suns )
 		{
 			if ( !light.IsValid() ) continue;
-			light.RenderLighting = lighting;
-			light.SunSlot = light == sun ? 0 : light.RenderingEnabled ? int.MaxValue : -1;
+			light.Role = light == sun ? new( 0, lighting.SunShadowReport ) : new( light.RenderingEnabled ? int.MaxValue : -1, null );
 		}
-
-		// A report belongs to the light whose role it was: a role taken by another light starts its report over
-		if ( reportedSun != sun ) lighting.SunShadowReport.Reset();
-		reportedSun = sun;
 
 		foreach ( var light in suns )
 		{
 			if ( light == sun || !light.IsValid() || !light.RenderingEnabled ) continue;
 			if ( extras.Count == SceneLighting.MaxExtraSuns ) break;
-			if ( reportedExtras[extras.Count] != light ) lighting.ExtraSunShadowReports[extras.Count].Reset();
+			if ( reportedExtras[extras.Count] != light ) lighting.ExtraSunShadowReports[extras.Count] = new();
 			reportedExtras[extras.Count] = light;
-			light.SunSlot = extras.Count + 1;
+			light.Role = new( extras.Count + 1, lighting.ExtraSunShadowReports[extras.Count] );
 
 			LightPacking.Pack( light, out var packed, out var flags, out var bakeIndex );
 			extras.Add( new ExtraSun

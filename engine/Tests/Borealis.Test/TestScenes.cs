@@ -90,5 +90,6 @@ internal static class TestScenes
 	{
 		CollectAndPrepare( system, world, view );
 		system.ShadowMaps.Submitted();
+		system.ShadowMaps.PublishReports();
 	}
 }

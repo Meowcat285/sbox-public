@@ -591,6 +591,8 @@ public sealed partial class RenderSystem : IDisposable
 			submitted = true;
 			shadows.Submitted();
 			skybox?.shadows.Submitted();
+			shadows.PublishReports();
+			skybox?.shadows.PublishReports();
 
 			// A skybox whose frame wasn't planned drew nothing with its setup work
 			skybox?.EndSetupWork( true );

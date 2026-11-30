@@ -216,11 +216,13 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 	/// <summary>
 	/// The frame was submitted: its shadow maps are drawn, for the views after it.
 	/// </summary>
-	public void Submitted()
-	{
-		mapper.InFlight = false;
-		ShadowReportSlot.Publish( reportNotes );
-	}
+	public void Submitted() => mapper.InFlight = false;
+
+	/// <summary>
+	/// The whole frame was submitted (not only its shadow maps, which a child view's may be before the frame records the rest,
+	/// <see cref="Submitted"/>): what it gave each light is published for the inspector (<see cref="ShadowReportSlot"/>).
+	/// </summary>
+	public void PublishReports() => ShadowReportSlot.Publish( reportNotes );
 
 	/// <summary>
 	/// Start culling the selected views on the job dispatcher's workers, so the caller can prepare the main view
@@ -511,7 +513,7 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 		// Lights past what the view packs aren't lit, so cast nothing either
 		if ( Reports )
 		{
-			foreach ( var light in lightBinner.Unpacked ) Note( light.ShadowReport, 0, 0, light.CastShadows ? ShadowDenial.TooManyLights : ShadowDenial.Off );
+			foreach ( var light in lightBinner.Unpacked ) Note( light.ShadowReport, 0, 0, ShadowDenial.TooManyLights );
 		}
 	}
 

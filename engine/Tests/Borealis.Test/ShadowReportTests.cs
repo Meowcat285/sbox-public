@@ -86,6 +86,8 @@ public class ShadowReportTests
 		CollectAndPrepare( system, world, LookingDownX() );
 		Assert.AreEqual( 0UL, point.ShadowReport.Read().Frame, "nothing published before its frame is submitted" );
 		system.ShadowMaps.Submitted();
+		Assert.AreEqual( 0UL, point.ShadowReport.Read().Frame, "nor once only its shadow maps are" );
+		system.ShadowMaps.PublishReports();
 		var drawn = point.ShadowReport.Read();
 		Assert.IsTrue( drawn.Resolution > 0 );
 
@@ -96,6 +98,34 @@ public class ShadowReportTests
 
 		CollectPrepareSubmit( system, world, LookingDownX() );
 		Assert.AreEqual( ShadowDenial.Off, point.ShadowReport.Read().Denied, "the next submitted one does" );
+
+		// A child view takes the frame's shadow maps before the frame records the rest (RenderSystem.SubmitShadowsFor); then
+		// the frame fails: its reports never show
+		var published = point.ShadowReport.Read();
+		point.CastShadows = true;
+		CollectAndPrepare( system, world, LookingDownX() );
+		system.ShadowMaps.Submitted();
+		system.ShadowMaps.Abandon();
+		Assert.AreEqual( published, point.ShadowReport.Read(), "the failed frame's report never shows" );
+	}
+
+	/// <summary>
+	/// A sun role taken by another light gets a fresh report: a view noted before the change, published after it, writes into
+	/// the old one, and the new owner's stays empty.
+	/// </summary>
+	[TestMethod]
+	public void ARoleTakenOverGetsAFreshReport()
+	{
+		var world = new RenderWorld();
+		using var system = new RenderSystem();
+		var old = world.Lighting.SunShadowReport;
+
+		CollectAndPrepare( system, world, LookingDownX() );
+		world.Lighting.SunShadowReport = new ShadowReportSlot();
+		system.ShadowMaps.Submitted();
+		system.ShadowMaps.PublishReports();
+		Assert.IsTrue( old.Read().Resolution > 0, "the old owner's view wrote into its report" );
+		Assert.AreEqual( 0UL, world.Lighting.SunShadowReport.Read().Frame, "the new owner's is untouched" );
 	}
 
 	/// <summary>
@@ -134,6 +164,12 @@ public class ShadowReportTests
 		var past = lights.Count( l => l.ShadowReport.Read().Denied == ShadowDenial.TooManyLights );
 		Assert.AreEqual( 4, past, "two slots are kept back: the last four visible lights aren't packed" );
 		Assert.IsTrue( lights.All( l => l.ShadowReport.Read().Frame != 0 ), "every visible light says something" );
+
+		// Lights without shadows past the limit say so too: they light nothing, which "shadows off" wouldn't explain
+		foreach ( var light in lights ) light.CastShadows = false;
+		CollectPrepareSubmit( system, world, LookingDownX() );
+		Assert.AreEqual( 4, lights.Count( l => l.ShadowReport.Read().Denied == ShadowDenial.TooManyLights ) );
+		Assert.AreEqual( lights.Count - 4, lights.Count( l => l.ShadowReport.Read().Denied == ShadowDenial.Off ), "the packed ones' shadows are off" );
 	}
 
 	/// <summary>

@@ -75,7 +75,11 @@ internal partial class ShadowMapper
 		scaleBias._numerics[1, 3] = 0.5f;
 
 		GPUProjectedShadow shadow;
+		// The bias in the compared depth, and in w as well, which an extra sun's orthographic lookup doesn't read otherwise (it's
+		// 1): the lookup takes it back out to test whether a receiver is in the map's depth range, so the bias only moves the
+		// comparison (projected_shadow.slangh, GetSunVisibility)
 		shadow.WorldToShadowMatrix = WithCompareBias( scaleBias * viewProjection.Transpose(), light.Bias );
+		shadow.WorldToShadowMatrix._numerics.M44 += light.Bias;
 		shadow.ShadowMapTextureIndex = 0; // filled in by ResolveTextureIndices
 		shadow.ShadowHardness = 1.0f + light.Hardness * 4.0f;
 		shadow.InvShadowMapRes = 1.0f / size;

@@ -522,7 +522,10 @@ public class ShadowCacheTests
 			Assert.AreEqual( 1, cubes.Length );
 			var depths = new float[8];
 			depths[0] = Depth( projected[0].WorldToShadowMatrix, inSpot );
-			depths[1] = Depth( projected[1].WorldToShadowMatrix, inSpot );
+			System.Numerics.Matrix4x4 sun = projected[1].WorldToShadowMatrix;
+
+			// An extra sun's lookup is orthographic: it reads z, and never divides by w
+			depths[1] = sun.M31 * inSpot.x + sun.M32 * inSpot.y + sun.M33 * inSpot.z + sun.M34;
 			var cube = cubes[0];
 			for ( int f = 0; f < 6; f++ )
 			{
@@ -544,6 +547,10 @@ public class ShadowCacheTests
 		WithoutUpdates( () => CollectAndPrepare( system, world, view ) );
 		Assert.AreEqual( 1, system.ShadowMaps.Passes.Length, "no local map drawn again: only the extra sun's, drawn every frame" );
 		var biased = Depths();
+
+		// The extra sun carries its bias in w too, which its lookup takes back out for its depth-range test
+		System.Numerics.Matrix4x4 extra = system.ShadowMaps.ProjectedShadows[1].WorldToShadowMatrix;
+		Assert.AreEqual( 1 + Bias, extra.M44, 1e-6f, "the extra sun's w carries the bias" );
 
 		string[] names = ["spot", "extra sun", "face 0", "face 1", "face 2", "face 3", "face 4", "face 5"];
 		for ( int i = 0; i < names.Length; i++ ) Assert.AreEqual( unbiased[i] + Bias, biased[i], 1e-4f, names[i] );

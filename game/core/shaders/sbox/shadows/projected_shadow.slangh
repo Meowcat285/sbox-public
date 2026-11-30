@@ -80,7 +80,11 @@ struct ProjectedShadow
         const float4x4 m = shadow.WorldToShadowMatrix;
         float3 shadowPosition = mul( float4( worldPosition, 1.0f ), m ).xyz;
         float flEdge = max( abs( shadowPosition.x * 2.0f - 1.0f ), abs( shadowPosition.y * 2.0f - 1.0f ) );
-        if ( flEdge >= 1.0f || shadowPosition.z <= 0.0f || shadowPosition.z >= 1.0f )
+
+        // The compare bias is in z and in w, otherwise 1 (ShadowMapper.ExtraSuns): whether it's in the map's depth range goes
+        // by its depth without it, so the bias only moves the comparison
+        const float flDepth = shadowPosition.z - ( m[3][3] - 1.0f );
+        if ( flEdge >= 1.0f || flDepth <= 0.0f || flDepth >= 1.0f )
             return 1.0f;
 
         const float flUvPerUnit = length( float3( m[0][0], m[1][0], m[2][0] ) );
