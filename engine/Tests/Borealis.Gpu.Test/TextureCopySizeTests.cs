@@ -52,14 +52,22 @@ public class TextureCopySizeTests : GpuTest
 		Device.Destroy( texture );
 	}
 
+	/// <summary>Cleared to depth 0.25 and stencil 7, a 5x3 D32S8 copies 60 bytes, each texel 0.25 as a float, and nothing past.</summary>
 	[TestMethod]
 	public void ADepthStencilCopyIsItsDepthAlone()
 	{
 		const int Width = 5, Height = 3;
 		var texture = Device.CreateTexture( TextureInfo.RenderTarget( Width, Height, Format.D32FloatS8Uint, name: "Depth and stencil" ) );
+		var clear = Device.BeginCommandList( QueueType.Graphics, "Clear depth" );
+		clear.Barrier( TextureBarrier.Transition( texture, ImageLayout.Undefined, ImageLayout.CopyDestination, PipelineStage.None, MemoryAccess.None, PipelineStage.Transfer, MemoryAccess.TransferWrite ) );
+		clear.ClearTexture( texture, depth: 0.25f, stencil: 7 );
+		Device.Wait( Device.Submit( clear ) );
+
 		var bytes = Width * Height * 4;
-		var read = Copy( texture, ImageLayout.Undefined, bytes );
+		var read = Copy( texture, ImageLayout.CopyDestination, bytes );
 		Assert.IsTrue( read[bytes..].All( b => b == 0xCD ), "four bytes a texel: nothing past them" );
+		var depths = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>( read.AsSpan( 0, bytes ) ).ToArray();
+		CollectionAssert.AreEqual( Enumerable.Repeat( 0.25f, Width * Height ).ToArray(), depths, "the depth it was cleared to, each texel" );
 
 		Device.WaitIdle();
 		Device.Destroy( texture );

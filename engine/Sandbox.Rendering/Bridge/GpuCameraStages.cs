@@ -163,6 +163,9 @@ internal sealed class GpuCameraStages : IRenderStages, IDisposable
 		reflections.Trace( frame.View.Position, frame.View.Rotation, frame.World, format );
 	}
 
+	/// <summary>Forget the view's screen-space reflection history (<see cref="ScreenSpaceReflectionsPass.ForgetHistory"/>).</summary>
+	internal void ForgetHistory() => reflections?.ForgetHistory();
+
 	public void Dispose() => ReleaseScreenSpaceReflections();
 
 	void ReleaseScreenSpaceReflections()

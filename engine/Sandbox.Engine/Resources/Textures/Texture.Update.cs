@@ -91,6 +91,16 @@ public partial class Texture
 		if ( (long)x + width > Width || (long)y + height > Height || (long)z + depth > Math.Max( Depth, 1 ) )
 			throw new ArgumentException( "Update region is outside the texture" );
 
+		// A block-compressed texture takes whole 4x4 blocks: from a block's corner, to a block's edge or the texture's. Refused
+		// before anything changes, so the texture keeps its pixels and its devices their copies
+		if ( ImageFormat is ImageFormat.DXT1 or ImageFormat.DXT1_ONEBITALPHA or ImageFormat.DXT3 or ImageFormat.DXT5 or ImageFormat.DXT5_NM
+			or ImageFormat.ATI1N or ImageFormat.ATI2N or ImageFormat.BC6H or ImageFormat.BC7 )
+		{
+			int w = width > 0 ? width : Width, h = height > 0 ? height : Height;
+			if ( x % 4 != 0 || y % 4 != 0 || (w % 4 != 0 && x + w != Width) || (h % 4 != 0 && y + h != Height) )
+				throw new ArgumentException( $"A {ImageFormat} texture is updated in whole 4x4 blocks: {x},{y} {w}x{h} isn't" );
+		}
+
 		DirtyVersion++; // Layer caches hash this
 
 		var memRequired = ImageLoader.GetMemRequired( width, height, depth, ImageFormat, false );

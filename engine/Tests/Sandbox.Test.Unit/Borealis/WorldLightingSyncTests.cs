@@ -1,6 +1,7 @@
 using Sandbox.Rendering;
 using Sandbox.Rendering.Bridge;
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -125,6 +126,58 @@ public class WorldLightingSyncTests
 		finally
 		{
 			render.Dispose();
+			world.Delete();
+		}
+	}
+
+	/// <summary>
+	/// A 3D skybox attached to a world already drawn gets its renderer at the sync point, lit there: its first frame on the
+	/// render thread (whose skybox prepare would otherwise make it there) doesn't read the skybox world's fog volumes and
+	/// ambient light as the game changes them right after the hand-over.
+	/// </summary>
+	[TestMethod]
+	public void ANewlyAttachedSkyboxIsLitAtTheSyncPoint()
+	{
+		RenderSync.DeferWrites = true;
+		RenderSync.Overlapping = true;
+		var world = new SceneWorld();
+		var sky = new SceneWorld { AmbientLightColor = Color.Red };
+		var made = new List<WorldRender>();
+		WorldRender RenderFor( SceneWorld of )
+		{
+			if ( of.Render is WorldRender known ) return known;
+			var fresh = new WorldRender( of, RenderFor );
+			made.Add( fresh );
+			return fresh;
+		}
+
+		_ = RenderFor( world );
+		try
+		{
+			RenderSync.Run();
+			Assert.IsNull( sky.Render, "no skybox yet" );
+
+			_ = new SceneSkybox3D( world, sky );
+			RenderSync.Run();
+			var skyRender = sky.Render as WorldRender;
+			Assert.IsNotNull( skyRender, "the skybox world's renderer is made at the sync point" );
+			Assert.AreEqual( Color.Red, skyRender.World.Lighting.AmbientColor, "and lit there" );
+
+			sky.AmbientLightColor = Color.Blue;
+			_ = new SceneFogVolume( sky, Transform.Zero, BBox.FromPositionAndSize( 0, 20 ) );
+			OnRenderThread( () => RenderFor( sky ).Prepare() );
+			Assert.AreSame( skyRender, RenderFor( sky ), "the views find it" );
+			Assert.AreEqual( Color.Red, skyRender.World.Lighting.AmbientColor, "the frame handed over keeps the sync point's" );
+			Assert.AreEqual( 0, skyRender.World.FogVolumes.Count, "the fog volume added after is the next frame's" );
+
+			RenderSync.Run();
+			Assert.AreEqual( Color.Blue, skyRender.World.Lighting.AmbientColor );
+			Assert.AreEqual( 1, skyRender.World.FogVolumes.Count );
+		}
+		finally
+		{
+			foreach ( var each in made ) each.Dispose();
+			sky.Delete();
 			world.Delete();
 		}
 	}

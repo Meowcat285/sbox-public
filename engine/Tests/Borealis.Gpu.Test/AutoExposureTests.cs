@@ -170,10 +170,14 @@ public class AutoExposureTests : GpuTest
 
 	/// <summary>
 	/// Restarted (<see cref="AutoExposure.Restart"/>, a view drawing into a new destination), an exposure that metered bright
-	/// frames meters dark ones as a fresh one does, frame by frame; one carrying its history on doesn't.
+	/// frames meters frames of changing luminance as a fresh one does, frame by frame, bucket by bucket: restarted right after
+	/// its first bucket was queued (still in flight) too, where it used to count from the second bucket and so another
+	/// frame's luminance in each. One carrying its history on doesn't.
 	/// </summary>
 	[TestMethod]
-	public void ARestartedExposureMetersAsAFreshOne()
+	[DataRow( 1 )]
+	[DataRow( 60 )]
+	public void ARestartedExposureMetersAsAFreshOne( int brightFrames )
 	{
 		using var backend = new BackendDevice( Device );
 		using var drawer = new ShaderDrawer( backend );
@@ -198,11 +202,11 @@ public class AutoExposureTests : GpuTest
 			}
 
 			var bright = Frame( 4.0f, "Bright" );
-			var dark = Frame( 0.05f, "Dark" );
+			var changing = new[] { Frame( 0.05f, "Dark" ), Frame( 0.3f, "Dim" ), Frame( 1.5f, "Lit" ), Frame( 0.1f, "Dusk" ) };
 			TextureHandle target = default;
 			var context = new GraphicsContext( Device, drawer, null );
 			context.Track( bright, ImageLayout.CopyDestination );
-			context.Track( dark, ImageLayout.CopyDestination );
+			foreach ( var each in changing ) context.Track( each, ImageLayout.CopyDestination );
 			var time = 1.0;
 
 			void Count( TextureHandle color, params AutoExposure[] exposures )
@@ -218,24 +222,25 @@ public class AutoExposureTests : GpuTest
 				time += 1.0 / 60.0;
 			}
 
-			for ( int frame = 0; frame < 60; frame++ ) Count( bright, restarted, carried );
-			Assert.AreNotEqual( 1.0f, restarted.Scale, "the bright frames moved it" );
+			for ( int frame = 0; frame < brightFrames; frame++ ) Count( bright, restarted, carried );
+			if ( brightFrames > 20 ) Assert.AreNotEqual( 1.0f, restarted.Scale, "the bright frames moved it" );
 
 			restarted.Restart();
 			Assert.AreEqual( fresh.Scale, restarted.Scale, "restarted at a fresh one's exposure" );
 			var differed = false;
 			for ( int frame = 0; frame < 60; frame++ )
 			{
-				Count( dark, restarted, fresh, carried );
+				Count( changing[frame % changing.Length], restarted, fresh, carried );
 				Assert.AreEqual( fresh.Scale, restarted.Scale, $"frame {frame}: as a fresh one" );
 				Assert.AreEqual( fresh.Target, restarted.Target, $"frame {frame}: its target too" );
+				for ( int i = 0; i < fresh.Buckets; i++ ) Assert.AreEqual( fresh.BucketAt( i ).Pixels, restarted.BucketAt( i ).Pixels, $"frame {frame}: bucket {i}" );
 				differed |= carried.Scale != fresh.Scale;
 			}
 
-			Assert.IsTrue( differed, "one carrying the bright history meters the dark frames otherwise" );
+			if ( brightFrames > 20 ) Assert.IsTrue( differed, "one carrying the bright history meters them otherwise" );
 			context.Release();
 			Device.Destroy( bright );
-			Device.Destroy( dark );
+			foreach ( var each in changing ) Device.Destroy( each );
 		}
 		finally
 		{
@@ -243,6 +248,64 @@ public class AutoExposureTests : GpuTest
 			restarted.Dispose();
 			fresh.Dispose();
 			carried.Dispose();
+		}
+	}
+
+	/// <summary>
+	/// Restarted every frame (a camera preview, drawing into a new bitmap each), with each frame's count still on the GPU as
+	/// it restarts, an exposure goes round a few query pools retired once their counts came back: no pool is made per frame.
+	/// </summary>
+	[TestMethod]
+	public void ARestartEveryFrameGoesRoundAFewPools()
+	{
+		using var backend = new BackendDevice( Device );
+		using var drawer = new ShaderDrawer( backend );
+		var exposure = new AutoExposure( Device );
+		var inFlight = new Queue<SyncPoint>();
+		try
+		{
+			var shader = backend.Shaders.Load( "shaders/tonemap_query.shader" );
+			if ( shader is null ) Missing.Content( "tonemap_query isn't built" );
+
+			var color = Device.CreateTexture( TextureInfo.Texture2D( Size, Size, Format.RGBA16Float, name: "Frame" ) );
+			var upload = Device.BeginCommandList( QueueType.Graphics, "Frame" );
+			upload.Barrier( TextureBarrier.Transition( color, ImageLayout.Undefined, ImageLayout.CopyDestination, PipelineStage.None, MemoryAccess.None, PipelineStage.Transfer, MemoryAccess.TransferWrite ) );
+			upload.UpdateTexture( color, MemoryMarshal.AsBytes( Enumerable.Repeat( (Half)0.5f, Size * Size * 4 ).ToArray().AsSpan() ), 0, 0, Size, Size );
+			Device.Wait( Device.Submit( upload ) );
+
+			TextureHandle target = default;
+			var context = new GraphicsContext( Device, drawer, null );
+			context.Track( color, ImageLayout.CopyDestination );
+			var restartsWithCountsOnTheGpu = 0;
+			for ( int frame = 0; frame < 200; frame++ )
+			{
+				exposure.FrameUpdate( frame / 60.0 );
+				var list = Device.BeginCommandList( QueueType.Graphics, "Count" );
+				context.Begin( list );
+				if ( !target.IsValid ) target = context.CreateTarget( Size, Size, Format.RGBA8Unorm, name: "Target" );
+				context.SetTarget( target );
+				exposure.Draw( context, shader, color, 0, 0, Size, Size );
+				context.Finish();
+				var submitted = Device.Submit( list );
+				inFlight.Enqueue( submitted );
+
+				// Two frames on the GPU at once, as the game's
+				if ( !Device.IsComplete( submitted ) ) restartsWithCountsOnTheGpu++;
+				exposure.Restart();
+				while ( inFlight.Count > 2 ) Device.Wait( inFlight.Dequeue() );
+			}
+
+			Assert.IsTrue( restartsWithCountsOnTheGpu > 0, "restarted with counts on the GPU" );
+			Assert.IsTrue( exposure.QueryPoolsMade > 1, "restarts with counts in flight count on in other queries" );
+			Assert.IsTrue( exposure.QueryPoolsMade <= 4, $"{exposure.QueryPoolsMade} pools made, not one a frame" );
+			while ( inFlight.Count > 0 ) Device.Wait( inFlight.Dequeue() );
+			context.Release();
+			Device.Destroy( color );
+		}
+		finally
+		{
+			Device.WaitIdle();
+			exposure.Dispose();
 		}
 	}
 

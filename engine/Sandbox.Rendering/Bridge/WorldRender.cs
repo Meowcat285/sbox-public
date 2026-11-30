@@ -75,9 +75,17 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 	/// <summary>
 	/// Draw a world: be its renderer (<see cref="SceneWorld.Render"/>), and make everything already in it.
 	/// </summary>
-	public WorldRender( SceneWorld source )
+	public WorldRender( SceneWorld source ) : this( source, null ) { }
+
+	/// <summary>
+	/// Draw a world, as <see cref="WorldRender(SceneWorld)"/>.
+	/// <paramref name="renderFor"/> makes (or finds) another world's renderer, where the views drawing this one keep them:
+	/// the sync point makes its 3D skybox's with it (<see cref="Sync"/>).
+	/// </summary>
+	public WorldRender( SceneWorld source, Func<SceneWorld, WorldRender> renderFor )
 	{
 		this.source = source;
+		this.renderFor = renderFor;
 
 		lock ( source.InternalSceneObjects )
 		{
@@ -289,6 +297,9 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 	// The sync point that last wrote the world's lighting for a frame handed over (RenderSync.Syncs), or -1
 	long lightingSync = -1;
 
+	// Makes or finds another world's renderer (the constructor's)
+	readonly Func<SceneWorld, WorldRender> renderFor;
+
 	// Whether anything waits for the world's next frame: objects made, gone or changed since, lights deleted in an earlier frame
 	bool Waiting
 	{
@@ -325,6 +336,11 @@ internal sealed partial class WorldRender : ISceneWorldRender, IAttributeSource,
 		{
 			using ( Borealis.Zones.WorldLighting.Start() ) UpdateLighting();
 			lightingSync = RenderSync.Syncs;
+
+			// A 3D skybox attached since has no renderer yet: one made as the frame draws, on the render thread, would light
+			// itself there from the game's scene as it changes. Made now, and written at this sync point
+			if ( renderFor is not null && source.ActiveSkybox is { IsValid: true } skybox && skybox.SkyboxWorld.Render is null )
+				renderFor( skybox.SkyboxWorld ).Sync();
 		}
 	}
 

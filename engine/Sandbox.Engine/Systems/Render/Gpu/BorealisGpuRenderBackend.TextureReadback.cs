@@ -41,9 +41,10 @@ internal sealed partial class BorealisGpuRenderBackend
 		if ( pixel <= 0 ) return false;
 		stride = stride > 0 ? stride : destination.w * pixel;
 
-		var size = CopyBytes( info, mip );
+		// The copy holds every slice of a volume: refused before anything's allocated or submitted when one buffer can't hold
+		// it (a 1024x1024x512 RGBA8 volume's 2 GiB), however small the slice read
+		if ( ReadbackBytes( info, mip ) is not { } size ) return false;
 		var sliceBytes = size / (volume ? slices : 1);
-		if ( sliceBytes > int.MaxValue ) return false;
 
 		var readback = AcquirePixelReadback( size, out var kept );
 		try

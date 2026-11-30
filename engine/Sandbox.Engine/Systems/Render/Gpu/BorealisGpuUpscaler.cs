@@ -121,6 +121,9 @@ internal sealed class BorealisGpuUpscaler : IDisposable
 
 	TemporalUpscaler temporal;
 	CutDetector cuts;
+
+	/// <summary>Forget the last frame: the next one cuts, resetting a temporal upscaler's history, as a new view's first does.</summary>
+	internal void ForgetHistory() => cuts = default;
 	bool debugReactiveMask;
 	float sharpness;
 	int jitterIndex;

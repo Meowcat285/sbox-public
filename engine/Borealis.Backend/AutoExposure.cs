@@ -102,7 +102,7 @@ public sealed class AutoExposure : IDisposable
 	};
 
 	readonly Device gpu;
-	readonly OcclusionQueries queries;
+	OcclusionQueries queries;
 	readonly Bucket[] buckets;
 	readonly float[] movingAverage = new float[10];
 	Settings overrides = Settings.Unset;
@@ -247,13 +247,37 @@ public sealed class AutoExposure : IDisposable
 
 	/// <summary>
 	/// Start over as it was made, its counts, moving average and time forgotten: for a view whose destination changed (a
-	/// bitmap render into a new bitmap), whose luminance isn't the last one's. Its queries stay; a count still in flight is
-	/// read and thrown away.
+	/// bitmap render into a new bitmap), whose luminance isn't the last one's. Counted from the first bucket again, as a new
+	/// one is. A count queued in the last frames, which the GPU may not have done (counts are read three frames after they're
+	/// queued: <see cref="ReceiveQueries"/>), still holds its bucket's query, so then the counts go on in other queries: a
+	/// pool retired long enough ago that its counts are done, or a new one, while this one is retired until its own are
+	/// (<see cref="TakeQueries"/>). A view restarted every frame (a camera preview) goes round the same four pools: the last
+	/// three frames' and one done.
 	/// </summary>
 	public void Restart()
 	{
 		if ( reserved >= 0 ) buckets[reserved] = reservedWas;
 		reserved = -1;
+
+		var latest = -1;
+		for ( int i = 0; i < Buckets; i++ )
+		{
+			if ( buckets[i].State is State.FirstQueryInFlight or State.QueryInFlight ) latest = Math.Max( latest, buckets[i].FrameQueued );
+		}
+
+		if ( latest >= 0 && queryFrame <= latest + 2 )
+		{
+			retired.Add( (queries, latest + 3) );
+			queries = TakeQueries();
+
+			// Ones not reused for long go: a view restarted every frame needs only the last few
+			if ( retired.Count > MaxRetired )
+			{
+				retired[0].Queries.Dispose();
+				retired.RemoveAt( 0 );
+			}
+		}
+
 		currentScale = targetScale = shaderScale = 1;
 		movingAverageValid = 0;
 		movingAverage.AsSpan( 0, movingAverage.Length - 1 ).Fill( 1.0f );
@@ -261,20 +285,31 @@ public sealed class AutoExposure : IDisposable
 		lastTime = 0;
 		for ( int i = 0; i < Buckets; i++ )
 		{
-			ref var bucket = ref buckets[i];
-			bucket.Pixels = -1;
-			bucket.Samples = 0;
-			if ( bucket.State is State.FirstQueryInFlight or State.QueryInFlight )
-			{
-				bucket.IgnoreNext = true;
-				continue;
-			}
-
-			bucket.State = State.Initial;
-			bucket.Queried = false;
-			bucket.IgnoreNext = false;
-			bucket.FrameQueued = 0;
+			var (min, max) = (buckets[i].Min, buckets[i].Max);
+			buckets[i] = new Bucket { Pixels = -1, Min = min, Max = max };
 		}
+	}
+
+	// Pools Restart retired with counts the GPU may not have done, each with the query frame from which they're done
+	readonly List<(OcclusionQueries Queries, int DoneFrom)> retired = new();
+	const int MaxRetired = 4;
+
+	/// <summary>Query pools made, its first included, for the tests.</summary>
+	internal int QueryPoolsMade { get; private set; } = 1;
+
+	/// <summary>A retired pool whose counts are done, or a new one.</summary>
+	OcclusionQueries TakeQueries()
+	{
+		for ( int i = 0; i < retired.Count; i++ )
+		{
+			if ( queryFrame < retired[i].DoneFrom ) continue;
+			var pool = retired[i].Queries;
+			retired.RemoveAt( i );
+			return pool;
+		}
+
+		QueryPoolsMade++;
+		return gpu.CreateOcclusionQueries( Buckets );
 	}
 
 	static float Choose( float value, float fallback ) => value >= 0 ? value : fallback >= 0 ? fallback : -1;
@@ -589,6 +624,11 @@ public sealed class AutoExposure : IDisposable
 		shaderScale = currentScale;
 	}
 
-	/// <summary>Free the queries; the GPU must be done with them.</summary>
-	public void Dispose() => queries.Dispose();
+	/// <summary>Free the queries, retired ones too; the GPU must be done with them.</summary>
+	public void Dispose()
+	{
+		queries.Dispose();
+		foreach ( var (pool, _) in retired ) pool.Dispose();
+		retired.Clear();
+	}
 }

@@ -353,6 +353,7 @@ public class BorealisGpuTexturesTest
 	{
 		RequireVulkan();
 		using var borealis = BorealisGpuRenderBackend.Create( validation: true );
+		if ( !borealis.Device.Supports( Borealis.Gpu.Format.BC2Unorm, Borealis.Gpu.TextureUsage.Sampled ) ) Assert.Inconclusive( "The device can't sample BC2: Dxt3OnADeviceWithoutBcIsTheStandIn covers it" );
 
 		// 4x4 blocks: 4 bits of alpha a texel, rows 15, 10, 5 and 0; then red as both colour endpoints, every index 0
 		var blocks = (width + 3) / 4 * ((height + 3) / 4);
@@ -402,6 +403,7 @@ public class BorealisGpuTexturesTest
 	{
 		RequireVulkan();
 		using var borealis = BorealisGpuRenderBackend.Create( validation: true );
+		if ( !borealis.Device.Supports( Borealis.Gpu.Format.BC2Unorm, Borealis.Gpu.TextureUsage.Sampled ) ) Assert.Inconclusive( "The device can't sample BC2: Dxt3OnADeviceWithoutBcIsTheStandIn covers it" );
 		var previous = RenderBackend.Default;
 		RenderBackend.SetDefault( borealis );
 		try
@@ -436,6 +438,85 @@ public class BorealisGpuTexturesTest
 	}
 
 	/// <summary>
+	/// A public update of a DXT3 texture that isn't whole blocks is refused before anything changes: it throws, and the
+	/// texture keeps its backing and its bytes. It used to reach the device, be refused there, and the backing be let go
+	/// with the pixels it was made from forgotten.
+	/// </summary>
+	[TestMethod]
+	public void Dxt3UpdatesThatArentWholeBlocksChangeNothing()
+	{
+		RequireVulkan();
+		using var borealis = BorealisGpuRenderBackend.Create( validation: true );
+		if ( !borealis.Device.Supports( Borealis.Gpu.Format.BC2Unorm, Borealis.Gpu.TextureUsage.Sampled ) ) Assert.Inconclusive( "The device can't sample BC2" );
+		var previous = RenderBackend.Default;
+		RenderBackend.SetDefault( borealis );
+		try
+		{
+			var data = new byte[32];
+			data.AsSpan( 0, 8 ).Fill( 0xFF );
+			BitConverter.TryWriteBytes( data.AsSpan( 8 ), (ushort)0xF800 );
+			BitConverter.TryWriteBytes( data.AsSpan( 24 ), (ushort)0x07E0 );
+			using var texture = Texture.Create( 8, 4, ImageFormat.DXT3 ).WithData( data ).Finish();
+			var handle = borealis.TextureOf( texture );
+
+			var block = new byte[16];
+			Assert.ThrowsException<ArgumentException>( () => texture.Update( block, 2, 0, 4, 4 ), "not from a block's corner" );
+			Assert.ThrowsException<ArgumentException>( () => texture.Update( block, 0, 0, 3, 4 ), "not to a block's edge" );
+			Assert.AreEqual( handle, borealis.TextureOf( texture ), "the same backing" );
+			CollectionAssert.AreEqual( data, borealis.ReadBytes( texture ), "its bytes as they were" );
+		}
+		finally
+		{
+			RenderBackend.SetDefault( previous );
+		}
+
+		Assert.AreEqual( 0, borealis.ValidationErrors );
+	}
+
+	/// <summary>
+	/// A DXT3 texture made with its mips takes a block-aligned update of its first: the backing is kept, the block replaced,
+	/// and the mips past the first keep what they were made with (a compressed format's can't be made from the first on the
+	/// device). It used to be refused and the backing let go.
+	/// </summary>
+	[TestMethod]
+	public void Dxt3UpdatesOfAMippedTextureKeepItsMips()
+	{
+		RequireVulkan();
+		using var borealis = BorealisGpuRenderBackend.Create( validation: true );
+		if ( !borealis.Device.Supports( Borealis.Gpu.Format.BC2Unorm, Borealis.Gpu.TextureUsage.Sampled ) ) Assert.Inconclusive( "The device can't sample BC2" );
+		var previous = RenderBackend.Default;
+		RenderBackend.SetDefault( borealis );
+		try
+		{
+			// Every mip from the smallest: mip 1 (4x4, one block), then mip 0 (8x8, four)
+			var mip1 = new byte[16];
+			mip1.AsSpan( 0, 8 ).Fill( 0x77 );
+			BitConverter.TryWriteBytes( mip1.AsSpan( 8 ), (ushort)0x07E0 );
+			var mip0 = new byte[64];
+			for ( int i = 0; i < 4; i++ ) BitConverter.TryWriteBytes( mip0.AsSpan( i * 16 + 8 ), (ushort)(0xF800 | i) );
+			using var texture = Texture.Create( 8, 8, ImageFormat.DXT3 ).WithMips( 2 ).WithData( [.. mip1, .. mip0] ).Finish();
+			var handle = borealis.TextureOf( texture );
+			Assert.AreEqual( 2, borealis.Device.InfoOf( handle ).Mips, "made with its mips" );
+
+			var block = new byte[16];
+			block.AsSpan( 0, 8 ).Fill( 0x11 );
+			texture.Update( block, 4, 0, 4, 4 );
+			Assert.AreEqual( handle, borealis.TextureOf( texture ), "the same backing" );
+
+			var expected = mip0.ToArray();
+			block.CopyTo( expected, 16 );
+			CollectionAssert.AreEqual( expected, borealis.ReadBytes( texture, 0 ), "the second block of the first mip replaced" );
+			CollectionAssert.AreEqual( mip1, borealis.ReadBytes( texture, 1 ), "the second mip as it was made" );
+		}
+		finally
+		{
+			RenderBackend.SetDefault( previous );
+		}
+
+		Assert.AreEqual( 0, borealis.ValidationErrors );
+	}
+
+	/// <summary>
 	/// On a device that can't sample BC formats a DXT3 texture isn't uploaded as BC2: it draws as before, the transparent 1x1
 	/// stand-in a texture with nothing readable gets.
 	/// </summary>
@@ -454,6 +535,83 @@ public class BorealisGpuTexturesTest
 			Assert.AreEqual( Borealis.Gpu.Format.RGBA8Unorm, info.Format, "not BC2" );
 			Assert.AreEqual( (1, 1), (info.Width, info.Height), "the stand-in's size" );
 			CollectionAssert.AreEqual( new byte[4], borealis.ReadBytes( texture ), "transparent" );
+		}
+		finally
+		{
+			RenderBackend.SetDefault( previous );
+		}
+
+		Assert.AreEqual( 0, borealis.ValidationErrors );
+	}
+
+	/// <summary>
+	/// A volume whose copy one readback buffer can't hold (1024x1024x512 RGBA8, 2 GiB) is refused before anything is allocated
+	/// or submitted: <see cref="Texture.GetPixel3D"/> reads one texel but the copy holds every slice, and the device maps a
+	/// buffer by an int length. The texture itself takes 2 GiB of video memory.
+	/// </summary>
+	[TestMethod]
+	public void VolumesTooLargeToReadBackAreRefused()
+	{
+		RequireVulkan();
+		using var borealis = BorealisGpuRenderBackend.Create( validation: true );
+		var previous = RenderBackend.Default;
+		RenderBackend.SetDefault( borealis );
+		try
+		{
+			using var texture = Texture.CreateVolume( 1024, 1024, 512 ).Finish();
+			Assert.AreEqual( 512, borealis.Device.InfoOf( borealis.TextureOf( texture ) ).Depth );
+			Assert.AreEqual( new Color32( 255, 0, 0, 255 ), texture.GetPixel3D( 0, 0, 0 ), "refused: GetPixel3D's failure colour" );
+			Assert.ThrowsException<NotSupportedException>( () => borealis.ReadPixels( texture ) );
+			Assert.ThrowsException<NotSupportedException>( () => borealis.ReadBytes( texture ) );
+		}
+		finally
+		{
+			RenderBackend.SetDefault( previous );
+		}
+
+		Assert.AreEqual( 0, borealis.ValidationErrors );
+	}
+
+	/// <summary>
+	/// A depth and stencil texture (D24S8, made D32S8 here) read back without waiting hands its callback its depth alone:
+	/// 5x3 texels, 60 bytes, each the depth it was cleared to.
+	/// </summary>
+	[TestMethod]
+	public void DepthStencilReadbacksAreTheirDepth()
+	{
+		RequireVulkan();
+		using var borealis = BorealisGpuRenderBackend.Create( validation: true );
+		var previous = RenderBackend.Default;
+		RenderBackend.SetDefault( borealis );
+		try
+		{
+			using var texture = Texture.CreateRenderTarget().WithFormat( ImageFormat.D24S8 ).WithSize( 5, 3 ).Create( "depth readback" );
+			var handle = borealis.TextureOf( texture );
+			Assert.AreEqual( Borealis.Gpu.Format.D32FloatS8Uint, borealis.Device.InfoOf( handle ).Format );
+
+			var device = borealis.Device;
+			var clear = device.BeginCommandList( Borealis.Gpu.QueueType.Graphics, "Clear depth" );
+			clear.Barrier( Borealis.Gpu.TextureBarrier.Transition( handle, Borealis.Gpu.ImageLayout.Undefined, Borealis.Gpu.ImageLayout.CopyDestination, Borealis.Gpu.PipelineStage.None, Borealis.Gpu.MemoryAccess.None, Borealis.Gpu.PipelineStage.Transfer, Borealis.Gpu.MemoryAccess.TransferWrite ) );
+			clear.ClearTexture( handle, depth: 0.25f, stencil: 7 );
+			clear.Barrier( Borealis.Gpu.TextureBarrier.Transition( handle, Borealis.Gpu.ImageLayout.CopyDestination, Borealis.Gpu.ImageLayout.ShaderRead, Borealis.Gpu.PipelineStage.Transfer, Borealis.Gpu.MemoryAccess.TransferWrite, Borealis.Gpu.PipelineStage.AllCommands, Borealis.Gpu.MemoryAccess.MemoryRead ) );
+			device.Wait( device.Submit( clear ) );
+
+			byte[] read = null;
+			using ( Graphics.Scope.CreateOn( borealis ) )
+			{
+				borealis.ReadTextureAsync( texture, d => read = d.ToArray() );
+			}
+
+			for ( int i = 0; i < 200 && read is null; i++ )
+			{
+				borealis.WaitIdle();
+				borealis.PollReadbacks();
+				System.Threading.Thread.Sleep( 10 );
+			}
+
+			Assert.IsNotNull( read, "read back" );
+			Assert.AreEqual( 60, read.Length, "four bytes a texel" );
+			CollectionAssert.AreEqual( Enumerable.Repeat( 0.25f, 15 ).ToArray(), MemoryMarshal.Cast<byte, float>( read ).ToArray(), "the depth it was cleared to" );
 		}
 		finally
 		{

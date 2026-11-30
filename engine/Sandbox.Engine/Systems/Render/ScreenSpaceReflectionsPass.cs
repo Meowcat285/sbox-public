@@ -89,6 +89,12 @@ internal sealed class ScreenSpaceReflectionsPass : IDisposable
 	}
 
 	/// <summary>
+	/// Forget the last frame: the view draws into another destination, whose scene the history isn't. The next frame traces
+	/// nothing, as a new view's first does.
+	/// </summary>
+	internal void ForgetHistory() => hasHistory = false;
+
+	/// <summary>
 	/// Keep the lit scene as the next frame's history. After opaque, with the view's colour bound.
 	/// </summary>
 	internal void CaptureHistory()

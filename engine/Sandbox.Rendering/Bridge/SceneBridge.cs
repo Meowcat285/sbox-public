@@ -137,6 +137,17 @@ internal sealed partial class SceneBridge : ISceneRenderer
 		public int GpuCameraVersion;
 
 		/// <summary>
+		/// Forget what it keeps from its last frames, for another destination's view: its exposure's luminance, screen-space
+		/// reflections' and a temporal upscaler's history are the last destination's scene.
+		/// </summary>
+		public void ForgetHistory()
+		{
+			Exposure?.Restart();
+			GpuStages?.ForgetHistory();
+			GpuUpscaler?.ForgetHistory();
+		}
+
+		/// <summary>
 		/// Release owned resources.
 		/// </summary>
 		public void Dispose()
@@ -558,7 +569,7 @@ internal sealed partial class SceneBridge : ISceneRenderer
 
 	WorldRender RenderFor( SceneWorld world )
 	{
-		if ( !renders.TryGetValue( world, out var render ) ) renders[world] = render = new WorldRender( world );
+		if ( !renders.TryGetValue( world, out var render ) ) renders[world] = render = new WorldRender( world, RenderFor );
 		return render;
 	}
 
@@ -615,8 +626,8 @@ internal sealed partial class SceneBridge : ISceneRenderer
 		}
 		else if ( !ReferenceEquals( reusable.Destination, destination ) )
 		{
-			// Another destination's view: its exposure starts over, as a new state's would (the last one's luminance isn't its)
-			reusable.Exposure?.Restart();
+			// Another destination's view: what it keeps from its last frames starts over, as a new state's would
+			reusable.ForgetHistory();
 		}
 
 		reusable.SetDestinations( destination, depth );
