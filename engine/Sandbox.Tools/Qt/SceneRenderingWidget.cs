@@ -326,40 +326,63 @@ public class SceneRenderingWidget : Frame
 		using var _ = FrameTiming.Scope();
 		if ( !borealis.Update( Size * DpiScale ) ) return;
 
-		var play = GameMode.IsPlayWidget( this );
 		using ( Scene.PushScope() )
 		{
-			using ( GizmoInstance.PushScope() )
+			if ( preFramedAhead != this )
 			{
-				if ( preFramedAhead != this ) PreFrame();
-				if ( play && DrawsGame() )
+				using ( GizmoInstance.PushScope() )
 				{
-					DrawGameView();
-					return;
+					PreFrame();
+					DrawFrameOnBorealisGpu();
 				}
 
-				if ( this == handOver && DrawSceneView() ) return;
-
-				if ( !borealis.BeginFrame( Color.Black ) ) return;
-
-				try
-				{
-					try
-					{
-						RenderScene();
-					}
-					finally
-					{
-						borealis.EndFrame( play ? Graphics.RenderOverlay : NoOverlay, screenshots: play );
-					}
-				}
-				finally
-				{
-					// The acquired image has to be presented whatever the scene threw, as the game window's is: left unpresented,
-					// every later frame fails to acquire and the widget keeps showing its last frame
-					borealis.PresentFrame();
-				}
+				return;
 			}
+
+			// The gizmo frame already ran in PreFrameAhead: another one would draw nothing and drop its hitboxes and drawing.
+			// The instance is only made active so the camera still draws its world
+			var previous = Gizmo.Active;
+			Gizmo.Active = GizmoInstance;
+			try
+			{
+				DrawFrameOnBorealisGpu();
+			}
+			finally
+			{
+				Gizmo.Active = previous;
+			}
+		}
+	}
+
+	void DrawFrameOnBorealisGpu()
+	{
+		var play = GameMode.IsPlayWidget( this );
+		if ( play && DrawsGame() )
+		{
+			DrawGameView();
+			return;
+		}
+
+		if ( this == handOver && DrawSceneView() ) return;
+
+		if ( !borealis.BeginFrame( Color.Black ) ) return;
+
+		try
+		{
+			try
+			{
+				RenderScene();
+			}
+			finally
+			{
+				borealis.EndFrame( play ? Graphics.RenderOverlay : NoOverlay, screenshots: play );
+			}
+		}
+		finally
+		{
+			// The acquired image has to be presented whatever the scene threw, as the game window's is: left unpresented,
+			// every later frame fails to acquire and the widget keeps showing its last frame
+			borealis.PresentFrame();
 		}
 	}
 
