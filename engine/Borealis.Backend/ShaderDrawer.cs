@@ -1047,6 +1047,7 @@ public sealed partial class ShaderDrawer : IDisposable
 		}
 
 		makingVariants.Clear();
+		variantSkips.Clear();
 		waitedVariants.Clear();
 		Array.Clear( variantMemo );
 	}
@@ -1180,6 +1181,9 @@ public sealed partial class ShaderDrawer : IDisposable
 	// Variants being made on a worker for draws redrawn every frame, by key; and those whose made variant still waited for its
 	// module, which are asked for here as before (its programs draw meanwhile, rather than nothing every other frame)
 	readonly Dictionary<(ShaderFile, string, string, FeatureKey, ulong), Task<(ShaderVariant Variant, bool Pending)>> makingVariants = new();
+
+	// When each variant made aside was first asked for (timestamp, frame) and the draws skipped since, said once it's made
+	readonly Dictionary<(ShaderFile, string, string, FeatureKey, ulong), (long Started, long Frame, int Skipped, long[] Began)> variantSkips = new();
 	readonly HashSet<(ShaderFile, string, string, FeatureKey, ulong)> waitedVariants = new();
 
 	/// <summary>Variants a worker is still making for draws redrawn every frame, for tests.</summary>
@@ -1196,23 +1200,35 @@ public sealed partial class ShaderDrawer : IDisposable
 		{
 			var inputs = attributes.VariantInputs();
 			var library = shaders;
+			var began = new long[2];
 			makingVariants[key] = Task.Run( () =>
 			{
+				began[0] = System.Diagnostics.Stopwatch.GetTimestamp();
 				MakingAsideGate?.Wait();
 				var made = library.Variant( shader, mode, features?.Values ?? [], inputs.GetCombo, name => inputs.Get( name ) is float[] { Length: > 0 } f ? (int)f[0] : null, false, out var pending );
+				began[1] = System.Diagnostics.Stopwatch.GetTimestamp();
 				return (made, pending);
 			} );
+			variantSkips[key] = (System.Diagnostics.Stopwatch.GetTimestamp(), (long)gpu.FrameNumber, 1, began);
 			pendingVariant = true;
 			return true;
 		}
 
 		if ( !making.IsCompleted )
 		{
+			if ( variantSkips.TryGetValue( key, out var skips ) ) variantSkips[key] = skips with { Skipped = skips.Skipped + 1 };
 			pendingVariant = true;
 			return true;
 		}
 
 		makingVariants.Remove( key );
+		if ( variantSkips.Remove( key, out var skipped ) )
+		{
+			var ms = System.Diagnostics.Stopwatch.GetElapsedTime( skipped.Started ).TotalMilliseconds;
+			var wait = (skipped.Began[0] - skipped.Started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+			var work = (skipped.Began[1] - skipped.Began[0]) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+			gpu.SayDrawsSkipped( $"{shader.Name} {mode}", $"variant (queued {wait:F0} ms, made in {work:F0} ms)", skipped.Skipped, (long)gpu.FrameNumber - skipped.Frame + 1, ms );
+		}
 		if ( !making.IsCompletedSuccessfully || making.Result.Pending )
 		{
 			// Failed (asked here, it throws where it did before) or its module still compiling: asked here from now on
