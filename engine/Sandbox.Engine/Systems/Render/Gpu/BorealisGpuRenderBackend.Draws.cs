@@ -236,7 +236,8 @@ internal sealed partial class BorealisGpuRenderBackend
 		var streamed = services.AsyncModels;
 		if ( streamed )
 		{
-			mesh = services.LoadModelAsync( path, ulong.MaxValue, out pending, pin: false );
+			// As a world's mirror asks (MirrorContent.Mesh): a reload forgets the mesh made before, whichever asks first
+			mesh = services.LoadModelAsyncAt( path, ulong.MaxValue, out pending, false, model, model.Revision, model.ResourcePath );
 		}
 		else if ( !loadedModels.TryGetValue( path, out mesh ) )
 		{

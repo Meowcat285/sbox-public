@@ -395,7 +395,7 @@ public class PipelineTests
 		view.SizeCullThreshold = 0;
 		Assert.AreEqual( 2, Visible( 1500 ), "nothing culled with the threshold off" );
 
-		foreach ( var (width, threshold) in new[] { (0f, 0.0025f), (float.NaN, 0.0025f), (1500f, -0.0025f), (float.PositiveInfinity, 0.0025f) } )
+		foreach ( var (width, threshold) in new[] { (0f, 0.0025f), (-10f, 0.0025f), (-1500f, 0.0025f), (float.NaN, 0.0025f), (1500f, -0.0025f), (float.PositiveInfinity, 0.0025f) } )
 		{
 			view.OrthoSize = new Vector2( width, width );
 			view.SizeCullThreshold = threshold;
@@ -418,6 +418,11 @@ public class PipelineTests
 
 		Assert.IsTrue( CullsTheBox( 1300, 1500 ), "configured under the threshold's width, projected over it: culled" );
 		Assert.IsFalse( CullsTheBox( 1500, 1300 ), "configured over it, projected under it: kept" );
+
+		// One whose clip x depends on depth (sheared) has no one width: no size cull
+		view.Projection = new System.Numerics.Matrix4x4( 2 / 1500f, 0, 0.5f, 0, 0, 2 / 1500f, 0, 0, 0, 0, 1 / 99999f, 0, 0, 0, 0, 1 );
+		view.Update();
+		Assert.IsFalse( new Borealis.Culling.SizeCull( view ).Enabled, "a depth-sheared projection: no size cull" );
 
 		// One that isn't orthographic gives no width: no size cull
 		view.Projection = new System.Numerics.Matrix4x4( 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, -1, 0 );

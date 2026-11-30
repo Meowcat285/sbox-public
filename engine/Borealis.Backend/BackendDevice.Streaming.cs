@@ -417,6 +417,30 @@ public sealed partial class BackendDevice
 		return made;
 	}
 
+	// Each resource's revision what was made of its file was last forgotten at (LoadModelAsync with a source), by the resource
+	readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, System.Runtime.CompilerServices.StrongBox<int>> forgottenAt = new();
+
+	/// <summary>
+	/// <see cref="LoadModelAsync"/> for a resource (<paramref name="source"/>) at
+	/// <paramref name="revision"/>, how many times it has reloaded: the first ask at a revision it hasn't been asked at before
+	/// forgets what was made of its file (<paramref name="sourcePath"/>, <see cref="InvalidateModel"/>) once, whoever asks
+	/// (a world's mirror, a direct draw), so every one of them gets the model as the file is now.
+	/// </summary>
+	internal RenderMesh LoadModelAsyncAt( string path, ulong meshGroups, out bool pending, bool pin, object source, int revision, string sourcePath )
+	{
+		if ( source is not null && revision != 0 )
+		{
+			var seen = forgottenAt.GetValue( source, static _ => new() );
+			if ( seen.Value != revision )
+			{
+				seen.Value = revision;
+				InvalidateModel( sourcePath ?? path );
+			}
+		}
+
+		return LoadModelAsync( path, meshGroups, out pending, pin );
+	}
+
 	/// <summary>
 	/// Seconds before a model whose file wasn't there is read again, unless the content changes first: doubled each time it
 	/// still isn't, up to <see cref="MissingModelMostSeconds"/>, so one that never comes costs a read now and then.
@@ -427,7 +451,10 @@ public sealed partial class BackendDevice
 	internal static double MissingModelMostSeconds { get; set; } = 60;
 
 	// Models whose files weren't there when read, by path: the content's version then, when to read again, and the wait after
-	readonly Dictionary<string, ((int, long) Content, long RetryAt, double Wait)> missingModels = new( StringComparer.OrdinalIgnoreCase );
+	readonly Dictionary<string, ((int, long) Content, long RetryAt, double Wait, long Miss)> missingModels = new( StringComparer.OrdinalIgnoreCase );
+
+	// Misses noted so far: each one's number (MissOf)
+	long misses;
 
 	/// <summary>
 	/// Note a model read that found no file. Its read goes, so the next ask after the wait (or a content change) reads again:
@@ -440,8 +467,21 @@ public sealed partial class BackendDevice
 
 		// The content as it was when the read began: one mounted while it read, before this, is a change it hasn't seen
 		var content = readContent.TryGetValue( read, out var began ) ? began.Value : Content.Version;
-		missingModels[path] = (content, Stopwatch.GetTimestamp() + (long)(wait * Stopwatch.Frequency), wait);
+		missingModels[path] = (content, Stopwatch.GetTimestamp() + (long)(wait * Stopwatch.Frequency), wait, ++misses);
 	}
+
+	/// <summary>
+	/// The number of the miss a model's file is under now (<see cref="ModelMissing"/>), or 0 when it isn't missing: what
+	/// cached a missing model's absence keeps it, to see the miss end (<see cref="MissOver"/>) whoever's read ended it.
+	/// </summary>
+	internal long MissOf( string path ) => missingModels.Count > 0 && !string.IsNullOrEmpty( path ) && missingModels.TryGetValue( path, out var missing ) ? missing.Miss : 0;
+
+	/// <summary>
+	/// Whether the miss <paramref name="miss"/> (<see cref="MissOf"/>) of a model's file has ended or is due to be read again:
+	/// another asker read the file since (made, or missing again under another miss), or the content changed, or its wait
+	/// is over. False for no miss (0).
+	/// </summary>
+	internal bool MissOver( string path, long miss ) => miss != 0 && (MissOf( path ) != miss || MissingModelDue( path ));
 
 	/// <summary>Whether a model's file wasn't there when last read (<see cref="LoadModelAsync"/> said so without pending).</summary>
 	internal bool ModelMissing( string path ) => missingModels.Count > 0 && !string.IsNullOrEmpty( path ) && missingModels.ContainsKey( path );

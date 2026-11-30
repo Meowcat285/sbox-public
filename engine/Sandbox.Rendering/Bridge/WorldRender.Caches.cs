@@ -55,6 +55,9 @@ internal sealed partial class WorldRender
 		public Model Model;
 		public int Revision;
 
+		/// <summary>For a model whose file wasn't there, the device's miss it was cached under (<see cref="Borealis.Backend.BackendDevice.MissOf"/>), else 0.</summary>
+		public long Miss;
+
 		/// <summary>
 		/// The device's mesh of the model, which it holds (<see cref="Borealis.Backend.BackendDevice.HoldModel"/>); <see cref="CachedMesh.Mesh"/>
 		/// is it with draws whose materials changed since the device made it classified again (<see cref="RenderMesh.Reclassified"/>).
@@ -127,7 +130,8 @@ internal sealed partial class WorldRender
 
 		// The device keeps the mesh it made, whose draws' flags are their materials' when it was made: one reloaded since (opaque
 		// to glass) is classified as it is now
-		cached = new CachedModel { Model = model, Source = mesh, Mesh = mesh?.Reclassified(), Revision = model.Revision };
+		var miss = mesh is null && !model.IsProcedural && MirrorContent.Gpu is { AsyncModels: true } device ? device.MissOf( MirrorContent.FilePath( model ) ) : 0;
+		cached = new CachedModel { Model = model, Source = mesh, Mesh = mesh?.Reclassified(), Revision = model.Revision, Miss = miss };
 		models[model] = cached;
 		if ( mesh is not null )
 		{
@@ -484,14 +488,15 @@ internal sealed partial class WorldRender
 	/// </summary>
 	void CheckReloads()
 	{
-		// A model whose file wasn't there goes from the cache once the device would read it again (the content changed, or its
-		// wait is over), rather than waiting out the idle sweep
+		// A model whose file wasn't there goes from the cache once the miss it was cached under is over (read since by any asker,
+		// the content changed, or its wait is over), rather than waiting out the idle sweep
 		if ( failedWaiters.Count > 0 && MirrorContent.Gpu is { AsyncModels: true } gpu )
 		{
 			foreach ( var (model, _) in failedWaiters )
 			{
-				if ( model.IsProcedural || !gpu.MissingModelDue( MirrorContent.FilePath( model ) ) ) continue;
-				if ( models.TryGetValue( model, out var cached ) && cached.Mesh is null ) Drop( cached );
+				if ( model.IsProcedural || !models.TryGetValue( model, out var cached ) || cached.Mesh is not null || cached.Dropped ) continue;
+				if ( !gpu.MissOver( MirrorContent.FilePath( model ), cached.Miss ) ) continue;
+				Drop( cached );
 				retryFailed.Add( model );
 			}
 		}

@@ -510,6 +510,106 @@ public class ContentLifetimeTests : RenderGpuTest
 		return null;
 	}
 
+	/// <summary>A model as an asker that knows its resource loads it (<see cref="BackendDevice.LoadModelAsyncAt"/>), each frame until made or not there.</summary>
+	static RenderMesh LoadStreamedAt( BackendDevice backend, string path, object source, int revision )
+	{
+		for ( int i = 0; i < 500; i++ )
+		{
+			backend.BeginFrame();
+			var mesh = backend.LoadModelAsyncAt( path, ulong.MaxValue, out var pending, false, source, revision, path );
+			if ( !pending ) return mesh;
+			System.Threading.Thread.Sleep( 2 );
+		}
+
+		Assert.Fail( $"{path} still loading" );
+		return null;
+	}
+
+	/// <summary>
+	/// A model reloaded (its resource's revision moved) and asked for by an asker that never invalidates anything itself (a
+	/// direct draw) is made again from the file as it is: the first ask at the new revision forgets the old mesh, once, and
+	/// another asker at that revision gets the same new one. The old one is freed once its holder lets it go.
+	/// </summary>
+	[TestMethod]
+	public void AReloadSeenByAnyAskerMakesTheModelAgainOnce()
+	{
+		const string box = "models/dev/box.vmdl", sphere = "models/dev/sphere.vmdl";
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
+		if ( backend.Content.TryRead( box ) is not { } boxData || backend.Content.TryRead( sphere ) is not { } sphereData ) { Missing.Content( "the dev models aren't built" ); return; }
+		var root = ContentFolder( backend );
+		var file = Path.Combine( root, "models", "retry", "direct.vmdl_c" );
+		const string path = "models/retry/direct.vmdl";
+		var resource = new object();
+		var grace = BackendDevice.ModelGraceSeconds;
+		try
+		{
+			File.WriteAllBytes( file, boxData );
+			var old = LoadStreamedAt( backend, path, resource, 0 );
+			Assert.IsNotNull( old );
+			backend.HoldModel( old );
+			Assert.AreSame( old, LoadStreamedAt( backend, path, resource, 0 ), "unchanged: the same mesh" );
+
+			// Reloaded: a sphere now at the same path
+			File.WriteAllBytes( file, sphereData );
+			var made = LoadStreamedAt( backend, path, resource, 1 );
+			Assert.AreNotSame( old, made, "made again at the new revision" );
+			Assert.AreNotEqual( old.Bounds, made.Bounds, "from the file as it is" );
+			backend.HoldModel( made );
+			Assert.AreSame( made, LoadStreamedAt( backend, path, resource, 1 ), "another asker at that revision: the same one, not made again" );
+
+			BackendDevice.ModelGraceSeconds = 0;
+			backend.ReleaseModel( old );
+			backend.BeginFrame();
+			Assert.IsTrue( ((BackendModel)old.Geometry).Freed, "the old one retires once let go" );
+			Assert.IsFalse( ((BackendModel)made.Geometry).Freed );
+		}
+		finally
+		{
+			BackendDevice.ModelGraceSeconds = grace;
+			Device.WaitIdle();
+			Directory.Delete( root, true );
+		}
+	}
+
+	/// <summary>
+	/// Two askers of one missing model: one that cached its absence sees the miss it cached end when the other's read makes
+	/// the model (<see cref="BackendDevice.MissOver"/>), though that read took the miss away, and asks again.
+	/// </summary>
+	[TestMethod]
+	public void AMissEndedByAnotherAskerIsSeen()
+	{
+		const string box = "models/dev/box.vmdl";
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
+		if ( backend.Content.TryRead( box ) is not { } data ) { Missing.Content( $"{box} isn't built" ); return; }
+		var root = ContentFolder( backend );
+		var wait = BackendDevice.MissingModelSeconds;
+		try
+		{
+			BackendDevice.MissingModelSeconds = 1000;
+			const string path = "models/retry/shared.vmdl";
+			Assert.IsNull( LoadStreamed( backend, path ), "the first asker: not there" );
+			var miss = backend.MissOf( path );
+			Assert.AreNotEqual( 0L, miss, "the miss it cached" );
+			Assert.IsFalse( backend.MissOver( path, miss ) );
+
+			// Mounted, and the second asker's read makes it
+			File.WriteAllBytes( Path.Combine( root, "models", "retry", "shared.vmdl_c" ), data );
+			var mount = Path.Combine( root, "mount" );
+			Directory.CreateDirectory( mount );
+			backend.Content.Add( mount );
+			Assert.IsNotNull( LoadStreamed( backend, path ), "the second asker: made" );
+			Assert.IsFalse( backend.MissingModelDue( path ), "no miss left to be due" );
+			Assert.IsTrue( backend.MissOver( path, miss ), "the first asker still sees its miss end" );
+			Assert.IsFalse( backend.MissOver( path, 0 ), "one that cached no miss sees none" );
+		}
+		finally
+		{
+			BackendDevice.MissingModelSeconds = wait;
+			Device.WaitIdle();
+			Directory.Delete( root, true );
+		}
+	}
+
 	/// <summary>A folder of content of its own, which the test writes compiled models into.</summary>
 	static string ContentFolder( BackendDevice backend )
 	{

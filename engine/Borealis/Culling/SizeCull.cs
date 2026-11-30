@@ -16,10 +16,10 @@ internal readonly struct SizeCull
 	{
 		// Projected size doesn't depend on depth in an orthographic view: a fixed radius, a fraction of half its width as the
 		// projection that draws it has it (a custom one's, not OrthoSize's). A width or threshold that isn't positive and
-		// finite, or a projection that isn't orthographic, culls nothing
+		// finite (OrthoSize's too for the built-in projection), or a projection whose clip x isn't view x scaled, culls nothing
 		if ( view.Orthographic )
 		{
-			var width = OrthographicWidth( view.UnjitteredViewToProjection );
+			var width = view.Projection is null && !(view.OrthoSize.x > 0) ? 0 : OrthographicWidth( view.UnjitteredViewToProjection );
 			var minRadius = width * view.SizeCullThreshold * 0.5f;
 			if ( width > 0 && view.SizeCullThreshold > 0 && float.IsFinite( minRadius ) ) _minRadiusSquared = minRadius * minRadius;
 			return;
@@ -32,12 +32,14 @@ internal readonly struct SizeCull
 
 	/// <summary>
 	/// The width in view-space units an orthographic view-to-projection matrix (row vectors) takes across clip space's two
-	/// units, or 0 when it isn't orthographic (its w depends on position) or has no width.
+	/// units, or 0 when it isn't one whose clip x is view x scaled and moved: its w depends on position, or its clip x on view
+	/// y or depth (a sheared or rotated projection), or it has no width.
 	/// </summary>
 	internal static float OrthographicWidth( in Matrix projection )
 	{
 		if ( projection.M14 != 0 || projection.M24 != 0 || projection.M34 != 0 || projection.M44 == 0 ) return 0;
-		var scale = MathF.Sqrt( projection.M11 * projection.M11 + projection.M21 * projection.M21 ) / MathF.Abs( projection.M44 );
+		if ( projection.M21 != 0 || projection.M31 != 0 ) return 0;
+		var scale = MathF.Abs( projection.M11 / projection.M44 );
 		return scale > 0 && float.IsFinite( scale ) ? 2 / scale : 0;
 	}
 

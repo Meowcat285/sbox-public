@@ -59,9 +59,9 @@ public class MapAggregateFragmentTests
 	[TestMethod]
 	public void AFragmentWithASkippedDrawTakesItsTransform()
 	{
-		var content = Borealis.Source2.ContentFiles.FindGame();
-		if ( content.Find( "models/dev/box.vmdl" ) is null ) Assert.Inconclusive( "No compiled core content" );
-		var file = Borealis.Source2.Models.ModelFile.Load( content, "models/dev/box.vmdl" );
+		// A one-draw model made here: one mesh, its one draw call mesh id 0
+		var call = new Borealis.Source2.Models.MeshDrawCall { IndexCount = 36, VertexCount = 24, Tint = N3.One, VertexBuffers = [(0, 0)], IndexBuffer = (0, 0), MeshId = 0, Material = "materials/dev/primary_white.vmat" };
+		var file = Borealis.Source2.Models.ModelFile.OfMeshes( [new Borealis.Source2.Models.ModelMesh { Index = 0, DrawCalls = [call], VertexBuffers = [], IndexBuffers = [] }] );
 		var calls = new System.Collections.Generic.List<(int Mesh, Borealis.Source2.Models.MeshDrawCall Call)>();
 		foreach ( var m in file.Meshes )
 		{

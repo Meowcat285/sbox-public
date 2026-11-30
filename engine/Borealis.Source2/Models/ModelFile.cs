@@ -89,6 +89,9 @@ public sealed class ModelFile
 		this.remappingStarts = remappingStarts;
 	}
 
+	/// <summary>A model of just these meshes, nothing else read: a test's fixture, made in code.</summary>
+	internal static ModelFile OfMeshes( IReadOnlyList<ModelMesh> meshes ) => new( [], [] ) { Name = "fixture", Meshes = meshes, MeshGroups = [], BodyGroups = [], MaterialGroups = [], LodSwitchDistances = [] };
+
 	/// <summary>The same model with other meshes (as many, in the same order): a copy with its meshes cooked (<see cref="MeshletCooker.Cook"/>).</summary>
 	internal ModelFile WithMeshes( IReadOnlyList<ModelMesh> meshes ) => Copy( Name, meshes, HasAnimation );
 
