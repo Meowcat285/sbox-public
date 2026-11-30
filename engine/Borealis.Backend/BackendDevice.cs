@@ -346,20 +346,30 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	}
 
 	/// <summary>
-	/// Every material this device made that draws with <paramref name="replaced"/> takes <paramref name="now"/> in its place
-	/// (its path found another shader: a mount changed what it finds, or its file was rewritten). Their files, textures and
-	/// values set in code stay. How many.
+	/// The materials of one shader path that draw with <paramref name="replaced"/> take <paramref name="now"/> in its place (the
+	/// path found another shader: a mount changed what it finds, or its file was rewritten): those made from a file whose shader
+	/// <paramref name="names"/> says is that path, and <paramref name="also"/> (the renderer's own of the path). Others on the
+	/// same shader, asked for by another path, keep it. Their files, textures and values set in code stay. How many. Call
+	/// between frames.
 	/// </summary>
-	internal int ReloadMaterialsOfShader( ShaderFile replaced, ShaderFile now )
+	internal int ReloadMaterialsOfShader( ShaderFile replaced, ShaderFile now, Func<string, bool> names, IReadOnlyCollection<BackendMaterial> also = null )
 	{
 		if ( replaced is null || now is null || ReferenceEquals( replaced, now ) ) return 0;
 		List<BackendMaterial> reload = null;
 		lock ( tracked )
 		{
-			foreach ( var (material, _) in tracked )
+			foreach ( var (material, value) in tracked )
 			{
-				if ( ReferenceEquals( material.Shader, replaced ) ) (reload ??= new()).Add( material );
+				if ( !ReferenceEquals( material.Shader, replaced ) ) continue;
+				var asked = value is AskedFor { File.Shader: { } wanted } && names( wanted );
+				if ( asked || also?.Contains( material ) == true ) (reload ??= new()).Add( material );
 			}
+		}
+
+		// The renderer's that aren't tracked here
+		foreach ( var material in also ?? [] )
+		{
+			if ( ReferenceEquals( material.Shader, replaced ) && reload?.Contains( material ) != true ) (reload ??= new()).Add( material );
 		}
 
 		foreach ( var material in reload ?? [] ) material.Reload( now, material.File, material.Textures );

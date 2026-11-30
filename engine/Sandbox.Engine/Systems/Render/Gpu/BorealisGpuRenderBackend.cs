@@ -476,6 +476,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		SubmitUploads();
 		FreeModelGeometry();
 		FreeCollectedBackings();
+		TakeReplacedShaders();
 		LimitAnisotropy();
 		LimitTextureSize();
 		BiasMips( Application.FrameCount );
@@ -854,11 +855,8 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 
 		// A .shader or Slang file written into a watched folder (the editor, hotload) or the compiled Slang folder: shaders not
 		// found are looked for again
-		shaderFileWritten = path =>
-		{
-			services.Shaders.FileWritten( path );
-			SourceWritten( path );
-		};
+		Action<string> libraryWritten = services.Shaders.FileWritten;
+		shaderFileWritten = path => ShaderFileWritten( path, libraryWritten );
 		BaseFileSystem.FileWritten += shaderFileWritten;
 		services.Passes.Error = message => Log.Warning( $"Borealis.Gpu: {message}" );
 		services.Passes.Info = message => Log.Info( message );
@@ -2457,8 +2455,8 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 			(mountDependent, retry) = (true, retry | retrySecond);
 		}
 
-		Replaced( shaders.Set( path, shader, mountDependent, retry ), shader );
 		if ( shader is not null ) AddNames( shader );
+		shader = Kept( path, shader, mountDependent, retry );
 		(name.Shader, name.Loaded) = (shader, shaders.Version);
 		return shader;
 	}
@@ -2469,18 +2467,44 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		if ( shaders.TryGet( path, out var shader ) ) return shader;
 		shader = drawer.Shaders.Load( path, out var mountDependent, out var retry );
 		if ( shader is not null ) AddNames( shader );
-		Replaced( shaders.Set( path, shader, mountDependent, retry ), shader );
-		return shader;
+		return Kept( path, shader, mountDependent, retry );
 	}
 
 	/// <summary>
-	/// A path found another shader than it had (a mount changed what it finds, or its file was rewritten): the materials that
-	/// hold the one it had take the new one, their values, textures and features kept, so a draw of them keeps its material's
-	/// values (<see cref="Prepare(Material, ShaderFile)"/> keeps a material's file only when it's on the shader drawn).
+	/// Keep what a path found. One that found another shader than it had (a mount changed what it finds, or its file was
+	/// rewritten) keeps drawing the one it had until the frame's handoff (<see cref="TakeReplacedShaders"/>): materials are
+	/// only reloaded between frames, and a material's file is drawn only while it's on the shader drawn
+	/// (<see cref="Prepare(Material, ShaderFile)"/>), so the path's new shader and its materials' move are published together.
 	/// </summary>
-	void Replaced( ShaderFile before, ShaderFile now )
+	ShaderFile Kept( string path, ShaderFile shader, bool mountDependent, bool retry )
 	{
-		if ( before is not null && now is not null ) services.ReloadMaterialsOfShader( before, now );
+		if ( shaders.Set( path, shader, mountDependent, retry ) is not { } before ) return shader;
+		shaders.Defer( path, before, shader, mountDependent, retry );
+		return before;
+	}
+
+	/// <summary>
+	/// At the frame's handoff (nothing records): each path that found another shader moves the materials that name it from the
+	/// one it had to the new one, their files, values, textures and features kept, then publishes the new one. Only that
+	/// path's: a material naming the same shader by another path (<c>shaders/post/foo.shader</c> for <c>post/foo</c>) keeps its
+	/// own until its path finds another.
+	/// </summary>
+	void TakeReplacedShaders()
+	{
+		if ( !shaders.AnyDeferred ) return;
+		foreach ( var replacement in shaders.TakeDeferred() )
+		{
+			var file = ShaderPath( replacement.Path );
+			List<BackendMaterial> named = null;
+			foreach ( var (material, backing) in materialFiles )
+			{
+				if ( backing.File is not { } held || !ReferenceEquals( held.Shader, replacement.Before ) ) continue;
+				if ( shaderNames.TryGetValue( material, out var name ) && string.Equals( name.Path, replacement.Path, StringComparison.OrdinalIgnoreCase ) ) (named ??= new()).Add( held );
+			}
+
+			services.ReloadMaterialsOfShader( replacement.Before, replacement.Now, asked => string.Equals( ShaderPath( asked ), file, StringComparison.OrdinalIgnoreCase ), named );
+			shaders.Publish( replacement );
+		}
 	}
 
 	/// <summary>
@@ -2500,7 +2524,9 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		{
 			if ( services.Shaders.Add( path, compiled ) )
 			{
-				shaders.Clear();
+				// What other paths had stays known, so their own replacements still move their materials
+				var file = ShaderPath( path );
+				shaders.Clear( named => string.Equals( ShaderPath( named ), file, StringComparison.OrdinalIgnoreCase ) );
 				services.ReloadMaterialsOfShader( path );
 			}
 		}
@@ -3742,6 +3768,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		services.BeginFrame();
 		PollReadbacks();
 		FreeCollectedBackings();
+		TakeReplacedShaders();
 	}
 
 	/// <summary>The renderer services' frame, which every device frame moves on: GPU-driven drawing recycles its per-frame memory by it.</summary>

@@ -726,15 +726,21 @@ public class ShaderDrawTests : GpuTest
 			System.Threading.Interlocked.Increment( ref mounts );
 			Assert.AreSame( first, backend.Shaders.Load( "shaders/same_file_test.shader" ), "an unrelated mount: the same file, the same shader" );
 
+			// Two materials on the shader, asked for by two paths (post/foo and shaders/post/foo.shader find the same file); the
+			// mount changes what the first finds only
 			var material = (Borealis.Backend.BackendMaterial)backend.CreateMaterial( "same_file_test", first );
+			var other = (Borealis.Backend.BackendMaterial)backend.CreateMaterial( "same_file_test_other", first );
 			material.Set( "g_vSameFileTest", [1, 2, 3, 4] );
+			other.Set( "g_vSameFileTest", [5, 6, 7, 8] );
 			current = b;
 			System.Threading.Interlocked.Increment( ref mounts );
 			var second = backend.Shaders.Load( "shaders/same_file_test.shader" );
 			Assert.AreNotSame( first, second, "another file" );
-			Assert.AreEqual( 1, backend.ReloadMaterialsOfShader( first, second ) );
+			Assert.AreEqual( 1, backend.ReloadMaterialsOfShader( first, second, _ => false, [material] ) );
 			Assert.AreSame( second, material.Shader, "its material draws the new one" );
 			CollectionAssert.AreEqual( new float[] { 1, 2, 3, 4 }, material.Value( "g_vSameFileTest" ), "with its values" );
+			Assert.AreSame( first, other.Shader, "the other path's material keeps its own" );
+			CollectionAssert.AreEqual( new float[] { 5, 6, 7, 8 }, other.Value( "g_vSameFileTest" ) );
 		}
 		finally
 		{
@@ -861,6 +867,96 @@ public class ShaderDrawTests : GpuTest
 			};
 
 			Assert.IsNotNull( backend.Shaders.Load( "shaders/failed_once_test.shader" ), "found by the look after the failure" );
+		}
+		finally
+		{
+			System.IO.Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// An HLSL include written (<c>.hlsl</c>, <c>.fxc</c>) moves the library's generation as a Slang header's does: a mounted
+	/// shader found before is looked for again, so a layout made with the new include reaches it.
+	/// </summary>
+	[TestMethod]
+	public void AnHlslIncludeWrittenLooksAMountedShaderUpAgain()
+	{
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-hlsl-written-{Guid.NewGuid():N}" );
+		System.IO.Directory.CreateDirectory( folder );
+		var compiled = System.IO.Path.Combine( folder, "hlsl_written_test.shader_c" );
+		System.IO.File.WriteAllBytes( compiled, CoreUnlit() );
+		try
+		{
+			using var backend = new Borealis.Backend.BackendDevice( Device );
+			var looks = 0;
+			backend.Content.Resolve = path =>
+			{
+				if ( !path.EndsWith( "hlsl_written_test.shader_c", StringComparison.OrdinalIgnoreCase ) ) return null;
+				System.Threading.Interlocked.Increment( ref looks );
+				return compiled;
+			};
+
+			Assert.IsNotNull( backend.Shaders.Load( "shaders/hlsl_written_test.shader" ) );
+			var looked = looks;
+			Assert.IsNotNull( backend.Shaders.Load( "shaders/hlsl_written_test.shader" ) );
+			Assert.AreEqual( looked, looks, "kept while nothing is written" );
+			foreach ( var include in (string[])["/shaders/common/fog.hlsl", "/shaders/common/old.FXC"] )
+			{
+				var generation = backend.Shaders.FilesGeneration;
+				backend.Shaders.FileWritten( include );
+				Assert.AreNotEqual( generation, backend.Shaders.FilesGeneration, $"{include} moves the generation" );
+				Assert.IsNotNull( backend.Shaders.Load( "shaders/hlsl_written_test.shader" ) );
+				Assert.IsTrue( looks > looked, $"{include} written: looked for again" );
+				looked = looks;
+			}
+		}
+		finally
+		{
+			System.IO.Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// A preferred mount that couldn't be read while a fallback folder has the shader: the fallback's isn't kept as the
+	/// path's shader. Failing once, the look after finds the mount's; failing on, the fallback's is handed out as one to ask
+	/// for again soon, and the mount's is found once it reads.
+	/// </summary>
+	[TestMethod]
+	public void AFallbackFoundForAnUnreadableMountIsntKept()
+	{
+		var folder = System.IO.Path.Combine( System.IO.Path.GetTempPath(), $"borealis-unreadable-preferred-{Guid.NewGuid():N}" );
+		foreach ( var dir in (string[])["fallback/shaders", "mounted"] ) System.IO.Directory.CreateDirectory( System.IO.Path.Combine( folder, dir ) );
+		System.IO.File.WriteAllBytes( System.IO.Path.Combine( folder, "fallback/shaders/unreadable_preferred_test.shader_c" ), CoreUnlit() );
+		System.IO.File.WriteAllBytes( System.IO.Path.Combine( folder, "fallback/shaders/unreadable_on_test.shader_c" ), CoreUnlit() );
+		var mountedFile = System.IO.Path.Combine( folder, "mounted", "preferred.shader_c" );
+		System.IO.File.WriteAllBytes( mountedFile, CoreUnlit() );
+		try
+		{
+			using var backend = new Borealis.Backend.BackendDevice( Device );
+			backend.Content.AddFallback( System.IO.Path.Combine( folder, "fallback" ) );
+			var failures = 1;
+			var failing = false;
+			backend.Content.Resolve = path =>
+			{
+				if ( !path.Contains( "unreadable_", StringComparison.OrdinalIgnoreCase ) ) return null;
+				if ( System.Threading.Volatile.Read( ref failing ) || System.Threading.Interlocked.Decrement( ref failures ) >= 0 )
+				{
+					backend.Content.ResolveFailed();
+					return null;
+				}
+
+				return mountedFile;
+			};
+
+			StringAssert.Contains( backend.Shaders.Load( "shaders/unreadable_preferred_test.shader" ).Name, "mounted", "failing once: the look after finds the mount's" );
+
+			System.Threading.Volatile.Write( ref failing, true );
+			var fallback = backend.Shaders.Load( "shaders/unreadable_on_test.shader", out _, out var retry );
+			StringAssert.Contains( fallback.Name, "fallback" );
+			Assert.IsTrue( retry, "handed out as one to ask for again soon" );
+			System.Threading.Volatile.Write( ref failing, false );
+			System.Threading.Thread.Sleep( 1100 );
+			StringAssert.Contains( backend.Shaders.Load( "shaders/unreadable_on_test.shader" ).Name, "mounted", "the mount's once it reads" );
 		}
 		finally
 		{

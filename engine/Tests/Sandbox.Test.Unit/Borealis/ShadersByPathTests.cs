@@ -168,4 +168,78 @@ public class ShadersByPathTests
 		Assert.AreEqual( 3, material.Loads );
 		Assert.AreEqual( 1, root.Loads );
 	}
+
+	/// <summary>
+	/// A path that finds another shader keeps drawing the one it had until the frame's handoff: then it's handed over once,
+	/// and once published the path draws the new one (what resolved to the old one resolves again).
+	/// </summary>
+	[TestMethod]
+	public void AReplacedShaderIsPublishedAtTheHandoff()
+	{
+		var before = ShaderFile.FromModule( "shaders/handed.shader", [], [], [] );
+		var after = ShaderFile.FromModule( "shaders/handed.shader", [], [], [] );
+		var shaders = new ShadersByPath();
+		shaders.Observe( (0, 0), 0 );
+		shaders.Set( "shaders/handed.shader", before, true );
+		shaders.Observe( (0, 1), 0 );
+		Assert.AreSame( before, shaders.Set( "shaders/handed.shader", after, true ) );
+		shaders.Defer( "shaders/handed.shader", before, after, true );
+
+		// Draws recording meanwhile still get the one their materials hold
+		Assert.IsTrue( shaders.TryGet( "shaders/handed.shader", out var during ) );
+		Assert.AreSame( before, during );
+		Assert.IsTrue( shaders.AnyDeferred );
+
+		var version = shaders.Version;
+		var taken = shaders.TakeDeferred();
+		Assert.AreEqual( 1, taken.Length );
+		Assert.AreSame( after, taken[0].Now );
+		Assert.IsFalse( shaders.AnyDeferred, "handed over once" );
+		shaders.Publish( taken[0] );
+		Assert.IsTrue( shaders.TryGet( "shaders/handed.shader", out var published ) );
+		Assert.AreSame( after, published );
+		Assert.AreNotEqual( version, shaders.Version );
+	}
+
+	/// <summary>
+	/// A shader compiled while running forgets what's kept, but not what other paths had: one of them found again as another
+	/// still says which it had (its materials move), the compiled one's doesn't (its materials took it already).
+	/// </summary>
+	[TestMethod]
+	public void CompilingOneShaderKeepsTheOthersHistory()
+	{
+		var a = ShaderFile.FromModule( "shaders/a.shader", [], [], [] );
+		var rewrittenA = ShaderFile.FromModule( "shaders/a.shader", [], [], [] );
+		var b = ShaderFile.FromModule( "shaders/b.shader", [], [], [] );
+		var compiledB = ShaderFile.FromModule( "shaders/b.shader", [], [], [] );
+		var shaders = new ShadersByPath();
+		shaders.Observe( (0, 0), 0 );
+		shaders.Set( "shaders/a.shader", a, false );
+		shaders.Set( "shaders/b.shader", b, false );
+
+		shaders.Clear( path => path.Equals( "shaders/b.shader", StringComparison.OrdinalIgnoreCase ) );
+		Assert.IsFalse( shaders.TryGet( "shaders/a.shader", out _ ) );
+		Assert.IsNull( shaders.Set( "shaders/b.shader", compiledB, false ), "the compiled one's materials took it already" );
+		Assert.AreSame( a, shaders.Set( "shaders/a.shader", rewrittenA, false ), "A's materials still move from the one they hold" );
+	}
+
+	/// <summary>
+	/// A lower place's shader found because a mount couldn't be read (a fallback in the preferred one's stead) is asked for
+	/// again a moment later, and the one it had is told when the mount's is found.
+	/// </summary>
+	[TestMethod]
+	public void AFallbackFoundForAnUnreadableMountIsAskedForAgainSoon()
+	{
+		var fallback = ShaderFile.FromModule( "shaders/preferred.shader", [], [], [] );
+		var mounted = ShaderFile.FromModule( "shaders/preferred.shader", [], [], [] );
+		var shaders = new ShadersByPath();
+		shaders.Observe( (0, 0), 0 );
+		shaders.Set( "shaders/preferred.shader", fallback, true, retry: true );
+		shaders.Observe( (0, 0), 0 );
+		Assert.IsTrue( shaders.TryGet( "shaders/preferred.shader", out _ ), "kept a moment" );
+		System.Threading.Thread.Sleep( 1100 );
+		shaders.Observe( (0, 0), 0 );
+		Assert.IsFalse( shaders.TryGet( "shaders/preferred.shader", out _ ), "then asked for again" );
+		Assert.AreSame( fallback, shaders.Set( "shaders/preferred.shader", mounted, true ), "its materials move to the mount's" );
+	}
 }

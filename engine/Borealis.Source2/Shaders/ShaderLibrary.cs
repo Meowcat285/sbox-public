@@ -24,9 +24,12 @@ public sealed class ShaderLibrary : IDisposable
 	// them), so mounting a package or a map's VPK doesn't reload every engine shader; once a shader file is written, its
 	// file's stamp (write time and length of the compiled file and of the .shader beside it, which a module is described
 	// from; taken before either was read) says whether it was the one rewritten
-	readonly record struct Found( ShaderFile Shader, bool MountDependent, LookedIn In, int Roots = 0, string File = null, long Stamp = 0 )
+	// One found while a mount couldn't be read (a lower place's file in the preferred one's stead) is kept only until RetryAt
+	// (Environment.TickCount64)
+	readonly record struct Found( ShaderFile Shader, bool MountDependent, LookedIn In, int Roots = 0, string File = null, long Stamp = 0, long RetryAt = long.MaxValue )
 	{
-		public bool IsCurrent( LookedIn now, int roots ) => MountDependent ? In == now : Roots == roots && (In.Written == now.Written || File is null || StampOf( File ) == Stamp);
+		public bool IsCurrent( LookedIn now, int roots ) => (RetryAt == long.MaxValue || Environment.TickCount64 < RetryAt)
+			&& (MountDependent ? In == now : Roots == roots && (In.Written == now.Written || File is null || StampOf( File ) == Stamp));
 	}
 
 	// How many times a load is looked for again when a mount, an added folder or a write landed while it looked, before it's
@@ -82,13 +85,13 @@ public sealed class ShaderLibrary : IDisposable
 
 	/// <summary>
 	/// A file was written in a folder shaders are found in (created, changed, or renamed to its name: the editor and hotload
-	/// drop a <c>.shader</c> or a Slang file into a mounted folder, sometimes empty first): if it's a shader's (<c>.shader</c>,
-	/// <c>.shader_c</c>, <c>.slang</c>, <c>.slangh</c>, <c>.slang_c</c>), <see cref="FilesGeneration"/> moves and what wasn't
-	/// found before is looked for again. Any thread.
+	/// drop a <c>.shader</c> or a Slang file into a mounted folder, sometimes empty first): if it's a shader's
+	/// (<see cref="IsShaderSource"/>), <see cref="FilesGeneration"/> moves and what wasn't found before is looked for again.
+	/// Any thread.
 	/// </summary>
 	public void FileWritten( string path )
 	{
-		if ( IsShaderFile( path ) ) System.Threading.Interlocked.Increment( ref written );
+		if ( IsShaderSource( path ) ) System.Threading.Interlocked.Increment( ref written );
 	}
 
 	/// <summary>
@@ -97,11 +100,16 @@ public sealed class ShaderLibrary : IDisposable
 	/// </summary>
 	public long FilesGeneration => System.Threading.Interlocked.Read( ref written );
 
-	static bool IsShaderFile( string path )
+	/// <summary>
+	/// Whether a file is a shader's or one a shader is made from: a <c>.shader</c> or its compile (<c>.shader_c</c>), a Slang
+	/// module, header or compile (<c>.slang</c>, <c>.slangh</c>, <c>.slang_c</c>), or an HLSL include (<c>.hlsl</c>,
+	/// <c>.fxc</c>). One list, for what a write of one makes looked for again and what a mount's source folder is laid out with.
+	/// </summary>
+	internal static bool IsShaderSource( string path )
 	{
 		if ( path is null ) return false;
 		var extension = Path.GetExtension( path.AsSpan() );
-		foreach ( var known in (ReadOnlySpan<string>)[".shader", ".shader_c", ".slang", ".slangh", ".slang_c"] )
+		foreach ( var known in (ReadOnlySpan<string>)[".shader", ".shader_c", ".slang", ".slangh", ".slang_c", ".hlsl", ".fxc"] )
 		{
 			if ( extension.Equals( known, StringComparison.OrdinalIgnoreCase ) ) return true;
 		}
@@ -219,6 +227,7 @@ public sealed class ShaderLibrary : IDisposable
 					// Its file wasn't the one written: kept as of now, so it isn't stamped again until the next write
 					if ( cached.In != version && !added.ContainsKey( key ) ) files[key] = cached with { In = version };
 					mountDependent = cached.MountDependent;
+					retry = cached.RetryAt != long.MaxValue;
 					return cached.Shader;
 				}
 
@@ -254,15 +263,15 @@ public sealed class ShaderLibrary : IDisposable
 					if ( files.TryGetValue( key, out var cached ) && (added.ContainsKey( key ) || cached.IsCurrent( live, liveRoots )) )
 					{
 						(shader, dependent) = (cached.Shader, cached.MountDependent);
-						look = look with { Transient = false };
+						look = look with { Transient = cached.RetryAt != long.MaxValue };
 					}
 					else if ( !current ) again = attempt < MaxLookAgain;
 
-					// A miss while a mount couldn't be read: looked for again at once, then kept a moment only
-					else if ( shader is null && look.Transient && attempt < MaxLookAgain ) again = true;
+					// A miss, or a lower place's file, while a mount couldn't be read: looked for again at once, then kept a moment only
+					else if ( look.Transient && attempt < MaxLookAgain ) again = true;
 					else if ( shader is not null )
 					{
-						files[key] = found;
+						files[key] = look.Transient ? found with { RetryAt = Environment.TickCount64 + TransientMissMilliseconds } : found;
 						missing.Remove( key );
 					}
 					else
@@ -275,7 +284,7 @@ public sealed class ShaderLibrary : IDisposable
 				if ( again ) continue;
 				MakeRecordedModules( shader );
 				mountDependent = dependent;
-				retry = shader is null && look.Transient;
+				retry = look.Transient;
 				return shader;
 			}
 			finally

@@ -159,6 +159,25 @@ public class GameSourcesLayoutTests
 	}
 
 	/// <summary>
+	/// An HLSL include rewritten: the write callback lays the folder out again before the shader library's generation moves,
+	/// so a lookup that sees the new generation lays out the new include, not the old folder under the new generation.
+	/// </summary>
+	[TestMethod]
+	public void AWrittenIncludeIsLaidOutBeforeTheLibrarySeesIt()
+	{
+		Put( "shaders/common/fog.hlsl", "fog-hash", "// fog" );
+		var before = LayOut( "shaders/rock.shader" );
+		Put( "shaders/common/fog.hlsl", "fog-hash", "// fog, rewritten" );
+		File.SetLastWriteTimeUtc( Path.Combine( store, "fog-hash" ), DateTime.UtcNow.AddMinutes( 1 ) );
+		string seen = null;
+		BorealisGpuRenderBackend.ShaderFileWritten( "/shaders/common/fog.hlsl", _ => seen = LayOut( "shaders/rock.shader" ) );
+		Assert.IsNotNull( seen, "the library was told" );
+		Assert.AreNotEqual( before, seen, "laid out again before the library's generation moved" );
+		Assert.AreEqual( "// fog, rewritten", File.ReadAllText( Path.Combine( Path.GetDirectoryName( seen ), "common", "fog.hlsl" ) ) );
+		Assert.IsTrue( Borealis.Source2.Shaders.ShaderLibrary.IsShaderSource( "/shaders/common/fog.hlsl" ) && Borealis.Source2.Shaders.ShaderLibrary.IsShaderSource( "a.FXC" ), "the library takes HLSL includes as shader sources too" );
+	}
+
+	/// <summary>
 	/// A file going while its folder is listed (its package unmounting), or the listing failing, isn't kept as the folder's
 	/// layout: that ask finds nothing, and the next lays the folder out.
 	/// </summary>

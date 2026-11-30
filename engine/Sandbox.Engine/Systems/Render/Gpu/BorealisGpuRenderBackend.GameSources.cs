@@ -16,7 +16,6 @@ namespace Sandbox;
 /// </summary>
 internal sealed partial class BorealisGpuRenderBackend
 {
-	static readonly string[] SourceExtensions = [".slang", ".slangh", ".slang_c", ".hlsl", ".fxc"];
 
 	// Each mount's folders laid out, by folder: the latest layout, with the mounts it was made in (MountsVersion) and how many
 	// shader sources had been written (SourceWritten). Asked again in the same, the first asker's work is joined before
@@ -33,8 +32,18 @@ internal sealed partial class BorealisGpuRenderBackend
 	/// </summary>
 	internal static void SourceWritten( string path )
 	{
-		if ( path is not null && (IsShaderFile( path ) || SourceExtensions.Contains( Path.GetExtension( path ), StringComparer.OrdinalIgnoreCase )) )
-			Interlocked.Increment( ref sourcesWritten );
+		if ( Borealis.Source2.Shaders.ShaderLibrary.IsShaderSource( path ) ) Interlocked.Increment( ref sourcesWritten );
+	}
+
+	/// <summary>
+	/// A file was written (<see cref="BaseFileSystem.FileWritten"/>): source folders are laid out again first, then the
+	/// shader library's generation moves (<see cref="Borealis.Source2.Shaders.ShaderLibrary.FileWritten"/>). A lookup that sees the new generation
+	/// then sees the new layout too, rather than keeping the old layout under the new generation.
+	/// </summary>
+	internal static void ShaderFileWritten( string path, Action<string> library )
+	{
+		SourceWritten( path );
+		library( path );
 	}
 
 	// A folder's layout on disk, with each source it copied (name under the folder: physical file, length, write time)
@@ -153,7 +162,7 @@ internal sealed partial class BorealisGpuRenderBackend
 		var files = new List<(string Name, string Full, long Length, long Ticks)>();
 		foreach ( var found in mount.FindFile( folder, "*", recursive: true ) )
 		{
-			if ( !SourceExtensions.Contains( Path.GetExtension( found ), StringComparer.OrdinalIgnoreCase ) && !IsShaderFile( found ) ) continue;
+			if ( !Borealis.Source2.Shaders.ShaderLibrary.IsShaderSource( found ) ) continue;
 			if ( mount.GetFullPath( $"{folder}/{found}" ) is not { } full ) continue;
 
 			// Gone since it was listed: the mount is going, so this layout isn't kept

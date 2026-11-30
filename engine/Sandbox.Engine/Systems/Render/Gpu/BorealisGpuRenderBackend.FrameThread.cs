@@ -407,6 +407,7 @@ internal sealed partial class BorealisGpuRenderBackend
 		ReleaseDeferred();
 		FreeModelGeometry();
 		FreeCollectedBackings();
+		TakeReplacedShaders();
 		if ( !started || gpu.IsLost ) return;
 
 		services.BeginFrameServices();
