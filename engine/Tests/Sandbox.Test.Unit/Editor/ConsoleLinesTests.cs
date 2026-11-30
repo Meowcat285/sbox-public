@@ -1,5 +1,6 @@
 using Editor;
 using System;
+using System.Collections.Generic;
 
 namespace EditorTests;
 
@@ -87,6 +88,76 @@ public class ConsoleLinesTests
 		Assert.IsNotNull( field, "its lines" );
 		Assert.IsFalse( field.IsStatic, "per output, not shared" );
 		Assert.AreEqual( typeof( ConsoleLines ), field.FieldType );
+	}
+
+	/// <summary>The text an output shows, a line each, as its Qt document would hold them.</summary>
+	sealed class Text : IConsoleText
+	{
+		public readonly List<string> Lines = [];
+
+		public void Rewrite( int block, LogEvent e )
+		{
+			Assert.AreEqual( Lines.Count - 1, block, "the last line's block" );
+			Lines.RemoveAt( block );
+			Lines.Add( $"{e.Message} x{e.Repeats + 1}" );
+		}
+
+		public void Write( string html ) => Lines.Add( html );
+	}
+
+	/// <summary>
+	/// Two outputs: a repeat pending in the first, the second cleared, then a command echoed in the first before the count
+	/// was due. The first shows the counted line, then the command; the second shows nothing.
+	/// </summary>
+	[TestMethod]
+	public void ACommandFollowsTheCountedLineInItsOwnOutput()
+	{
+		var first = new ConsoleLines( 10 );
+		var second = new ConsoleLines( 10 );
+		var firstText = new Text();
+		var secondText = new Text();
+
+		first.Append( Line( "a" ), "a", firstText );
+		Assert.IsTrue( first.Repeat( Line( "a" ) ) );
+		Assert.IsTrue( first.Repeat( Line( "a" ) ) );
+		Assert.AreEqual( 0, second.Count );
+		second.Clear();
+
+		Assert.IsTrue( first.Append( Line( "> status", "command" ), "> status", firstText ), "the pending count written first" );
+		CollectionAssert.AreEqual( new[] { "a x3", "> status" }, firstText.Lines );
+		Assert.AreEqual( 2, first.Count );
+		Assert.AreEqual( 2, first[0].Repeats, "the counted line's event is the shown one" );
+		Assert.AreEqual( "> status", first[1].Message );
+		Assert.IsFalse( first.RepeatPending );
+
+		Assert.AreEqual( 0, second.Count );
+		Assert.AreEqual( 0, secondText.Lines.Count );
+	}
+
+	/// <summary>
+	/// Two call sites logging the same message from the same logger (different stacks) are two lines, live and in a filter's
+	/// rebuild; a repeat of the second counts on the second.
+	/// </summary>
+	[TestMethod]
+	public void LinesFromTwoCallSitesStayApart()
+	{
+		LogEvent At( string stack ) => Line( "ready" ) with { Stack = stack };
+		var events = new[] { At( "first site" ), At( "second site" ), At( "second site" ) };
+
+		var shown = ConsoleLines.Coalesce( events );
+		Assert.AreEqual( 2, shown.Count );
+		Assert.AreEqual( 0, shown[0].Repeats );
+		Assert.AreEqual( 1, shown[1].Repeats );
+		Assert.AreEqual( "first site", shown[0].Stack );
+
+		var lines = new ConsoleLines( 10 );
+		lines.Add( events[0] );
+		Assert.IsFalse( lines.Repeat( events[1] ), "another call site is a line of its own" );
+		lines.Add( events[1] );
+		Assert.IsTrue( lines.Repeat( events[2] ) );
+		Assert.IsTrue( lines.TakeRepeat( out var taken ) );
+		Assert.AreEqual( 1, taken.Repeats );
+		Assert.AreEqual( "first site", lines[0].Stack );
 	}
 
 	[TestMethod]

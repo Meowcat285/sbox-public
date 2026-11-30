@@ -1,6 +1,18 @@
 namespace Editor;
 
 /// <summary>
+/// The text a console output shows its lines in, a block each (<see cref="ConsoleLines"/>): the Qt document, or a test's.
+/// </summary>
+internal interface IConsoleText
+{
+	/// <summary>Remove the block at <paramref name="block"/> (the last) and write <paramref name="e"/>'s line, with its count, at the end.</summary>
+	void Rewrite( int block, LogEvent e );
+
+	/// <summary>Write a new line at the end.</summary>
+	void Write( string html );
+}
+
+/// <summary>
 /// A console output's lines, one <see cref="LogEvent"/> per text block, and the repeats of its last line its text doesn't
 /// show yet. Each output has its own: a second console, or one cleared, never rewrites another's line.
 /// </summary>
@@ -79,6 +91,30 @@ internal sealed class ConsoleLines
 		e.Repeats = last.Repeats + 1;
 		pending = e;
 		return true;
+	}
+
+	/// <summary>
+	/// Write the last line again with its pending repeats (<see cref="IConsoleText.Rewrite"/>): true when it had some.
+	/// </summary>
+	public bool Flush( IConsoleText text )
+	{
+		if ( !TakeRepeat( out var repeat ) ) return false;
+		text.Rewrite( events.Count, repeat );
+		Add( repeat );
+		return true;
+	}
+
+	/// <summary>
+	/// Add a line, written as <paramref name="html"/>, after writing the last one again with any repeats its text doesn't
+	/// show yet, so the count is in place before what follows (a command echoed, the next distinct line): true when it had
+	/// some.
+	/// </summary>
+	public bool Append( LogEvent e, string html, IConsoleText text )
+	{
+		var flushed = Flush( text );
+		text.Write( html );
+		Add( e );
+		return flushed;
 	}
 
 	/// <summary>

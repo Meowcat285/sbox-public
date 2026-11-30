@@ -505,7 +505,7 @@ internal class ConsoleWidget : Widget
 		}
 	}
 
-	class ConsoleOutput : TextEdit
+	class ConsoleOutput : TextEdit, IConsoleText
 	{
 		const int MaxDisplayedLines = 1000;
 
@@ -539,12 +539,21 @@ internal class ConsoleWidget : Widget
 		{
 			ThreadSafe.AssertIsMainThread();
 
-			FlushRepeats();
-
-			Events.Add( e );
-
-			AppendHtml( html );
+			// Any repeats of the last line are written first, so its count shows before what follows (a command echoed)
+			if ( Events.Append( e, html, this ) ) sinceRepeatsShown = 0;
 		}
+
+		void IConsoleText.Rewrite( int block, LogEvent e )
+		{
+			var cursor = GetCursorAtBlock( block );
+			cursor.SelectBlockUnderCursor();
+			cursor.RemoveSelectedText();
+			cursor.deleteChar();
+			(cursor as IDisposable).Dispose();
+			AppendHtml( LineHtml( e ) );
+		}
+
+		void IConsoleText.Write( string html ) => AppendHtml( html );
 
 		// When the last line was last rewritten with its repeats (FlushRepeats)
 		RealTimeSince sinceRepeatsShown;
@@ -575,16 +584,7 @@ internal class ConsoleWidget : Widget
 		/// </summary>
 		void FlushRepeats()
 		{
-			if ( !Events.TakeRepeat( out var e ) ) return;
-			sinceRepeatsShown = 0;
-
-			var cursor = GetCursorAtBlock( Events.Count );
-			cursor.SelectBlockUnderCursor();
-			cursor.RemoveSelectedText();
-			cursor.deleteChar();
-			(cursor as IDisposable).Dispose();
-
-			AddEvent( LineHtml( e ), e );
+			if ( Events.Flush( this ) ) sinceRepeatsShown = 0;
 		}
 
 		string LineHtml( LogEvent e )
