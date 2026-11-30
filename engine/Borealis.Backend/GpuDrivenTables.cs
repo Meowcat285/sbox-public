@@ -1443,7 +1443,12 @@ internal sealed class GpuDrivenTables : IDisposable
 	}
 
 	/// <summary>A stage's material record when it's made, or this frame's copy of a ringing stage's (<see cref="Rings(GpuMaterial)"/>).</summary>
-	public bool TryMaterial( in MaterialRecordKey key, out uint record ) => materialRecords.TryGetValue( key, out record ) || (Volatile.Read( ref ringing ) > 0 && frameRecords.TryGetValue( key, out record ));
+	public bool TryMaterial( in MaterialRecordKey key, out uint record ) => materialRecords.TryGetValue( key, out record ) || (Volatile.Read( ref ringing ) > 0 && FrameRecord( key, out record ));
+
+	bool FrameRecord( in MaterialRecordKey key, out uint record )
+	{
+		lock ( frameRecords ) return frameRecords.TryGetValue( key, out record );
+	}
 
 	/// <summary>
 	/// A stage's material record, made once by <paramref name="write"/> (which fills the bytes it's given); for a stage that
@@ -1454,9 +1459,26 @@ internal sealed class GpuDrivenTables : IDisposable
 		key.Material?.Drawn();
 		if ( TryMaterial( key, out var known ) ) return known;
 
-		// Written outside the lock: writing reads the material's and attributes' values, which take their own locks
-		var record = new byte[Math.Max( size, 16 )];
-		write( state, record );
+		// Written outside the lock: writing reads the material's and attributes' values, which take their own locks. Into a
+		// rented buffer, as a ringing stage writes its values again every frame
+		var length = Math.Max( size, 16 );
+		var rented = System.Buffers.ArrayPool<byte>.Shared.Rent( length );
+		try
+		{
+			var record = rented.AsSpan( 0, length );
+			record.Clear();
+			write( state, record );
+			return Made( key, record );
+		}
+		finally
+		{
+			System.Buffers.ArrayPool<byte>.Shared.Return( rented );
+		}
+	}
+
+	/// <summary><see cref="Material{T}"/> once its record is written: found after all, a ringing stage's frame copy, or made.</summary>
+	uint Made( in MaterialRecordKey key, ReadOnlySpan<byte> record )
+	{
 		lock ( materialRecords )
 		{
 			if ( TryMaterial( key, out var found ) ) return found;
@@ -1513,7 +1535,7 @@ internal sealed class GpuDrivenTables : IDisposable
 	/// rewritten only <see cref="FrameSlots"/> frames on, once the frame that last read them is done, as the frame chunks
 	/// are reused. False past <see cref="MaxCopiesPerFrame"/> in a frame, or for a record of another size. Under materialRecords' lock.
 	/// </summary>
-	bool TryFrameCopy( StageRecords made, long frame, in MaterialRecordKey key, byte[] record, out uint copy )
+	bool TryFrameCopy( StageRecords made, long frame, in MaterialRecordKey key, ReadOnlySpan<byte> record, out uint copy )
 	{
 		copy = 0;
 		if ( made.CopiesFrame != frame )
@@ -1552,7 +1574,7 @@ internal sealed class GpuDrivenTables : IDisposable
 		made.CopiesUsed++;
 		// Summed, so the order a frame asks for its values in doesn't count
 		made.Keys += (ulong)(uint)key.GetHashCode() * 0x9E3779B97F4A7C15ul;
-		frameRecords[key] = copy;
+		lock ( frameRecords ) frameRecords[key] = copy;
 		Volatile.Write( ref framesCopied, true );
 		return true;
 	}
@@ -1577,11 +1599,12 @@ internal sealed class GpuDrivenTables : IDisposable
 	public const long ChurnGap = 8;
 
 	/// <summary>
-	/// Values a ringing stage may read in one frame (passes, and objects' own attributes), a copy each in each frame slot,
-	/// made as frames first need them: as many as the records it may make (<see cref="MaxRecordsPerStage"/>), so objects with
-	/// values of their own that rang as they came into view keep drawing GPU-driven. Past it the stage draws classic (<see cref="Churns"/>).
+	/// Values a ringing stage may read in one frame (passes, and objects' own attributes: a per-object value set every frame,
+	/// a transform among them), a copy each in each frame slot, made as frames first need them: four times the records it may
+	/// make (<see cref="MaxRecordsPerStage"/>), so objects with values of their own keep drawing GPU-driven, each frame's in
+	/// slots written again rather than appended. Past it the stage draws classic (<see cref="Churns"/>).
 	/// </summary>
-	public const int MaxCopiesPerFrame = MaxRecordsPerStage;
+	public const int MaxCopiesPerFrame = 4 * MaxRecordsPerStage;
 
 	/// <summary>
 	/// Frames a ringing stage reads the same values in before it stops ringing (<see cref="CalmRinging"/>): stages ring as
@@ -1612,8 +1635,9 @@ internal sealed class GpuDrivenTables : IDisposable
 	// Records made per material and stage (null for a surface's one record), added to under materialRecords' lock
 	readonly System.Collections.Concurrent.ConcurrentDictionary<(GpuMaterial Material, ShaderStage Stage), StageRecords> recordsPerStage = new();
 
-	// Ringing stages' copies handed out this frame, cleared as a frame begins; added to under materialRecords' lock
-	readonly System.Collections.Concurrent.ConcurrentDictionary<MaterialRecordKey, uint> frameRecords = new();
+	// Ringing stages' copies handed out this frame, cleared as a frame begins, under its own lock (added to under materialRecords'
+	// too): a plain dictionary, cleared and filled again each frame without allocating once it's grown
+	readonly Dictionary<MaterialRecordKey, uint> frameRecords = new();
 
 	// Materials with a ringing stage, and how many; and the stages that began ringing since the frame began, whose made
 	// records and draw records go at the next (ForgetRingingDraws). Under materialRecords' lock
@@ -1787,11 +1811,14 @@ internal sealed class GpuDrivenTables : IDisposable
 				materialRecords.TryRemove( key, out _ );
 			}
 
-			foreach ( var (key, record) in frameRecords )
+			lock ( frameRecords )
 			{
-				if ( key.Material is not { } material || !freed.Contains( material ) ) continue;
-				(records ??= new()).Add( record );
-				frameRecords.TryRemove( key, out _ );
+				foreach ( var (key, record) in frameRecords )
+				{
+					if ( key.Material is not { } material || !freed.Contains( material ) ) continue;
+					(records ??= new()).Add( record );
+					frameRecords.Remove( key );
+				}
 			}
 
 			foreach ( var (stage, made) in recordsPerStage )
@@ -1995,7 +2022,7 @@ internal sealed class GpuDrivenTables : IDisposable
 		{
 			// Flag first: a copy made meanwhile sets it again, so the next frame clears that too
 			Volatile.Write( ref framesCopied, false );
-			frameRecords.Clear();
+			lock ( frameRecords ) frameRecords.Clear();
 		}
 
 		ForgetStale();

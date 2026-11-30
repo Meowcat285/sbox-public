@@ -2083,8 +2083,47 @@ public class GpuDrivenTests : RenderGpuTest
 
 		for ( int i = 0; i < GpuDrivenTables.MaxCopiesPerFrame; i++ ) Record( material, variant.Pixel, 1000 + i );
 		Assert.IsFalse( tables.Churns( material, variant.Pixel ), "as many values in a frame as it has copies" );
-		Record( material, variant.Pixel, 2000 );
+		Record( material, variant.Pixel, 1000 + GpuDrivenTables.MaxCopiesPerFrame );
 		Assert.IsTrue( tables.Churns( material, variant.Pixel ), "one more in the frame" );
+		Device.WaitIdle();
+	}
+
+	/// <summary>
+	/// A stage asked for a value of each object's own every frame (an attribute objects set each frame, a transform among
+	/// them), for more objects than <see cref="GpuDrivenTables.MaxRecordsPerStage"/>, rings and stays GPU-driven: its records
+	/// are its frame slots' copies, written again in place. Once its slots are made, a frame of it adds no records and
+	/// allocates nothing.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( Allocations.Category )]
+	public void PerObjectValuesEveryFrameRingWithoutAllocating()
+	{
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true };
+		var tables = backend.GpuDrivenTables;
+		var material = backend.CreateMaterial( "Per-object values", Color.White );
+		var shader = backend.Shaders.Load( "shaders/line.shader" );
+		var variant = shader is null ? null : backend.Shaders.Variant( shader, "Forward", default );
+		if ( variant?.Pixel is null ) Missing.Content( "line.shader isn't compiled" );
+
+		uint Record( int value ) =>
+			tables.Material( new GpuDrivenTables.MaterialRecordKey( material, 0, variant.Pixel, false, value ), 64, value, static ( v, bytes ) => BitConverter.TryWriteBytes( bytes, v ) );
+
+		const int Objects = GpuDrivenTables.MaxRecordsPerStage + 44, Frames = 12, Measured = 4;
+		long allocated = 0, bytesBefore = 0;
+		for ( int frame = 0; frame < Frames; frame++ )
+		{
+			tables.BeginFrame();
+			var measured = frame >= Frames - Measured;
+			if ( frame == Frames - Measured ) bytesBefore = tables.Bytes.Materials;
+			var start = GC.GetAllocatedBytesForCurrentThread();
+			for ( int i = 0; i < Objects; i++ ) Record( frame * Objects + i + 1 );
+			if ( measured ) allocated += GC.GetAllocatedBytesForCurrentThread() - start;
+		}
+
+		Assert.IsTrue( tables.Rings( material, variant.Pixel ), "it rings" );
+		Assert.IsFalse( tables.Churns( material, variant.Pixel ), $"{Objects} values a frame stay GPU-driven" );
+		Assert.AreEqual( bytesBefore, tables.Bytes.Materials, "no records added once its slots are made" );
+		Assert.AreEqual( 0, allocated, $"{Measured} frames of {Objects} values allocated nothing" );
 		Device.WaitIdle();
 	}
 
