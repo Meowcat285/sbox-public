@@ -467,6 +467,18 @@ public sealed unsafe class SwapChain : IDisposable
 
 	System.Threading.Thread presentThread;
 
+	/// <summary>
+	/// Whether the present thread hasn't queued the last present handed to it yet: an <see cref="Acquire"/> now waits for it.
+	/// </summary>
+	public bool Presenting
+	{
+		get
+		{
+			if ( presentThread is null ) return false;
+			lock ( presentGate ) return presentWaiting >= 0;
+		}
+	}
+
 	/// <summary>Whether the present thread is running, for the tests.</summary>
 	internal bool PresentThreadRunning => presentThread is { IsAlive: true };
 
@@ -584,7 +596,7 @@ public sealed unsafe class SwapChain : IDisposable
 		using ( device.Enter( "vkQueuePresentKHR" ) )
 		{
 			var presentStart = System.Diagnostics.Stopwatch.GetTimestamp();
-			lock ( queue.SubmitLock ) result = vk.vkQueuePresentKHR( queue.Handle, &present );
+			lock ( queue.HandleLock ) result = vk.vkQueuePresentKHR( queue.Handle, &present );
 			var presentEnd = System.Diagnostics.Stopwatch.GetTimestamp();
 			if ( Memory.AllocationTrace.Enabled ) Memory.AllocationTrace.Note( false, 0, -1, Memory.AllocationTrace.Present, 0, presentStart, presentEnd - presentStart );
 

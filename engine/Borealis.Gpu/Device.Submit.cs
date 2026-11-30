@@ -19,6 +19,13 @@ internal sealed unsafe class DeviceQueue : IDisposable
 	public readonly ulong Timeline;
 	public readonly object SubmitLock = new();
 
+	/// <summary>
+	/// Held around each Vulkan call on the queue itself (<c>vkQueueSubmit2</c>, <c>vkQueuePresentKHR</c>), which Vulkan wants
+	/// externally synchronised. Taken inside <see cref="SubmitLock"/> by submissions; a present takes this alone, so what only
+	/// keeps the queue's books (the frame switch with nothing held) doesn't wait for a present on another thread.
+	/// </summary>
+	public readonly object HandleLock = new();
+
 	ulong submitted;
 	ulong completed;
 
@@ -1131,7 +1138,7 @@ public sealed unsafe partial class Device
 	{
 		var failure = FailSubmitsForTests;
 		if ( failure != VkResult.Success ) return failure;
-		return Vk.vkQueueSubmit2( queue.Handle, count, submits, 0 );
+		lock ( queue.HandleLock ) return Vk.vkQueueSubmit2( queue.Handle, count, submits, 0 );
 	}
 
 	/// <summary>A result <see cref="Submit"/> takes in place of calling <c>vkQueueSubmit2</c> while it isn't success, for the tests.</summary>
@@ -1255,7 +1262,12 @@ public sealed unsafe partial class Device
 			pSignalSemaphoreInfos = &signal,
 		};
 
-		using ( Enter( "vkQueueSubmit2 (held lists)" ) ) Check( Vk.vkQueueSubmit2( queue.Handle, 1, &submit, 0 ), "vkQueueSubmit2" );
+		using ( Enter( "vkQueueSubmit2 (held lists)" ) )
+		{
+			VkResult result;
+			lock ( queue.HandleLock ) result = Vk.vkQueueSubmit2( queue.Handle, 1, &submit, 0 );
+			Check( result, "vkQueueSubmit2" );
+		}
 		Interlocked.Increment( ref submissions );
 		queue.Pending.Clear();
 		Volatile.Write( ref queue.Flushed, value );

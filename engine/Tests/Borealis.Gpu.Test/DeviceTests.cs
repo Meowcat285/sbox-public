@@ -1222,4 +1222,48 @@ public class DeviceTests : GpuTest
 		foreach ( var thread in threads ) Assert.IsTrue( thread.Join( 20_000 ), "a waiting thread returned" );
 		CollectionAssert.AreEqual( new[] { true, true, true, true, true }, reached );
 	}
+
+	/// <summary>
+	/// A frame starts while another thread presents on the graphics queue (the swap chain's present thread holding the queue
+	/// for <c>vkQueuePresentKHR</c>): with nothing held to submit, the frame switch only keeps the queue's books and doesn't
+	/// wait for the present. A frame with lists held does wait, as Vulkan wants, and submits them once the queue is free.
+	/// </summary>
+	[TestMethod]
+	public void AFrameStartsWhileAPresentHoldsTheQueue()
+	{
+		var queue = Device.QueueFor( QueueType.Graphics );
+		Device.BeginFrame();
+		using var holding = new System.Threading.ManualResetEventSlim();
+		using var release = new System.Threading.ManualResetEventSlim();
+		var presenter = new System.Threading.Thread( () =>
+		{
+			lock ( queue.HandleLock )
+			{
+				holding.Set();
+				release.Wait( 10_000 );
+			}
+		} );
+		presenter.Start();
+		Assert.IsTrue( holding.Wait( 10_000 ), "the presenting thread holds the queue" );
+
+		try
+		{
+			var started = System.Threading.Tasks.Task.Run( Device.BeginFrame );
+			Assert.IsTrue( started.Wait( 5_000 ), "the frame started while the queue was presenting" );
+
+			// Held lists go to the queue: that waits for the present
+			var list = Device.BeginCommandList( QueueType.Graphics, "Held" );
+			var submitted = Device.SubmitLater( list );
+			var held = System.Threading.Tasks.Task.Run( Device.BeginFrame );
+			Assert.IsFalse( held.Wait( 200 ), "a frame with lists to submit waits for the queue" );
+			release.Set();
+			Assert.IsTrue( held.Wait( 10_000 ), "and starts once the present let it go" );
+			Device.Wait( submitted );
+		}
+		finally
+		{
+			release.Set();
+			presenter.Join();
+		}
+	}
 }

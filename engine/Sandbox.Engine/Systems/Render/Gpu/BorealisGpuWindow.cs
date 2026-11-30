@@ -416,11 +416,14 @@ internal sealed partial class BorealisGpuWindow : IDisposable
 	/// <summary>
 	/// On the frame thread, after the next frame's device frame started (<see cref="BorealisGpuRenderBackend.HandOverFrame"/>):
 	/// acquire the image the next <see cref="BeginFrame"/> draws into, so a wait for one (vsync's) is off the main thread.
-	/// Nothing while the window has no target, is minimised or waits to resize; that frame acquires itself.
+	/// Nothing while the window has no target, is minimised or waits to resize; that frame acquires itself. Without vsync,
+	/// nothing either while the present thread is still queueing the last frame's present: the acquire would wait for it,
+	/// and the frame acquires itself once its drawing begins, by when it's queued, so the present overlaps the next frame.
 	/// </summary>
 	internal void AcquireAhead()
 	{
 		if ( target is null || resizeWanted || presentModeWanted || Size.x < 1 || Size.y < 1 || swapChain is null || swapChain.Current.IsValid ) return;
+		if ( swapChain.PresentMode != PresentMode.Fifo && swapChain.Presenting ) return;
 		using var timing = AcquireAheadTiming.Scope();
 		acquiredAhead = swapChain.Acquire( out _ );
 	}
