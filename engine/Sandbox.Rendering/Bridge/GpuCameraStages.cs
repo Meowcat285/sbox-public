@@ -1,10 +1,9 @@
 namespace Sandbox.Rendering.Bridge;
 
 /// <summary>
-/// A camera's stages inside Borealis's frame on a Borealis.Gpu device: the ones before the scene is finished
-/// (<c>AfterDepthPrepass</c>, so ambient occlusion; <c>AfterOpaque</c>; <c>AfterSkybox</c>) and its screen-space
-/// reflections, drawn into the frame's own list at their point of it (<see cref="BorealisGpuFrame.RunStage"/>). The rest
-/// run over the finished frame (<see cref="SceneBridge"/>'s camera frame on Borealis.Gpu), so here they do nothing.
+/// A camera's stages inside Borealis's frame on a Borealis.Gpu device: the scene hooks through <c>AfterViewmodel</c>
+/// and screen-space reflections, drawn into the frame's own list at their point of it (<see cref="BorealisGpuFrame.RunStage"/>).
+/// The remaining hooks run over the finished frame and output in <see cref="SceneBridge"/>.
 /// </summary>
 internal sealed class GpuCameraStages : IRenderStages, IDisposable
 {
@@ -27,8 +26,8 @@ internal sealed class GpuCameraStages : IRenderStages, IDisposable
 	// AfterDepthPrepass stage, which starts them otherwise. The history after opaque ends a frame that traced
 	bool traced;
 
-	public bool RendersInsideFrame( RenderStage stage )
-		=> stage is RenderStage.AfterDepthPrepass or RenderStage.AfterOpaque or RenderStage.AfterSkybox;
+	// The plan's scene stages, the one list of them: what draws here doesn't draw again in the frame's block
+	public bool RendersInsideFrame( RenderStage stage ) => StagePlan.InScene( (Stage)stage );
 
 	public void Render( RenderStage stage, in StageTarget target )
 	{
@@ -42,7 +41,12 @@ internal sealed class GpuCameraStages : IRenderStages, IDisposable
 		var layer = View.LayerType;
 		var outer = (drawing, drawingStage);
 		(drawing, drawingStage) = (Camera, (Stage)stage);
-		View.LayerType = stage == RenderStage.AfterDepthPrepass ? SceneLayerType.DepthPrepass : SceneLayerType.Opaque;
+		View.LayerType = stage switch
+		{
+			RenderStage.AfterDepthPrepass => SceneLayerType.DepthPrepass,
+			RenderStage.AfterTransparent or RenderStage.AfterViewmodel => SceneLayerType.Translucent,
+			_ => SceneLayerType.Opaque,
+		};
 		try
 		{
 			Frame.RunStage( target, System.Frame.Constants, View, first, drawStage ??= DrawStage );

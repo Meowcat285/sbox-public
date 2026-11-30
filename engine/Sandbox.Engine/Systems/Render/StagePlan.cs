@@ -137,8 +137,22 @@ internal sealed class StagePlan
 	/// <summary>Where EarlyUI runs, as the plan shows it (see the class's migration rule).</summary>
 	public const string EarlyUIRule = "over the output copy, before AfterPostProcess (kept as shipped)";
 
-	/// <summary>The stages Borealis runs inside its frame of the scene, in order.</summary>
-	public static readonly Stage[] SceneStages = [Stage.AfterDepthPrepass, Stage.AfterOpaque, Stage.AfterSkybox];
+	/// <summary>
+	/// The stages Borealis runs inside its frame of the scene, in order: AfterTransparent and AfterViewmodel after the opaque
+	/// viewmodels, before the translucent ones (<c>RenderSystem</c>'s layers).
+	/// </summary>
+	public static readonly Stage[] SceneStages = [Stage.AfterDepthPrepass, Stage.AfterOpaque, Stage.AfterSkybox, Stage.AfterTransparent, Stage.AfterViewmodel];
+
+	/// <summary>Whether <paramref name="stage"/> is one of <see cref="SceneStages"/>: drawn inside the scene, never in the frame's block.</summary>
+	public static bool InScene( Stage stage )
+	{
+		foreach ( var scene in SceneStages )
+		{
+			if ( scene == stage ) return true;
+		}
+
+		return false;
+	}
 
 	readonly StageStep[] steps = new StageStep[16];
 	int count, outputStart;
@@ -253,8 +267,6 @@ internal sealed class StagePlan
 		OutputTonemap = OutputRun = null;
 		OutputEffects = UberPostEffect.None;
 
-		AddStage( stages, Stage.AfterTransparent, StageSection.Frame, StageColour.LinearHdr, true, null );
-		AddStage( stages, Stage.AfterViewmodel, StageSection.Frame, StageColour.LinearHdr, true, null );
 		Add( StageStepKind.Upscale, StageSection.Frame, StageColour.LinearHdr, StageInputs.None, setup.Upscaling, setup.Upscaling, setup.Upscaling ? null : "not upscaling" );
 		AddStage( stages, Stage.BeforePostProcess, StageSection.Frame, StageColour.LinearHdr, true, null );
 		Add( StageStepKind.Exposure, StageSection.Frame, StageColour.LinearHdr, StageInputs.Color, setup.Exposure, setup.Exposure, setup.Exposure ? null : "no auto exposure" );
@@ -292,20 +304,18 @@ internal sealed class StagePlan
 		OutputTonemap = OutputRun = null;
 		OutputEffects = UberPostEffect.None;
 		EarlyUI = Encode = false;
-		foreach ( var stage in SceneStages ) AddOff( stage, StageSection.Scene, "cube face: AfterTransparent only" );
-		foreach ( var stage in FrameStages )
-		{
-			if ( stage == Stage.AfterTransparent ) AddStage( stages, stage, StageSection.Frame, StageColour.LinearHdr, true, "cube face" );
-			else AddOff( stage, StageSection.Frame, "cube face: AfterTransparent only" );
-		}
+		// A face has no camera stages inside its scene: its one stage runs in the face's block
+		foreach ( var stage in SceneStages ) AddOff( stage, StageSection.Scene, stage == Stage.AfterTransparent ? "cube face: run in the face's block" : "cube face: AfterTransparent only" );
+		AddStage( stages, Stage.AfterTransparent, StageSection.Frame, StageColour.LinearHdr, true, "cube face" );
+		foreach ( var stage in FrameStages ) AddOff( stage, StageSection.Frame, "cube face: AfterTransparent only" );
 
 		outputStart = count;
 		FrameInputs = Union( FrameSteps );
 		OutputInputs = StageInputs.None;
 	}
 
-	// The camera stages of the frame block, in order
-	static readonly Stage[] FrameStages = [Stage.AfterTransparent, Stage.AfterViewmodel, Stage.BeforePostProcess, Stage.Tonemapping];
+	// The camera stages of the frame block, in order (AfterTransparent and AfterViewmodel run inside the scene)
+	static readonly Stage[] FrameStages = [Stage.BeforePostProcess, Stage.Tonemapping];
 
 	void AddOff( Stage stage, StageSection section, string why )
 	{

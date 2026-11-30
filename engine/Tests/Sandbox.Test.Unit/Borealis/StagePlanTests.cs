@@ -85,16 +85,54 @@ public class StagePlanTests
 
 		foreach ( var step in plan.Steps )
 		{
-			var section = step.Kind == StageStepKind.Stage && step.Stage <= Stage.AfterSkybox ? StageSection.Scene
+			var section = step.Kind == StageStepKind.Stage && step.Stage <= Stage.AfterViewmodel ? StageSection.Scene
 				: Array.IndexOf( Names( plan.Steps ), step.Name ) < Array.IndexOf( Names( plan.Steps ), "OutputCopy" ) ? StageSection.Frame : StageSection.Output;
 			Assert.AreEqual( section, step.Section, step.Name );
 		}
+
+		// AfterTransparent and AfterViewmodel run inside Borealis's scene, before the translucent viewmodels: never again in
+		// the frame block the bridge runs (FrameSteps)
+		foreach ( ref readonly var step in plan.FrameSteps )
+			Assert.IsFalse( step.Kind == StageStepKind.Stage && step.Stage is Stage.AfterTransparent or Stage.AfterViewmodel, step.Name );
 
 		Assert.AreEqual( StageColour.LinearHdr, Step( plan, Stage.Tonemapping ).Colour );
 		Assert.AreEqual( StageColour.Linear, Step( plan, Stage.AfterPostProcess ).Colour, "post processing over an 8-bit output is written through its sRGB view" );
 		Assert.AreEqual( StageColour.Gamma, Step( plan, Stage.UI ).Colour );
 		Assert.AreEqual( StageColour.Linear, Step( plan, Stage.AfterUI ).Colour );
 		Assert.IsFalse( plan.Steps[9].Runs, "the reactive mask's debug view is off" );
+	}
+
+	/// <summary>
+	/// Each camera stage is drawn in one place on Borealis.Gpu: the camera's stages inside Borealis's frame
+	/// (<see cref="Sandbox.Rendering.Bridge.GpuCameraStages.RendersInsideFrame"/>) are the plan's scene stages, and the frame
+	/// block and output the bridge runs from the plan hold none of them, so none runs twice or not at all.
+	/// </summary>
+	[TestMethod]
+	public void SceneStagesAreTheOnesDrawnInsideTheFrame()
+	{
+		var plan = new StagePlan();
+		var contents = new Contents();
+		Resolve( plan, new StagePlan.FrameSetup { Upscaling = true, Exposure = true, ReactiveMask = true }, contents );
+		plan.ResolveOutput( Window with { EarlyUI = true, Overlays = true }, contents );
+
+		using var stages = new Sandbox.Rendering.Bridge.GpuCameraStages();
+		foreach ( var stage in Enum.GetValues<Stage>() )
+			Assert.AreEqual( Array.IndexOf( StagePlan.SceneStages, stage ) >= 0, stages.RendersInsideFrame( (Borealis.RenderStage)stage ), stage.ToString() );
+
+		var drawnInside = 0;
+		foreach ( var step in plan.Steps )
+		{
+			if ( step.Kind != StageStepKind.Stage ) continue;
+			var inside = stages.RendersInsideFrame( (Borealis.RenderStage)step.Stage );
+			Assert.AreEqual( step.Section == StageSection.Scene, inside, step.Name );
+			if ( inside ) drawnInside++;
+		}
+
+		Assert.AreEqual( StagePlan.SceneStages.Length, drawnInside );
+		foreach ( ref readonly var step in plan.FrameSteps )
+			Assert.IsFalse( step.Kind == StageStepKind.Stage && stages.RendersInsideFrame( (Borealis.RenderStage)step.Stage ), step.Name );
+		foreach ( ref readonly var step in plan.OutputSteps )
+			Assert.IsFalse( step.Kind == StageStepKind.Stage && stages.RendersInsideFrame( (Borealis.RenderStage)step.Stage ), step.Name );
 	}
 
 	/// <summary>
@@ -208,6 +246,7 @@ public class StagePlanTests
 	/// <summary>
 	/// A colour-only effect doesn't make the frame resolve depth: the frame block's inputs (which decide a multisampled frame's
 	/// depth resolve) leave it out once its blit's material is known not to use depth; an effect that draws geometry keeps it.
+	/// AfterTransparent and AfterViewmodel run inside the scene, not in the frame block.
 	/// </summary>
 	[TestMethod]
 	public void AColourOnlyEffectReadsNoDepth()
@@ -225,7 +264,8 @@ public class StagePlanTests
 		Assert.AreEqual( StageInputs.Color, plan.FrameInputs );
 		Assert.AreEqual( StageInputs.Color, Step( plan, Stage.BeforePostProcess ).Inputs );
 
-		var outline = contents.Layers.CreateLayer( Stage.AfterTransparent );
+		// In the frame block (AfterTransparent draws inside the scene, which has its depth)
+		var outline = contents.Layers.CreateLayer( Stage.BeforePostProcess );
 		outline.CommandList = new CommandList( "outline" );
 		outline.CommandList.InsertList( new CommandList( "models" ) );
 		Resolve( plan, default, contents );
@@ -313,9 +353,19 @@ public class StagePlanTests
 		var face = new StagePlan();
 		face.ResolveCubeFace( contents );
 		Assert.AreEqual( 0, face.OutputSteps.Length );
+		// AfterTransparent runs in the face's block (FrameSteps), not inside its scene
 		foreach ( var step in face.Steps )
-			Assert.AreEqual( step.Kind == StageStepKind.Stage && step.Stage == Stage.AfterTransparent, step.Runs, step.Name );
-		Assert.IsTrue( Step( face, Stage.AfterTransparent ).Draws );
+			Assert.AreEqual( step.Kind == StageStepKind.Stage && step.Stage == Stage.AfterTransparent && step.Section == StageSection.Frame, step.Runs, step.Name );
+		var ran = 0;
+		foreach ( var step in face.FrameSteps )
+		{
+			if ( !step.Runs ) continue;
+			Assert.AreEqual( Stage.AfterTransparent, step.Stage );
+			Assert.IsTrue( step.Draws );
+			ran++;
+		}
+
+		Assert.AreEqual( 1, ran, "once per face" );
 	}
 
 	/// <summary>

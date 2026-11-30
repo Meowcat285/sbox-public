@@ -106,6 +106,8 @@ bool FlipY < Attribute( "FlipY" );>;
 
 float g_flTexCoordW < Attribute( "VolumeSliceTexCoord" ); Default( 0.0f ); >;
 float2 SrcViewportOffset < Attribute( "SrcViewportOffset" ); Default2( 0.0f, 0.0f ); >;
+// The source rectangle a 2D copy reads across the viewport, in UV: scaled, then offset (a negative scale mirrors it)
+float4 g_vSourceUvScaleBias < Attribute( "SourceUvScaleBias" ); Default4( 1.0f, 1.0f, 0.0f, 0.0f ); >;
 
 struct PS_OUTPUT
 {
@@ -137,7 +139,7 @@ struct PS_OUTPUT
 			}
 			#else
 			{
-				vColorOutput.rgba = g_tCopyColor.Sample( g_sPointWrap, i.vTexCoords.xy );
+				vColorOutput.rgba = g_tCopyColor.Sample( g_sPointWrap, i.vTexCoords.xy * g_vSourceUvScaleBias.xy + g_vSourceUvScaleBias.zw );
 			}
 			#endif
 		}

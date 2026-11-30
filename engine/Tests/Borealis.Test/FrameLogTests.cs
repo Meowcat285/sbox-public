@@ -391,6 +391,89 @@ public class FrameLogTests
 		Assert.AreEqual( false, parameters.Get( normals ), "nothing in a reflection reads prepass normals" );
 	}
 
+	/// <summary>A camera with ambient occlusion (early, on async compute) and screen-space reflections.</summary>
+	sealed class EffectStages : IRenderStages
+	{
+		public void Render( RenderStage stage, in StageTarget target ) { }
+		public bool HasEarlyPostProcess( RenderStage stage, StageQueue queue ) => stage == RenderStage.AfterDepthPrepass;
+		public bool HasScreenSpaceReflections => true;
+	}
+
+	/// <summary>
+	/// A view without camera stages (a child view: a planar reflection, a capture, a tool view) rendered right after a camera
+	/// with ambient occlusion and screen-space reflections tells its shaders to read neither: the frame's pipeline textures
+	/// are the device's and only a camera's first stage starts them, so they still name the camera's results. The camera's
+	/// own frame reads them; the next camera frame again too.
+	/// </summary>
+	[TestMethod]
+	public void ViewsWithoutStagesReadNoOtherCamerasScreenSpaceEffects()
+	{
+		var disable = new StringToken( "DisableScreenSpaceEffects" );
+		using var material = new HeadlessMaterial( "box", "complex" );
+		var world = Boxes( material, 3 );
+		using var target = ViewTarget.Create( new Vector2Int( 64, 64 ) );
+		using var childTarget = ViewTarget.Create( new Vector2Int( 32, 32 ) );
+		using var system = new RenderSystem();
+		using var child = new RenderSystem();
+		var stages = new EffectStages();
+
+		Render( system, world, target, stages );
+		Assert.AreEqual( false, ((HeadlessParameters)system.FrameContext.Attributes).Get( disable ), "the camera reads its own" );
+
+		Render( child, world, childTarget );
+		Assert.AreEqual( true, ((HeadlessParameters)child.FrameContext.Attributes).Get( disable ), "a child view of its own reads none" );
+
+		Render( system, world, target );
+		Assert.AreEqual( true, ((HeadlessParameters)system.FrameContext.Attributes).Get( disable ), "nor does the camera's system drawing a view without stages" );
+
+		Render( system, world, target, stages );
+		Assert.AreEqual( false, ((HeadlessParameters)system.FrameContext.Attributes).Get( disable ), "the camera's next frame reads its own again" );
+	}
+
+	/// <summary>A camera drawing at every stage, clearing the stage's target so its draws show in the frame's log.</summary>
+	sealed class DrawingStages : IRenderStages
+	{
+		public void Render( RenderStage stage, in StageTarget target ) => target.Context.Clear( Color.Red, clearColor: true, clearDepth: false );
+	}
+
+	/// <summary>
+	/// A camera's AfterTransparent and AfterViewmodel stages draw once each, inside the scene's frame, after the world's
+	/// translucency and the opaque viewmodels and before the translucent viewmodels (<c>AddLayersToView</c>'s order).
+	/// </summary>
+	[TestMethod]
+	public void TransparentAndViewmodelStagesDrawBeforeTranslucentViewmodels()
+	{
+		using var opaque = new HeadlessMaterial( "gun", "complex" );
+		using var glass = new HeadlessMaterial( "scope", "glass" ) { Translucent = true };
+		RenderMesh Mesh( HeadlessMaterial material, bool translucent )
+			=> new( new HeadlessMesh( "box" ), UnitBox, [[new RenderMesh.Draw( 0, 0, 0, 36, 24, 0, material, Translucent: translucent )]] );
+
+		var world = new RenderWorld();
+		world.Add( new MeshObject( Mesh( opaque, false ), new Transform( new Vector3( 20, 0, 0 ) ) ) { Overlay = true } );
+		world.Add( new MeshObject( Mesh( glass, true ), new Transform( new Vector3( 30, 0, 0 ) ) ) { Overlay = true } );
+		using var target = ViewTarget.Create( new Vector2Int( 64, 64 ) );
+		using var system = new RenderSystem();
+
+		var commands = Render( system, world, target, new DrawingStages() ).Commands.ToList();
+		int Stage( string scope )
+		{
+			var drawn = commands.Where( c => c.Op == GpuOp.Clear && c.In( scope ) ).ToList();
+			Assert.AreEqual( 1, drawn.Count, $"{scope} draws once" );
+			return commands.IndexOf( drawn[0] );
+		}
+
+		var transparent = Stage( "Managed: AfterTransparent" );
+		var viewmodel = Stage( "Managed: AfterViewModel" );
+		int First( string scope ) => commands.FindIndex( c => c.IsDraw && c.In( scope ) );
+		int Last( string scope ) => commands.FindLastIndex( c => c.IsDraw && c.In( scope ) );
+
+		Assert.IsTrue( First( "GameOverlay Translucent" ) >= 0, "the translucent viewmodel draws" );
+		Assert.IsTrue( Last( "Translucent Forward" ) < transparent, "after the world's translucency" );
+		Assert.IsTrue( Last( "GameOverlay" ) < transparent, "after the opaque viewmodel" );
+		Assert.IsTrue( transparent < viewmodel );
+		Assert.IsTrue( viewmodel < First( "GameOverlay Translucent" ), "before the translucent viewmodel" );
+	}
+
 	/// <summary>
 	/// Many skinned objects are skinned on a context a worker records, submitted right after the frame's setup context and
 	/// before anything draws; recording serially, the setup context skins them itself, before the draws it records too.

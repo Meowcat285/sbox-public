@@ -226,8 +226,11 @@ internal abstract class GpuContext : IDisposable
 	/// <summary>Resolve bound MSAA colour into <see cref="ViewTarget.Resolved"/>.</summary>
 	public abstract void Resolve( in RenderOutput output );
 
-	/// <summary>Resolve a multisampled texture output's scratch into the texture.</summary>
-	public abstract void ResolveScratch( in RenderOutput output );
+	/// <summary>
+	/// Resolve a multisampled texture output's scratch into the texture over <paramref name="viewport"/>, the view's: the rest
+	/// of the texture keeps what it holds, as a single-sampled output's copy leaves it (<see cref="CopyToOutput"/>).
+	/// </summary>
+	public abstract void ResolveScratch( in RenderOutput output, RectInt viewport );
 
 	/// <summary>Copy the first array slices or cube faces between equal-sized textures.</summary>
 	public abstract void CopyTexture( GpuTexture source, GpuTexture destination, int slices );

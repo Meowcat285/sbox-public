@@ -125,4 +125,112 @@ public class CaptureTests : RenderGpuTest
 			RenderHost.Current = previousHost;
 		}
 	}
+
+	/// <summary>
+	/// A 4x multisampled frame into a texture over part of it (a texture camera's viewport), with a screen overlay drawn over
+	/// the output: the frame and the overlay land in the viewport, mirrored into the mirrored rectangle for a flipped view,
+	/// and every texel outside it keeps what the texture held. The scratch the final steps draw into is seeded by a draw and
+	/// resolved over the viewport alone: a blit into it (multisampled) is invalid, and a whole resolve wrote over the rest.
+	/// </summary>
+	[TestMethod]
+	[DataRow( false )]
+	[DataRow( true )]
+	public void MultisampledTextureOutputKeepsTheRestOfTheTexture( bool flipX )
+	{
+		const int size = 64;
+		var viewport = new RectInt( 8, 16, 32, 32 );
+		var sentinel = new Color( 0.25f, 0.5f, 0.75f, 1 );
+
+		using var backend = new BackendDevice( Device );
+		var errors = new List<string>();
+		var previousHost = RenderHost.Current;
+		RenderHost.Current = new BackendRenderHost( backend );
+		try
+		{
+			backend.Passes.Error = e => errors.Add( e );
+			backend.Shaders.Unloaded = e => errors.Add( e );
+			using var system = new RenderSystem { ParallelRecording = false, DrawSky = false };
+			using var output = backend.CreateTexture( TextureDesc.Target( size, size, TextureFormat.RGBA16161616F ), "Multisampled output test" );
+			var world = new RenderWorld();
+			world.Lighting.SunShadowCascades = 0;
+			world.Lighting.AmbientColor = Color.White;
+
+			// The camera looks along +x, its left +y: the scene's red box on the right, the overlay's green one on the left
+			world.Add( new MeshObject( ObjectAttributeTests.BoxMesh( backend, backend.CreateMaterial( "Scene box", Color.Red ) ), new Transform( new Vector3( 300, -70, 0 ) ) ) );
+			world.Add( new MeshObject( ObjectAttributeTests.BoxMesh( backend, backend.CreateMaterial( "Overlay box", Color.Green ) ), new Transform( new Vector3( 300, 70, 0 ) ) ) { LayerMatch = LayerMatch.OverlayWithoutDepth } );
+
+			var view = new RenderView
+			{
+				Name = "Multisampled output test",
+				FieldOfView = 60,
+				ZNear = 4,
+				ZFar = 4000,
+				ClearColor = Color.Black,
+				FlipX = flipX,
+				Reflection = flipX,
+				Viewport = new Rect( viewport.Left, viewport.Top, viewport.Width, viewport.Height ),
+			};
+			view.Rotation = Rotation.LookAt( Vector3.Forward );
+
+			byte[] texels = null;
+			for ( int frame = 0; frame < 2; frame++ )
+			{
+				backend.Clear( output, sentinel );
+				backend.BeginFrame();
+				RenderHost.Current.NextFrame();
+				system.Render( world, view, output, 4, null );
+				backend.MakeReadable( output );
+				backend.Gpu.Flush();
+				Device.WaitIdle();
+
+				var (handle, layout) = BackendDevice.Unwrap( output );
+				texels = ReadBack( handle, layout );
+				BackendDevice.SetLayout( output, ImageLayout.CopySource );
+			}
+
+			Assert.AreEqual( 0, errors.Count, string.Join( "; ", errors ) );
+			float Channel( int x, int y, int c ) => (float)BitConverter.ToHalf( texels, ((y * size + x) * 4 + c) * 2 );
+
+			// Every texel outside where the frame lands is the texture's own
+			var landed = flipX ? new RectInt( size - viewport.Left - viewport.Width, viewport.Top, viewport.Width, viewport.Height ) : viewport;
+			var kept = 0;
+			for ( int y = 0; y < size; y++ )
+			{
+				for ( int x = 0; x < size; x++ )
+				{
+					if ( x >= landed.Left && x < landed.Left + landed.Width && y >= landed.Top && y < landed.Top + landed.Height ) continue;
+					var texel = (Channel( x, y, 0 ), Channel( x, y, 1 ), Channel( x, y, 2 ));
+					Assert.AreEqual( (sentinel.r, sentinel.g, sentinel.b), texel, $"the texture's texel at {x}, {y}, outside the viewport" );
+					kept++;
+				}
+			}
+
+			Assert.AreEqual( size * size - viewport.Width * viewport.Height, kept );
+
+			// Inside, the frame: the scene's red box on one side, the overlay's green on the other (swapped when mirrored)
+			float Sum( int c, bool left )
+			{
+				float sum = 0;
+				for ( int y = landed.Top; y < landed.Top + landed.Height; y++ )
+				{
+					for ( int x = 0; x < landed.Width / 2; x++ ) sum += Channel( landed.Left + (left ? x : landed.Width / 2 + x), y, c );
+				}
+
+				return sum;
+			}
+
+			var (redLeft, redRight, greenLeft, greenRight) = (Sum( 0, true ), Sum( 0, false ), Sum( 1, true ), Sum( 1, false ));
+			TestContext.WriteLine( $"red {redLeft} | {redRight}, green {greenLeft} | {greenRight}" );
+			var (sceneSide, overlaySide) = flipX ? (redLeft, greenRight) : (redRight, greenLeft);
+			var (sceneOther, overlayOther) = flipX ? (redRight, greenLeft) : (redLeft, greenRight);
+			Assert.IsTrue( sceneSide > 1 && sceneSide > sceneOther * 4, $"the scene's box where the frame puts it ({redLeft} | {redRight})" );
+			Assert.IsTrue( overlaySide > 1 && overlaySide > overlayOther * 4, $"the overlay over the output where the frame puts it ({greenLeft} | {greenRight})" );
+			Assert.AreEqual( 0f, Channel( landed.Left + landed.Width / 2, landed.Top, 2 ), "the frame's clear, not the texture's, in the viewport" );
+		}
+		finally
+		{
+			Device.WaitIdle();
+			RenderHost.Current = previousHost;
+		}
+	}
 }

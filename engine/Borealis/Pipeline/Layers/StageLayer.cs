@@ -105,13 +105,19 @@ internal sealed class OutputLayer : RenderLayer
 	public OutputLayer() : base( "Output" ) { }
 
 	/// <summary>
-	/// Resolve and copy the frame. Transfers name their own textures, so they need no draw targets bound.
+	/// Resolve the scene; seed a multisampled output's scratch with a draw over the view's viewport, since a transfer blit
+	/// needs single-sampled images. The scratch is resolved into the texture over that viewport alone (<see cref="OutputResolveLayer"/>).
 	/// </summary>
 	public override void Record( RenderFrame frame, GpuContext rc, ref RenderStats stats )
 	{
 		var output = frame.Output;
 		if ( output.Target.Samples > 1 ) rc.Resolve( output );
-		if ( output.Texture is not null ) rc.CopyToOutput( output, frame.View.Viewport );
+		if ( output.Scratch is { } scratch )
+		{
+			var viewport = OutputFlipLayer.Within( frame.View.Viewport, scratch );
+			OutputFlipLayer.Copy( rc, output.Target.Resolved, viewport, scratch, viewport );
+		}
+		else if ( output.Texture is not null ) rc.CopyToOutput( output, frame.View.Viewport );
 	}
 }
 
@@ -126,14 +132,15 @@ internal sealed class OutputResolveLayer : RenderLayer
 
 	public override void Record( RenderFrame frame, GpuContext rc, ref RenderStats stats )
 	{
-		rc.ResolveScratch( frame.Output );
+		rc.ResolveScratch( frame.Output, OutputFlipLayer.Within( frame.View.Viewport, frame.Output.Scratch ) );
 	}
 }
 
 /// <summary>
 /// Copies the finished frame mirrored into its destination (<see cref="RenderOutput.FlipInto"/>), as native's texture render
-/// blits a flipped view (<c>CCameraRenderer::RenderToTexture</c>, <c>copytexture.shader</c>'s <c>FlipX</c> and <c>FlipY</c>).
-/// Depth stays as drawn.
+/// blits a flipped view (<c>CCameraRenderer::RenderToTexture</c>, <c>copytexture.shader</c>'s <c>FlipX</c> and <c>FlipY</c>):
+/// the view's viewport, where the whole frame mirrored puts it, leaving the rest of the destination as it was. Depth stays
+/// as drawn.
 /// </summary>
 internal sealed class OutputFlipLayer : RenderLayer
 {
@@ -145,6 +152,8 @@ internal sealed class OutputFlipLayer : RenderLayer
 	static readonly StringToken MsaaColorCombo = new( "D_MSAA_COLOR" );
 	static readonly StringToken VolumeCombo = new( "D_VOLUME_TEXTURE" );
 	static readonly StringToken SrgbTransferCombo = new( "D_SRGB_TRANSFER" );
+	static readonly StringToken OverCombo = new( "D_OVER" );
+	static readonly StringToken SourceUvScaleBiasName = new( "SourceUvScaleBias" );
 
 	public OutputFlipLayer() : base( "Output Flip" ) { }
 
@@ -162,27 +171,62 @@ internal sealed class OutputFlipLayer : RenderLayer
 		var output = frame.Output;
 		var into = output.FlipInto;
 		var source = output.Texture ?? output.Target.Resolved;
+		var viewport = Within( frame.View.Viewport, source );
+		var mirrored = new Rect(
+			output.FlipX ? into.Width - viewport.Left - viewport.Width : viewport.Left,
+			output.FlipY ? into.Height - viewport.Top - viewport.Height : viewport.Top,
+			viewport.Width, viewport.Height );
+		Copy( rc, source, viewport, into, Within( mirrored, into ), output.FlipX, output.FlipY );
+	}
+
+	/// <summary>A viewport in whole pixels, inside <paramref name="texture"/> (all of it for an empty one).</summary>
+	internal static RectInt Within( Rect viewport, GpuTexture texture )
+	{
+		if ( viewport.Width <= 0 || viewport.Height <= 0 ) return new RectInt( 0, 0, texture.Width, texture.Height );
+		var left = Math.Clamp( (int)viewport.Left, 0, texture.Width );
+		var top = Math.Clamp( (int)viewport.Top, 0, texture.Height );
+		var right = Math.Clamp( (int)viewport.Left + (int)viewport.Width, left, texture.Width );
+		var bottom = Math.Clamp( (int)viewport.Top + (int)viewport.Height, top, texture.Height );
+		return new RectInt( left, top, right - left, bottom - top );
+	}
+
+	/// <summary>
+	/// Draw <paramref name="from"/> of <paramref name="source"/> into <paramref name="to"/> of <paramref name="into"/>, which may
+	/// be multisampled, mirrored across the rectangle as asked: the draw's viewport and scissor are <paramref name="to"/>, so
+	/// the rest of <paramref name="into"/> keeps what it holds.
+	/// </summary>
+	internal static void Copy( GpuContext rc, GpuTexture source, RectInt from, GpuTexture into, RectInt to, bool flipX = false, bool flipY = false )
+	{
+		if ( to.Width <= 0 || to.Height <= 0 || from.Width <= 0 || from.Height <= 0 ) return;
 
 		// The bytes as they are: the shader reads without sRGB, so it writes without it too
-		var size = new Vector2( into.Width, into.Height );
 		rc.Bind( new StageTarget
 		{
 			Context = rc,
 			Attributes = rc.Attributes,
 			Color = into,
-			Size = size,
-			Viewport = new Rect( 0, 0, size.x, size.y ),
+			Size = new Vector2( into.Width, into.Height ),
+			Viewport = new Rect( to.Left, to.Top, to.Width, to.Height ),
 			MaxZ = 1,
 			ColorFormat = into.Format,
-			Samples = 1,
+			Samples = into.Samples,
 		} );
+
+		// Across the viewport the draw's UV goes 0 to 1: scaled and offset onto the source's rectangle, from its far edge
+		// backwards where mirrored
+		var (width, height) = ((float)source.Width, (float)source.Height);
+		var scaleBias = new Vector4(
+			(flipX ? -from.Width : from.Width) / width, (flipY ? -from.Height : from.Height) / height,
+			(flipX ? from.Left + from.Width : from.Left) / width, (flipY ? from.Top + from.Height : from.Top) / height );
 
 		using var lease = ParameterPool.Borrow( out var parameters );
 		parameters.Set( SourceName, source );
-		parameters.Set( FlipXName, output.FlipX );
-		parameters.Set( FlipYName, output.FlipY );
+		parameters.Set( FlipXName, false );
+		parameters.Set( FlipYName, false );
+		parameters.Set( SourceUvScaleBiasName, scaleBias );
 		parameters.SetCombo( MsaaCombo, 0 );
 		parameters.SetCombo( MsaaColorCombo, 0 );
+		parameters.SetCombo( OverCombo, 0 );
 		parameters.SetCombo( VolumeCombo, 0 );
 		parameters.SetCombo( SrgbTransferCombo, 0 );
 		rc.DrawFullscreen( RenderHost.Current.Device.PassMaterial( GpuPassMaterial.OutputFlip ), parameters, ForwardMode );

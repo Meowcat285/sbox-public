@@ -1565,11 +1565,10 @@ internal sealed partial class BackendContext : GpuContext
 		CloseScope();
 		Invalidate();
 
-		var destination = output.Scratch as BackendTexture ?? texture;
 		Transition( source, ImageLayout.CopySource, always: true );
-		Transition( destination, ImageLayout.CopyDestination, always: true );
+		Transition( texture, ImageLayout.CopyDestination, always: true );
 		var rect = ((int)viewport.Left, (int)viewport.Top, (int)viewport.Width, (int)viewport.Height);
-		List.Blit( source.Handle, rect, destination.Handle, rect );
+		List.Blit( source.Handle, rect, texture.Handle, rect );
 	}
 
 	public override GpuTexture OutputColor( in RenderOutput output, out bool srgbWrite )
@@ -1590,11 +1589,15 @@ internal sealed partial class BackendContext : GpuContext
 		ResolveInto( target.Color as BackendTexture, target.Resolved as BackendTexture );
 	}
 
-	public override void ResolveScratch( in RenderOutput output )
+	public override void ResolveScratch( in RenderOutput output, RectInt viewport )
 	{
 		if ( recording is null || output.Scratch is not BackendTexture scratch || output.Texture is not BackendTexture texture ) return;
+		if ( viewport.Width <= 0 || viewport.Height <= 0 ) return;
 		Invalidate();
-		ResolveInto( scratch, texture );
+		CloseScope();
+		Transition( scratch, ImageLayout.CopySource, always: true );
+		Transition( texture, ImageLayout.CopyDestination, always: true );
+		List.ResolveTextureRegion( scratch.Handle, texture.Handle, (viewport.Left, viewport.Top, viewport.Width, viewport.Height) );
 	}
 
 	void ResolveInto( BackendTexture source, BackendTexture destination )

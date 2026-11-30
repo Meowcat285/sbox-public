@@ -443,7 +443,7 @@ public sealed partial class RenderSystem : IDisposable
 		_ = Layers;
 		frame.ContactShadowMask = contactShadows?.MaskFor( frame );
 		frame.Normals = reflections?.NormalsFor( frame );
-		if ( frame.Output.FlipInto is not null ) OutputFlipLayer.WarmUp();
+		if ( frame.Output.FlipInto is not null || frame.Output.Scratch is not null ) OutputFlipLayer.WarmUp();
 
 		// Plan first: serial recording shares the frame context with skybox setup.
 		var skyFrame = frame.Skybox;

@@ -308,12 +308,12 @@ internal sealed class HeadlessContext : GpuContext
 		Record( Command( GpuOp.Resolve ) with { Texture = target.Resolved, Source = target.Color } );
 	}
 
-	public override void ResolveScratch( in RenderOutput output )
+	public override void ResolveScratch( in RenderOutput output, RectInt viewport )
 	{
 		if ( output.Scratch is not { } scratch || output.Texture is not { } texture ) return;
 
 		Invalidate();
-		Record( Command( GpuOp.ResolveScratch ) with { Texture = texture, Source = scratch } );
+		Record( Command( GpuOp.ResolveScratch ) with { Texture = texture, Source = scratch, Region = viewport } );
 	}
 
 	public override void CopyTexture( GpuTexture source, GpuTexture destination, int slices )

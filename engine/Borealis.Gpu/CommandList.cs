@@ -2168,6 +2168,28 @@ public sealed unsafe class CommandList
 	}
 
 	/// <summary>
+	/// Resolve a rectangle of a multisampled colour texture into the same rectangle of a single-sampled one, from
+	/// <see cref="ImageLayout.CopySource"/> to <see cref="ImageLayout.CopyDestination"/>: the rest of the destination is left as it is.
+	/// </summary>
+	public void ResolveTextureRegion( TextureHandle source, TextureHandle destination, (int X, int Y, int Width, int Height) region )
+	{
+		OutsideRendering();
+		FlushBarriers();
+		ref var src = ref device.Get( source );
+		ref var dst = ref device.Get( destination );
+		var resolve = new VkImageResolve
+		{
+			srcSubresource = new VkImageSubresourceLayers { aspectMask = Vulkan.Vk.AspectColor, layerCount = 1 },
+			srcOffset = new VkOffset3D { x = region.X, y = region.Y },
+			dstSubresource = new VkImageSubresourceLayers { aspectMask = Vulkan.Vk.AspectColor, layerCount = 1 },
+			dstOffset = new VkOffset3D { x = region.X, y = region.Y },
+			extent = new VkExtent3D { width = (uint)region.Width, height = (uint)region.Height, depth = 1 },
+		};
+
+		vk.vkCmdResolveImage( Handle, src.Image, VkImageLayout.TransferSrcOptimal, dst.Image, VkImageLayout.TransferDstOptimal, 1, &resolve );
+	}
+
+	/// <summary>
 	/// Clear a whole colour texture, or depth and stencil, in <see cref="ImageLayout.CopyDestination"/>.
 	/// </summary>
 	public void ClearTexture( TextureHandle texture, System.Numerics.Vector4 color = default, float depth = 0, byte stencil = 0 )
