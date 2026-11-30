@@ -17,11 +17,19 @@ internal static unsafe class SlangApi
 
 	static readonly object loadLock = new();
 	static IntPtr library;
-	static readonly Stack<IntPtr> idle = new();
+	static readonly object sessionLock = new();
 	static int sessions;
 
-	/// <summary>Sessions rented out or being made: while any are, none is destroyed (<see cref="DestroyIdle"/>).</summary>
+	/// <summary>Sessions rented out or being made: while any are, none is destroyed (<see cref="DestroyOwn"/>).</summary>
 	static int busy;
+
+	/// <summary>
+	/// The session this thread made. Slang makes a new global session the current one of the thread that made it (its
+	/// thread-local AST builder, which reflection reads) and clears that only when the same thread destroys it, so each
+	/// session is used and destroyed only by the thread that made it: one destroyed by another thread would leave its maker
+	/// reflecting through freed memory.
+	/// </summary>
+	[ThreadStatic] static IntPtr own;
 
 	public static delegate* unmanaged< byte*, IntPtr > CreateSession;
 	public static delegate* unmanaged< IntPtr, void > DestroySession;
@@ -74,38 +82,33 @@ internal static unsafe class SlangApi
 	public static int MaxSessions { get; set; } = Math.Clamp( Environment.ProcessorCount / 2, 1, 8 );
 
 	/// <summary>
-	/// A global session of <c>slang.dll</c> in <paramref name="directory"/> (loaded on first use) for this thread alone until
-	/// it's given back with <see cref="Return"/>: an idle one, or a new one while fewer than <see cref="MaxSessions"/> exist,
-	/// else the next one given back.
+	/// A global session of <c>slang.dll</c> in <paramref name="directory"/> (loaded on first use) for this thread until it's
+	/// given back with <see cref="Return"/>: the one this thread made, else a new one made on this thread and kept for it,
+	/// once fewer than <see cref="MaxSessions"/> exist.
 	/// </summary>
 	public static IntPtr Rent( string directory )
 	{
 		Load( directory );
-		lock ( idle )
+		lock ( sessionLock )
 		{
-			while ( true )
+			if ( own != IntPtr.Zero )
 			{
-				if ( idle.Count > 0 )
-				{
-					busy++;
-					return idle.Pop();
-				}
-
-				if ( sessions < MaxSessions ) break;
-				System.Threading.Monitor.Wait( idle );
+				busy++;
+				return own;
 			}
 
+			while ( sessions >= MaxSessions ) System.Threading.Monitor.Wait( sessionLock );
 			sessions++;
 			busy++;
 		}
 
 		var made = CreateSession( null );
-		if ( made != IntPtr.Zero ) return made;
-		lock ( idle )
+		if ( made != IntPtr.Zero ) return own = made;
+		lock ( sessionLock )
 		{
 			sessions--;
 			busy--;
-			System.Threading.Monitor.Pulse( idle );
+			System.Threading.Monitor.PulseAll( sessionLock );
 		}
 
 		throw new InvalidOperationException( "Slang didn't create a session" );
@@ -116,36 +119,38 @@ internal static unsafe class SlangApi
 	{
 		get
 		{
-			lock ( idle ) return sessions;
+			lock ( sessionLock ) return sessions;
 		}
 	}
 
 	/// <summary>
-	/// Destroy one idle session, on the calling thread, if more than <paramref name="keep"/> exist and no session is in use
-	/// or being made; whether one was. Slang's sessions share state that isn't safe to tear down while another compiles, so
-	/// nothing is rented meanwhile (a rent waits). A compile thread that's going away calls this, so the session's memory (its
-	/// core module, a few hundred MB) goes back to Slang's allocator from a thread that then exits, which lets the allocator
-	/// give it back to the system.
+	/// Destroy the calling thread's session if more than <paramref name="keep"/> exist and no session is in use or being
+	/// made; whether the thread is left without one (true too when it had none). Slang's sessions share state that isn't safe
+	/// to tear down while another compiles, so nothing is rented meanwhile (a rent waits). A compile thread that's going away
+	/// calls this, so the session's memory (its core module, a few hundred MB) goes back to Slang's allocator from a thread
+	/// that then exits, which lets the allocator give it back to the system.
 	/// </summary>
-	public static bool DestroyIdle( int keep )
+	public static bool DestroyOwn( int keep )
 	{
-		lock ( idle )
+		lock ( sessionLock )
 		{
-			if ( sessions <= keep || idle.Count == 0 || busy > 0 ) return false;
-			DestroySession( idle.Pop() );
+			if ( own == IntPtr.Zero ) return true;
+			if ( sessions <= keep || busy > 0 ) return false;
+			DestroySession( own );
+			own = IntPtr.Zero;
 			sessions--;
+			System.Threading.Monitor.PulseAll( sessionLock );
 			return true;
 		}
 	}
 
-	/// <summary>Give back a session <see cref="Rent"/> gave, for the next compile.</summary>
+	/// <summary>Give back the session <see cref="Rent"/> gave this thread, for its next compile.</summary>
 	public static void Return( IntPtr session )
 	{
-		lock ( idle )
+		lock ( sessionLock )
 		{
-			idle.Push( session );
 			busy--;
-			System.Threading.Monitor.Pulse( idle );
+			System.Threading.Monitor.PulseAll( sessionLock );
 		}
 	}
 

@@ -7,9 +7,9 @@ namespace Sandbox.ShaderCompiler.Slang;
 /// The threads Slang compiles on: one per session (<see cref="SlangApi.MaxSessions"/>), below normal priority so a game's
 /// own threads come first, made on first use. Each job is one Slang request; a job never waits for another, so callers
 /// can wait for their jobs from any thread. Urgent jobs (a compile something waits for, <see cref="CompilePriority"/>)
-/// run before background ones (warming), oldest first. A thread with nothing to do for <see cref="IdleTimeout"/> destroys an
-/// idle session and ends, down to one thread and session, so a game's compiles don't keep every session's memory for good;
-/// the next burst makes them again.
+/// run before background ones (warming), oldest first. Each thread makes the session it compiles with and keeps it
+/// (<see cref="SlangApi.Rent"/>); one with nothing to do for <see cref="IdleTimeout"/> destroys its session and ends, down to
+/// one thread and session, so a game's compiles don't keep every session's memory for good; the next burst makes them again.
 /// </summary>
 internal static class SlangWorkers
 {
@@ -81,9 +81,9 @@ internal static class SlangWorkers
 					waiting--;
 					if ( woken || queue.Count > 0 ) continue;
 
-					// Nothing to do for a while: a session goes, destroyed on this thread so its memory is this thread's to give
-					// back as it ends. Not while anything compiles; the last thread stays, and takes any session left over
-					if ( SlangApi.DestroyIdle( keep: 1 ) && threads > 1 )
+					// Nothing to do for a while: this thread's session goes, destroyed on this thread (the one that made it) so
+					// its memory is this thread's to give back as it ends. Not while anything compiles; the last session stays
+					if ( threads > 1 && SlangApi.DestroyOwn( keep: 1 ) )
 					{
 						threads--;
 						return;

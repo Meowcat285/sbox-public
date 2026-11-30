@@ -1,5 +1,6 @@
 using Borealis.Backend;
 using Borealis.Source2;
+using Sandbox.ShaderCompiler;
 using Sandbox.ShaderCompiler.Slang;
 using System.IO;
 using System.Threading;
@@ -54,6 +55,45 @@ public class SlangWorkerTests
 			// The next burst makes them again, and works
 			Assert.IsTrue( Burst() >= 3, "made again for the next burst" );
 			Assert.IsTrue( Wait( () => SlangWorkers.Threads == 1 && SlangApi.Sessions == 1 ), "and given back again" );
+		}
+		finally
+		{
+			SlangWorkers.IdleTimeout = timeout;
+			SlangApi.MaxSessions = max;
+		}
+	}
+
+	/// <summary>
+	/// Compile bursts with the threads going idle between them, so threads end and destroy sessions while the one left keeps
+	/// compiling. Slang keeps the session a thread made as that thread's current one (its thread-local AST builder, which
+	/// reflection reads), so a session destroyed by any other thread left its maker reflecting through freed memory: the
+	/// test host crashed in <c>spReflection_ToJson</c>. Each thread now makes, keeps and destroys a session of its own.
+	/// </summary>
+	[TestMethod]
+	public void BurstsBetweenIdleThreadsReflectThroughLiveSessions()
+	{
+		var core = ContentFiles.FindGame().Roots.FirstOrDefault( r => File.Exists( Path.Combine( r, "shaders", "morph_composite.shader" ) ) );
+		if ( core is null ) Missing.Content( "No core shaders" );
+		var native = EngineFolders.NativeIn( Path.GetDirectoryName( core ) );
+		if ( !File.Exists( Path.Combine( native, EngineFolders.Library( "slang" ) ) ) ) Missing.Content( "The engine's Slang isn't built" );
+
+		var shaders = Path.Combine( core, "shaders" );
+		var compiler = new SlangCompiler( native, [shaders] );
+		var module = PassModule.Read( Path.Combine( shaders, "morph_composite.shader" ), [shaders] );
+		var timeout = SlangWorkers.IdleTimeout;
+		var max = SlangApi.MaxSessions;
+		try
+		{
+			SlangWorkers.IdleTimeout = TimeSpan.FromMilliseconds( 50 );
+			SlangApi.MaxSessions = Math.Max( max, 4 );
+			for ( int burst = 0; burst < 20; burst++ )
+			{
+				// Values no other compile has, so each one compiles (and reflects) rather than coming from a cache
+				var jobs = Enumerable.Range( 0, 8 ).Select( i => compiler.CompilePassAsync( module, i % 2 == 0 ? StageKind.Vertex : StageKind.Pixel,
+					new Dictionary<string, int> { ["D_COMPOSITETYPE"] = i / 2 % 2, ["BOREALIS_TEST_BURST"] = burst * 8 + i } ) ).ToArray();
+				Assert.IsTrue( Task.WaitAll( jobs, TimeSpan.FromSeconds( 120 ) ), $"burst {burst} compiled" );
+				Assert.IsTrue( Wait( () => SlangWorkers.Threads == 1 && SlangApi.Sessions == 1 ), $"burst {burst}: down to one thread and session ({SlangWorkers.Threads} threads, {SlangApi.Sessions} sessions)" );
+			}
 		}
 		finally
 		{
