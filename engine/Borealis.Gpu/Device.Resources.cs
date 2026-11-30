@@ -526,6 +526,20 @@ public sealed unsafe partial class Device
 		return true;
 	}
 
+	/// <summary>
+	/// Whether a blit (<c>CommandList.Blit</c>) can write <paramref name="format"/>. Not every format a device draws to can be
+	/// blitted into (RG11B10 on Lavapipe can't): copies of the same format don't need it.
+	/// </summary>
+	public bool SupportsBlitInto( Format format )
+	{
+		var vk = format.ToVk();
+		if ( vk == VkFormat.Undefined ) return false;
+
+		VkFormatProperties properties;
+		Instance.vkGetPhysicalDeviceFormatProperties( PhysicalDevice, ResolveFormat( format ), &properties );
+		return (properties.optimalTilingFeatures & Vulkan.Vk.FormatFeatureBlitDst) != 0;
+	}
+
 	/// <summary>The Vulkan format a <see cref="Format"/> is created as here (D24S8 may become D32S8).</summary>
 	internal VkFormat VkFormatOf( Format format ) => format == Format.Unknown ? VkFormat.Undefined : ResolveFormat( format );
 

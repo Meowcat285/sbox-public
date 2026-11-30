@@ -208,7 +208,7 @@ public class CubeCaptureTests : RenderGpuTest
 	public void CompactCubesGetTheirFacesAndFilteredMips()
 	{
 		using var backend = new BackendDevice( Device );
-		if ( CubeCapture.CompactFormat( backend ) != TextureFormat.R11G11B10F ) Assert.Inconclusive( "the device can't draw RG11B10" );
+		if ( CubeCapture.CompactFormat( backend ) != TextureFormat.R11G11B10F ) Assert.Inconclusive( "the device can't draw or blit into RG11B10 (Lavapipe can't blit into it)" );
 		var previousHost = RenderHost.Current;
 		RenderHost.Current = new BackendRenderHost( backend );
 		try

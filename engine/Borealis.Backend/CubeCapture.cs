@@ -103,7 +103,7 @@ public sealed class CubeCapture : IDisposable
 	/// in RGBA16F, in a cube of their own, and copy the result in (<see cref="Render(GpuTexture, Action{int, ViewTarget}, int?, Action{int, ViewTarget})"/>).
 	/// RGBA16F where the device can't draw or blit to RG11B10.
 	/// </summary>
-	public static TextureFormat CompactFormat( BackendDevice device ) => device.Gpu.Supports( Format.RG11B10Float, TextureUsage.Sampled | TextureUsage.ColorTarget )
+	public static TextureFormat CompactFormat( BackendDevice device ) => device.Gpu.Supports( Format.RG11B10Float, TextureUsage.Sampled | TextureUsage.ColorTarget ) && device.Gpu.SupportsBlitInto( Format.RG11B10Float )
 		? TextureFormat.R11G11B10F : TextureFormat.RGBA16161616F;
 
 	/// <summary>
