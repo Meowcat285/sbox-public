@@ -101,7 +101,9 @@ internal sealed partial class BorealisGpuRenderBackend
 					if ( textureOwners.Contains( handle ) || imagesOnlyViewsHold.Contains( handle ) )
 					{
 						heldImages[handle] = heldImages.GetValueOrDefault( handle ) + 1;
+#pragma warning disable CA2000 // The view's BackendTexture takes it (Lease) and disposes it
 						lease = new ViewLease( handle, endedViewHolds );
+#pragma warning restore CA2000
 					}
 					else if ( !gpu.IsAlive( handle ) && attempt < 3 ) continue;
 					else lease = ViewLease.Borrowed;
