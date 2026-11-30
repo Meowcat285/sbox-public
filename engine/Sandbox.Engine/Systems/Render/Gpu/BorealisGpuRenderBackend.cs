@@ -349,11 +349,13 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	internal static double RevealWaitSeconds { get; set; } = 3;
 
 	/// <summary>
-	/// The longest the loading screen stays up, from the first frame after the load, while the scene's envmap probes still wait
-	/// for their first capture (<see cref="RevealWhenDrawn(Scene)"/>). 0, the default: it doesn't wait for them, so a load
-	/// isn't seconds longer (Construct's 6.2 s to 9.3) to save the allocations their captures make in the first seconds of play.
+	/// The longest the loading screen stays up, from the first frame after the load, while envmap probes the scene's camera sees
+	/// still wait for their first capture (<see cref="RevealWhenDrawn(Scene)"/>); 0: it doesn't wait for them. Native captures a
+	/// map's probes behind its loading screen, one a frame, so its first frames shown are lit as they stay. Shown before them,
+	/// the view's reflections changed for 3.5-4.5 s after the screen went (Construct's 141 probes on an RX 5700 XT, against
+	/// native's 2 s). Probes the camera doesn't see are captured once the screen goes: they don't change what's shown.
 	/// </summary>
-	internal static double RevealCaptureSeconds { get; set; } = 0;
+	internal static double RevealCaptureSeconds { get; set; } = 6;
 
 	/// <summary>
 	/// Hide the loading screen once the game's first frames after its scene's load have drawn behind it: at least
@@ -366,8 +368,8 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	/// ticks and draws as it will once the screen goes (<see cref="Revealing"/>: every camera, on the render thread), and what
 	/// those draws ask for is made. The screen goes at a frame's start, so the game's tick and render in that frame are the
 	/// first shown.
-	/// With <see cref="RevealCaptureSeconds"/> above 0 it stays too while any of the scene's envmap probes waits for its first capture:
-	/// behind the screen the envmap scheduler captures one whole each frame. A map's probes captured after the screen went drew
+	/// With <see cref="RevealCaptureSeconds"/> above 0 it stays too while an envmap probe the scene's camera sees waits for its first
+	/// capture: behind the screen the envmap scheduler captures whole ones, those the camera sees first, within its reveal budget. A map's probes captured after the screen went drew
 	/// faces from places nothing had drawn from yet, and the render systems and recording workers that draw them grew to it in
 	/// the first seconds of play (Construct's 141 probes: 25-40 MiB allocated in the 5 s after the screen went; 2 MiB with them
 	/// captured behind it), its reflections coming in meanwhile.
@@ -375,13 +377,35 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	/// </summary>
 	internal static Task RevealWhenDrawn( Scene scene ) => RevealWhenDrawn( scene, StillMaking, () => EnvmapsUncaptured( scene ) );
 
-	/// <summary>Whether any of <paramref name="scene"/>'s envmap probes waits for a capture.</summary>
-	static bool EnvmapsUncaptured( Scene scene )
+	/// <summary>
+	/// The camera a scene would show in the window: its main camera when that's active, else its active camera drawing into
+	/// the window that's marked main or has the highest priority (the main camera isn't worked out while it loads, and a
+	/// disabled one is still the scene's <see cref="Scene.Camera"/>).
+	/// </summary>
+	internal static CameraComponent ShownCamera( Scene scene )
+	{
+		if ( scene.Camera is { IsValid: true, Active: true, RenderTarget: null, IsSceneEditorCamera: false } main ) return main;
+		CameraComponent best = null;
+		foreach ( var camera in scene.GetAllComponents<CameraComponent>() )
+		{
+			if ( !camera.Active || camera.RenderTarget is not null || camera.IsSceneEditorCamera ) continue;
+			if ( best is null || (camera.IsMainCamera && !best.IsMainCamera) || (camera.IsMainCamera == best.IsMainCamera && camera.Priority > best.Priority) ) best = camera;
+		}
+
+		return best;
+	}
+
+	/// <summary>
+	/// Whether any of <paramref name="scene"/>'s envmap probes waits for a capture: of those its shown camera sees
+	/// (<see cref="EnvmapProbe.InfluenceIn"/>), or of all of them without a camera.
+	/// </summary>
+	internal static bool EnvmapsUncaptured( Scene scene )
 	{
 		if ( !scene.IsValid() ) return false;
+		var frustum = ShownCamera( scene ) is { } camera ? camera.GetFrustum() : (Frustum?)null;
 		foreach ( var envmap in scene.EnvmapProbes() )
 		{
-			if ( envmap.Dirty ) return true;
+			if ( envmap.Dirty && (frustum is not { } seen || envmap.InfluenceIn( seen, out _, out _ )) ) return true;
 		}
 
 		return false;

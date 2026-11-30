@@ -68,6 +68,18 @@ public sealed partial class EnvmapProbe : Component, Component.ExecuteInEditor, 
 	SceneCubemap _sceneObject;
 	Texture _dynamicTexture;
 	int _bouncesLeft;
+
+	/// <summary>
+	/// Whether <paramref name="frustum"/> touches this probe's influence, taken as a sphere around its bounds: anything visible
+	/// inside it can sample it. Its radius, and the sphere's centre in the world, are given back.
+	/// </summary>
+	internal bool InfluenceIn( Frustum frustum, out Vector3 center, out float radius )
+	{
+		var transform = WorldTransform;
+		center = transform.PointToWorld( Bounds.Center );
+		radius = Bounds.Size.Length * 0.5f * MathF.Max( MathF.Abs( transform.Scale.x ), MathF.Max( MathF.Abs( transform.Scale.y ), MathF.Abs( transform.Scale.z ) ) );
+		return frustum.IsInside( center, radius, true );
+	}
 	int _queuedFrames;
 	float _queuedTime;
 

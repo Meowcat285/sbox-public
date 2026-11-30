@@ -96,6 +96,62 @@ public class EnvmapSchedulerTests
 	}
 
 	/// <summary>
+	/// The loading screen waits for the first captures of the probes the scene's camera sees
+	/// (<see cref="BorealisGpuRenderBackend.EnvmapsUncaptured"/>, by default: <see cref="BorealisGpuRenderBackend.RevealCaptureSeconds"/>),
+	/// not for those behind it. Before, it didn't wait for any, and Construct's view changed for 3.5-4.5 s after the screen went.
+	/// </summary>
+	[TestMethod]
+	public void TheRevealWaitsForProbesTheCameraSees()
+	{
+		var scene = new Scene();
+		using var sceneScope = scene.Push();
+
+		var camera = scene.CreateObject().Components.Create<CameraComponent>();
+		camera.FieldOfView = 90;
+		camera.CustomSize = new Vector2( 800, 600 );
+
+		Assert.IsTrue( BorealisGpuRenderBackend.RevealCaptureSeconds > 0, "the screen waits for them by default" );
+
+		var behind = Probe( scene, new Vector3( -2000, 0, 0 ) );
+		Assert.AreSame( camera, scene.Camera );
+		Assert.IsFalse( BorealisGpuRenderBackend.EnvmapsUncaptured( scene ), "not for a probe behind the camera" );
+
+		var seen = Probe( scene, new Vector3( 1100, 0, 0 ) );
+		Assert.IsTrue( BorealisGpuRenderBackend.EnvmapsUncaptured( scene ), "for one it sees" );
+		seen.Dirty = false;
+		Assert.IsFalse( BorealisGpuRenderBackend.EnvmapsUncaptured( scene ), "until it's captured" );
+		Assert.IsTrue( behind.Dirty );
+	}
+
+	/// <summary>
+	/// What counts as seen is what the window shows (<see cref="BorealisGpuRenderBackend.ShownCamera"/>): with the main camera
+	/// disabled, the active camera with the highest priority, not <see cref="Scene.Camera"/>, which still names the disabled
+	/// one. Before, probes were picked for a camera nobody saw through.
+	/// </summary>
+	[TestMethod]
+	public void ProbesAreSeenThroughTheShownCamera()
+	{
+		var scene = new Scene();
+		using var sceneScope = scene.Push();
+
+		var main = scene.CreateObject().Components.Create<CameraComponent>();
+		main.FieldOfView = 90;
+		main.CustomSize = new Vector2( 800, 600 );
+		var other = scene.CreateObject().Components.Create<CameraComponent>();
+		other.FieldOfView = 90;
+		other.CustomSize = new Vector2( 800, 600 );
+		other.Priority = 1000;
+		other.WorldRotation = Rotation.FromYaw( 180 );
+
+		var behindMain = Probe( scene, new Vector3( -2000, 0, 0 ) );
+		main.Enabled = false;
+
+		Assert.AreSame( other, BorealisGpuRenderBackend.ShownCamera( scene ), "the active camera, not the disabled main one" );
+		Assert.IsTrue( BorealisGpuRenderBackend.EnvmapsUncaptured( scene ), "the probe it sees waits for a capture" );
+		Assert.IsTrue( behindMain.Dirty );
+	}
+
+	/// <summary>
 	/// A quick first capture (<see cref="SceneBridge.QuickCapture"/>) is refined by a full one once no probe waits for its first
 	/// and no seen probe for a refresh, nearest first, seen or not.
 	/// </summary>

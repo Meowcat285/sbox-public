@@ -64,6 +64,35 @@ public class SlangWorkerTests
 	}
 
 	/// <summary>
+	/// The compile threads run below normal priority unless a host says a loading screen hides the frames
+	/// (<see cref="SlangWorkers.Yield"/> off): then at normal priority, threads already running too, as the pipeline builders do.
+	/// Before, they stayed below normal behind a loading screen and lost their processors to the load's own threads while the
+	/// load waited for them.
+	/// </summary>
+	[TestMethod]
+	public void CompileThreadsRunAtNormalPriorityBehindALoadingScreen()
+	{
+		if ( !OperatingSystem.IsWindows() ) Assert.Inconclusive( "A thread's priority only moves on Windows" );
+		static ThreadPriority JobPriority() => SlangWorkers.Run( () => Thread.CurrentThread.Priority, null ).WaitAsync( TimeSpan.FromSeconds( 30 ) ).GetAwaiter().GetResult();
+
+		// A device another test left loading may have turned it off: as frames are watched first
+		var was = SlangWorkers.Yield;
+		try
+		{
+			SlangWorkers.Yield = true;
+			Assert.AreEqual( ThreadPriority.BelowNormal, JobPriority(), "below normal while frames are watched" );
+			SlangWorkers.Yield = false;
+			Assert.AreEqual( ThreadPriority.Normal, JobPriority(), "normal behind a loading screen, on a thread already made" );
+			SlangWorkers.Yield = true;
+			Assert.AreEqual( ThreadPriority.BelowNormal, JobPriority(), "below normal again once it goes" );
+		}
+		finally
+		{
+			SlangWorkers.Yield = was;
+		}
+	}
+
+	/// <summary>
 	/// Compile bursts with the threads going idle between them, so threads end and destroy sessions while the one left keeps
 	/// compiling. Slang keeps the session a thread made as that thread's current one (its thread-local AST builder, which
 	/// reflection reads), so a session destroyed by any other thread left its maker reflecting through freed memory: the

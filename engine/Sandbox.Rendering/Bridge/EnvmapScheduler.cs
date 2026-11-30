@@ -106,8 +106,8 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 	{
 		// Behind a loading screen nothing's on screen, and a probe's OnLoad waits for its first capture: every dirty probe
 		// is needed, one a frame as native. So it is without a camera to see from: none, or one not enabled yet (or any
-		// more), whose scene camera isn't made
-		var camera = scene.Camera;
+		// more), whose scene camera isn't made. The camera the window shows: a disabled main camera is still the scene's Camera
+		var camera = BorealisGpuRenderBackend.ShownCamera( scene ) ?? scene.Camera;
 		if ( bridge is not null )
 		{
 			// Once a frame, whichever scenes run: what the last frame's drawing spent on faces comes off the credit now the
@@ -136,9 +136,16 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 			if ( WaitsForScreen( scene ) ) return;
 
 			// Loaded and waiting behind the screen for its first frames and these captures (BorealisGpuRenderBackend.Revealing):
-			// as many as fit RevealBudgetMs, the screen's frames having nothing else to do
+			// as many as fit RevealBudgetMs, the screen's frames having nothing else to do; those the camera about to be shown
+			// sees first (Next), as the screen waits only for them
 			var revealing = Enabled && BorealisGpuRenderBackend.Revealing == scene;
 			var start = System.Diagnostics.Stopwatch.GetTimestamp();
+			if ( revealing && camera is { IsValid: true } )
+			{
+				while ( System.Diagnostics.Stopwatch.GetElapsedTime( start ).TotalMilliseconds < RevealBudgetMs && Next( scene, camera ) is { } next ) Capture( next );
+				return;
+			}
+
 			foreach ( var envmap in scene.EnvmapProbes() )
 			{
 				if ( !envmap.Dirty ) continue;
@@ -186,11 +193,12 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 	/// no loading task is left (<see cref="Scene.HasLoadingTasks"/>), so no probe's load waits for a capture, the screen doesn't
 	/// wait for them, and the game window captures them in its drawing once it's gone. Also while the load still waits for its
 	/// content: captured then, a probe drew the world with its models still coming in, one a frame, 30-100 ms of each of
-	/// Construct's loading frames.
+	/// Construct's loading frames. Not while the screen waits for the probes its camera sees
+	/// (<see cref="BorealisGpuRenderBackend.RevealCaptureSeconds"/>): it's up for them then.
 	/// </summary>
 	internal bool WaitsForScreen( Scene scene ) => Enabled && !CapturesBehindLoadedScreen && LoadingScreen.IsVisible && !scene.HasLoadingTasks
-		&& BorealisGpuRenderBackend.RevealCaptureSeconds <= 0 && FacesInDrawing && SpreadFaces && bridge is not null && !Application.IsEditor
-		&& Sandbox.Engine.GameWindow.Current?.Borealis is not null;
+		&& !(BorealisGpuRenderBackend.RevealCaptureSeconds > 0 && BorealisGpuRenderBackend.Revealing == scene) && FacesInDrawing && SpreadFaces
+		&& bridge is not null && !Application.IsEditor && Sandbox.Engine.GameWindow.Current?.Borealis is not null;
 
 	/// <summary>
 	/// The probe to capture next: the dirty one <paramref name="camera"/> needs most (<see cref="Pick"/>) when that's its first
@@ -287,12 +295,7 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 		{
 			if ( probes[i] is not EnvmapProbe { Dirty: true } envmap || !envmap.IsValid ) continue;
 
-			// Its influence as a sphere: anything visible inside it can sample it
-			var transform = envmap.WorldTransform;
-			var bounds = envmap.Bounds;
-			var center = transform.PointToWorld( bounds.Center );
-			var radius = bounds.Size.Length * 0.5f * MathF.Max( MathF.Abs( transform.Scale.x ), MathF.Max( MathF.Abs( transform.Scale.y ), MathF.Abs( transform.Scale.z ) ) );
-			if ( !frustum.IsInside( center, radius, true ) ) continue;
+			if ( !envmap.InfluenceIn( frustum, out var center, out var radius ) ) continue;
 
 			var distance = eye.Distance( center ) - radius;
 			var coverage = distance <= 1 ? 1000f : radius / distance;

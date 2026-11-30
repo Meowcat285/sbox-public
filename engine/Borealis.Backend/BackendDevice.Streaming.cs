@@ -293,6 +293,7 @@ public sealed partial class BackendDevice
 			if ( streamer is { } textures ) textures.Loading = value;
 			Gpu.HoldRelocation = value;
 			Gpu.BuildersYield = !value;
+			Sandbox.ShaderCompiler.Slang.SlangWorkers.Yield = !value;
 		}
 	}
 

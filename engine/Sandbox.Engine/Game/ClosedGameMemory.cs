@@ -87,6 +87,7 @@ internal static class ClosedGameMemory
 	/// what stays live (2.4 GB after a big editor scene) with one aggressive collection, a pause right after the load.
 	/// With <paramref name="contentLoaded"/> the caller has waited for the renderer's content already (a scene's load), so it
 	/// doesn't wait again: waited twice, the load's last frames took 4 more behind the loading screen (0.4-0.5 s on Construct).
+	/// In a game it doesn't compact (<see cref="CompactsAfterLoad"/>): a background collection starts instead.
 	/// </summary>
 	internal static async Task CompactAfterLoad( Scene scene, bool contentLoaded = false )
 	{
@@ -96,9 +97,18 @@ internal static class ClosedGameMemory
 		if ( !contentLoaded ) await BorealisGpuRenderBackend.WaitForContent( scene );
 		if ( load != loads || !scene.IsValid ) return;
 
-		Return();
+		if ( CompactsAfterLoad( Application.IsEditor ) ) Return();
+		else GC.Collect( GC.MaxGeneration, GCCollectionMode.Forced, blocking: false );
 		_ = SettleAfterLoad( load, scene );
 	}
+
+	/// <summary>
+	/// Whether a load's end compacts the heap (<see cref="Return"/>): in the editor only. In a game the compaction stopped every
+	/// thread behind the loading screen, a second of the load (Construct: 780-980 MiB given back in 0.98-1.05 s on an RX 5700 XT
+	/// machine), and a load isn't made longer to give memory back. A background collection frees the same objects without
+	/// stopping the threads, though the space between what stays live isn't compacted.
+	/// </summary>
+	internal static bool CompactsAfterLoad( bool editor ) => editor;
 
 	/// <summary>Seconds after a load's compaction before the second one: what the first frames and the editor's own work after the load leave.</summary>
 	internal const float SettleSeconds = 60;

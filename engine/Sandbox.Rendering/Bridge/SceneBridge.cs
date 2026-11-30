@@ -62,7 +62,6 @@ internal sealed partial class SceneBridge : ISceneRenderer
 		/// </summary>
 		public double SyncMs;
 
-
 		/// <summary>
 		/// The frustum the view's planar reflection planes are tested against.
 		/// </summary>
@@ -249,7 +248,6 @@ internal sealed partial class SceneBridge : ISceneRenderer
 	/// meanwhile, where views that don't draw it skip them.
 	/// </summary>
 	const ulong ExtraWorldIdleFrames = 120;
-
 
 	// Reused sweep buffers avoid per-frame allocations.
 	readonly List<ViewKey> invalidViews = new();
@@ -485,7 +483,7 @@ internal sealed partial class SceneBridge : ISceneRenderer
 			else return;
 		}
 
-		if ( !WarmTarget( out var size, out var samples ) || ShownCamera( scene ) is not { } camera ) return;
+		if ( !WarmTarget( out var size, out var samples ) || BorealisGpuRenderBackend.ShownCamera( scene ) is not { } camera ) return;
 
 		warmFrame = Application.FrameCount + WarmEveryFrames;
 		render.UnseenRenders++;
@@ -504,23 +502,6 @@ internal sealed partial class SceneBridge : ISceneRenderer
 			warming = false;
 			BorealisGpuRenderBackend.MarkUnseenRendered( scene );
 		}
-	}
-
-	/// <summary>
-	/// The camera a scene would show in the window: its main camera when that's active, else its active camera drawing into
-	/// the window that's marked main or has the highest priority (the main camera isn't worked out while it loads).
-	/// </summary>
-	static CameraComponent ShownCamera( Scene scene )
-	{
-		if ( scene.Camera is { IsValid: true, Active: true, RenderTarget: null, IsSceneEditorCamera: false } main ) return main;
-		CameraComponent best = null;
-		foreach ( var camera in scene.GetAllComponents<CameraComponent>() )
-		{
-			if ( !camera.Active || camera.RenderTarget is not null || camera.IsSceneEditorCamera ) continue;
-			if ( best is null || (camera.IsMainCamera && !best.IsMainCamera) || (camera.IsMainCamera == best.IsMainCamera && camera.Priority > best.Priority) ) best = camera;
-		}
-
-		return best;
 	}
 
 	/// <summary>
