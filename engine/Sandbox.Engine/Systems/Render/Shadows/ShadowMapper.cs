@@ -28,8 +28,12 @@ internal static class ShadowMapper
 	[ConVar( "r.shadows.csm.maxcascades", Min = 1, Max = 4, Help = "Maximum number of cascades for directional light shadows." )]
 	public static int MaxCascades { get; set; } = 3;
 
-	[ConVar( "r.shadows.csm.maxresolution", Min = 512, Max = 8192, Help = "Maximum resolution for each cascade shadow map." )]
-	public static int MaxCascadeResolution { get; set; } = 2048;
+	[ConVar( "r.shadows.csm.maxresolution", Min = 512, Max = 8192, Help = "Maximum resolution for each cascade shadow map, rounded down to a multiple of 32." )]
+	public static int MaxCascadeResolution
+	{
+		get;
+		set => field = Borealis.Shadows.ShadowSettings.SnapCascadeResolution( value );
+	} = 2048;
 
 	[ConVar( "r.shadows.csm.distance", Min = 500, Max = 50000, Help = "Maximum distance from the camera that directional light shadows are rendered." )]
 	public static float CascadeDistance { get; set; } = 15000;

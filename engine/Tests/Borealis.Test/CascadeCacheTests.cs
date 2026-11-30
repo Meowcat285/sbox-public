@@ -387,6 +387,56 @@ public class CascadeCacheTests
 	}
 
 	/// <summary>
+	/// A cascade resolution that isn't a whole number of the tiles' 32 texels (a setting of 513, or one under 32) is rounded
+	/// down to one, at least one tile: each cascade is made at that size, and its tiles' dispatch covers every texel of it, a
+	/// tile of 32x32 texels to a group, none left over at the edge.
+	/// </summary>
+	[TestMethod]
+	[DataRow( 513, 512 )]
+	[DataRow( 20, 32 )]
+	[DataRow( 1, 32 )]
+	[DataRow( 2048, 2048 )]
+	public void CascadeResolutionIsAWholeNumberOfTiles( int asked, int made )
+	{
+		ShadowMapper.FarCascadeCache = false;
+		var settings = RenderHost.Current.Shadows;
+		var resolution = settings.MaxCascadeResolution;
+		settings.MaxCascadeResolution = asked;
+		try
+		{
+			Assert.AreEqual( made, settings.MaxCascadeResolution );
+
+			var world = SunWorld();
+			Box( world, new Vector3( 300, 0, 0 ), isStatic: false );
+			using var target = ViewTarget.Create( new Vector2Int( 64, 64 ) );
+			using var system = new RenderSystem();
+			using var frame = HeadlessRenderHost.Headless.Capture();
+			RenderHost.Current.NextFrame();
+			system.Render( world, LookingDownX(), target );
+
+			var cascades = system.ShadowMaps.Passes.ToArray().Where( p => p.View.Name.StartsWith( "CSM Cascade" ) ).ToArray();
+			Assert.IsTrue( cascades.Length > 0 );
+			foreach ( var cascade in cascades )
+			{
+				Assert.AreEqual( made, cascade.TargetMap.Resolution, cascade.View.Name );
+				Assert.AreEqual( made, cascade.TargetMap.Texture.Height, cascade.View.Name );
+			}
+
+			// The raw tiles a group of 8x4 threads to a tile, then widened a thread to a tile: the cascade's side in tiles each way
+			var tiles = made / 32;
+			var dispatches = frame.Commands.Where( c => c.Op == GpuOp.Dispatch && c.Material?.Name == "shaders/borealis_shadow_tiles_cs.shader" ).ToList();
+			var said = string.Join( ", ", dispatches.Select( c => c.Threads ) );
+			Assert.IsTrue( dispatches.Any( c => c.Threads == (tiles * 8, tiles * 4, 1) ), $"a cascade's raw tiles: {said}" );
+			Assert.IsTrue( dispatches.Any( c => c.Threads.X == tiles && c.Threads.Y == tiles ), $"and their widening: {said}" );
+			Assert.IsTrue( dispatches.All( c => c.Threads == (tiles * 8, tiles * 4, 1) || (c.Threads.X == tiles && c.Threads.Y == tiles) ), $"every dispatch covers the whole cascade: {said}" );
+		}
+		finally
+		{
+			settings.MaxCascadeResolution = resolution;
+		}
+	}
+
+	/// <summary>
 	/// A cascade view that would leave its map as it is, drawing no casters over a clear or over the copy of an unchanged
 	/// cache, is left out of the frame, and so are its tiles. A caster, the frame after one and a changed cache draw it again.
 	/// The sun's constants read the same either way.

@@ -18,7 +18,8 @@ internal sealed class VolumetricFog : IDisposable
 	int width = 240, height = 160, depth = 64;
 	const float DitherScale = 3.0f;
 
-	const int FramesAtZeroScatteringBeforeSwitchingOff = 100;
+	// Frames without fog to scatter (no volumes, or no scattering) before the volumes are let go
+	internal const int IdleFramesBeforeRelease = 100;
 	const int MaxVolumes = 128;
 
 	static readonly StringToken ConstantBufferName = new( "VolumetricFogConstantBuffer_t" );
@@ -69,9 +70,8 @@ internal sealed class VolumetricFog : IDisposable
 	uint frameOffset;
 
 	// The jitter's random offsets, from the same seed every time, so the fog's frames repeat run to run
-	Random jitter = new( 0 );
-	int scatteringAtZeroCount;
-	bool renderingDisabled;
+	Random jitter;
+	int idleFrames;
 
 	float scattering, anisotropy, farClip = 1000, fadeInStart = 20, fadeInEnd = 100, indirectStrength;
 	GpuTexture bakedTexture;
@@ -89,9 +89,9 @@ internal sealed class VolumetricFog : IDisposable
 	internal bool ReadsSunShadows => Active && bakedTexture is null;
 
 	/// <summary>
-	/// Forward fog texture, or opaque black when not scattering (<c>GetFogVolumeTexture</c>).
+	/// Forward fog texture, or opaque black without an integrated frame (<c>GetFogVolumeTexture</c>).
 	/// </summary>
-	public GpuTexture FogVolumeTexture => Active && scattering != 0.0f ? fogVolume : OpaqueBlack;
+	public GpuTexture FogVolumeTexture => Active && lastFogProjection.HasValue ? fogVolume : OpaqueBlack;
 
 	/// <summary>
 	/// No-fog fallback: opaque black 2x2x2 (<c>SCENE_TXTR_OPAQUE_BLACK_2x2x2</c>), one per device: a texture of one device
@@ -123,6 +123,15 @@ internal sealed class VolumetricFog : IDisposable
 
 		// SetParams: scattering scaled into what the shader wants
 		scattering = settings.Scattering * 0.0022f;
+		if ( !hasVolumes || scattering == 0.0f )
+		{
+			lastFogProjection = null;
+			if ( fogVolume is not null && ++idleFrames >= IdleFramesBeforeRelease ) Release();
+			return;
+		}
+
+		idleFrames = 0;
+		Resize( size ?? RenderHost.Current.VolumetricFogSize );
 		farClip = settings.DrawDistance;
 		fadeInStart = settings.FadeInStart;
 		fadeInEnd = settings.FadeInEnd;
@@ -130,24 +139,9 @@ internal sealed class VolumetricFog : IDisposable
 		bakedTexture = settings.BakedIndirectTexture;
 		anisotropy = settings.Anisotropy;
 
-		// FrameUpdate: a fog that has scattered nothing for 100 frames switches itself off
-		renderingDisabled = false;
-		if ( scattering == 0.0f )
-		{
-			scatteringAtZeroCount++;
-			if ( scatteringAtZeroCount > FramesAtZeroScatteringBeforeSwitchingOff ) renderingDisabled = true;
-		}
-		else
-		{
-			scatteringAtZeroCount = 0;
-		}
-
-		// Native makes a renderer only for a view with fog volumes (CCameraRenderer::AddLayersToView)
-		if ( !hasVolumes ) return;
-
-		Resize( size ?? RenderHost.Current.VolumetricFogSize );
 		EnsureResources();
-		Active = !renderingDisabled;
+		if ( !lastFogProjection.HasValue ) ResetHistory();
+		Active = true;
 	}
 
 	/// <summary>
@@ -168,8 +162,14 @@ internal sealed class VolumetricFog : IDisposable
 	/// <summary>The froxels across, down and deep it draws with now.</summary>
 	internal Vector3Int Size => new( width, height, depth );
 
+	/// <summary>The phase function's anisotropy and the scattering, scaled, it draws with now (its constants').</summary>
+	internal (float Anisotropy, float Scattering) Scatters => (anisotropy, scattering);
+
+	/// <summary>The froxels the integrate pass writes, which forward shading reads; null while it holds none.</summary>
+	internal GpuTexture Volume => fogVolume;
+
 	/// <summary>
-	/// Create and clear volumes (<c>EnsureGPUResources</c>). Resets scattering until next frame's settings, matching native.
+	/// Create volumes (<c>EnsureGPUResources</c>).
 	/// </summary>
 	void EnsureResources()
 	{
@@ -181,22 +181,21 @@ internal sealed class VolumetricFog : IDisposable
 		accumulated[1] = MakeVolume( "accumulated_fog_rt1" );
 		fogVolume = MakeVolume( "volumetric_fog_rt0" );
 
+		var device = RenderHost.Current.Device;
+		computeShader ??= device.LoadMaterial( "materials/dev/cs_volumetric_fog.vmat" );
+		constantBuffer = GpuContext.CreateConstantBuffer( Unsafe.SizeOf<Constants>() );
+	}
+
+	void ResetHistory()
+	{
 		frameOffset = 0;
-		lastFogProjection = null;
 		jitter = new Random( 0 );
-		scattering = 0.0f;
-		anisotropy = 0.2f;
-		scatteringAtZeroCount = FramesAtZeroScatteringBeforeSwitchingOff;
-		renderingDisabled = false;
 
 		var device = RenderHost.Current.Device;
 		device.Clear( lighting, Color.Transparent );
 		device.Clear( accumulated[0], Color.Transparent );
 		device.Clear( accumulated[1], Color.Transparent );
-		device.Clear( fogVolume, Color.Transparent );
-
-		computeShader ??= RenderHost.Current.Device.LoadMaterial( "materials/dev/cs_volumetric_fog.vmat" );
-		if ( constantBuffer == IntPtr.Zero ) constantBuffer = GpuContext.CreateConstantBuffer( System.Runtime.CompilerServices.Unsafe.SizeOf<Constants>() );
+		device.Clear( fogVolume, Color.Black );
 	}
 
 	GpuTexture MakeVolume( string name ) => RenderHost.Current.Device.CreateTexture( TextureDesc.Volume( width, height, depth, TextureFormat.RGBA16161616F ) with { Storage = true }, $"Borealis {name}" );
@@ -209,6 +208,7 @@ internal sealed class VolumetricFog : IDisposable
 		fogVolume?.Dispose();
 		lighting = fogVolume = accumulated[0] = accumulated[1] = null;
 		parameters = null;
+		lastFogProjection = null;
 
 		if ( constantBuffer != IntPtr.Zero ) GpuContext.DestroyConstantBuffer( constantBuffer );
 		constantBuffer = IntPtr.Zero;
@@ -255,7 +255,7 @@ internal sealed class VolumetricFog : IDisposable
 	/// </summary>
 	public void Render( GpuContext rc, RenderView view, List<FogVolume> volumes )
 	{
-		if ( renderingDisabled ) return;
+		if ( !Active ) return;
 
 		SetupConstants( view, volumes );
 

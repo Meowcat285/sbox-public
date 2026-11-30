@@ -351,6 +351,7 @@ public abstract class RenderObject
 		{
 			if ( field == value ) return;
 			field = value;
+			ShadowChanged();
 			DrawChanged();
 		}
 	}
@@ -394,6 +395,7 @@ public abstract class RenderObject
 		{
 			if ( field == value ) return;
 			field = value;
+			ShadowChanged();
 			DrawChanged();
 		}
 	}

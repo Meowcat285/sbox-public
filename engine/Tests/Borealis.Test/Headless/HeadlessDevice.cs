@@ -82,7 +82,13 @@ internal sealed class HeadlessDevice : GpuDevice
 
 	public override int MissingTextureViewIndex( bool srgb ) => MissingIndex;
 
-	public override void Clear( GpuTexture texture, Color color ) { }
+	/// <summary>The textures the device was asked to clear, and to what, in order.</summary>
+	public List<(GpuTexture Texture, Color Color)> Clears { get; } = [];
+
+	public override void Clear( GpuTexture texture, Color color )
+	{
+		lock ( Clears ) Clears.Add( (texture, color) );
+	}
 
 	public override IDisposable CreateBuffer( int elementCount, int elementSize, GpuBuffer.UsageFlags usage, string name ) => new HeadlessBuffer( elementCount, elementSize, usage, name );
 

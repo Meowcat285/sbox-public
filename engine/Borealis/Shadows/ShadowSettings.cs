@@ -17,8 +17,14 @@ public class ShadowSettings
 	/// <summary>Most cascades the sun's shadows fit the view with.</summary>
 	public virtual int MaxCascades { get; set; } = 3;
 
-	/// <summary>Each cascade's resolution.</summary>
-	public virtual int MaxCascadeResolution { get; set; } = 2048;
+	/// <summary>Each cascade's resolution, rounded down to a multiple of 32, with a minimum of 32.</summary>
+	public virtual int MaxCascadeResolution
+	{
+		get;
+		set => field = SnapCascadeResolution( value );
+	} = 2048;
+
+	internal static int SnapCascadeResolution( int resolution ) => Math.Max( resolution / 32, 1 ) * 32;
 
 	/// <summary>How far from the camera the sun casts shadows.</summary>
 	public virtual float CascadeDistance { get; set; } = 15000;

@@ -268,4 +268,116 @@ public class EnvironmentTests
 			HeadlessRenderHost.FogSize = VolumetricFog.DefaultSize;
 		}
 	}
+
+	/// <summary>
+	/// A fog with nothing to scatter (no volumes, or no scattering) stops: views read opaque black, and its history is
+	/// dropped. Back within <see cref="VolumetricFog.IdleFramesBeforeRelease"/> frames it keeps its volumes, cleared before
+	/// they're read again (the integrated fog to opaque black, alpha 1, no extinction); idle that long it lets them go and
+	/// makes them again on return, at the host's size then. Its first frame scatters with the settings' anisotropy and
+	/// scattering.
+	/// </summary>
+	[TestMethod]
+	public void IdleVolumetricFogDropsItsHistoryThenItsVolumes()
+	{
+		var volume = new FogVolume { Bounds = new BBox( new Vector3( -4000 ), new Vector3( 4000 ) ), Strength = 0.15f, Exponent = 1 };
+		var world = new RenderWorld();
+		world.FogVolumes.Add( volume );
+		var settings = world.Lighting.VolumetricFog;
+		settings.Enabled = true;
+		settings.Scattering = 1;
+		settings.Anisotropy = -0.4f;
+		using var target = ViewTarget.Create( new Vector2Int( 64, 64 ) );
+		using var system = new RenderSystem();
+		var device = HeadlessRenderHost.Headless;
+		var fog = system.Fog;
+
+		int Frames( int count )
+		{
+			var dispatches = 0;
+			for ( int i = 0; i < count; i++ )
+			{
+				using var frame = device.Capture();
+				RenderHost.Current.NextFrame();
+				system.Render( world, TestScenes.LookingDownX(), target );
+				dispatches += frame.Commands.Count( c => c.Op == Headless.GpuOp.Dispatch && c.In( "VolumetricFog" ) );
+			}
+
+			return dispatches;
+		}
+
+		// Its volumes cleared since the last look: the integrated fog to opaque black, the rest to nothing
+		void ClearedForUse( string when )
+		{
+			var clears = device.Clears.Where( c => c.Texture is Headless.HeadlessTexture { Name: var name } && name.Contains( "fog_rt" ) ).ToList();
+			device.Clears.Clear();
+			Assert.IsTrue( clears.Contains( (fog.Volume, Color.Black) ), $"{when}: the integrated fog cleared to opaque black" );
+			Assert.AreEqual( 4, clears.Count, $"{when}: each of its volumes cleared once" );
+			Assert.AreEqual( 3, clears.Count( c => c.Color == Color.Transparent ), $"{when}: lighting and history to nothing" );
+		}
+
+		try
+		{
+			device.Clears.Clear();
+			Assert.IsTrue( Frames( 1 ) > 0, "fog runs" );
+			Assert.AreEqual( (-0.4f, 0.0022f), fog.Scatters, "its first frame scatters with the settings'" );
+			ClearedForUse( "first frame" );
+			var volumes = fog.Volume;
+			Assert.AreSame( volumes, fog.FogVolumeTexture, "views read what it integrated" );
+			Frames( 2 );
+
+			// A short while without volumes, then back: the same volumes, their history dropped
+			world.FogVolumes.Clear();
+			Assert.AreEqual( 0, Frames( 5 ), "nothing to scatter, so no passes" );
+			Assert.IsFalse( fog.Active );
+			Assert.AreSame( VolumetricFog.OpaqueBlack, fog.FogVolumeTexture, "views read no fog" );
+			Assert.AreSame( volumes, fog.Volume, "kept a short while" );
+			Assert.IsFalse( ((Headless.HeadlessTexture)volumes).Disposed );
+
+			world.FogVolumes.Add( volume );
+			Assert.IsTrue( Frames( 1 ) > 0 );
+			Assert.AreSame( volumes, fog.Volume, "the same volumes on return" );
+			ClearedForUse( "back after a short while" );
+
+			// No scattering is as idle as no volumes
+			settings.Scattering = 0;
+			Assert.AreEqual( 0, Frames( 1 ) );
+			Assert.AreSame( VolumetricFog.OpaqueBlack, fog.FogVolumeTexture );
+			settings.Scattering = 1;
+			Assert.IsTrue( Frames( 1 ) > 0 );
+			ClearedForUse( "scattering again" );
+
+			// Idle past the release: the volumes go, and come back new, cleared
+			world.FogVolumes.Clear();
+			Frames( VolumetricFog.IdleFramesBeforeRelease - 1 );
+			Assert.AreSame( volumes, fog.Volume, "kept until the last idle frame" );
+			Frames( 1 );
+			Assert.IsNull( fog.Volume, "let go once idle that long" );
+			Assert.IsTrue( ((Headless.HeadlessTexture)volumes).Disposed );
+
+			world.FogVolumes.Add( volume );
+			Assert.IsTrue( Frames( 1 ) > 0 );
+			Assert.IsNotNull( fog.Volume );
+			Assert.AreNotSame( volumes, fog.Volume, "made again" );
+			ClearedForUse( "back after the release" );
+
+			// The host's size changed while idle: made again at that size on return
+			volumes = fog.Volume;
+			world.FogVolumes.Clear();
+			Frames( 3 );
+			HeadlessRenderHost.FogSize = new Vector3Int( 192, 128, 64 );
+			Frames( 2 );
+			Assert.AreSame( volumes, fog.Volume, "an idle fog makes nothing at the new size" );
+			world.FogVolumes.Add( volume );
+			Assert.IsTrue( Frames( 1 ) > 0 );
+			Assert.AreEqual( new Vector3Int( 192, 128, 64 ), fog.Size );
+			Assert.AreEqual( new Vector2Int( 192, 128 ), fog.Volume.Size, "made again at the host's size" );
+			Assert.IsTrue( ((Headless.HeadlessTexture)volumes).Disposed, "the old size's let go" );
+			ClearedForUse( "back at a new size" );
+			Assert.AreSame( fog.Volume, fog.FogVolumeTexture );
+		}
+		finally
+		{
+			HeadlessRenderHost.FogSize = VolumetricFog.DefaultSize;
+		}
+	}
 }

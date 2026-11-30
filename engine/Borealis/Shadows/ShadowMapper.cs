@@ -92,6 +92,13 @@ internal partial class ShadowMapper
 	internal ShadowViewInfo View;
 
 	/// <summary>
+	/// Whether the view's shadows are a cube capture's (<see cref="RenderView.Capture"/>), which leaves casters out that other
+	/// views keep (<see cref="RenderObject.HiddenInCaptures"/>, <see cref="RenderObject.Overlay"/>): a local light's maps for
+	/// captures are kept apart from its maps for other views.
+	/// </summary>
+	internal bool ForCapture { get; set; }
+
+	/// <summary>
 	/// The shadow map behind each entry in <see cref="GPUProjectedShadows"/>, <see cref="GPUProjectedCubeShadows"/>
 	/// and the sun's cascades, so their bindless indices can be filled in once the textures exist
 	/// (<see cref="ResolveTextureIndices"/>).
@@ -337,6 +344,15 @@ internal partial class ShadowMapper
 		internal ulong SubWorlds;
 
 		/// <summary>
+		/// The world whose casters this map holds, by its static caster changes (<see cref="RenderWorld.StaticChanges"/>, one per
+		/// world): a light shared by two worlds keeps a map for each.
+		/// </summary>
+		internal StaticCasterChanges WorldChanges;
+
+		/// <summary>Whether this map is for cube captures (<see cref="ForCapture"/>).</summary>
+		internal bool Capture;
+
+		/// <summary>
 		/// The same light's map for views with other tags.
 		/// </summary>
 		internal LightEntry NextFilter;
@@ -356,12 +372,14 @@ internal partial class ShadowMapper
 	/// </summary>
 	LightEntry GetOrCreateCacheEntry( in ShadowLight light, bool isCube, float flScreenSize )
 	{
-		// A map holds the casters its view's tags show, so views with other tags keep maps of their own
+		// A map holds the casters its view shows: its world's (a light can be in more than one), through its tags and
+		// sub-worlds, and without those cube captures leave out. Views that differ in any of these keep maps of their own
 		var renderTags = View.RenderTags ?? [];
 		uint[] excludeTags = View.IgnoreLocalExcludeTags ? [] : View.ExcludeTags ?? [];
 		cache.Lights.TryGetValue( light.Key, out var first );
 		var entry = first;
-		while ( entry is not null && !(SameTags( entry.RenderTags, renderTags ) && SameTags( entry.ExcludeTags, excludeTags ) && entry.SubWorlds == View.SubWorlds) )
+		while ( entry is not null && !(entry.WorldChanges == light.StaticChanges && entry.Capture == ForCapture
+			&& SameTags( entry.RenderTags, renderTags ) && SameTags( entry.ExcludeTags, excludeTags ) && entry.SubWorlds == View.SubWorlds) )
 			entry = entry.NextFilter;
 
 		// ComputeScreenSize returns an area fraction; take its square root to get a fraction of the viewport edge.
@@ -402,6 +420,8 @@ internal partial class ShadowMapper
 				RenderTags = renderTags.Length == 0 ? [] : (uint[])renderTags.Clone(),
 				ExcludeTags = excludeTags.Length == 0 ? [] : (uint[])excludeTags.Clone(),
 				SubWorlds = View.SubWorlds,
+				WorldChanges = light.StaticChanges,
+				Capture = ForCapture,
 				MovedStamp = SettledCasters.Now,
 			};
 

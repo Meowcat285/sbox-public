@@ -52,6 +52,27 @@ public class VolumetricFogTests : RenderGpuTest
 		Assert.IsTrue( MathF.Abs( foggedLeft - clearLeft ) < clearLeft * 0.05f, $"the left, outside the volume, has no fog: {foggedLeft} against {clearLeft}" );
 	}
 
+	/// <summary>
+	/// The fog's phase function takes the settings' anisotropy (<c>g_flAnisotropy</c>), signed, at the same density: in front
+	/// of a box, with the sun ahead and above shining towards the camera (with its cascades, which the fog's sun term needs),
+	/// fog scattering forwards (positive) is brighter than fog scattering evenly (zero), which is brighter than fog scattering
+	/// backwards (negative), none of them NaN. The voxels' density in its place made all three the same, and a negative one NaN.
+	/// </summary>
+	[TestMethod]
+	public void FogScattersWithItsAnisotropy()
+	{
+		using var backend = new BackendDevice( Device );
+		float Box( bool fog, float anisotropy ) => Brightness( Render( backend, fog, null, scattering: 8, wall: false, anisotropy, sunShadows: true ), Width / 2, Height / 2 );
+		var clear = Box( false, 0 );
+		var (backward, even, forward) = (Box( true, -0.6f ), Box( true, 0 ), Box( true, 0.6f ));
+		TestContext.WriteLine( $"box without fog {clear}, through fog of anisotropy -0.6 {backward}, 0 {even}, 0.6 {forward}" );
+		Assert.IsFalse( float.IsNaN( backward ) || float.IsNaN( even ) || float.IsNaN( forward ), $"none NaN ({backward}, {even}, {forward})" );
+		Assert.AreNotEqual( clear, even, $"the fog is there ({clear} against {even})" );
+		Assert.IsTrue( forward > even, $"scattering forwards, towards the camera, is brighter: {forward} against {even}" );
+		Assert.IsTrue( backward < even, $"scattering backwards, away from it, is darker: {backward} against {even}" );
+		Assert.IsTrue( forward - backward > even * 0.02f, $"by more than noise: {backward} to {forward}" );
+	}
+
 	/// <summary>The wall's brightness a quarter of the way in from the left and from the right, with a fog volume or none.</summary>
 	(float Left, float Right) RenderSides( BackendDevice backend, BBox? volume )
 	{
@@ -72,7 +93,7 @@ public class VolumetricFogTests : RenderGpuTest
 	/// The frame's texels (RGBA16F) after a few frames: a box ahead, or a wall filling the view, with fog in
 	/// <paramref name="volume"/> (by default everywhere) when <paramref name="fog"/> is set.
 	/// </summary>
-	byte[] Render( BackendDevice backend, bool fog, BBox? volume, float scattering, bool wall )
+	byte[] Render( BackendDevice backend, bool fog, BBox? volume, float scattering, bool wall, float anisotropy = 1, bool sunShadows = false )
 	{
 		var errors = new List<string>();
 		var previousHost = RenderHost.Current;
@@ -84,7 +105,7 @@ public class VolumetricFogTests : RenderGpuTest
 			using var system = new RenderSystem { ParallelRecording = false };
 			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Fog test" );
 			var world = new RenderWorld();
-			world.Lighting.SunShadowCascades = 0;
+			if ( !sunShadows ) world.Lighting.SunShadowCascades = 0;
 			world.Lighting.SunDirection = new Vector3( -1, 0, -1 ).Normal;
 			var box = wall ? new Transform( new Vector3( 300, 0, 0 ), Rotation.Identity, new Vector3( 1, 8, 4 ) ) : new Transform( new Vector3( 300, 0, 0 ) );
 			world.Add( new MeshObject( ObjectAttributeTests.BoxMesh( backend, backend.CreateMaterial( "Fog box", Color.White ) ), box ) );
@@ -99,7 +120,7 @@ public class VolumetricFogTests : RenderGpuTest
 				settings.FadeInStart = volume is null ? 64 : 1;
 				settings.FadeInEnd = volume is null ? 256 : 2;
 				settings.IndirectStrength = 1;
-				settings.Anisotropy = 1;
+				settings.Anisotropy = anisotropy;
 				settings.Scattering = scattering;
 			}
 

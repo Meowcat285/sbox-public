@@ -457,8 +457,8 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 	{
 		var lights = lightBinner.PackedLights;
 		var view = main.View;
-		// Cube captures can filter casters by capture-only flags as well, so leave their keys alone.
-		bool checkExclusions = !view.Capture && view.ExcludeTags.Length > 0 && !mapper.View.NoShadows && mapper.LocalShadowsEnabled;
+		mapper.ForCapture = view.Capture;
+		bool checkExclusions = view.ExcludeTags.Length > 0 && !mapper.View.NoShadows && mapper.LocalShadowsEnabled;
 		for ( int i = 0; i < lights.Length; i++ )
 		{
 			var light = lights[i];

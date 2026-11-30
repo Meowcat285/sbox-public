@@ -1296,6 +1296,102 @@ public class ShadowCacheTests
 	} );
 
 	/// <summary>
+	/// A light two worlds draw (a world each includes) is seen with each world's casters: the second world's view draws a map
+	/// of its own rather than reusing the first's, with the same tags and sub-worlds, and each keeps its own after.
+	/// </summary>
+	[TestMethod]
+	public void ALightSharedByTwoWorldsKeepsAMapForEach() => WithoutUpdates( () =>
+	{
+		var shared = new RenderWorld();
+		shared.Add( new LightObject( LightObject.LightKind.Point, new Transform( new Vector3( 300, 0, 0 ) ) ) { Radius = 50, IsStatic = true } );
+
+		RenderWorld World( Vector3 caster, out MeshObject box )
+		{
+			var world = new RenderWorld();
+			world.Lighting.SunColor = Color.Black;
+			box = StaticBox( world, caster );
+			Assert.AreEqual( 1, world.Include( shared ) );
+			return world;
+		}
+
+		var first = World( new Vector3( 300, 0, 20 ), out var above );
+		var second = World( new Vector3( 300, 20, 0 ), out var beside );
+		var view = LookingDownX();
+		view.SubWorlds = 1;
+
+		using var firstSystem = new RenderSystem();
+		using var secondSystem = new RenderSystem();
+		var mesh = firstSystem.GetFeature<MeshRenderFeature>();
+		static int[] Drawn( RenderSystem system, MeshRenderFeature mesh ) => system.ShadowMaps.Passes.ToArray().SelectMany( p => p.Visible( mesh ) ).ToArray();
+
+		RenderHost.Current.NextFrame();
+		Prepare( firstSystem, first, view );
+		Assert.AreEqual( 12, firstSystem.ShadowMaps.Passes.Length, "the cube and its static cache" );
+		CollectionAssert.Contains( Drawn( firstSystem, mesh ), above.Index );
+
+		Prepare( secondSystem, second, view );
+		Assert.AreEqual( 12, secondSystem.ShadowMaps.Passes.Length, "the second world's own cube and static cache" );
+		CollectionAssert.Contains( Drawn( secondSystem, secondSystem.GetFeature<MeshRenderFeature>() ), beside.Index );
+
+		RenderHost.Current.NextFrame();
+		Prepare( firstSystem, first, view );
+		Prepare( secondSystem, second, view );
+		Assert.AreEqual( 0, firstSystem.ShadowMaps.Passes.Length, "each keeps its own" );
+		Assert.AreEqual( 0, secondSystem.ShadowMaps.Passes.Length );
+	} );
+
+	/// <summary>
+	/// A cube capture leaves out casters hidden in captures, which a camera's view of the same light keeps: the capture keeps
+	/// a map of its own, and a caster's flag turned on and off again draws the capture's map again each time, with and then
+	/// without it, while the camera's keeps the caster throughout.
+	/// </summary>
+	[TestMethod]
+	public void ACaptureKeepsItsOwnMapAsACastersCaptureFlagChanges() => WithoutUpdates( () =>
+	{
+		var world = new RenderWorld();
+		world.Lighting.SunColor = Color.Black;
+		var caster = StaticBox( world, new Vector3( 300, 0, 20 ) );
+		world.Add( new LightObject( LightObject.LightKind.Point, new Transform( new Vector3( 300, 0, 0 ) ) ) { Radius = 50, IsStatic = true } );
+
+		var camera = LookingDownX();
+		var capture = LookingDownX();
+		(capture.Capture, capture.Viewport) = (true, new Rect( 0, 0, 128, 128 ));
+
+		using var cameraSystem = new RenderSystem();
+		using var captureSystem = new RenderSystem();
+		var mesh = cameraSystem.GetFeature<MeshRenderFeature>();
+		static int[] Drawn( RenderSystem system, MeshRenderFeature mesh ) => system.ShadowMaps.Passes.ToArray().SelectMany( p => p.Visible( mesh ) ).ToArray();
+
+		void Frame( bool hidden, bool redrawn )
+		{
+			RenderHost.Current.NextFrame();
+			Prepare( cameraSystem, world, camera );
+			Prepare( captureSystem, world, capture );
+			if ( !redrawn )
+			{
+				Assert.AreEqual( 0, cameraSystem.ShadowMaps.Passes.Length, $"the camera keeps its map (hidden {hidden})" );
+				Assert.AreEqual( 0, captureSystem.ShadowMaps.Passes.Length, $"the capture keeps its map (hidden {hidden})" );
+				return;
+			}
+
+			CollectionAssert.Contains( Drawn( cameraSystem, mesh ), caster.Index, $"the camera's map has the caster (hidden {hidden})" );
+			Assert.AreNotEqual( 0, captureSystem.ShadowMaps.Passes.Length, $"the capture draws its own map (hidden {hidden})" );
+			if ( hidden ) CollectionAssert.DoesNotContain( Drawn( captureSystem, mesh ), caster.Index, "the capture's map leaves it out" );
+			else CollectionAssert.Contains( Drawn( captureSystem, mesh ), caster.Index, "the capture's map has it" );
+		}
+
+		Frame( hidden: false, redrawn: true );
+		Frame( hidden: false, redrawn: false );
+
+		caster.HiddenInCaptures = true;
+		Frame( hidden: true, redrawn: true );
+		Frame( hidden: true, redrawn: false );
+
+		caster.HiddenInCaptures = false;
+		Frame( hidden: false, redrawn: true );
+	} );
+
+	/// <summary>
 	/// A top-level view's frame in the frame under way: prepared, and submitted before the next view renders.
 	/// </summary>
 	/// <summary>

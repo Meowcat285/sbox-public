@@ -103,8 +103,7 @@ Mode( Default );
 	float GetPhaseFunction( float cosPhi, float gFactor )
 	{
 		// Smoother falloff
-		gFactor = sqrt( gFactor );
-		gFactor = min( gFactor, 0.8f ); // Avoid singularity at 1
+		gFactor = clamp( sign( gFactor ) * sqrt( abs( gFactor ) ), -0.8f, 0.8f ); // Avoid singularities at +/-1
 
 		float gFactor2 = gFactor*gFactor;
 
@@ -161,7 +160,7 @@ Mode( Default );
     // index read from it are wave-uniform: its data loads once per wave and its shadow map skips the bindless loop
     //
     // --------------------------------------------------------------------------------------------------------------------------------------------------------
-    float3 CalculateLightingAtPoint( float3 vPositionWs, float3 vViewDirWs, float flDensity, BinnedLight light )
+    float3 CalculateLightingAtPoint( float3 vPositionWs, float3 vViewDirWs, BinnedLight light )
 	{
 		float3 vPositionToLightRayWs = light.GetPosition() - vPositionWs.xyz; // "L"
 		float flDistToLightSq = dot( vPositionToLightRayWs.xyz, vPositionToLightRayWs.xyz );
@@ -203,7 +202,7 @@ Mode( Default );
 				light.LightModulatorOffset, light.LightModulatorCount );
 		}
 
-		float flLightScattering = GetPhaseFunction( dot( vPositionToLightDirWs, vViewDirWs ), flDensity );
+		float flLightScattering = GetPhaseFunction( dot( vPositionToLightDirWs, vViewDirWs ), g_flAnisotropy );
 
 		return vLightColor.rgb * ( flShadowScalar * flLightFalloff * flSpotAtten * flLightScattering * abs( light.FogIntensity ) );
 	}
@@ -395,8 +394,7 @@ Mode( Default );
 					if ( LightModulators::Active() )
 						vDirLightColor *= LightModulators::EvaluateSun( vJitteredWorldPos, vPositionToLightDirWs );
 
-					const float flDensity = vIncomingLightAndDensity.a;
-					float flLightScattering = GetPhaseFunction( dot( vPositionToLightDirWs, vViewDir ), flDensity );
+					float flLightScattering = GetPhaseFunction( dot( vPositionToLightDirWs, vViewDir ), g_flAnisotropy );
 
 					vIncomingLightAndDensity.rgb += vDirLightColor * flShadowScalar * flLightScattering * flDirFogScale;
 				}
@@ -412,7 +410,7 @@ Mode( Default );
 
 			// Lights with no fog contribution (NONE or BAKED modes)
 			if ( light.FogIntensity != 0.0f )
-				vIncomingLightAndDensity.rgb += CalculateLightingAtPoint( vJitteredWorldPos, vViewDir, vIncomingLightAndDensity.a, light );
+				vIncomingLightAndDensity.rgb += CalculateLightingAtPoint( vJitteredWorldPos, vViewDir, light );
 		}
 
 		float4 ddgi = DDGI::EvaluateVolumes( vJitteredWorldPos, vViewVector.xyz );
