@@ -118,6 +118,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		reservedAtFetch = new long[heapCount];
 		heapPeak = new long[heapCount];
 		heapFreeing = new long[heapCount];
+		freeingAtFetch = new long[heapCount];
 		for ( int i = 0; i < heapCount; i++ ) driverBudget[i] = (long)(properties.Heap( i ).size / 10 * 8);
 
 		// Small blocks: a part-used block holds back at most this much, and one emptied by a level or play mode goes back
@@ -192,7 +193,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	public long SystemFallbackBytes { get; private set; }
 
 	// Per heap: bytes of blocks and bytes handed out; the driver's usage and budget when last read, and our reserved then
-	readonly long[] heapReserved, heapUsed, driverUsage, driverBudget, reservedAtFetch, heapPeak, heapFreeing;
+	readonly long[] heapReserved, heapUsed, driverUsage, driverBudget, reservedAtFetch, heapPeak, heapFreeing, freeingAtFetch;
 
 	/// <summary>
 	/// An artificial budget in bytes for each device-local heap, or 0 for the driver's alone: device-local allocations that
@@ -223,6 +224,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 				driverUsage[i] = (long)usage[i];
 				driverBudget[i] = (long)Math.Min( budget[i], properties.Heap( i ).size );
 				reservedAtFetch[i] = heapReserved[i];
+				freeingAtFetch[i] = System.Threading.Interlocked.Read( ref heapFreeing[i] );
 
 				// A sample above the peak is the peak, even if the next is lower and no block is made between
 				LatchPeak( i );
@@ -311,6 +313,10 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	// Under the lock
 	long HeapUsage( int heap ) => Math.Max( driverUsage[heap] + heapReserved[heap] - reservedAtFetch[heap], 0 );
 
+	// Under the lock: HeapUsage less what the driver's last sample counted that has been freed since (blocks that waited for
+	// the driver's free then)
+	long UsageForBudget( int heap ) => HeapUsage( heap ) - Math.Max( freeingAtFetch[heap] - System.Threading.Interlocked.Read( ref heapFreeing[heap] ), 0 );
+
 	long HeapBudget( int heap ) => BudgetLimit > 0 && DeviceLocalHeap( heap ) ? Math.Min( BudgetLimit, driverBudget[heap] ) : driverBudget[heap];
 
 	bool AnyOverBudget()
@@ -338,11 +344,19 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		string warning = null;
 		lock ( allocationLock )
 		{
-			var over = HeapUsage( heap ) + (long)size > HeapBudget( heap );
+			var over = UsageForBudget( heap ) + (long)size > HeapBudget( heap );
 			if ( !over || !refusable || !(content || BudgetLimit > 0) ) return;
 
-			// Spares kept for reuse go first
-			if ( FreeSparesLocked() && HeapUsage( heap ) + (long)size <= HeapBudget( heap ) ) return;
+			// Spares kept for reuse go first, and blocks let go that wait for their paced free (PaceFrees): the driver's sample
+			// counted them
+			var freed = FreeSparesLocked();
+			if ( ReleasePaced() )
+			{
+				FinishReleases();
+				freed = true;
+			}
+
+			if ( freed && UsageForBudget( heap ) + (long)size <= HeapBudget( heap ) ) return;
 
 			OverBudgetAllocations++;
 			if ( !overBudget )
@@ -1137,6 +1151,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		lock ( allocationLock )
 		{
 			frame = newFrame;
+			if ( PaceFrees ) PaceReleases();
 			var freed = 0;
 			for ( int i = spares.Count - 1; i >= 0 && freed < SparesFreedPerTrim; i-- )
 			{
@@ -1211,6 +1226,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	// Under the lock; allocates nothing
 	void ChooseDraining()
 	{
+		var mayBegin = DrainMayBegin();
 		foreach ( var (key, kind) in kinds )
 		{
 			if ( kind.Draining is { } draining )
@@ -1223,6 +1239,8 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 				DrainsAbandoned++;
 				continue;
 			}
+
+			if ( !mayBegin ) continue;
 
 			// Per kind: upload memory makes and frees blocks all the time, which says nothing about images or device buffers
 			// In frames and in time: the menu runs at a thousand frames a second, where 120 frames is a blink of a load
@@ -1270,6 +1288,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 				kind.DrainMade = false;
 				StartDrain( kind, tail );
 				TailDrains++;
+				mayBegin = DrainMayBegin();
 				continue;
 			}
 
@@ -1290,6 +1309,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 			kind.DrainMayMake = mayMake;
 			kind.DrainMade = false;
 			StartDrain( kind, emptiest );
+			mayBegin = DrainMayBegin();
 		}
 	}
 
@@ -1424,6 +1444,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		block.Draining = true;
 		block.DrainFrame = frame;
 		kind.Draining = block;
+		lastDrainBegan = System.Diagnostics.Stopwatch.GetTimestamp();
 		Owner?.Breadcrumb( block.Content ? "drain of a content block begins, KiB used:" : "drain of a block begins, KiB used:", (long)(block.Used >> 10) );
 		drainingCount++;
 		if ( !block.Content ) drainingToMove++;
@@ -1599,7 +1620,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 			var result = vk.vkAllocateMemory( vk.Device, &info, null, &memory );
 
 			// Out of memory with spares kept or blocks still waiting for the driver's free on the worker: once they're freed, again
-			if ( result is VkResult.ErrorOutOfDeviceMemory or VkResult.ErrorOutOfHostMemory && (FreeSpares() || !releasing.IsEmpty) )
+			if ( result is VkResult.ErrorOutOfDeviceMemory or VkResult.ErrorOutOfHostMemory && (FreeSpares() || !releasing.IsEmpty || !paced.IsEmpty) )
 			{
 				FinishReleases();
 				result = vk.vkAllocateMemory( vk.Device, &info, null, &memory );
@@ -1769,8 +1790,14 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 			var heap = (int)properties.Type( block.TypeIndex ).heapIndex;
 			var bytes = counted ? (long)block.Size : 0;
 			if ( bytes > 0 ) System.Threading.Interlocked.Add( ref heapFreeing[heap], bytes );
-			releasing.Enqueue( (block.Memory, heap, bytes) );
-			if ( System.Threading.Interlocked.Exchange( ref releaserQueued, 1 ) == 0 ) System.Threading.ThreadPool.UnsafeQueueUserWorkItem( releaser ??= new Releaser( this ), preferLocal: false );
+			var queued = (block.Memory, heap, bytes, (long)block.Size);
+			if ( PaceFrees )
+			{
+				paced.Enqueue( (queued, System.Diagnostics.Stopwatch.GetTimestamp()) );
+				System.Threading.Interlocked.Add( ref pacedBytes, (long)block.Size );
+				System.Threading.Interlocked.Increment( ref pacedCount );
+			}
+			else QueueRelease( queued );
 		}
 
 		if ( AllocationTrace.Enabled ) AllocationTrace.Note( true, block.Size, block.TypeIndex, (byte)((block.Images ? AllocationTrace.Image : 0) | (block.Content ? AllocationTrace.Content : 0) | (block.Large ? AllocationTrace.Large : 0) | (block.Dedicated ? AllocationTrace.Dedicated : 0)), frame, System.Diagnostics.Stopwatch.GetTimestamp(), 0 );
@@ -1780,7 +1807,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	}
 
 	// A block's memory the worker frees: no longer the heap's once the driver has it back
-	void FreeQueued( (ulong Memory, int Heap, long Bytes) queued )
+	void FreeQueued( (ulong Memory, int Heap, long Bytes, long Size) queued )
 	{
 		FreeMemory( queued.Memory );
 		if ( queued.Bytes > 0 ) System.Threading.Interlocked.Add( ref heapFreeing[queued.Heap], -queued.Bytes );
@@ -1793,10 +1820,101 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	}
 
 	// Blocks' memory waiting for the driver's free on a worker (FreeBlock), and whether the worker is queued
-	readonly System.Collections.Concurrent.ConcurrentQueue<(ulong Memory, int Heap, long Bytes)> releasing = new();
+	readonly System.Collections.Concurrent.ConcurrentQueue<(ulong Memory, int Heap, long Bytes, long Size)> releasing = new();
 	int releaserQueued, releasesRunning;
 	Releaser releaser;
 	long freesOnWorker;
+
+	// Hand a block's memory to the worker for the driver's free
+	void QueueRelease( (ulong Memory, int Heap, long Bytes, long Size) queued )
+	{
+		releasing.Enqueue( queued );
+		if ( System.Threading.Interlocked.Exchange( ref releaserQueued, 1 ) == 0 ) System.Threading.ThreadPool.UnsafeQueueUserWorkItem( releaser ??= new Releaser( this ), preferLocal: false );
+	}
+
+	/// <summary>
+	/// Whether the driver's frees are paced (a device's: <see cref="DevicePacesFrees"/>; a standalone allocator's, off): a block
+	/// let go waits in a queue that <see cref="Trim"/> hands to the worker a few at a time, at most
+	/// <see cref="PacedFreesPerFrame"/> a frame, <see cref="PacedFreesPerSecond"/> a second and
+	/// <see cref="PacedBytesPerSecond"/>, but faster when one has waited near <see cref="PaceSeconds"/>. A game's
+	/// close let go of ~20 blocks and 400 MB within 50 ms; on an RX 7900 XTX the whole GPU then hung ~2 s later, now and
+	/// then, when another process's GPU work ran beside it. Running out of memory, or an allocation refused for the heap's
+	/// budget, frees what's waiting at once. Drains (<see cref="Defragment"/>) wait for it too: none begins while paced frees
+	/// wait, nor within <see cref="PacedDrainSeconds"/> of the last, so a close's moves come one block at a time.
+	/// </summary>
+	public bool PaceFrees { get; init; }
+
+	/// <summary><see cref="PaceFrees"/> for a device's allocator: on; <c>BOREALIS_PACE_FREES=0</c> turns it off, for comparisons.</summary>
+	public static bool DevicePacesFrees { get; set; } = Environment.GetEnvironmentVariable( "BOREALIS_PACE_FREES" ) != "0";
+
+	/// <summary>The most paced frees (<see cref="PaceFrees"/>) handed to the worker in one frame.</summary>
+	public const int PacedFreesPerFrame = 2;
+
+	/// <summary>The most paced frees a second, and bytes of them: a free waits until the one before it has had its share of time.</summary>
+	public const double PacedFreesPerSecond = 12, PacedBytesPerSecond = 192 << 20;
+
+	/// <summary>
+	/// About the longest a block waits for its paced free: with many waiting, they go faster than
+	/// <see cref="PacedFreesPerSecond"/>, so the oldest goes by then (at most <see cref="PacedFreesPerFrame"/> a frame still).
+	/// </summary>
+	public const double PaceSeconds = 4;
+
+	// Blocks let go that wait for their turn (PaceFrees), their count and bytes, and when the next may go (Stopwatch ticks)
+	readonly System.Collections.Concurrent.ConcurrentQueue<((ulong Memory, int Heap, long Bytes, long Size) Release, long Queued)> paced = new();
+	long pacedBytes, pacedCount, nextPacedFree;
+
+	/// <summary>Blocks let go and waiting for their paced free (<see cref="PaceFrees"/>), and their bytes.</summary>
+	public long PacedFreesWaiting => System.Threading.Interlocked.Read( ref pacedCount );
+
+	/// <inheritdoc cref="PacedFreesWaiting"/>
+	public long PacedBytesWaiting => System.Threading.Interlocked.Read( ref pacedBytes );
+
+	// In Trim, under the lock: hand the worker what the pace allows. Allocates nothing
+	void PaceReleases()
+	{
+		if ( paced.IsEmpty ) return;
+		var now = System.Diagnostics.Stopwatch.GetTimestamp();
+		for ( int i = 0; i < PacedFreesPerFrame && now >= nextPacedFree && paced.TryDequeue( out var queued ); i++ )
+		{
+			var waiting = System.Threading.Interlocked.Decrement( ref pacedCount );
+			System.Threading.Interlocked.Add( ref pacedBytes, -queued.Release.Size );
+			QueueRelease( queued.Release );
+
+			// The next waits for this one's share of time, less when the oldest left would wait past PaceSeconds
+			var seconds = Math.Max( 1 / PacedFreesPerSecond, queued.Release.Size / PacedBytesPerSecond );
+			if ( waiting > 0 && paced.TryPeek( out var oldest ) )
+			{
+				var left = PaceSeconds - System.Diagnostics.Stopwatch.GetElapsedTime( oldest.Queued, now ).TotalSeconds;
+				seconds = Math.Min( seconds, Math.Max( left, 0 ) / waiting );
+			}
+
+			nextPacedFree = now + (long)(seconds * System.Diagnostics.Stopwatch.Frequency);
+		}
+	}
+
+	/// <summary>With <see cref="PaceFrees"/>, the least time between two drains beginning (one at a time across kinds).</summary>
+	public const double PacedDrainSeconds = 1;
+
+	// When a drain last began (Stopwatch ticks), 0 for never
+	long lastDrainBegan;
+
+	// Under the lock: whether a drain may begin now (PaceFrees: no paced free waits, and PacedDrainSeconds since the last)
+	bool DrainMayBegin() => !PaceFrees || paced.IsEmpty && (lastDrainBegan == 0 || System.Diagnostics.Stopwatch.GetElapsedTime( lastDrainBegan ).TotalSeconds >= PacedDrainSeconds);
+
+	// Every paced free waiting goes to the worker now (out of memory, over the budget, disposing)
+	bool ReleasePaced()
+	{
+		var any = false;
+		while ( paced.TryDequeue( out var queued ) )
+		{
+			System.Threading.Interlocked.Decrement( ref pacedCount );
+			System.Threading.Interlocked.Add( ref pacedBytes, -queued.Release.Size );
+			QueueRelease( queued.Release );
+			any = true;
+		}
+
+		return any;
+	}
 
 	/// <summary>Driver frees the worker made (<see cref="FreeBlock"/>), for the tests.</summary>
 	internal long DriverFreesOnWorker => System.Threading.Interlocked.Read( ref freesOnWorker );
@@ -1813,6 +1931,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	internal void ReleaseHeldForTests()
 	{
 		HoldReleasesForTests = false;
+		ReleasePaced();
 		while ( releasing.TryDequeue( out var queued ) ) FreeQueued( queued );
 	}
 
@@ -1856,6 +1975,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	/// <summary>Wait for the driver's frees handed to the worker; any still queued are freed here. For disposing and the tests.</summary>
 	internal void FinishReleases()
 	{
+		ReleasePaced();
 		while ( releasing.TryDequeue( out var queued ) ) FreeQueued( queued );
 		while ( System.Threading.Volatile.Read( ref releasesRunning ) > 0 || System.Threading.Volatile.Read( ref releaserQueued ) != 0 && !releasing.IsEmpty ) System.Threading.Thread.Sleep( 1 );
 		while ( releasing.TryDequeue( out var queued ) ) FreeQueued( queued );
