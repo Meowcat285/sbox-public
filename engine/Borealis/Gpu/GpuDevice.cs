@@ -223,6 +223,12 @@ public abstract class GpuDevice
 	internal virtual bool CullsOcclusionGpuDriven => false;
 
 	/// <summary>
+	/// The Hi-Z's counts of the latest frame read back (<see cref="CullsOcclusionGpuDriven"/>): fragments and mesh instances it
+	/// tested, those it occluded, and the occluded ones' indices (three a triangle). Every view's two-phase calls, summed.
+	/// </summary>
+	internal virtual (long Candidates, long Occluded, long OccludedIndices) HiZOccluded => default;
+
+	/// <summary>
 	/// Whether skinned meshes' opaque draws join them too (<see cref="DrawsMeshesGpuDriven"/> as well): their instances' base
 	/// entries as transforms, drawn from the vertex cache or skinned in the vertex shader as their classic draws are.
 	/// </summary>

@@ -332,9 +332,10 @@ internal abstract class GpuContext : IDisposable
 	/// A mesh draw with <paramref name="DirectSlots"/> doesn't take its instances from the call's transforms: its
 	/// <paramref name="Count"/> instances are the consecutive entries from slot <paramref name="FirstInstance"/> of the
 	/// <c>g_TransformBuffer</c> its <paramref name="OwnAttributes"/> give (a transform buffer of game code's own), and no view
-	/// tests them against a receiver mask by their bounds.
+	/// tests them against a receiver mask by their bounds. A mesh draw with <paramref name="NoHiZ"/> has an instance whose object
+	/// opts out of occlusion culling, so the Hi-Z never tests its instances.
 	/// </summary>
-	internal readonly record struct GpuDrivenBatch( GpuMaterial Material, RenderMesh Mesh, RenderMesh.Draw Draw, ShaderParameters ObjectAttributes, bool StripPixelShader, int FirstArg, int Count, int FirstInstance, long Triangles, object Owner, bool Instances = false, int TextureSize = TextureSizes.All, int Lod = 0, ShaderParameters[] MeshLighting = null, uint Moved = MovedNone, bool Skinned = false, bool VertexCache = false, ShaderParameters OwnAttributes = null, bool DirectSlots = false );
+	internal readonly record struct GpuDrivenBatch( GpuMaterial Material, RenderMesh Mesh, RenderMesh.Draw Draw, ShaderParameters ObjectAttributes, bool StripPixelShader, int FirstArg, int Count, int FirstInstance, long Triangles, object Owner, bool Instances = false, int TextureSize = TextureSizes.All, int Lod = 0, ShaderParameters[] MeshLighting = null, uint Moved = MovedNone, bool Skinned = false, bool VertexCache = false, ShaderParameters OwnAttributes = null, bool DirectSlots = false, bool NoHiZ = false );
 
 	/// <summary>A moved word for a static caster, or for none: kept by every filter that keeps static casters.</summary>
 	internal const uint MovedNone = uint.MaxValue;

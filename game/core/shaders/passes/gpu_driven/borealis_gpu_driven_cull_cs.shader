@@ -245,24 +245,27 @@ uint TakeSlot( uint nRun )
 
 			bool bMaskCulled = false;
 
-			// A caster whose shadow reaches no receiver of the view's map (sbox/receiver_mask.slangh). A mesh draw's instance's box is
-			// its draw's model box, written before the batch's transform slots, moved by its transform; a deforming draw's (skinned)
+			// A mesh draw's instance's box, for a receiver mask or a main view's Hi-Z (view flag 8): its draw's model box, written
+			// before the batch's transform slots, moved by its transform. A deforming draw's (skinned, or transforms of its own)
 			// box, which its pose can leave, says so in its fourth word and isn't tested
-			if ( bVisible && vReceivers.x != None && ( !bInstances || ( g_nCullTransforms != None && g_Frame.Load( vBatch.z - 20 ) == 0 ) ) )
+			bool bInstanceBox = bInstances && ( vReceivers.x != None || ( vViewFlags.x & 8 ) != 0 ) && g_nCullTransforms != None && g_Frame.Load( vBatch.z - 20 ) == 0;
+			if ( bVisible && bInstanceBox )
 			{
-				if ( bInstances )
-				{
-					float3 vModelCenter = asfloat( g_Frame.Load3( vBatch.z - 32 ) );
-					float3 vModelExtents = asfloat( g_Frame.Load3( vBatch.z - 16 ) );
-					ByteAddressBuffer transforms = g_bindless_VertexBuffers[ g_nCullTransforms ];
-					uint nEntry = ( nTransform & 0xffffffu ) * 64;
-					float4 vRow0 = asfloat( transforms.Load4( nEntry ) );
-					float4 vRow1 = asfloat( transforms.Load4( nEntry + 16 ) );
-					float4 vRow2 = asfloat( transforms.Load4( nEntry + 32 ) );
-					float3x3 mRotation = float3x3( vRow0.xyz, vRow1.xyz, vRow2.xyz );
-					vBoxCenter = mul( mRotation, vModelCenter ) + float3( vRow0.w, vRow1.w, vRow2.w );
-					vBoxExtents = mul( abs( mRotation ), vModelExtents );
-				}
+				float3 vModelCenter = asfloat( g_Frame.Load3( vBatch.z - 32 ) );
+				float3 vModelExtents = asfloat( g_Frame.Load3( vBatch.z - 16 ) );
+				ByteAddressBuffer transforms = g_bindless_VertexBuffers[ g_nCullTransforms ];
+				uint nEntry = ( nTransform & 0xffffffu ) * 64;
+				float4 vRow0 = asfloat( transforms.Load4( nEntry ) );
+				float4 vRow1 = asfloat( transforms.Load4( nEntry + 16 ) );
+				float4 vRow2 = asfloat( transforms.Load4( nEntry + 32 ) );
+				float3x3 mRotation = float3x3( vRow0.xyz, vRow1.xyz, vRow2.xyz );
+				vBoxCenter = mul( mRotation, vModelCenter ) + float3( vRow0.w, vRow1.w, vRow2.w );
+				vBoxExtents = mul( abs( mRotation ), vModelExtents );
+			}
+
+			// A caster whose shadow reaches no receiver of the view's map (sbox/receiver_mask.slangh)
+			if ( bVisible && vReceivers.x != None && ( !bInstances || bInstanceBox ) )
+			{
 				bVisible = ReceiverMaskKeeps( g_bindless_VertexBuffers[ vReceivers.x ], vReceivers.y, vBoxCenter, vBoxExtents );
 				bMaskCulled = !bVisible;
 			}
@@ -279,7 +282,7 @@ uint TakeSlot( uint nRun )
 			uint nVertexBase = vVisibility.w != None ? vVisibility.w + i * nStride : None;
 
 			// A fragment the view's tests and filter keep, not one left for the Hi-Z's second phase
-			bool bDeferred = g_nCullRuns != 0 && bVisible && HiZDeferred( vViewFlags, vVisibility, vBoxCenter, vBoxExtents, nTransform, nDrawRecord, vDraw.xyz, nVertexBase, nFragment, vBatch.w, true, g_nCullMeshletRuns );
+			bool bDeferred = g_nCullRuns != 0 && bVisible && HiZDeferred( vViewFlags, vVisibility, vBoxCenter, vBoxExtents, nTransform, nDrawRecord, vDraw.xyz, nVertexBase, nFragment, vBatch.w, true, g_nCullMeshletRuns, bInstanceBox );
 			if ( bCount && bVisible && !bDeferred )
 			{
 				nSurvivors++;

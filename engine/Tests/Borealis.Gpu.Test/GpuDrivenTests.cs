@@ -1633,17 +1633,24 @@ public class GpuDrivenTests : RenderGpuTest
 	}
 
 	/// <summary>
-	/// Occlusion culling asked for on a device drawing meshes GPU-driven leaves the CPU occlusion culler off, whose culled runs
-	/// drew the classic way: every mesh draws GPU-driven (the Hi-Z culls them) and the frame is the one drawn without it.
+	/// Occlusion culling asked for on a device drawing meshes GPU-driven leaves the CPU occlusion culler off (its culled runs
+	/// drew the classic way) and the Hi-Z culls instead, moving meshes included: a moving trashcan (not resident, so a mesh
+	/// draw's instances) behind a large one is a Hi-Z candidate and occluded, nothing draws classic, hidden the frame is the
+	/// one the classic path draws, and shown beside it the one GPU-driven drawing draws without the Hi-Z (that frame and the
+	/// classic one differ at the moving trashcan's edges either way).
 	/// </summary>
 	[TestMethod]
 	public void OcclusionCullingDrawsGpuDriven()
 	{
-		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, GpuDrivenMeshes = true };
+		// Without generated LODs, which GPU-driven meshes draw and the classic path doesn't, so the two paths draw the same
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, GpuDrivenMeshes = true, GeneratedLods = false, MeshLods = false };
 		RequireGpuDrivenDepth( backend );
+		var can = backend.LoadModel( "models/citizen_props/trashcan01.vmdl" );
+		if ( can is null ) Missing.Content( "models/citizen_props/trashcan01.vmdl isn't built" );
+		if ( !backend.HiZRuns ) Missing.Content( "the Hi-Z can't run: borealis_hiz_cs is missing" );
 
 		var previousHost = RenderHost.Current;
-		var host = new BackendRenderHost( backend );
+		var host = new BackendRenderHost( backend ) { Occlusion = true };
 		RenderHost.Current = host;
 		try
 		{
@@ -1656,19 +1663,26 @@ public class GpuDrivenTests : RenderGpuTest
 			world.Lighting.AmbientColor = new Color( 0.12f, 0.15f, 0.2f, 1 );
 			world.Lighting.SunShadowCascades = 0;
 
-			var (front, _) = Boxes( backend, backend.CreateMaterial( "Occlusion front boxes", new Color( 0.8f, 0.6f, 0.4f ) ), -120 );
-			var (back, _) = Boxes( backend, backend.CreateMaterial( "Occlusion back boxes", new Color( 0.3f, 0.7f, 0.4f ) ), 120 );
-			world.Add( new MeshObject( front, Transform.Zero ) { IsStatic = true } );
-			world.Add( new MeshObject( back, Transform.Zero ) { IsStatic = true } );
-			world.Add( new MeshObject( back, new Transform( new Vector3( 0, 0, 200 ) ) ) );
+			// A large static trashcan in front, a small one moving behind it every frame (so never resident)
+			var size = can.Bounds.Size;
+			var wall = 600 / MathF.Max( MathF.Max( size.x, size.y ), 1 );
+			var small = 60 / MathF.Max( MathF.Max( size.x, size.y ), 1 );
+			world.Add( new MeshObject( can, new Transform( Vector3.Zero, Rotation.Identity, wall ) ) { IsStatic = true } );
+			var mover = new MeshObject( can, new Transform( new Vector3( 500, 0, 0 ), Rotation.Identity, small ) );
+			world.Add( mover );
 
-			var view = new RenderView { Name = "Occlusion GPU-driven", FieldOfView = 70, ZNear = 4, ZFar = 4000, ClearColor = new Color( 0.3f, 0.4f, 0.5f ), Viewport = new Rect( 0, 0, Width, Height ) };
-			view.Position = new Vector3( -500, -300, 300 );
-			view.Rotation = Rotation.LookAt( -view.Position.WithZ( view.Position.z - 40 ) );
+			var view = new RenderView { Name = "Occlusion GPU-driven", FieldOfView = 70, ZNear = 4, ZFar = 6000, ClearColor = new Color( 0.3f, 0.4f, 0.5f ), Viewport = new Rect( 0, 0, Width, Height ) };
+			view.Position = new Vector3( -1200, 0, 120 );
+			view.Rotation = Rotation.LookAt( new Vector3( 1, 0, -0.02f ) );
 
-			byte[] Frame( bool occlusion, DrawCensus census = null )
+			backend.HiZAlways = true;
+			backend.HiZMinFragments = 1;
+			var step = 0;
+			var moverAt = new Vector3( 500, 0, 0 );
+			byte[] Frame( bool gpuDriven, DrawCensus census = null )
 			{
-				host.Occlusion = occlusion;
+				backend.GpuDriven = gpuDriven;
+				mover.Transform = new Transform( moverAt + new Vector3( 0, (step++ & 1) * 2, 0 ), Rotation.Identity, small );
 				backend.BeginFrame();
 				RenderHost.Current.NextFrame();
 				backend.Census = census;
@@ -1682,31 +1696,120 @@ public class GpuDrivenTests : RenderGpuTest
 				}
 
 				Device.WaitIdle();
-				var (texture, layout) = BackendDevice.Unwrap( target.Color );
+				var (texture, layout) = BackendDevice.Unwrap( target.Resolved );
 				var pixels = ReadBack( texture, layout );
-				BackendDevice.SetLayout( target.Color, ImageLayout.CopySource );
+				BackendDevice.SetLayout( target.Resolved, ImageLayout.CopySource );
 				return pixels;
 			}
 
-			for ( int i = 0; i < 4; i++ ) Frame( false );
-			var plain = Frame( false );
-			for ( int i = 0; i < 4; i++ ) Frame( true );
+			// Hidden: the classic frame (the CPU culler runs there), then GPU-driven ones, the counts of the last read
+			for ( int i = 0; i < 3; i++ ) Frame( false );
+			var hiddenClassic = Frame( false );
+			for ( int i = 0; i < 6; i++ ) Frame( true );
 			var census = new DrawCensus();
-			var culled = Frame( true, census );
+			var hidden = Frame( true, census );
 			census.Resolve( Device );
+			var hiddenCounts = backend.HiZCounts();
+			Assert.IsFalse( system.OcclusionActive, "the CPU occlusion culler didn't run" );
+
+			// Shown beside the large one
+			moverAt = new Vector3( 500, 900, 0 );
+			for ( int i = 0; i < 3; i++ ) Frame( false );
+			var shownClassic = Frame( false );
+			for ( int i = 0; i < 4; i++ ) Frame( true );
+			var shown = Frame( true );
+			var shownCounts = backend.HiZCounts();
+			backend.HiZOcclusion = false;
+			for ( int i = 0; i < 3; i++ ) Frame( true );
+			var shownWithout = Frame( true );
+			backend.HiZOcclusion = true;
 
 			Assert.AreEqual( 0, Device.ValidationErrors, "no validation errors" );
-			Assert.IsFalse( system.OcclusionActive, "the CPU occlusion culler didn't run" );
-			var classic = census.Draws.Where( d => d.Path == DrawCensus.Path.Classic && d.Material is "Occlusion front boxes" or "Occlusion back boxes" ).ToArray();
+			var classic = census.Draws.Where( d => d.Path == DrawCensus.Path.Classic && d.Kind.Contains( "mesh", StringComparison.Ordinal ) ).ToArray();
 			Assert.AreEqual( 0, classic.Length, $"no mesh drew classic ({string.Join( ", ", classic.Select( d => d.Kind ).Distinct() )})" );
-			Assert.IsTrue( census.Draws.Any( d => d.Path == DrawCensus.Path.Bucket ), "the meshes drew GPU-driven" );
-			Assert.AreEqual( 0, Different( plain, culled ), "and drew the frame drawn without occlusion culling" );
+			Assert.IsTrue( hiddenCounts.Occluded >= 1, $"the moving trashcan behind was a Hi-Z candidate and occluded (candidates {hiddenCounts.Candidates}, occluded {hiddenCounts.Occluded})" );
+			Assert.IsTrue( Same( hiddenClassic, hidden, roundingError: 1f / 2048 ), $"hidden, the frame is the classic one ({Differences( hiddenClassic, hidden )})" );
+			Assert.IsTrue( shownCounts.Candidates >= 1 && shownCounts.Occluded == 0, $"shown, it's a candidate and isn't occluded (candidates {shownCounts.Candidates}, occluded {shownCounts.Occluded})" );
+			Assert.IsTrue( Different( hidden, shown ) > 0, "shown, it draws" );
+			Assert.AreEqual( 0, Different( shownWithout, shown ), $"as GPU-driven drawing without the Hi-Z draws it ({Differences( shownWithout, shown )})" );
+			Assert.IsTrue( Different( shownClassic, shown ) <= Different( shownClassic, shownWithout ), $"and no further from the classic frame than that ({Differences( shownClassic, shown )})" );
 		}
 		finally
 		{
 			Device.WaitIdle();
 			RenderHost.Current = previousHost;
 		}
+	}
+
+	/// <summary>
+	/// A device drawing meshes GPU-driven whose Hi-Z can't run (off here; its pass module missing is the same check,
+	/// <see cref="BackendDevice.HiZRuns"/>) doesn't claim occlusion: a view asked to occlusion cull runs the CPU culler, as a
+	/// classic device does. So do the CPU culler's own diagnostics (a frozen cull) where the Hi-Z can run.
+	/// </summary>
+	[TestMethod]
+	public void OcclusionStaysWithTheCpuCullerWhereTheHiZCannotRun()
+	{
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, GpuDrivenMeshes = true, HiZOcclusion = false };
+		Assert.IsFalse( backend.HiZRuns );
+		Assert.IsFalse( backend.CullsOcclusionGpuDriven, "no Hi-Z, no claim" );
+		backend.HiZOcclusion = true;
+		Assert.AreEqual( backend.HiZRuns, backend.CullsOcclusionGpuDriven, "with it, the claim is whether it runs" );
+		backend.HiZOcclusion = false;
+
+		var previousHost = RenderHost.Current;
+		var host = new FreezingHost( backend ) { Occlusion = true };
+		RenderHost.Current = host;
+		try
+		{
+			using var system = new RenderSystem { ParallelRecording = false };
+			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Occlusion without Hi-Z test" );
+			var world = new RenderWorld();
+			world.Lighting.SunShadowCascades = 0;
+			var (boxes, _) = Boxes( backend, backend.CreateMaterial( "No Hi-Z boxes", new Color( 0.8f, 0.6f, 0.4f ) ), 0 );
+			world.Add( new MeshObject( boxes, Transform.Zero ) );
+			var view = new RenderView { Name = "Occlusion without Hi-Z", FieldOfView = 70, ZNear = 4, ZFar = 4000, Viewport = new Rect( 0, 0, Width, Height ) };
+			view.Position = new Vector3( -500, -300, 300 );
+			view.Rotation = Rotation.LookAt( -view.Position );
+			for ( int i = 0; i < 3; i++ )
+			{
+				backend.BeginFrame();
+				RenderHost.Current.NextFrame();
+				system.Render( world, view, target );
+			}
+
+			Device.WaitIdle();
+			Assert.IsFalse( system.HiZCulls, "the view doesn't leave occlusion to a Hi-Z that can't run" );
+			Assert.IsTrue( system.OcclusionActive, "the CPU culler ran" );
+
+			// Where the Hi-Z runs, a frozen cull (r_occlusion_freeze) is the CPU culler's diagnostic: it runs, frozen
+			backend.HiZOcclusion = true;
+			if ( backend.HiZRuns )
+			{
+				host.Frozen = true;
+				for ( int i = 0; i < 3; i++ )
+				{
+					backend.BeginFrame();
+					RenderHost.Current.NextFrame();
+					system.Render( world, view, target );
+				}
+
+				Device.WaitIdle();
+				Assert.IsTrue( system.OcclusionActive, "frozen, the CPU culler runs" );
+				Assert.IsTrue( system.OcclusionHistory.IsFrozen, "and stays frozen" );
+			}
+		}
+		finally
+		{
+			Device.WaitIdle();
+			RenderHost.Current = previousHost;
+		}
+	}
+
+	/// <summary>A host whose occlusion cull can be frozen (<c>r_occlusion_freeze 1</c>).</summary>
+	sealed class FreezingHost( BackendDevice device ) : BackendRenderHost( device )
+	{
+		public bool Frozen;
+		public override bool OcclusionFrozen => Frozen;
 	}
 
 	/// <summary>

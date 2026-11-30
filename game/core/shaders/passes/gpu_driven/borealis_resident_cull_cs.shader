@@ -517,7 +517,7 @@ void Squeeze( uint nGroup, uint nThread )
 		// A prepass's fragment forward didn't see last frame waits for the second phase (two-phase Hi-Z occlusion)
 		if ( bKept )
 		{
-			if ( HiZDeferred( vViewFlags, vVisibility, vCenter, vExtents, nViewTransform, nViewDraw, uint3( vViewRange, vDraw.z ), nVertexBase, nFragment, vBatch.w, ( vViewOut.w & 4 ) != 0, g_nResidentMeshletRuns ) )
+			if ( HiZDeferred( vViewFlags, vVisibility, vCenter, vExtents, nViewTransform, nViewDraw, uint3( vViewRange, vDraw.z ), nVertexBase, nFragment, vBatch.w, ( vViewOut.w & 4 ) != 0, g_nResidentMeshletRuns, false ) )
 				bKept = false;
 		}
 

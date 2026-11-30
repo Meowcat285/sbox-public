@@ -78,7 +78,7 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 	/// objects' texture sizes (<see cref="TextureSizes.ForObject"/>), which its draws ask texture streaming for: all mips by
 	/// default.
 	/// </summary>
-	internal readonly record struct Run( Bin Bin, int FirstInstance, int Count, int CullDraw = -1, float TextureScale = -1, float TextureFallback = ushort.MaxValue )
+	internal readonly record struct Run( Bin Bin, int FirstInstance, int Count, int CullDraw = -1, float TextureScale = -1, float TextureFallback = ushort.MaxValue, bool NoOcclusion = false )
 	{
 		public RenderMesh Mesh => Bin.Mesh;
 		public int Lod => Bin.Lod;
@@ -748,7 +748,7 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 			vertexCache = UsesVertexCache( run, draw );
 		}
 
-		batch = new GpuContext.GpuDrivenBatch( material, run.Mesh, draw, lighting, strip, -1, run.Count, first, (long)(draw.IndexCount / 3) * run.Count, null, Instances: true, TextureSize: textureSize, Skinned: run.Skinned, VertexCache: vertexCache, OwnAttributes: run.Attributes );
+		batch = new GpuContext.GpuDrivenBatch( material, run.Mesh, draw, lighting, strip, -1, run.Count, first, (long)(draw.IndexCount / 3) * run.Count, null, Instances: true, TextureSize: textureSize, Skinned: run.Skinned, VertexCache: vertexCache, OwnAttributes: run.Attributes, NoHiZ: run.NoOcclusion );
 		return true;
 	}
 
@@ -1198,6 +1198,7 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 		var length = 0;
 		var textureScale = -1.0f;
 		var textureFallback = 0.0f;
+		var noOcclusion = false;
 		skinMembers.Clear();
 		tintedSlots.Clear();
 
@@ -1242,6 +1243,7 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 				var slot = keep ? transforms.KeptSlotFor( index, obj, matrices[index], versions[index] ) : transforms.SlotFor( obj, matrices[index], TintFor( obj, bin.Lod, index ) );
 				var instance = transforms.AddInstance( slot );
 				occlusion?.AddInstance( slot, centers[index], classified[k].Occludes ? extents[index] : new Vector3( -1 ) );
+				noOcclusion |= !classified[k].Occludes;
 				if ( length == 0 ) start = instance;
 			}
 
@@ -1283,10 +1285,11 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 			else
 			{
 				var cull = occlusion?.CommitRun( start, length, mesh.DrawsForLod( lod ) ) ?? -1;
-				runs.Add( new Run( bin, start, length, cull, textureScale, textureFallback ) );
+				runs.Add( new Run( bin, start, length, cull, textureScale, textureFallback, noOcclusion ) );
 			}
 
 			length = 0;
+			noOcclusion = false;
 			textureScale = -1.0f;
 			textureFallback = 0.0f;
 		}

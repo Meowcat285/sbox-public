@@ -194,6 +194,18 @@ public sealed class DebugViewReport
 	/// </summary>
 	public int Occluded { get; internal set; }
 
+	/// <summary>Whether the device's Hi-Z culled occlusion instead (GPU-driven drawing); its counts are the next three.</summary>
+	public bool HiZ { get; internal set; }
+
+	/// <summary>Fragments and mesh instances the Hi-Z tested in the latest frame read back, every view's.</summary>
+	public long HiZCandidates { get; internal set; }
+
+	/// <summary>Those of <see cref="HiZCandidates"/> it occluded.</summary>
+	public long HiZOccluded { get; internal set; }
+
+	/// <summary>The occluded ones' indices (three a triangle).</summary>
+	public long HiZOccludedIndices { get; internal set; }
+
 	/// <summary>
 	/// The shadow maps shown, in thumbnail order.
 	/// </summary>
@@ -220,6 +232,10 @@ public sealed class DebugViewReport
 		Culled.CopyTo( into.Culled, 0 );
 		into.OcclusionCulling = OcclusionCulling;
 		into.Occluded = Occluded;
+		into.HiZ = HiZ;
+		into.HiZCandidates = HiZCandidates;
+		into.HiZOccluded = HiZOccluded;
+		into.HiZOccludedIndices = HiZOccludedIndices;
 		into.ShadowMaps.Clear();
 		into.ShadowMaps.AddRange( ShadowMaps );
 		into.ShadowMapsNotShown = ShadowMapsNotShown;
@@ -234,6 +250,8 @@ public sealed class DebugViewReport
 		Visible = 0;
 		Occluded = 0;
 		OcclusionCulling = false;
+		HiZ = false;
+		(HiZCandidates, HiZOccluded, HiZOccludedIndices) = (0, 0, 0);
 		ShadowMaps.Clear();
 		ShadowMapsNotShown = 0;
 	}

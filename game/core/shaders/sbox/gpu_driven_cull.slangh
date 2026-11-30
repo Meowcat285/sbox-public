@@ -275,15 +275,20 @@ uint LevelDraw( uint nLodTable, uint nDrawRecord, uint nLevel, out uint2 vRange 
 }
 
 // Two-phase Hi-Z occlusion (CullViewRecord.Flags bit 3; docs/reference/borealis-gpu-driven.md, "Hi-Z occlusion"): an ids fragment
-// (not a forward one, nor a mesh draw's instances, whose fragments are the frame's) forward didn't see last frame (its bit
-// clear in the bits at bindless slot vViewFlags.z) is left for the second phase, as a 64-byte candidate at byte offset
+// (not a forward one) forward didn't see last frame (its bit clear in the bits at bindless slot vViewFlags.z), or a mesh draw's
+// instance with a world box (bInstanceBox; its fragments are the frame's, so always), is left for the second phase, as a 64-byte candidate at byte offset
 // vViewFlags.w (group count, 1, 1, count, occluded; then from byte 32 the candidates, 256 a group). bMeshlets: the view's
 // prepass would list it for the meshlet pass (a view that culls meshlets, with meshlet runs at bindless slot nMeshletRuns)
-bool HiZDeferred( uint4 vViewFlags, uint4 vVisibility, float3 vCenter, float3 vExtents, uint nTransform, uint nDrawRecord, uint3 vDraw, uint nVertexBase, uint nFragment, uint nRun, bool bMeshletView, uint nMeshletRuns )
+bool HiZDeferred( uint4 vViewFlags, uint4 vVisibility, float3 vCenter, float3 vExtents, uint nTransform, uint nDrawRecord, uint3 vDraw, uint nVertexBase, uint nFragment, uint nRun, bool bMeshletView, uint nMeshletRuns, bool bInstanceBox )
 {
-	if ( ( vViewFlags.x & 8 ) == 0 || ( vVisibility.z & 7 ) != 1 || ( vVisibility.z & BatchNoHiZ ) != 0 || nFragment == None || nVertexBase == None )
+	// An ids fragment of the prepass (flags 1), or a mesh draw's instance there (flags 5) with a box it's tested by
+	uint nKind = vVisibility.z & 7;
+	if ( ( vViewFlags.x & 8 ) == 0 || !( nKind == 1 || ( nKind == 5 && bInstanceBox ) ) || ( vVisibility.z & BatchNoHiZ ) != 0 || nFragment == None || nVertexBase == None )
 		return false;
-	if ( ( ( g_bindless_VertexBuffers[ vViewFlags.z ].Load( ( nFragment >> 5 ) * 4 ) >> ( nFragment & 31 ) ) & 1 ) != 0 )
+
+	// Seen last frame: drawn now, into the depth the Hi-Z is built from. A mesh draw's instances have visibility of this
+	// frame only, nothing of last frame's: each is a candidate always, drawn in the second phase where nothing hides it
+	if ( nKind == 1 && ( ( g_bindless_VertexBuffers[ vViewFlags.z ].Load( ( nFragment >> 5 ) * 4 ) >> ( nFragment & 31 ) ) & 1 ) != 0 )
 		return false;
 
 	bool bMeshlets = false;

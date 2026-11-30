@@ -103,8 +103,8 @@ internal static partial class DebugOverlay
 				lines.Add( new( $"{report.Culled[(int)Borealis.CullReason.Frustum]:N0}", "off screen", default ) );
 				lines.Add( new( $"{report.Culled[(int)Borealis.CullReason.Size]:N0}", "too small, drawn", Borealis.DebugViewReport.CullColor( Borealis.CullReason.Size ) ) );
 				lines.Add( new( $"{report.Culled[(int)Borealis.CullReason.Tags]:N0}", "tags, drawn", Borealis.DebugViewReport.CullColor( Borealis.CullReason.Tags ) ) );
-				lines.Add( report.OcclusionCulling
-					? new( $"{report.Occluded:N0}", "occluded instances", default )
+				lines.Add( report.OcclusionCulling ? new( $"{report.Occluded:N0}", "occluded instances (CPU culler)", default )
+					: report.HiZ ? new( $"{report.HiZOccluded:N0} of {report.HiZCandidates:N0}", $"fragments and instances occluded (GPU Hi-Z, {report.HiZOccludedIndices / 3:N0} triangles, all views)", default )
 					: new( null, "occlusion culling off", default ) );
 			}
 

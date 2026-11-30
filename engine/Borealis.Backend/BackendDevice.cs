@@ -3355,10 +3355,21 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	internal override bool DrawsMeshesGpuDriven => GpuDrivenMeshes && DrawsAggregatesGpuDriven;
 
 	/// <summary>
-	/// Drawing meshes GPU-driven, occlusion is the Hi-Z's (<see cref="HiZOcclusion"/>): a view asked to occlusion cull draws its
-	/// resident lists and meshes GPU-driven rather than through the CPU culler's classic runs.
+	/// Drawing meshes GPU-driven where the Hi-Z can run (<see cref="HiZRuns"/>), occlusion is the Hi-Z's: a view asked to occlusion
+	/// cull draws its resident lists and meshes GPU-driven rather than through the CPU culler's classic runs. Whether a frame
+	/// goes two-phase is the view's own decision (<see cref="VisibilityView.DecideHiZ"/>).
 	/// </summary>
-	internal override bool CullsOcclusionGpuDriven => DrawsMeshesGpuDriven;
+	internal override bool CullsOcclusionGpuDriven => DrawsMeshesGpuDriven && HiZRuns;
+
+	/// <summary>
+	/// Whether prepasses can be culled in two phases at all: <see cref="HiZOcclusion"/> on, ids prepasses
+	/// (<see cref="GpuDrivenVisibility"/>), no meshlet ids (task and mesh shaders turn it off) and its pass module there
+	/// (<see cref="HiZShader"/>).
+	/// </summary>
+	internal bool HiZRuns => HiZOcclusion && GpuDriven && GpuDrivenVisibility && MeshletIds is null && HiZShader is not null;
+
+	/// <inheritdoc/>
+	internal override (long Candidates, long Occluded, long OccludedIndices) HiZOccluded => (hizLastCounts.Candidates, hizLastCounts.Occluded, hizLastIndices.Occluded);
 
 	/// <summary>Its materials read their shaders' stencil state (<see cref="BackendMaterial.NeedsStencil"/>).</summary>
 	internal override bool KnowsStencilUse => true;

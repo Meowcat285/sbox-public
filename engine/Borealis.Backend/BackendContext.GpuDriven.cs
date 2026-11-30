@@ -851,14 +851,16 @@ internal sealed partial class BackendContext
 		var batchCount = plan is not null ? plan.BatchRecords.Length / (CullBatchBytes / 4) : 0;
 		var instanceFragments = 0;
 
-		// A sun shadow view's receiver mask: a mesh draw's instances are tested by their draw's model box, written before their slots
+		// A sun shadow view's receiver mask, and a main view's Hi-Z: a mesh draw's instances are tested by their draw's model
+		// box, written before their slots, moved by each one's transform. Written wherever the call may go two-phase (decided below)
 		var masked = ReceiverMaskSlot( cull ) >= 0;
+		var boxes = masked || !cull.Shadow && device.HiZOcclusion;
 		for ( int b = plan is not null ? prefixBuckets : 0; b < gpuDrivenBucketCount; b++ )
 		{
 			batchCount += gpuDrivenBuckets[b].Batches.Count;
 			foreach ( var (_, index) in gpuDrivenBuckets[b].Batches )
 			{
-				if ( batches[index].Instances ) instanceFragments += batches[index].Count + (masked ? InstanceBoxWords : 0);
+				if ( batches[index].Instances ) instanceFragments += batches[index].Count + (boxes ? InstanceBoxWords : 0);
 			}
 		}
 
@@ -1082,7 +1084,7 @@ internal sealed partial class BackendContext
 						var (vertexMaterial, pixelMaterial) = Records( tables, bucket, material, geometry.UncompressedTangentFrame, vertexAttributes, pixelAttributes );
 						fragmentCount = batch.Count;
 						cullBatch.First = tables.Draw( pooled.GeometryRecord, vertexMaterial, pixelMaterial, flags, pooled.FirstIndex + (uint)batch.Draw.StartIndex, (uint)batch.Draw.IndexCount, geometry.BaseVertex, pooled.IndexPageSlot );
-						if ( masked )
+						if ( boxes )
 						{
 							var bounds = batch.Mesh.Bounds;
 							var center = bounds.Center;
@@ -1365,7 +1367,7 @@ internal sealed partial class BackendContext
 				Corners = lists && device.MeshletStore is { } cornerStore ? (uint)cornerStore.CornerSlotCovering( tables.DrawRecords ) : uint.MaxValue,
 				LodFadeNow = device.LodFadeNow,
 				LodFadeTicks = fades.Ticks,
-				Transforms = ReceiverMaskSlot( cull ) >= 0 && attributes.Get( TransformBufferName ) is GpuBuffer { Resource: BackendBuffer { Live: true } transformBuffer } ? (uint)Gpu.BindlessIndex( transformBuffer.Handle ) : uint.MaxValue,
+				Transforms = (ReceiverMaskSlot( cull ) >= 0 || region.HiZ) && attributes.Get( TransformBufferName ) is GpuBuffer { Resource: BackendBuffer { Live: true } transformBuffer } ? (uint)Gpu.BindlessIndex( transformBuffer.Handle ) : uint.MaxValue,
 				RowGroups = (uint)device.CullRowGroups,
 			} );
 			cullAttributes.Clear();
@@ -2047,7 +2049,7 @@ internal sealed partial class BackendContext
 	{
 		// The draw's own material too: a depth pass may draw it with a stand-in (depth_only, its shadow fast path)
 		if ( MovesVertices( batch.Material, surfaceDisplaces ) || batch.Draw.Material is { } own && !ReferenceEquals( own, batch.Material ) && MovesVerticesKnown( own ) ) return BatchNoHiZ | BatchWhole;
-		return batch.Owner is AggregateObject { OcclusionCulling: false } || batch.Owner is ResidentMeshes { NoOcclusion: true } ? BatchNoHiZ : 0;
+		return batch.NoHiZ || batch.Owner is AggregateObject { OcclusionCulling: false } || batch.Owner is ResidentMeshes { NoOcclusion: true } ? BatchNoHiZ : 0;
 	}
 
 	uint HiZBitsSlot( BackendDevice.VisibilityView visibility ) => Gpu.BindlessIndex( visibility.HiZVisible[visibility.HiZCurrent ^ 1] ) is >= 0 and var slot ? (uint)slot : uint.MaxValue;

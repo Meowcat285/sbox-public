@@ -724,6 +724,8 @@ public sealed partial class RenderSystem : IDisposable
 		report.Culled[(int)CullReason.Tags] = stats.ObjectsTagCulled;
 		report.OcclusionCulling = OcclusionActive;
 		report.Occluded = OcclusionActive ? Occlusion.Culled : 0;
+		report.HiZ = HiZCulls;
+		(report.HiZCandidates, report.HiZOccluded, report.HiZOccludedIndices) = HiZCulls && RenderHost.Current?.Device is { } hizDevice ? hizDevice.HiZOccluded : default;
 
 		var reasons = mainPass.CullReasons;
 		var objects = world.Objects;

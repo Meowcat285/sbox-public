@@ -8,6 +8,9 @@ public sealed partial class RenderSystem
 	readonly List<int> candidates = new();
 	bool occlusionWanted;
 
+	/// <summary>Whether this frame's main view leaves occlusion to the device's Hi-Z (<see cref="GpuDevice.CullsOcclusionGpuDriven"/>) rather than the CPU culler.</summary>
+	internal bool HiZCulls { get; private set; }
+
 	/// <summary>
 	/// Collect visible objects for the main view.
 	/// </summary>
@@ -40,8 +43,11 @@ public sealed partial class RenderSystem
 		}
 
 		// Shadows, skyboxes and views without a prepass never use occlusion culling, nor a device whose GPU-driven draws cull it
-		// themselves (Hi-Z)
-		occlusionWanted = frame.Settings.OcclusionCulling && DepthPrepass && !isSkybox && !view.Capture && RenderHost.Current?.Device is not { CullsOcclusionGpuDriven: true };
+		// themselves (Hi-Z), but for the CPU culler's own diagnostics (r_occlusion_freeze, r_occlusion_debug), which run it
+		var asked = frame.Settings.OcclusionCulling && DepthPrepass && !isSkybox && !view.Capture;
+		HiZCulls = asked && RenderHost.Current?.Device is { CullsOcclusionGpuDriven: true };
+		occlusionWanted = asked && (!HiZCulls || frame.Settings.OcclusionFrozen || frame.Settings.OcclusionDebugView != OcclusionDebugView.Off);
+		if ( occlusionWanted ) HiZCulls = false;
 
 		// Start the frame's transforms here if the GPU will cull the resident list instead of Collect.
 		collectedResident = CollectSkipsResident && !reasons && frame.DebugViews == DebugViews.None && !occlusionWanted;
