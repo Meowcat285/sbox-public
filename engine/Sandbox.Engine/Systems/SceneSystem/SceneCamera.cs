@@ -170,6 +170,29 @@ public sealed partial class SceneCamera : IDisposable, IManagedCamera, Rendering
 		return inputs;
 	}
 
+	static readonly Rendering.Stage[] AllStages = [Rendering.Stage.AfterDepthPrepass, Rendering.Stage.AfterOpaque, Rendering.Stage.AfterSkybox, Rendering.Stage.AfterTransparent,
+		Rendering.Stage.AfterViewmodel, Rendering.Stage.EarlyUI, Rendering.Stage.BeforePostProcess, Rendering.Stage.Tonemapping, Rendering.Stage.AfterPostProcess,
+		Rendering.Stage.UI, Rendering.Stage.AfterUI];
+
+	/// <summary>
+	/// Whether anything the camera draws at any stage this frame reads the sun's shadow maps away from the surfaces its depth
+	/// holds (<see cref="Rendering.StageInputs.SunShadows"/>: a command list's or post process's blit or dispatch of a shader that
+	/// declares it), asked as Borealis plans the view, before its receiver masks: they then keep every caster for it.
+	/// </summary>
+	internal bool ReadsSunShadowsOffSurfaces
+	{
+		get
+		{
+			Rendering.IStageContents contents = this;
+			foreach ( var stage in AllStages )
+			{
+				if ( contents.DrawsAt( stage, null ) && (contents.InputsAt( stage, null ) & Rendering.StageInputs.SunShadows) != 0 ) return true;
+			}
+
+			return false;
+		}
+	}
+
 	PostProcessLayer Rendering.IStageContents.DeferredTonemap( bool allowed ) => DeferTonemapHook?.Invoke( this, allowed );
 
 	PostProcessLayer Rendering.IStageContents.OutputRun( bool allowed ) => OutputRunHook?.Invoke( allowed );

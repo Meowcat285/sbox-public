@@ -800,7 +800,11 @@ internal sealed partial class BackendContext
 
 	const int CullViewBytes = CullViewRecord.Size;
 
-	/// <summary>The words of a mesh draw's model box (centre, extents, each padded to four) before its instances' slots, under a receiver mask.</summary>
+	/// <summary>
+	/// The words of a mesh draw's model box (centre, extents, each padded to four) before its instances' slots, under a receiver
+	/// mask. The centre's fourth word is 1 for a deforming draw (skinned, or from the vertex cache), whose pose can leave the
+	/// box: the mask doesn't test it.
+	/// </summary>
 	const int InstanceBoxWords = 8;
 	const int CullBatchBytes = BatchRecord.Size;
 
@@ -1084,7 +1088,8 @@ internal sealed partial class BackendContext
 							var center = bounds.Center;
 							var extents = bounds.Size * 0.5f;
 							var box = transformSlots.Slice( slotsWritten, InstanceBoxWords );
-							(box[0], box[1], box[2], box[3]) = (BitConverter.SingleToUInt32Bits( center.x ), BitConverter.SingleToUInt32Bits( center.y ), BitConverter.SingleToUInt32Bits( center.z ), 0);
+							var deforms = batch.Skinned || batch.VertexCache;
+							(box[0], box[1], box[2], box[3]) = (BitConverter.SingleToUInt32Bits( center.x ), BitConverter.SingleToUInt32Bits( center.y ), BitConverter.SingleToUInt32Bits( center.z ), deforms ? 1u : 0u);
 							(box[4], box[5], box[6], box[7]) = (BitConverter.SingleToUInt32Bits( extents.x ), BitConverter.SingleToUInt32Bits( extents.y ), BitConverter.SingleToUInt32Bits( extents.z ), 0);
 							slotsWritten += InstanceBoxWords;
 						}

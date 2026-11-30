@@ -262,7 +262,7 @@ internal class PostProcessLayer : IComparable<PostProcessLayer>
 	/// </summary>
 	public void Render()
 	{
-		CommandList?.ExecuteOnRenderThread();
+		CommandList?.ExecuteOnRenderThread( planned: true );
 	}
 }
 

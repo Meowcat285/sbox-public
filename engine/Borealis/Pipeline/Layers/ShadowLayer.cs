@@ -21,11 +21,13 @@ internal sealed class ShadowLayer : MeshLayer
 	// Custom shadow casters may run arbitrary command lists, so keep those behind the compute join.
 	public override FrameResources Reads( RenderFrame frame )
 	{
+		// Its casters culled by the main view's receiver masks, whose layer also dispatches the resident culls it draws from:
+		// kept with a custom caster too
+		var reads = frame.System.ShadowMaps.ReceiverMasks is { Count: > 0 } ? FrameResources.ShadowReceivers : FrameResources.None;
 		foreach ( var pass in frame.System.ShadowMaps.Drawn )
-			if ( !frame.System.CanRecordOffMainThread( pass, this ) ) return FrameResources.Untracked;
+			if ( !frame.System.CanRecordOffMainThread( pass, this ) ) return reads | FrameResources.Untracked;
 
-		// Its casters culled by the main view's receiver masks
-		return frame.System.ShadowMaps.ReceiverMasks is { Count: > 0 } ? FrameResources.ShadowReceivers : FrameResources.None;
+		return reads;
 	}
 
 	public override FrameResources Writes => FrameResources.ShadowMaps;

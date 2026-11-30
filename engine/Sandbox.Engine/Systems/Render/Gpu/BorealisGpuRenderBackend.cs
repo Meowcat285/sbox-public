@@ -796,6 +796,9 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		drawer = new ShaderDrawer( services );
 		context = new GraphicsContext( gpu, drawer, null ) { Warn = message => Log.Warning( message ) };
 
+		// What command lists record their blits and dispatches reading (StageInputs.SunShadows), from the shader files this reads
+		MaterialSunShadows.Resolve = ReadsSunShadowsOffSurfaces;
+
 		// The frame's pipeline textures (ambient occlusion's and reflections' results) by bindless index, 0 for none: what
 		// Source 2's scene system keeps per frame (PipelineTextureSlot)
 		pipelineTextures = gpu.CreateBuffer( new BufferInfo { Size = 16, Usage = BufferUsage.Storage, Name = "Pipeline textures" } );
@@ -2747,6 +2750,30 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		return file;
 	}
 
+	/// <summary>
+	/// Whether <paramref name="material"/>'s shader declares <c>BoolAttribute( ReadsSunShadowsOffSurfaces, true )</c>
+	/// (<see cref="ShaderDeclarations.ReadsSunShadows"/>), for <see cref="MaterialSunShadows"/> as a command list records it. Its
+	/// shader file is found as <see cref="ShaderOf"/> finds it, without that's caches (any thread).
+	/// </summary>
+	bool ReadsSunShadowsOffSurfaces( Material material )
+	{
+		var path = material.ShaderNameFromCode ?? Material.FileShaderName( files, material.FilePath, reread: false ) ?? material.native.GetString( "shader", "" );
+		if ( string.IsNullOrEmpty( path ) ) return false;
+		var file = ShaderPath( path );
+		var shader = drawer.Shaders.Load( file ) ?? (file.StartsWith( "shaders/", StringComparison.OrdinalIgnoreCase ) ? null : drawer.Shaders.Load( "shaders/" + file ));
+		return ShaderDeclarations.ReadsSunShadows( shader );
+	}
+
+	/// <summary>
+	/// A dispatch or draw of <paramref name="shader"/> outside a planned command list (a render-thread hook's): counted on the device
+	/// if it declares reading the sun's shadows off surfaces, so the receiver masks keep every caster for a few frames
+	/// (<see cref="Borealis.Shadows.ShadowReceiverMasks.EffectsReadSunShadows"/>). A camera's lists were planned (<see cref="StageInputs.SunShadows"/>).
+	/// </summary>
+	void NoteSunShadowReads( ShaderFile shader )
+	{
+		if ( !Sandbox.Rendering.CommandList.ReplayingPlanned && ShaderDeclarations.ReadsSunShadows( shader ) ) services.NoteSunShadowRead();
+	}
+
 	/// <summary>A material's shader name as a loadable shader path.</summary>
 	internal static string ShaderPath( string shader )
 	{
@@ -2859,6 +2886,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		if ( layout.Stride > vertexSize ) throw new ArgumentException( $"{vertexType} vertex layout is larger than the vertex type" );
 
 		var (shader, surface) = PrepareDraw( material );
+		NoteSunShadowReads( shader );
 		var bytes = new ReadOnlySpan<byte>( (void*)vertices, vertexSize * vertexCount );
 		// CPU vertices hold plain normals and tangents, as a native view tells its draws (UncompressedTangentFrame)
 		var lowered = LoweredForPending( attributes );
@@ -3154,7 +3182,9 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		_ = Recording;
 		drawer.Material = null;
 		// Skipped while its variant is made or compiled (a scene object's, made on a worker), as a draw is; it runs once made
-		if ( !context.Dispatch( Require( computeMaterial ), LowerForDispatch( attributes ), threadsX, threadsY, threadsZ ) && !context.DispatchPending )
+		var computeShader = Require( computeMaterial );
+		NoteSunShadowReads( computeShader );
+		if ( !context.Dispatch( computeShader, LowerForDispatch( attributes ), threadsX, threadsY, threadsZ ) && !context.DispatchPending )
 			throw new InvalidOperationException( $"{computeMaterial} didn't dispatch on Borealis.Gpu" );
 	}
 
@@ -3174,7 +3204,9 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 
 		_ = Recording;
 		drawer.Material = null;
-		if ( !context.DispatchIndirect( Require( computeMaterial ), LowerForDispatch( attributes ), BufferOf( indirectBuffer ), bufferOffset ) && !context.DispatchPending )
+		var computeShader = Require( computeMaterial );
+		NoteSunShadowReads( computeShader );
+		if ( !context.DispatchIndirect( computeShader, LowerForDispatch( attributes ), BufferOf( indirectBuffer ), bufferOffset ) && !context.DispatchPending )
 			throw new InvalidOperationException( $"{computeMaterial} didn't dispatch on Borealis.Gpu" );
 	}
 
@@ -3566,6 +3598,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 
 	public void Dispose()
 	{
+		if ( MaterialSunShadows.Resolve?.Target == this ) MaterialSunShadows.Resolve = null;
 		BaseFileSystem.FileWritten -= shaderFileWritten;
 		StopFrameThread();
 		BorealisGpuFrameLatency.Forget( gpu );

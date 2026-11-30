@@ -13,6 +13,7 @@ internal sealed class ShadowReceiverMaskLayer : RenderLayer
 	static readonly StringToken[] RowNames = [new( "ReceiverRow0" ), new( "ReceiverRow1" ), new( "ReceiverRow2" ), new( "ReceiverRow3" )];
 	static readonly StringToken ViewportName = new( "ReceiverViewport" );
 	static readonly StringToken CameraName = new( "ReceiverCamera" );
+	static readonly StringToken OriginName = new( "ReceiverOrigin" );
 	static readonly StringToken MsaaCombo = new( "D_MSAA" );
 
 	// What BeforeSegments worked out for Record
@@ -40,8 +41,8 @@ internal sealed class ShadowReceiverMaskLayer : RenderLayer
 		deferredCulls = frameContext.TakeDeferredResidentCulls();
 
 		// Receivers the depth doesn't hold, and readers of the maps that aren't surfaces: volumetric fog reads the sun's
-		// shadows along every view ray, which no mask here covers
-		if ( frame.System.ReadsSunShadowsOffSurfaces || !ShadowReceiverMasks.Culls ) masks.DisableAll();
+		// shadows along every view ray, which no mask here covers, and so may an effect the camera draws that declares it
+		if ( frame.System.ReadsSunShadowsOffSurfaces || frame.Stages is { ReadsSunShadowsOffSurfaces: true } || !ShadowReceiverMasks.Culls ) masks.DisableAll();
 		else frame.System.MarkNonDepthReceivers( masks );
 		if ( !masks.AnyCulls ) return;
 
@@ -118,7 +119,17 @@ internal sealed class ShadowReceiverMaskLayer : RenderLayer
 		parameters.Set( RowNames[3], new Vector4( m.M14, m.M24, m.M34, m.M44 ) );
 		parameters.Set( ViewportName, new Vector4( viewport.Width, viewport.Height, frame.System.DepthMin, masks.Count ) );
 		parameters.Set( CameraName, camera );
-		rc.Dispatch( material, parameters, (int)viewport.Width, (int)viewport.Height, 1 );
+		// The depth target's pixels from the viewport's corner; its clip coordinates stay the viewport's own
+		parameters.Set( OriginName, new Vector4( viewport.Left, viewport.Top, 0, 0 ) );
+
+		// A shader or variant that isn't there marks nothing: the culls must then not read the masks as made
+		if ( !rc.TryDispatch( material, parameters, (int)viewport.Width, (int)viewport.Height, 1 ) )
+		{
+			masks.DisableAll();
+			masks.Upload( rc );
+			return;
+		}
+
 		rc.BufferBarrier( masks.Buffer, GpuStage.ComputeShader, GpuAccess.ShaderWrite, GpuStage.ComputeShader, GpuAccess.ShaderRead );
 	}
 }

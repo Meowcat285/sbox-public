@@ -687,6 +687,17 @@ internal abstract class GpuContext : IDisposable
 	/// <summary>Dispatch a compute material with its own parameters.</summary>
 	public abstract void Dispatch( GpuMaterial computeShader, ShaderParameters parameters, int x, int y, int z );
 
+	/// <summary>
+	/// <see cref="Dispatch(GpuMaterial, ShaderParameters, int, int, int)"/>, saying whether it was recorded: false where the
+	/// context skipped it (no shader with a compute stage, or its variant not made yet), so a caller whose later work depends
+	/// on it can fall back.
+	/// </summary>
+	internal virtual bool TryDispatch( GpuMaterial computeShader, ShaderParameters parameters, int x, int y, int z )
+	{
+		Dispatch( computeShader, parameters, x, y, z );
+		return true;
+	}
+
 	/// <summary>Draw a material over the bound target's viewport, with its own parameters and a shader mode.</summary>
 	public abstract void DrawFullscreen( GpuMaterial material, ShaderParameters parameters, StringToken shaderMode );
 

@@ -25,6 +25,12 @@ internal sealed class HeadlessDevice : GpuDevice
 	/// </summary>
 	public bool DrawIndirectCount { get; set; } = true;
 
+	/// <summary>Dispatches <see cref="GpuContext.TryDispatch"/> reports skipped (a shader not there, its variant not made), for tests of what falls back.</summary>
+	public Func<GpuMaterial, bool> DispatchFails { get; set; }
+
+	/// <summary>Called with each dispatch's material and parameters as it's recorded, while those are the caller's.</summary>
+	public Action<GpuMaterial, ShaderParameters> Dispatched { get; set; }
+
 	/// <summary>
 	/// Turn <see cref="AsyncCompute"/> on or off until disposed.
 	/// </summary>

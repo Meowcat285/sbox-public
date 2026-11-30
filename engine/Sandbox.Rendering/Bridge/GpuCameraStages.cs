@@ -78,6 +78,9 @@ internal sealed class GpuCameraStages : IRenderStages, IDisposable
 	/// <summary>The plan of the view being drawn, its scene stages resolved (<see cref="StagePlan.ResolveScene"/>).</summary>
 	public StagePlan Plan { get; set; }
 
+	/// <summary>Whether the camera's command lists or post processing this frame read the sun's shadows off surfaces (<see cref="SceneCamera.ReadsSunShadowsOffSurfaces"/>).</summary>
+	public bool ReadsSunShadowsOffSurfaces => Camera is not null && Camera.ReadsSunShadowsOffSurfaces;
+
 	/// <summary>
 	/// The camera has command lists at <paramref name="stage"/> (<see cref="CameraComponent.AddCommandList"/>).
 	/// </summary>

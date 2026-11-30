@@ -330,7 +330,8 @@ public sealed unsafe partial class CommandList
 
 	/// <summary>
 	/// Add a draw of <paramref name="material"/> into the bound target (a blit, a quad): what it reads is its material's depth
-	/// use, asked each time the list's <see cref="Inputs"/> are rather than when it's recorded.
+	/// use, asked each time the list's <see cref="Inputs"/> are rather than when it's recorded, and the sun's shadows off surfaces
+	/// when its shader declares it (<see cref="MaterialSunShadows"/>, a property of the shader known as it's recorded).
 	/// </summary>
 	void AddMaterialEntry( delegate*< ref Entry, CommandList, void > execute, Entry data, Material material )
 	{
@@ -340,6 +341,7 @@ public sealed unsafe partial class CommandList
 		{
 			Writing();
 			_recorded.Entries.Add( data );
+			_recorded.Inputs |= MaterialSunShadows.Of( material );
 			(_recorded.Materials ??= new List<Material>( 2 )).Add( material );
 		}
 	}
@@ -592,6 +594,37 @@ public sealed unsafe partial class CommandList
 
 	/// <summary>Times the list was replayed, on its own or inserted in another, for the tests.</summary>
 	internal int Replays { get; private set; }
+
+	/// <summary>
+	/// Whether this thread is replaying a camera's command list or post process (<see cref="ExecuteOnRenderThread(bool)"/>), whose
+	/// inputs its view planned (<see cref="Inputs"/>): what it reads of the sun's shadows was counted then.
+	/// </summary>
+	[ThreadStatic] static int plannedReplays;
+
+	/// <inheritdoc cref="plannedReplays"/>
+	internal static bool ReplayingPlanned => plannedReplays > 0;
+
+	/// <summary>
+	/// Run this command list as a camera stage or post process runs it, whose view planned its inputs.
+	/// </summary>
+	internal void ExecuteOnRenderThread( bool planned )
+	{
+		if ( !planned )
+		{
+			ExecuteOnRenderThread();
+			return;
+		}
+
+		plannedReplays++;
+		try
+		{
+			ExecuteOnRenderThread();
+		}
+		finally
+		{
+			plannedReplays--;
+		}
+	}
 
 	/// <summary>
 	/// Run this command list
@@ -1182,7 +1215,7 @@ public sealed unsafe partial class CommandList
 			((ComputeShader)entry.Object1).DispatchWithAttributes( Graphics.Attributes, entry.Ints.X, entry.Ints.Y, entry.Ints.Z );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = compute, Ints = (threadsX, threadsY, threadsZ, 0) }, StageInputs.None );
+		AddEntry( &Execute, new Entry { Object1 = compute, Ints = (threadsX, threadsY, threadsZ, 0) }, MaterialSunShadows.Of( compute?.ComputeMaterial ) );
 	}
 
 	/// <inheritdoc cref="ComputeShader.DispatchIndirect(GpuBuffer, uint)"/>
@@ -1193,7 +1226,7 @@ public sealed unsafe partial class CommandList
 			((ComputeShader)entry.Object1).DispatchIndirectWithAttributes( Graphics.Attributes, (GpuBuffer)entry.Object2, unchecked((uint)entry.Count) );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = compute, Object2 = indirectBuffer, Count = unchecked((int)indirectElementOffset) }, StageInputs.None );
+		AddEntry( &Execute, new Entry { Object1 = compute, Object2 = indirectBuffer, Count = unchecked((int)indirectElementOffset) }, MaterialSunShadows.Of( compute?.ComputeMaterial ) );
 	}
 
 	/// <summary>
@@ -1220,7 +1253,7 @@ public sealed unsafe partial class CommandList
 			((ComputeShader)entry.Object1).DispatchWithAttributes( Graphics.Attributes, xyz.Value.x, xyz.Value.y, xyz.Value.z );
 		}
 
-		AddEntry( &Execute, new Entry { Object1 = compute, Object5 = dimension.Name, Count = dimension.Divisor, Ints = (dimension.IsViewport ? 1 : 0, 0, 0, 0) }, StageInputs.None );
+		AddEntry( &Execute, new Entry { Object1 = compute, Object5 = dimension.Name, Count = dimension.Divisor, Ints = (dimension.IsViewport ? 1 : 0, 0, 0, 0) }, MaterialSunShadows.Of( compute?.ComputeMaterial ) );
 	}
 
 	/// <summary>

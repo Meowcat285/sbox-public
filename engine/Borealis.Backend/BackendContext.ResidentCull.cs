@@ -227,9 +227,10 @@ internal sealed partial class BackendContext
 				DispatchResidentShader( cull.Shader, cull.Buffer, default, cull.SqueezeRuns * 64, default );
 			}
 
-			// The shadow views' draws read their indirect arguments and instance records
-			foreach ( var (buffer, offset, bytes) in cull.Regions )
-				ResidentBufferReady( list, buffer, PipelineStage.DrawIndirect | PipelineStage.VertexShader, MemoryAccess.IndirectRead | MemoryAccess.ShaderRead, offset, bytes );
+			// What reads each region after it, as the setup's culls publish theirs (RegionReaders): the shadow views' draws, and with
+			// -shadow-meshlets the meshlet pass that reads and updates it
+			foreach ( var (buffer, offset, bytes, stages, access) in cull.Regions )
+				ResidentBufferReady( list, buffer, stages, access, offset, bytes );
 		}
 
 		if ( levels.IsValid ) ResidentBufferReady( list, levels, compute, shaderReadWrite );
@@ -248,7 +249,7 @@ internal sealed partial class BackendContext
 			public int Entries, SqueezeRuns;
 			public uint SqueezeAt;
 			public readonly byte[] Constants = new byte[Marshal.SizeOf<ResidentCullConstants>()];
-			public readonly List<(BufferHandle Buffer, long Offset, long Bytes)> Regions = new();
+			public readonly List<(BufferHandle Buffer, long Offset, long Bytes, PipelineStage Stages, MemoryAccess Access)> Regions = new();
 		}
 
 		readonly List<Cull> culls = new();
@@ -448,14 +449,7 @@ internal sealed partial class BackendContext
 		foreach ( var work in residentWork )
 		{
 			var key = work.Plan.Key;
-			var stages = PipelineStage.DrawIndirect | PipelineStage.VertexShader;
-			if ( key.MeshTasks ) stages |= PipelineStage.TaskShader | PipelineStage.MeshShader;
-			var access = MemoryAccess.IndirectRead | MemoryAccess.ShaderRead;
-			if ( key.Ids || key.Lists || key.Meshlets )
-			{
-				stages |= compute;
-				access |= MemoryAccess.ShaderWrite;
-			}
+			var (stages, access) = RegionReaders( key );
 			var bytes = ResidentRegion( work.Plan, key.Ids, work.Lists || key.Meshlets, work.HiZ ).Bytes;
 			ResidentBufferReady( r.List, work.Region.Buffer, stages, access, work.Region.Offset, bytes );
 		}
@@ -464,6 +458,24 @@ internal sealed partial class BackendContext
 		if ( stats.IsValid ) ResidentBufferReady( r.List, stats, compute, shaderReadWrite );
 		r.List.Marker( "end Resident cull" );
 		timer?.End( r.List, scope );
+	}
+
+	/// <summary>
+	/// What reads a resident plan's region after its cull: the draws' indirect arguments and instance records, mesh tasks, and
+	/// the compute passes that read and update it (ids, lists, shadow meshlets).
+	/// </summary>
+	static (PipelineStage Stages, MemoryAccess Access) RegionReaders( GpuDrivenPlan.CallKey key )
+	{
+		var stages = PipelineStage.DrawIndirect | PipelineStage.VertexShader;
+		if ( key.MeshTasks ) stages |= PipelineStage.TaskShader | PipelineStage.MeshShader;
+		var access = MemoryAccess.IndirectRead | MemoryAccess.ShaderRead;
+		if ( key.Ids || key.Lists || key.Meshlets )
+		{
+			stages |= PipelineStage.ComputeShader;
+			access |= MemoryAccess.ShaderWrite;
+		}
+
+		return (stages, access);
 	}
 
 	static void ResidentBufferReady( CommandList list, BufferHandle buffer, PipelineStage stages, MemoryAccess access, long offset = 0, long size = 0 )
@@ -739,7 +751,8 @@ internal sealed partial class BackendContext
 			{
 				var key = work.Plan.Key;
 				var regionBytes = ResidentRegion( work.Plan, key.Ids, work.Lists || key.Meshlets, work.HiZ ).Bytes;
-				later.Regions.Add( (work.Region.Buffer, work.Region.Offset, regionBytes) );
+				var (stages, access) = RegionReaders( key );
+				later.Regions.Add( (work.Region.Buffer, work.Region.Offset, regionBytes, stages, access) );
 			}
 			return;
 		}

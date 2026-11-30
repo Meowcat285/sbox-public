@@ -28,6 +28,13 @@ internal enum StageInputs : byte
 	/// <summary>Objects' own motion (<c>Motion::Get</c>).</summary>
 	Motion = 8,
 
+	/// <summary>
+	/// The sun's shadow maps away from the surfaces the view's depth holds: a blit, quad or dispatch whose shader declares
+	/// <c>BoolAttribute( ReadsSunShadowsOffSurfaces, true )</c> (<see cref="MaterialSunShadows"/>). Borealis's receiver masks
+	/// then keep every sun shadow caster for the view. Not part of <see cref="Unknown"/>: only a declaring shader turns them off.
+	/// </summary>
+	SunShadows = 16,
+
 	/// <summary>What something that can't be told may read: as before inputs were planned.</summary>
 	Unknown = Color | Depth | Normals,
 }
@@ -399,6 +406,40 @@ internal interface IStageContents
 
 	/// <summary>The first AfterPostProcess run the output copy can draw instead of its stage, or null; null unless <paramref name="allowed"/>.</summary>
 	PostProcessLayer OutputRun( bool allowed );
+}
+
+/// <summary>
+/// Whether a material's shader declares it reads the sun's shadow maps away from surfaces
+/// (<c>BoolAttribute( ReadsSunShadowsOffSurfaces, true )</c>): what a recorded blit, quad or compute dispatch reads
+/// (<see cref="StageInputs.SunShadows"/>, <see cref="CommandList.Inputs"/>). Asked of the render backend once per shader version.
+/// </summary>
+internal static class MaterialSunShadows
+{
+	sealed class Seen
+	{
+		public volatile int ShaderVersion = int.MinValue;
+		public volatile bool Reads;
+	}
+
+	static readonly ConditionalWeakTable<Material, Seen> seen = new();
+
+	/// <summary>The render backend's answer for a material (Borealis.Gpu's reads its shader file); none without one.</summary>
+	internal static Func<Material, bool> Resolve { get; set; }
+
+	/// <summary><see cref="StageInputs.SunShadows"/> if <paramref name="material"/>'s shader declares it, else none.</summary>
+	public static StageInputs Of( Material material )
+	{
+		if ( material is null || Resolve is not { } resolve ) return StageInputs.None;
+		var s = seen.GetOrCreateValue( material );
+		var version = material.ShaderVersion;
+		if ( s.ShaderVersion != version )
+		{
+			s.Reads = resolve( material );
+			s.ShaderVersion = version;
+		}
+
+		return s.Reads ? StageInputs.SunShadows : StageInputs.None;
+	}
 }
 
 /// <summary>

@@ -42,6 +42,13 @@ internal interface IRenderStages
 	bool HasScreenSpaceReflections => false;
 
 	/// <summary>
+	/// Whether something the camera draws this frame reads the sun's shadow maps away from the surfaces its depth holds (an
+	/// effect whose shader declares <c>BoolAttribute( ReadsSunShadowsOffSurfaces, true )</c>), asked as the frame is planned:
+	/// the receiver masks then keep every caster for this frame's sun shadow views (<see cref="ShadowReceiverMaskLayer"/>).
+	/// </summary>
+	bool ReadsSunShadowsOffSurfaces => false;
+
+	/// <summary>
 	/// Trace them in <paramref name="target"/>'s context with no frame targets bound, or keep the lit scene as their
 	/// <paramref name="history"/> with colour bound.
 	/// </summary>

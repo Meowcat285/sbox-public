@@ -317,8 +317,14 @@ public abstract class GpuDevice
 	/// </summary>
 	internal void NoteUse( GpuMaterial material )
 	{
-		if ( material is { ReadsSunShadowsOffSurfaces: true } ) Interlocked.Increment( ref offSurfaceSunReads );
+		if ( material is { ReadsSunShadowsOffSurfaces: true } ) NoteSunShadowRead();
 	}
+
+	/// <summary>
+	/// Something read the sun's shadows off surfaces outside what a view planned (<see cref="IRenderStages.ReadsSunShadowsOffSurfaces"/>):
+	/// a dispatch or draw of a declaring shader from a render-thread hook, counted in <see cref="OffSurfaceSunReads"/>.
+	/// </summary>
+	internal void NoteSunShadowRead() => Interlocked.Increment( ref offSurfaceSunReads );
 
 	/// <summary>Give back a slot from <see cref="AcquireCullStats"/>.</summary>
 	internal virtual void ReleaseCullStats( int slot ) { }

@@ -314,7 +314,7 @@ public sealed partial class CameraComponent : Component, Component.ExecuteInEdit
 				&& (!currentCamera.EnablePostProcessing || (Graphics.IsActive && !Graphics.PostProcessEnabled)) )
 				return;
 
-			list.ExecuteOnRenderThread();
+			list.ExecuteOnRenderThread( planned: true );
 		}
 	}
 }

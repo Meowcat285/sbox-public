@@ -33,10 +33,15 @@ internal sealed partial class BackendContext
 	readonly HashSet<BackendTexture> dispatchWritten = new(), dispatchSampled = new();
 	readonly List<(BackendTexture Texture, int Mip)> dispatchSampledMips = new();
 
-	public override void Dispatch( GpuMaterial computeShader, ShaderParameters parameters, int x, int y, int z )
+	public override void Dispatch( GpuMaterial computeShader, ShaderParameters parameters, int x, int y, int z ) => Dispatched( computeShader, parameters, x, y, z );
+
+	internal override bool TryDispatch( GpuMaterial computeShader, ShaderParameters parameters, int x, int y, int z ) => Dispatched( computeShader, parameters, x, y, z );
+
+	// Whether it was recorded: not without a shader with a compute stage, or while its variant isn't made
+	bool Dispatched( GpuMaterial computeShader, ShaderParameters parameters, int x, int y, int z )
 	{
-		if ( recording is null || computeShader is not BackendMaterial { Shader: { } shader } ) return;
-		if ( shader[ShaderProgramType.Compute] is null || shader.Modes.Count == 0 ) return;
+		if ( recording is null || computeShader is not BackendMaterial { Shader: { } shader } ) return false;
+		if ( shader[ShaderProgramType.Compute] is null || shader.Modes.Count == 0 ) return false;
 		device.NoteUse( computeShader );
 		var given = parameters as BackendParameters;
 
@@ -53,7 +58,7 @@ internal sealed partial class BackendContext
 		}
 
 		var variant = drawer.Variant( shader, attributes );
-		if ( variant?.Compute?.Bytecode is null ) return;
+		if ( variant?.Compute?.Bytecode is null ) return false;
 
 		var plan = dispatchPlans.GetValue( variant, DispatchPlan.Of );
 		Span<float> floats = stackalloc float[16];
@@ -115,6 +120,8 @@ internal sealed partial class BackendContext
 		{
 			if ( written.Contains( texture ) ) List.Barrier( MipBarrier( texture.Handle, mip, ImageLayout.ShaderRead, ImageLayout.General ) );
 		}
+
+		return true;
 	}
 
 	/// <summary>

@@ -465,7 +465,15 @@ internal sealed class HeadlessContext : GpuContext
 	{
 		Invalidate();
 		device.NoteUse( computeShader );
+		device.Dispatched?.Invoke( computeShader, parameters );
 		Record( Command( GpuOp.Dispatch ) with { Material = computeShader, Parameters = parameters, Threads = (x, y, z) } );
+	}
+
+	internal override bool TryDispatch( GpuMaterial computeShader, ShaderParameters parameters, int x, int y, int z )
+	{
+		if ( device.DispatchFails?.Invoke( computeShader ) == true ) return false;
+		Dispatch( computeShader, parameters, x, y, z );
+		return true;
 	}
 
 	public override void DrawFullscreen( GpuMaterial material, ShaderParameters parameters, StringToken shaderMode )

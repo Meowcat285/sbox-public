@@ -313,7 +313,17 @@ public sealed partial class PassModules : IShaderModules
 			programs.Add( (type, combos.Where( c => c.Static && Settable( c ) ).Select( c => Combo( c, true ) ).ToArray(), combos.Where( c => !c.Static && c.Name != PassModule.GpuDrivenCombo ).Select( c => Combo( c, false ) ).ToArray()) );
 		}
 
-		return ShaderFile.FromModule( compiledPath, modes, features, programs );
+		// Its BoolAttribute declarations (ReadsSunShadowsOffSurfaces), which compiled combos would otherwise carry
+		return ShaderFile.FromModule( compiledPath, modes, features, programs, () =>
+		{
+			var declared = new Dictionary<string, bool>( StringComparer.OrdinalIgnoreCase );
+			foreach ( var (name, kind, value) in MaterialInputs.ReadAttributes( module, new Dictionary<string, int>() ) )
+			{
+				if ( kind == "Bool" && value is [var first, ..] ) declared.TryAdd( name, first != 0 );
+			}
+
+			return declared;
+		} );
 	}
 
 	/// <inheritdoc/>

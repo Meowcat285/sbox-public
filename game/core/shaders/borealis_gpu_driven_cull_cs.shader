@@ -242,8 +242,9 @@ uint TakeSlot( uint nRun )
 			bool bMaskCulled = false;
 
 			// A caster whose shadow reaches no receiver of the view's map (sbox/receiver_mask.slangh). A mesh draw's instance's box is
-			// its draw's model box, written before the batch's transform slots, moved by its transform
-			if ( bVisible && vReceivers.x != None && ( !bInstances || g_nCullTransforms != None ) )
+			// its draw's model box, written before the batch's transform slots, moved by its transform; a deforming draw's (skinned)
+			// box, which its pose can leave, says so in its fourth word and isn't tested
+			if ( bVisible && vReceivers.x != None && ( !bInstances || ( g_nCullTransforms != None && g_Frame.Load( vBatch.z - 20 ) == 0 ) ) )
 			{
 				if ( bInstances )
 				{

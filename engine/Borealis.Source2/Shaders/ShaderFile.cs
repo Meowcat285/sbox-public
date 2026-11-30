@@ -86,11 +86,12 @@ public sealed class ShaderFile
 	/// </summary>
 	public bool ModuleOnly { get; }
 
-	ShaderFile( string name, IReadOnlyList<ShaderMode> modes, ShaderCombo[] features, IEnumerable<(ShaderProgramType Type, ShaderCombo[] Static, ShaderCombo[] Dynamic)> programs )
+	ShaderFile( string name, IReadOnlyList<ShaderMode> modes, ShaderCombo[] features, IEnumerable<(ShaderProgramType Type, ShaderCombo[] Static, ShaderCombo[] Dynamic)> programs, Func<IReadOnlyDictionary<string, bool>> attributes )
 	{
 		Name = name;
 		Modes = modes;
 		ModuleOnly = true;
+		moduleAttributes = attributes is null ? null : new( attributes );
 		embeddedSource = new( () => (null, null) );
 		Programs[(int)ShaderProgramType.Features] = new ShaderProgram( this, ShaderProgramType.Features, features, [] );
 		foreach ( var (type, statics, dynamics) in programs ) Programs[(int)type] = new ShaderProgram( this, type, statics, dynamics );
@@ -100,9 +101,21 @@ public sealed class ShaderFile
 	/// A shader with only a Slang module, no <c>.shader_c</c>: what its module declares (modes, features, each stage's static
 	/// and dynamic combos), as a compiled file would say it, for <see cref="ShaderLibrary"/> to find it by and its module to
 	/// draw. Vertex, pixel and compute programs only (a module's task and mesh stages have none). See
-	/// docs/reference/borealis-pass-modules.md.
+	/// docs/reference/borealis-pass-modules.md. <paramref name="attributes"/>: what the module declares with
+	/// <c>BoolAttribute( name, value )</c> for no feature values, read when first asked (<see cref="ModuleAttribute"/>), as there
+	/// are no compiled combos to export them.
 	/// </summary>
-	public static ShaderFile FromModule( string name, IReadOnlyList<ShaderMode> modes, ShaderCombo[] features, IEnumerable<(ShaderProgramType Type, ShaderCombo[] Static, ShaderCombo[] Dynamic)> programs ) => new( name, modes, features, programs );
+	public static ShaderFile FromModule( string name, IReadOnlyList<ShaderMode> modes, ShaderCombo[] features, IEnumerable<(ShaderProgramType Type, ShaderCombo[] Static, ShaderCombo[] Dynamic)> programs, Func<IReadOnlyDictionary<string, bool>> attributes = null )
+		=> new( name, modes, features, programs, attributes );
+
+	readonly Lazy<IReadOnlyDictionary<string, bool>> moduleAttributes;
+
+	/// <summary>
+	/// A shader with only a module (<see cref="ModuleOnly"/>): the bool attribute its module declares for no feature values,
+	/// null when it declares none or this isn't such a shader. A compiled shader's are in its static combos
+	/// (<see cref="StaticCombo.Attributes"/>).
+	/// </summary>
+	public bool? ModuleAttribute( string name ) => moduleAttributes?.Value is { } declared && declared.TryGetValue( name, out var value ) ? value : null;
 
 	ShaderFile( string name, byte[] data, bool outdated = false )
 	{

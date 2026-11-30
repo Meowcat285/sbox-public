@@ -36,6 +36,8 @@ float4 ReceiverRow3 < Attribute( "ReceiverRow3" ); >;
 float4 ReceiverViewport < Attribute( "ReceiverViewport" ); >;
 // The camera's position, and a pixel's world size per unit of distance from it
 float4 ReceiverCamera < Attribute( "ReceiverCamera" ); >;
+// Where the viewport starts in the depth target (x, y): a camera drawn into part of it (split screen) reads its own pixels
+float4 ReceiverOrigin < Attribute( "ReceiverOrigin" ); >;
 
 // Byte offsets need the offsets of the header in a ByteAddressBuffer read as one
 #define ReceiverMaskCells 64u
@@ -151,9 +153,9 @@ float2 ClipOf( float2 vPixel )
 	for ( uint s = 0; s < MaxSamples; s++ )
 	{
 #if ( D_MSAA )
-		vDepths[s] = bInside && s < nSamples ? ReceiverDepth.Load( int2( vThread.xy ), s ) : 0;
+		vDepths[s] = bInside && s < nSamples ? ReceiverDepth.Load( int2( vThread.xy ) + int2( ReceiverOrigin.xy ), s ) : 0;
 #else
-		vDepths[s] = bInside && s == 0 ? ReceiverDepth.Load( int3( vThread.xy, 0 ) ) : 0;
+		vDepths[s] = bInside && s == 0 ? ReceiverDepth.Load( int3( int2( vThread.xy ) + int2( ReceiverOrigin.xy ), 0 ) ) : 0;
 #endif
 		if ( vDepths[s] > ReceiverViewport.z )
 		{
@@ -235,10 +237,9 @@ float2 ClipOf( float2 vPixel )
 		uint nBits = g_Marks[w];
 		if ( nBits != 0 )
 		{
-			// Most groups mark what others have: no atomic where every bit is set already (bits are only ever set)
+			// Always the atomic: a plain load of a word other groups OR into isn't ordered with their atomics
 			uint nAt = ( w / ReceiverMaskWords ) * ReceiverMaskBytes + ReceiverMaskHeader_Size + ( w % ReceiverMaskWords ) * 4u;
-			if ( ( ReceiverMasks.Load( nAt ) & nBits ) != nBits )
-				ReceiverMasks.InterlockedOr( nAt, nBits, nOld );
+			ReceiverMasks.InterlockedOr( nAt, nBits, nOld );
 		}
 	}
 }
