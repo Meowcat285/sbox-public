@@ -960,7 +960,7 @@ public sealed unsafe partial class Device
 			{
 				if ( !wait.IsValid ) continue;
 				var other = QueueFor( wait.Queue );
-				if ( other == queue || wait.Value <= latest || other.HasReached( wait.Value ) ) continue;
+				if ( other == queue || wait.Value <= latest ) continue;
 				from = other;
 				latest = wait.Value;
 			}

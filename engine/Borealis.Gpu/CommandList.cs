@@ -2058,11 +2058,13 @@ public sealed unsafe class CommandList
 		FlushBarriers();
 		ref var src = ref device.Get( source );
 		ref var dst = ref device.Get( destination );
+		var depth = VolumeDepth( in src.Info, mip );
+		if ( depth != VolumeDepth( in dst.Info, mip ) ) throw new ArgumentException( "Texture mip depths must match", nameof( destination ) );
 		var region = new VkImageCopy
 		{
 			srcSubresource = new VkImageSubresourceLayers { aspectMask = src.Aspect, mipLevel = (uint)mip, layerCount = (uint)layers },
 			dstSubresource = new VkImageSubresourceLayers { aspectMask = dst.Aspect, mipLevel = (uint)mip, layerCount = (uint)layers },
-			extent = new VkExtent3D { width = (uint)Math.Max( src.Info.Width >> mip, 1 ), height = (uint)Math.Max( src.Info.Height >> mip, 1 ), depth = 1 },
+			extent = new VkExtent3D { width = (uint)Math.Max( src.Info.Width >> mip, 1 ), height = (uint)Math.Max( src.Info.Height >> mip, 1 ), depth = (uint)depth },
 		};
 
 		vk.vkCmdCopyImage( Handle, src.Image, VkImageLayout.TransferSrcOptimal, dst.Image, VkImageLayout.TransferDstOptimal, 1, &region );
@@ -2078,11 +2080,13 @@ public sealed unsafe class CommandList
 		FlushBarriers();
 		ref var src = ref device.Get( source );
 		ref var dst = ref device.Get( destination );
+		var depth = VolumeDepth( in src.Info, sourceMip );
+		if ( depth != VolumeDepth( in dst.Info, destinationMip ) ) throw new ArgumentException( "Texture mip depths must match", nameof( destination ) );
 		var region = new VkImageCopy
 		{
 			srcSubresource = new VkImageSubresourceLayers { aspectMask = src.Aspect, mipLevel = (uint)sourceMip, baseArrayLayer = (uint)sourceLayer, layerCount = 1 },
 			dstSubresource = new VkImageSubresourceLayers { aspectMask = dst.Aspect, mipLevel = (uint)destinationMip, baseArrayLayer = (uint)destinationLayer, layerCount = 1 },
-			extent = new VkExtent3D { width = (uint)Math.Max( src.Info.Width >> sourceMip, 1 ), height = (uint)Math.Max( src.Info.Height >> sourceMip, 1 ), depth = 1 },
+			extent = new VkExtent3D { width = (uint)Math.Max( src.Info.Width >> sourceMip, 1 ), height = (uint)Math.Max( src.Info.Height >> sourceMip, 1 ), depth = (uint)depth },
 		};
 
 		vk.vkCmdCopyImage( Handle, src.Image, VkImageLayout.TransferSrcOptimal, dst.Image, VkImageLayout.TransferDstOptimal, 1, &region );

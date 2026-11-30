@@ -444,7 +444,7 @@ public sealed unsafe partial class Device
 			}
 
 			while ( !ahead.Ready ) Monitor.Wait( computeAhead );
-			computeAhead.Remove( line );
+			if ( !computeAhead.Remove( line ) ) return 0;
 			computeMadeHere.Add( line );
 			return ahead.Pipeline;
 		}

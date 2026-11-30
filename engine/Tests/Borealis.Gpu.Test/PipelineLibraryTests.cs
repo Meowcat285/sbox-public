@@ -924,6 +924,61 @@ public class PipelineLibraryTests : GpuTest
 	}
 
 	/// <summary>
+	/// Two callers creating the same compute pipeline while a builder is still making it ahead both wait for it; only the
+	/// one that takes it from the builder gets that pipeline, the other makes its own, and destroying both destroys two
+	/// pipelines. Before, both returned the builder's, which was then destroyed twice.
+	/// </summary>
+	[TestMethod]
+	public void TwoWaitersOnAPipelineMadeAheadGetOneEach()
+	{
+		const System.Reflection.BindingFlags Private = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+		var info = new ComputePipelineInfo { Shader = Shader( "pattern.cs.spv" ), Entry = "MainCs" };
+		var line = (string)typeof( Device ).GetMethod( "ComputeLine", Private ).Invoke( Device, [info] );
+		if ( line is null ) Assert.Inconclusive( "Compute pipelines aren't made ahead here (shader statistics are kept)" );
+
+		// A builder's entry for the line that isn't ready yet, as while it makes the pipeline
+		var made = (ulong)typeof( Device ).GetMethod( "MakeCompute", Private ).Invoke( Device, [info, Device.PipelineLayout( info.Sets, graphics: false )] );
+		var ahead = Activator.CreateInstance( typeof( Device ).GetNestedType( "ComputeAhead", System.Reflection.BindingFlags.NonPublic ), nonPublic: true );
+		var entries = (System.Collections.IDictionary)typeof( Device ).GetField( "computeAhead", Private ).GetValue( Device );
+		lock ( entries ) entries.Add( line, ahead );
+
+		var created = new PipelineHandle[2];
+		var callers = Enumerable.Range( 0, 2 ).Select( i => new System.Threading.Thread( () => created[i] = Device.CreateComputePipeline( info ) ) ).ToArray();
+		foreach ( var caller in callers ) caller.Start();
+
+		// Both waiting for the builder (a while, so neither is only passing through a lock)
+		var waiting = System.Diagnostics.Stopwatch.StartNew();
+		var steady = 0;
+		while ( steady < 20 && waiting.Elapsed < TimeSpan.FromSeconds( 30 ) )
+		{
+			steady = callers.All( c => (c.ThreadState & System.Threading.ThreadState.WaitSleepJoin) != 0 ) ? steady + 1 : 0;
+			System.Threading.Thread.Sleep( 10 );
+		}
+		Assert.AreEqual( 20, steady, "both callers wait for the pipeline being made ahead" );
+
+		lock ( entries )
+		{
+			ahead.GetType().GetField( "Pipeline" ).SetValue( ahead, made );
+			ahead.GetType().GetField( "Ready" ).SetValue( ahead, true );
+			System.Threading.Monitor.PulseAll( entries );
+		}
+
+		foreach ( var caller in callers ) Assert.IsTrue( caller.Join( TimeSpan.FromSeconds( 60 ) ), "each caller returns" );
+
+		var first = Device.Get( created[0] ).Pipeline;
+		var second = Device.Get( created[1] ).Pipeline;
+		var distinct = first != second;
+		Device.Destroy( created[0] );
+		if ( distinct ) Device.Destroy( created[1] );
+
+		Assert.IsTrue( distinct, "the callers don't share one pipeline" );
+		Assert.IsTrue( first == made || second == made, "one of them took the pipeline made ahead" );
+		Assert.AreNotEqual( 0ul, first );
+		Assert.AreNotEqual( 0ul, second );
+		lock ( entries ) Assert.IsFalse( entries.Contains( line ), "the entry is taken" );
+	}
+
+	/// <summary>
 	/// Without pipeline libraries a graphics pipeline warmed ahead (<see cref="Device.WarmGraphicsPipeline"/>) is made whole
 	/// on a builder, with no validation errors, and creating it afterwards works.
 	/// </summary>

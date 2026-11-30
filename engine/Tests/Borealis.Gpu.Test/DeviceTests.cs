@@ -635,6 +635,56 @@ public class DeviceTests : GpuTest
 	}
 
 	/// <summary>
+	/// A compute shader on the async compute queue writes a texture; once the CPU has seen that work complete, a graphics
+	/// list still waits for its sync point (the queue's semaphore makes the writes available to the other queue, which the CPU
+	/// seeing it done doesn't) and reads back what the same shader writes on the graphics queue.
+	/// </summary>
+	[TestMethod]
+	public void CrossQueueReadAfterTheCpuSawCompletionReadsTheWrites()
+	{
+		if ( Device.QueueFor( QueueType.Compute ) == Device.QueueFor( QueueType.Graphics ) ) Assert.Inconclusive( "No separate compute queue" );
+
+		const int size = SampleScene.PatternSize;
+		var info = TextureInfo.Texture2D( size, size, Format.RGBA8Unorm, name: "Written on compute" );
+		info.Usage |= TextureUsage.Storage;
+		var written = Device.CreateTexture( info );
+		var reference = Device.CreateTexture( info with { Name = "Written on graphics" } );
+		var pipeline = Device.CreateComputePipeline( new ComputePipelineInfo { Shader = Device.CreateShader( LoadShader( "pattern.cs.spv" ), "pattern" ), Entry = "MainCs" } );
+
+		SyncPoint Pattern( TextureHandle texture, QueueType queue )
+		{
+			var list = Device.BeginCommandList( queue, "Pattern" );
+			list.Barrier( TextureBarrier.Transition( texture, ImageLayout.Undefined, ImageLayout.General, PipelineStage.TopOfPipe, MemoryAccess.None, PipelineStage.ComputeShader, MemoryAccess.ShaderWrite ) );
+			list.SetPipeline( pipeline );
+			list.PushConstants( new PatternConstants { Target = (uint)Device.StorageIndex( texture ), Time = 0.25f, Width = size, Height = size } );
+			list.Dispatch( size / 8, size / 8 );
+			return Device.Submit( list );
+		}
+
+		var produced = Pattern( written, QueueType.Compute );
+		Device.Wait( produced );
+		Assert.IsTrue( Device.IsComplete( produced ), "the CPU saw the compute work complete" );
+
+		var readback = Device.CreateBuffer( new BufferInfo { Size = size * size * 4, Memory = MemoryLocation.Readback, Name = "Readback" } );
+		var read = Device.BeginCommandList( QueueType.Graphics, "Read the compute queue's writes" );
+		read.Barrier( TextureBarrier.Transition( written, ImageLayout.General, ImageLayout.CopySource, PipelineStage.ComputeShader, MemoryAccess.ShaderWrite, PipelineStage.Transfer, MemoryAccess.TransferRead ) );
+		read.CopyTextureToBuffer( written, 0, 0, readback );
+		read.Barrier( new BufferBarrier { Buffer = readback, SourceStage = PipelineStage.Transfer, SourceAccess = MemoryAccess.TransferWrite, DestinationStage = PipelineStage.Host, DestinationAccess = MemoryAccess.HostRead } );
+		Device.Wait( Device.Submit( read, [produced] ) );
+		var pixels = Device.Map( readback ).ToArray();
+
+		Device.Wait( Pattern( reference, QueueType.Graphics ) );
+		var expected = ReadBack( reference, ImageLayout.General );
+		Assert.IsTrue( expected.Where( ( _, i ) => i % 4 != 3 ).Distinct().Count() > 50, "the pattern isn't one flat colour" );
+		CollectionAssert.AreEqual( expected, pixels, "the graphics queue reads what compute wrote" );
+
+		Device.Destroy( readback );
+		Device.Destroy( pipeline );
+		Device.Destroy( written );
+		Device.Destroy( reference );
+	}
+
+	/// <summary>
 	/// Barriers on the async compute queue that name graphics stages and accesses (a texture sampled by pixel and compute
 	/// shaders, a buffer read as indices) keep only what that queue has, which validation accepts.
 	/// </summary>
