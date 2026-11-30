@@ -3474,9 +3474,10 @@ public class SurfaceTests : GpuTest
 	}
 
 	/// <summary>
-	/// A draw finds its material's record without the records' lock (<see cref="SurfaceRecords.LockFreeReads"/>) where it's
-	/// current: the same offset and buffer the lock gives, through a change of the material, the records growing into a new
-	/// buffer and starting again, and only while the record is the one at the material's version.
+	/// A draw finds its material's record without the records' lock (<see cref="SurfaceRecords.LockFreeReads"/>) once it's
+	/// current: a warm lookup takes no lock and gives the offset and buffer the record was written at. The first lookup after
+	/// the material changes, the records grow into a new buffer or start again takes the lock and gives the record's new place;
+	/// the one after that takes none again.
 	/// </summary>
 	[TestMethod]
 	public void RecordsFoundWithoutTheLockAreTheLocksRecords()
@@ -3486,24 +3487,30 @@ public class SurfaceTests : GpuTest
 		var others = new List<Rock>();
 		try
 		{
-			void Same( string when )
+			// The first lookup since a move: under the lock, at the records' buffer now, and the next without it, the same
+			uint Moved( string when )
 			{
-				SurfaceRecords.LockFreeReads = false;
-				var locked = records.Offset( rock, out var lockedBuffer );
-				SurfaceRecords.LockFreeReads = true;
-				var free = records.Offset( rock, out var freeBuffer );
-				Assert.AreEqual( locked, free, $"{when}: the offset" );
-				Assert.AreEqual( lockedBuffer, freeBuffer, $"{when}: the buffer" );
-				Assert.AreEqual( records.Buffer, freeBuffer, $"{when}: the records' buffer now" );
+				var locked = records.LockedLookups;
+				var offset = records.Offset( rock, out var holder );
+				Assert.AreEqual( locked + 1, records.LockedLookups, $"{when}: the first lookup takes the lock" );
+				Assert.AreEqual( records.Buffer, holder, $"{when}: the records' buffer now" );
+				Warm( when, offset, holder );
+				return offset;
 			}
 
-			var first = records.Offset( rock );
-			Same( "written" );
+			void Warm( string when, uint offset, BufferHandle holder )
+			{
+				var locked = records.LockedLookups;
+				Assert.AreEqual( offset, records.Offset( rock, out var again ), $"{when}: a warm lookup's offset" );
+				Assert.AreEqual( holder, again, $"{when}: a warm lookup's buffer" );
+				Assert.AreEqual( locked, records.LockedLookups, $"{when}: a warm lookup takes no lock" );
+			}
+
+			var first = Moved( "written" );
 
 			rock.Tint = new Vector3( 0.2f, 0.4f, 0.6f );
-			var changed = records.Offset( rock );
+			var changed = Moved( "changed" );
 			Assert.AreNotEqual( first, changed, "a changed material's record is written again" );
-			Same( "changed" );
 
 			var before = records.Buffer;
 			for ( int i = 0; i < 12000; i++ )
@@ -3514,21 +3521,108 @@ public class SurfaceTests : GpuTest
 			}
 
 			Assert.AreNotEqual( before, records.Buffer, "the records grew into a new buffer" );
-			Same( "grown" );
+			Assert.AreEqual( changed, Moved( "grown" ), "a grown buffer keeps the record where it was" );
 
 			for ( int frame = 0; frame < SurfaceRecords.IdleFrames + 120; frame++ )
 			{
 				records.BeginFrame();
-				records.Offset( rock );
+				records.Offset( others[0] );
 			}
 
+			// Only others[0] was drawn while the records were idle: rock is written again after it
 			Assert.AreEqual( 1, records.Restarts );
-			Same( "started again" );
-			Assert.AreEqual( 0u, records.Offset( rock ), "written again at the start" );
+			Assert.AreNotEqual( 0u, Moved( "started again" ), "written again in the new buffer" );
 		}
 		finally
 		{
 			SurfaceRecords.LockFreeReads = true;
+			foreach ( var other in others ) other.Dispose();
+		}
+	}
+
+	/// <summary>
+	/// A material drawn on device A, then once on B, then on A again finds A's record without A's lock again: the lookup
+	/// under the lock points the material back at A's record. Each store's records name it by an identity of its own, so the
+	/// material keeps no other store alive.
+	/// </summary>
+	[TestMethod]
+	public void AMaterialBackOnItsFirstRecordsFindsThemWithoutTheLock()
+	{
+		using var a = new SurfaceRecords( Device );
+		using var b = new SurfaceRecords( Device );
+		using var rock = new Rock();
+
+		var atA = a.Offset( rock, out var bufferA );
+		a.Offset( rock );
+		b.Offset( rock );
+		b.Offset( rock );
+
+		var lockedA = a.LockedLookups;
+		Assert.AreEqual( atA, a.Offset( rock, out var again ), "back on A: A's record" );
+		Assert.AreEqual( bufferA, again );
+		Assert.AreEqual( lockedA + 1, a.LockedLookups, "the first lookup back on A takes A's lock" );
+		for ( int i = 0; i < 4; i++ ) Assert.AreEqual( atA, a.Offset( rock ) );
+		Assert.AreEqual( lockedA + 1, a.LockedLookups, "and the ones after take none" );
+		Assert.IsFalse( typeof( SurfaceRecords.Written ).GetField( nameof( SurfaceRecords.Written.Owner ) ).FieldType.IsAssignableTo( typeof( SurfaceRecords ) ), "a record names its store by an identity, not the store" );
+	}
+
+	/// <summary>
+	/// Draws on several threads find a material's record, mostly without the lock, while another thread's materials grow the
+	/// records into new buffers again and again: every offset and buffer a draw is given holds that material's record.
+	/// </summary>
+	[TestMethod]
+	[Timeout( 60_000 )]
+	public void ParallelReadersFindTheirRecordsWhileTheRecordsGrow()
+	{
+		using var records = new SurfaceRecords( Device );
+		using var rock = new Rock { Tint = new Vector3( 0.25f, 0.5f, 0.75f ) };
+		var others = new List<Rock>();
+		try
+		{
+			var offset = records.Offset( rock, out var holder );
+			var expected = Device.Map( holder ).Slice( (int)offset, rock.RecordSize ).ToArray();
+			var grows = records.Grows;
+			var lockedBefore = records.LockedLookups;
+			const int writes = 40000;
+
+			var stop = 0;
+			var wrong = 0;
+			long reads = 0;
+			var readers = new List<System.Threading.Thread>();
+			for ( int r = 0; r < 4; r++ )
+			{
+				readers.Add( new System.Threading.Thread( () =>
+				{
+					while ( System.Threading.Volatile.Read( ref stop ) == 0 )
+					{
+						var at = records.Offset( rock, out var buffer );
+						if ( !Device.Map( buffer ).Slice( (int)at, expected.Length ).SequenceEqual( expected ) ) System.Threading.Interlocked.Increment( ref wrong );
+						System.Threading.Interlocked.Increment( ref reads );
+					}
+				} ) );
+			}
+
+			foreach ( var reader in readers ) reader.Start();
+
+			// Grows the records several times over, no frame passing, so no buffer they moved out of goes meanwhile
+			for ( int i = 0; i < writes; i++ )
+			{
+				var other = new Rock { Tint = new Vector3( i / (float)writes, 0.5f, 0.5f ) };
+				others.Add( other );
+				records.Offset( other );
+			}
+
+			System.Threading.Volatile.Write( ref stop, 1 );
+			foreach ( var reader in readers ) reader.Join();
+
+			Assert.IsTrue( records.Grows - grows >= 3, $"the records grew {records.Grows - grows} times" );
+			Assert.IsTrue( reads > 1000, $"{reads} reads" );
+			Assert.AreEqual( 0, wrong, $"{wrong} of {reads} reads found other bytes than the material's record" );
+			var readersLocked = records.LockedLookups - lockedBefore - writes;
+			Assert.IsTrue( readersLocked < reads / 2, $"most reads took no lock: {readersLocked} of {reads}" );
+		}
+		finally
+		{
 			foreach ( var other in others ) other.Dispose();
 		}
 	}

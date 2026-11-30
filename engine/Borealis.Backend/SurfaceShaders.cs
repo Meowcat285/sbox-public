@@ -1897,7 +1897,8 @@ internal sealed class SurfaceRecords( Device gpu ) : IDisposable
 	/// </summary>
 	internal sealed class Written
 	{
-		public SurfaceRecords Owner;
+		/// <summary>The records' <see cref="identity"/>: not the records themselves, which a material drawn on another device then kept.</summary>
+		public object Owner;
 		public int Sequence;
 		public int Version;
 		public uint Offset;
@@ -1925,6 +1926,9 @@ internal sealed class SurfaceRecords( Device gpu ) : IDisposable
 
 	Place place = new( default, 0 );
 
+	/// <summary>What this store's records name as their owner (<see cref="Written.Owner"/>).</summary>
+	readonly object identity = new();
+
 	/// <summary>
 	/// Draws find a material's current record without the lock (on: the default), or take the lock for every draw (off), for
 	/// the benchmark's comparison.
@@ -1939,7 +1943,7 @@ internal sealed class SurfaceRecords( Device gpu ) : IDisposable
 	{
 		offset = 0;
 		holder = default;
-		if ( Volatile.Read( ref material.RecordSlot ) is not Written known || known.Owner != this ) return false;
+		if ( Volatile.Read( ref material.RecordSlot ) is not Written known || known.Owner != identity ) return false;
 		var now = Volatile.Read( ref place );
 		var before = Volatile.Read( ref known.Sequence );
 		if ( (before & 1) != 0 ) return false;
@@ -1989,12 +1993,16 @@ internal sealed class SurfaceRecords( Device gpu ) : IDisposable
 		lock ( written )
 		{
 			if ( asked != 0 ) LockWaitTicks += System.Diagnostics.Stopwatch.GetTimestamp() - asked;
+			LockedLookups++;
 			var version = material.Version;
 			if ( written.TryGetValue( material, out var known ) && known.Version == version )
 			{
 				known.Frame = frame;
 				holder = buffer;
 				if ( known.Generation != place.Generation ) known.Set( version, known.Offset, place.Generation );
+
+				// Drawn on another device's records since: this one's record is the one its next draws here find without the lock
+				if ( !ReferenceEquals( Volatile.Read( ref material.RecordSlot ), known ) ) Volatile.Write( ref material.RecordSlot, known );
 				return known.Offset;
 			}
 
@@ -2010,9 +2018,10 @@ internal sealed class SurfaceRecords( Device gpu ) : IDisposable
 			BytesWritten += bytes;
 			if ( known is null )
 			{
-				known = written[material] = new Written { Owner = this };
-				Volatile.Write( ref material.RecordSlot, known );
+				known = written[material] = new Written { Owner = identity };
 			}
+
+			if ( !ReferenceEquals( Volatile.Read( ref material.RecordSlot ), known ) ) Volatile.Write( ref material.RecordSlot, known );
 
 			known.Set( version, offset, place.Generation );
 			known.Bytes = bytes;
@@ -2095,6 +2104,9 @@ internal sealed class SurfaceRecords( Device gpu ) : IDisposable
 
 	/// <summary>Stopwatch ticks threads waited to take the records' lock while <see cref="TimeLock"/> is on, for benchmarks.</summary>
 	internal long LockWaitTicks { get; private set; }
+
+	/// <summary>Lookups that took the lock (not found current without it, <see cref="TryCurrent"/>), for tests.</summary>
+	internal long LockedLookups { get; private set; }
 
 	/// <summary>Times the records started again in a smaller buffer, for tests.</summary>
 	internal int Restarts { get; private set; }

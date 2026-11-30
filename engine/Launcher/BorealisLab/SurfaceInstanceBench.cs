@@ -14,7 +14,8 @@ namespace Sandbox.BorealisLab;
 /// animated (every instance's tint set every frame) and copied (an eighth of the instances replaced by new copies every
 /// frame), each classic and GPU-driven. Prints per frame: <c>Render()</c> CPU ms, GPU ms (the frame's span of timed scopes),
 /// and for classic draws the surface records' bytes written, bytes copied by growth, growths and restarts, and the time
-/// recording threads waited for the records' lock. <c>-compare-lock</c> runs classic draws finding their records with and
+/// recording threads waited for the records' lock (only with <c>-lock-wait</c>, which slows the locked lookups it times, so
+/// CPU times are compared without it). <c>-compare-lock</c> runs classic draws finding their records with and
 /// without the lock (<see cref="SurfaceRecords.LockFreeReads"/>) too. See docs/reference/borealis-materials.md.
 /// </summary>
 internal static class SurfaceInstanceBench
@@ -153,7 +154,8 @@ internal static class SurfaceInstanceBench
 				foreach ( var workload in Enum.GetValues<Workload>() ) Frames( workload, 20 );
 			}
 
-			SurfaceRecords.TimeLock = true;
+			// Timing the lock costs the locked lookups alone (two timestamps under the lock): only in a pass of its own, -lock-wait
+			SurfaceRecords.TimeLock = Args.Has( "-lock-wait" );
 			var lockFree = Args.Has( "-compare-lock" ) ? new[] { true, false } : new[] { SurfaceRecords.LockFreeReads };
 			Console.WriteLine( "path | reads | workload | CPU ms/frame | GPU ms/frame | record KB written/frame | KB copied by growth/frame | growths | restarts | lock wait ms/frame | records MB" );
 			for ( int run = 0; run < runs; run++ )
