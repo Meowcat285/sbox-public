@@ -2124,7 +2124,10 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 			info = gpu.InfoOf( backing.Handle );
 		}
 
-		if ( DataFormatOf( texture.ImageFormat ) != info.Format ) return false;
+		// A compressed texture (DXT3 as BC2) takes its own blocks; its mips past the first can't be made from them on the device
+		if ( UploadFormatOf( texture.ImageFormat ) != info.Format ) return false;
+		var compressed = info.Format.IsCompressed();
+		if ( compressed && info.Mips > 1 ) return false;
 
 		// A volume takes every slice at once (CommandList.CopyBufferToTexture), so only an update of all of them; anything
 		// else takes layers within its own (a 2D texture has one)
@@ -2137,7 +2140,10 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		height = height > 0 ? height : info.Height;
 		if ( slices > 1 && (x != 0 || y != 0 || width != info.Width || height != info.Height) ) return false;
 		if ( x + width > info.Width || y + height > info.Height ) return false;
-		var layerSize = width * height * slices * info.Format.BytesPerBlock();
+
+		// Whole blocks: from a block's corner, to a block's or the texture's edge
+		if ( compressed && (x % 4 != 0 || y % 4 != 0 || (width % 4 != 0 && x + width != info.Width) || (height % 4 != 0 && y + height != info.Height)) ) return false;
+		var layerSize = info.Format.RowPitch( width ) * info.Format.Rows( height ) * slices;
 		var size = layerSize * layers;
 		if ( data.Length < size ) return false;
 
@@ -3600,16 +3606,15 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	//
 
 	/// <summary>
-	/// A mip of a texture's backing as bytes, in its Borealis.Gpu format, after everything submitted so far.
+	/// A mip of a texture's backing as bytes (every slice of a volume's, one after another), in its Borealis.Gpu format, after
+	/// everything submitted so far.
 	/// </summary>
 	public byte[] ReadBytes( Texture texture, int mip = 0 )
 	{
 		FromMain();
 		var handle = TextureOf( texture );
 		var info = gpu.InfoOf( handle );
-		var width = Math.Max( info.Width >> mip, 1 );
-		var height = Math.Max( info.Height >> mip, 1 );
-		var size = info.Format.RowPitch( width ) * info.Format.Rows( height );
+		if ( ReadbackBytes( info, mip ) is not { } size ) throw new NotSupportedException( $"Reading back {info.Width}x{info.Height}x{info.Depth} {info.Format}: past what one readback holds" );
 		var readback = AcquirePixelReadback( size, out var kept );
 		try
 		{
@@ -3663,7 +3668,8 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		var info = gpu.InfoOf( handle );
 		if ( info.Format is not (GpuFormat.RGBA8Unorm or GpuFormat.RGBA8Srgb) ) throw new NotSupportedException( $"Reading {info.Format} back" );
 
-		var readback = AcquirePixelReadback( (long)info.Width * info.Height * 4, out var kept );
+		// The copy writes every slice of a volume: the buffer holds them, the first is read
+		var readback = AcquirePixelReadback( CopyBytes( info ), out var kept );
 		try
 		{
 			var bytes = ReadTextureToBuffer( handle, readback );

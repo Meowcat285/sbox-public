@@ -22,7 +22,7 @@ internal sealed partial class BorealisGpuRenderBackend
 		if ( format == GpuFormat.Unknown ) return null;
 
 		// A device that can't sample a compressed format (no BC support) takes it as it took formats with no form here
-		if ( format.IsCompressed() && !gpu.Supports( format, TextureUsage.Sampled ) ) return null;
+		if ( format.IsCompressed() && !CanSample( format ) ) return null;
 
 		var desc = texture.Desc;
 		var volume = desc.m_nFlags.Contains( NativeEngine.RuntimeTextureSpecificationFlags.TSPEC_VOLUME_TEXTURE );
@@ -155,6 +155,14 @@ internal sealed partial class BorealisGpuRenderBackend
 		TextureDimension.TextureCube or TextureDimension.TextureCubeArray => 6 * Math.Max( info.Layers, 1 ),
 		_ => Math.Max( info.Layers, 1 ),
 	};
+
+	/// <summary>
+	/// Whether the device samples textures in a format, as the tests have it (one that can't sample BC formats), or as the
+	/// device says.
+	/// </summary>
+	internal Func<GpuFormat, bool> SampledFormats { get; set; }
+
+	bool CanSample( GpuFormat format ) => SampledFormats?.Invoke( format ) ?? gpu.Supports( format, TextureUsage.Sampled );
 
 	/// <summary>The Borealis.Gpu form of an engine format data can be uploaded in as it is, compressed ones too, or Unknown.</summary>
 	static GpuFormat UploadFormatOf( ImageFormat format ) => format switch

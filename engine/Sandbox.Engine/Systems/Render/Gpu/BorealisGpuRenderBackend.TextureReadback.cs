@@ -41,8 +41,9 @@ internal sealed partial class BorealisGpuRenderBackend
 		if ( pixel <= 0 ) return false;
 		stride = stride > 0 ? stride : destination.w * pixel;
 
-		long sliceBytes = info.Format.IsDepth() ? (long)width * height * read.Texel : (long)info.Format.RowPitch( width ) * info.Format.Rows( height );
-		var size = sliceBytes * (volume ? slices : 1);
+		var size = CopyBytes( info, mip );
+		var sliceBytes = size / (volume ? slices : 1);
+		if ( sliceBytes > int.MaxValue ) return false;
 
 		var readback = AcquirePixelReadback( size, out var kept );
 		try
@@ -117,11 +118,22 @@ internal sealed partial class BorealisGpuRenderBackend
 	}
 
 	/// <summary>
-	/// Bytes a copy of mip 0 to a buffer writes (<see cref="Borealis.Gpu.CommandList.CopyTextureToBuffer"/>): rows tightly packed, of blocks
-	/// when compressed (a part block rounds up), every slice of a volume.
+	/// Bytes a copy of one mip of one layer to a buffer writes (<see cref="Borealis.Gpu.CommandList.CopyTextureToBuffer"/>):
+	/// rows tightly packed, of blocks when compressed (a part block rounds up), a depth backing's depth alone
+	/// (<see cref="ReadFormatOf"/>: four bytes a texel for D32S8, not eight), every slice of a volume. In long: a large
+	/// volume's are past int.
 	/// </summary>
-	internal static int ReadbackBytes( in TextureInfo info )
-		=> info.Format.RowPitch( info.Width ) * info.Format.Rows( info.Height ) * (info.Dimension == TextureDimension.Texture3D ? Math.Max( info.Depth, 1 ) : 1);
+	internal static long CopyBytes( in TextureInfo info, int mip = 0 )
+	{
+		int width = Math.Max( info.Width >> mip, 1 ), height = Math.Max( info.Height >> mip, 1 );
+		var slice = info.Format.IsDepth()
+			? (long)width * height * (ReadFormatOf( info.Format )?.Texel ?? info.Format.BytesPerBlock())
+			: (long)info.Format.RowPitch( width ) * info.Format.Rows( height );
+		return slice * (info.Dimension == TextureDimension.Texture3D ? Math.Max( info.Depth >> mip, 1 ) : 1);
+	}
+
+	/// <summary>The bytes of a readback of one mip (<see cref="CopyBytes"/>), or null past what one buffer read back here can hold.</summary>
+	internal static int? ReadbackBytes( in TextureInfo info, int mip = 0 ) => CopyBytes( info, mip ) is var bytes && bytes <= int.MaxValue ? (int)bytes : null;
 
 	/// <summary>
 	/// Read mip 0 of <paramref name="texture"/> back without waiting: copied to a readback buffer at this point of the block
@@ -133,7 +145,11 @@ internal sealed partial class BorealisGpuRenderBackend
 		_ = Recording;
 		var handle = TextureOf( texture );
 		var info = gpu.InfoOf( handle );
-		var size = ReadbackBytes( info );
+		if ( ReadbackBytes( info ) is not { } size )
+		{
+			Log.Warning( $"Can't read back {texture.ResourceName ?? "a texture"}: {info.Width}x{info.Height}x{info.Depth} {info.Format} is past what one readback holds" );
+			return;
+		}
 
 		if ( size != textureReadSize )
 		{

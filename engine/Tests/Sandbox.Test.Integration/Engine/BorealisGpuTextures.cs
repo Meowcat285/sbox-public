@@ -393,6 +393,104 @@ public class BorealisGpuTexturesTest
 	}
 
 	/// <summary>
+	/// A DXT3 texture's blocks replaced with <see cref="Texture.Update(ReadOnlySpan{byte}, int, int, int, int)"/> keep their
+	/// BC2 backing and read back as written; a write that isn't whole blocks is refused. The update used to be checked against
+	/// the uncompressed formats, refused, and the backing let go.
+	/// </summary>
+	[TestMethod]
+	public void Dxt3UpdatesKeepTheirBacking()
+	{
+		RequireVulkan();
+		using var borealis = BorealisGpuRenderBackend.Create( validation: true );
+		var previous = RenderBackend.Default;
+		RenderBackend.SetDefault( borealis );
+		try
+		{
+			// 8x4: two blocks, each alpha 15 with red endpoints, then the second replaced by one of alpha 0 and blue
+			var data = new byte[32];
+			data.AsSpan( 0, 8 ).Fill( 0xFF );
+			data.AsSpan( 16, 8 ).Fill( 0xFF );
+			BitConverter.TryWriteBytes( data.AsSpan( 8 ), (ushort)0xF800 );
+			BitConverter.TryWriteBytes( data.AsSpan( 24 ), (ushort)0xF800 );
+			using var texture = Texture.Create( 8, 4, ImageFormat.DXT3 ).WithData( data ).Finish();
+			var handle = borealis.TextureOf( texture );
+
+			var block = new byte[16];
+			BitConverter.TryWriteBytes( block.AsSpan( 8 ), (ushort)0x001F );
+			BitConverter.TryWriteBytes( block.AsSpan( 10 ), (ushort)0x001F );
+			texture.Update( block, 4, 0, 4, 4 );
+			Assert.AreEqual( handle, borealis.TextureOf( texture ), "the same backing" );
+			Assert.AreEqual( Borealis.Gpu.Format.BC2Unorm, borealis.Device.InfoOf( handle ).Format );
+
+			var expected = data.ToArray();
+			block.CopyTo( expected, 16 );
+			CollectionAssert.AreEqual( expected, borealis.ReadBytes( texture ), "the second block replaced, the first kept" );
+			Assert.IsFalse( borealis.Update( texture, block, 2, 0, 0, 4, 4, 1 ), "not from a block's corner" );
+		}
+		finally
+		{
+			RenderBackend.SetDefault( previous );
+		}
+
+		Assert.AreEqual( 0, borealis.ValidationErrors );
+	}
+
+	/// <summary>
+	/// On a device that can't sample BC formats a DXT3 texture isn't uploaded as BC2: it draws as before, the transparent 1x1
+	/// stand-in a texture with nothing readable gets.
+	/// </summary>
+	[TestMethod]
+	public void Dxt3OnADeviceWithoutBcIsTheStandIn()
+	{
+		RequireVulkan();
+		using var borealis = BorealisGpuRenderBackend.Create( validation: true );
+		borealis.SampledFormats = format => !Borealis.Gpu.Formats.IsCompressed( format );
+		var previous = RenderBackend.Default;
+		RenderBackend.SetDefault( borealis );
+		try
+		{
+			using var texture = Texture.Create( 4, 4, ImageFormat.DXT3 ).WithData( new byte[16] { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0xF8, 0, 0xF8, 0, 0, 0, 0 } ).Finish();
+			var info = borealis.Device.InfoOf( borealis.TextureOf( texture ) );
+			Assert.AreEqual( Borealis.Gpu.Format.RGBA8Unorm, info.Format, "not BC2" );
+			Assert.AreEqual( (1, 1), (info.Width, info.Height), "the stand-in's size" );
+			CollectionAssert.AreEqual( new byte[4], borealis.ReadBytes( texture ), "transparent" );
+		}
+		finally
+		{
+			RenderBackend.SetDefault( previous );
+		}
+
+		Assert.AreEqual( 0, borealis.ValidationErrors );
+	}
+
+	/// <summary>
+	/// A volume reads back whole: <see cref="BorealisGpuRenderBackend.ReadBytes"/> holds every slice, each its own bytes, as
+	/// the copy writes them; it was sized for one slice.
+	/// </summary>
+	[TestMethod]
+	public void VolumesReadBackEverySlice()
+	{
+		RequireVulkan();
+		using var borealis = BorealisGpuRenderBackend.Create( validation: true );
+		var previous = RenderBackend.Default;
+		RenderBackend.SetDefault( borealis );
+		try
+		{
+			const int size = 4, slices = 3;
+			var data = new byte[size * size * 4 * slices];
+			for ( int i = 0; i < data.Length; i++ ) data[i] = (byte)(i / (size * size * 4) * 64 + i % 64);
+			using var texture = Texture.CreateVolume( size, size, slices ).WithData( data ).Finish();
+			CollectionAssert.AreEqual( data, borealis.ReadBytes( texture ), "every slice" );
+		}
+		finally
+		{
+			RenderBackend.SetDefault( previous );
+		}
+
+		Assert.AreEqual( 0, borealis.ValidationErrors );
+	}
+
+	/// <summary>
 	/// With the device the process's, reading a texture back - at once or asynchronously - reads the device's copy.
 	/// </summary>
 	[TestMethod]
