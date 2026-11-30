@@ -38,7 +38,8 @@ internal static class MeshoptLibrary
 				if ( File.Exists( path ) && NativeLibrary.TryLoad( path, out handle ) ) return handle;
 			}
 
-			return handle = IntPtr.Zero;
+			// The launcher puts the engine's native folder on the library search path: load by name as a last resort
+			return NativeLibrary.TryLoad( file, out handle ) ? handle : handle = IntPtr.Zero;
 		}
 	}
 
@@ -54,10 +55,13 @@ internal static class MeshoptLibrary
 	{
 		if ( !string.IsNullOrEmpty( Directory ) ) yield return Directory;
 
-		// game/bin/managed beside game/bin/<platform>, and any game folder above the application (the tests' output)
+		// The engine's native folder is bin/<platform> under the game root, as the launcher and NetCore use it: the install's root
+		// on Steam (sbox/bin/win64), the game folder in a checkout (game/bin/win64). Then the checkout's game folder above the
+		// application (the tests' output) and a platform folder beside it
 		var native = OperatingSystem.IsWindows() ? "win64" : OperatingSystem.IsMacOS() ? "osxarm64" : "linuxsteamrt64";
 		for ( var dir = new DirectoryInfo( AppContext.BaseDirectory ); dir is not null; dir = dir.Parent )
 		{
+			yield return Path.Combine( dir.FullName, "bin", native );
 			yield return Path.Combine( dir.FullName, native );
 			yield return Path.Combine( dir.FullName, "game", "bin", native );
 		}
