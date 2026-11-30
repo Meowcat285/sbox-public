@@ -17,14 +17,16 @@ public class StackedCameraOutputFusionTests
 	/// <summary>
 	/// A background camera clears an empty scene to one colour; a camera over it, drawing nothing, desaturates in its
 	/// AfterPostProcess stage. The output copy took that run into its own draw of the front camera's frame alone, so the
-	/// background kept its colour. Mirrored, the run draws in its stage over the composited output (a uniform picture
-	/// mirrors to itself): the reference.
+	/// background kept its colour. The reference is the same view with the output copy's uber post draw off
+	/// (<see cref="PostProcessSystem.UberOutput"/>): the run draws in its stage over the composited output, a gray made from the
+	/// background's colour, not black.
 	/// </summary>
 	[TestMethod]
 	public void FusedAndUnfusedStackedCamerasMatch()
 	{
 		TestGraphics.Require();
 		var oldEnable = PostProcessSystem.EnablePostProcess;
+		var oldUber = PostProcessSystem.UberOutput;
 		PostProcessSystem.EnablePostProcess = true;
 		var scene = new Scene();
 		using var scope = scene.Push();
@@ -40,28 +42,33 @@ public class StackedCameraOutputFusionTests
 			front.Priority = back.Priority + 1;
 			front.GameObject.Components.Create<ColorAdjustments>().Saturation = 0;
 
-			Color32 Render( bool mirrored )
+			Color32 Render( bool uber, bool withFront = true )
 			{
+				PostProcessSystem.UberOutput = uber;
 				Application.FrameCount++;
 				scene.GameTick( 1.0 / 60 );
 				scene.PreRender();
 				var setup = new ViewSetup { EnablePostprocessing = true, EnableUI = false, EnableDebugOverlays = false };
 				Assert.IsTrue( back.RenderToTexture( target, setup ) );
-				Assert.IsTrue( front.RenderToTexture( target, setup with { FlipX = mirrored, FlipY = mirrored } ) );
+				if ( withFront ) Assert.IsTrue( front.RenderToTexture( target, setup ) );
 				Graphics.FlushGPU();
 				return target.GetPixels()[Size / 2 * Size + Size / 2];
 			}
 
-			var unfused = Render( mirrored: true );
-			var fused = Render( mirrored: false );
+			var background = Render( uber: true, withFront: false );
+			var unfused = Render( uber: false );
+			var fused = Render( uber: true );
 
-			Assert.IsTrue( Math.Abs( unfused.r - unfused.b ) <= 2, $"the front camera's run desaturates the background it draws over: {unfused}" );
-			Assert.IsTrue( Math.Abs( fused.r - unfused.r ) <= 2 && Math.Abs( fused.g - unfused.g ) <= 2 && Math.Abs( fused.b - unfused.b ) <= 2,
+			Assert.IsTrue( background.r > background.g + 40 && background.g > background.b + 20, $"the background camera's colour: {background}" );
+			Assert.IsTrue( Math.Abs( unfused.r - unfused.g ) <= 2 && Math.Abs( unfused.g - unfused.b ) <= 2, $"the front camera's run desaturates the background it draws over: {unfused}" );
+			Assert.IsTrue( unfused.r >= background.b - 2 && unfused.r <= background.r + 2, $"a gray of the background {background}, not black: {unfused}" );
+			Assert.IsTrue( Math.Abs( fused.r - unfused.r ) <= 2 && Math.Abs( fused.g - unfused.g ) <= 2 && Math.Abs( fused.b - unfused.b ) <= 2 && Math.Abs( fused.a - unfused.a ) <= 2,
 				$"fused {fused}, unfused {unfused}" );
 		}
 		finally
 		{
 			PostProcessSystem.EnablePostProcess = oldEnable;
+			PostProcessSystem.UberOutput = oldUber;
 			scene.Destroy();
 		}
 	}
