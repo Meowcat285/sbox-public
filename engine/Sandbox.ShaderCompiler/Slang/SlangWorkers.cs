@@ -7,12 +7,26 @@ namespace Sandbox.ShaderCompiler.Slang;
 /// The threads Slang compiles on: one per session (<see cref="SlangApi.MaxSessions"/>), below normal priority so a game's
 /// own threads come first, made on first use. Each job is one Slang request; a job never waits for another, so callers
 /// can wait for their jobs from any thread. Urgent jobs (a compile something waits for, <see cref="CompilePriority"/>)
-/// run before background ones (warming), oldest first.
+/// run before background ones (warming), oldest first. A thread with nothing to do for <see cref="IdleTimeout"/> destroys an
+/// idle session and ends, down to one thread and session, so a game's compiles don't keep every session's memory for good;
+/// the next burst makes them again.
 /// </summary>
 internal static class SlangWorkers
 {
 	static readonly List<(Action Job, CompilePriority Priority)> queue = new();
 	static int threads, waiting;
+
+	/// <summary>How long a compile thread waits for a job before it ends (all but the last).</summary>
+	internal static TimeSpan IdleTimeout { get; set; } = TimeSpan.FromSeconds( 30 );
+
+	/// <summary>Compile threads alive now, for tests.</summary>
+	internal static int Threads
+	{
+		get
+		{
+			lock ( queue ) return threads;
+		}
+	}
 
 	/// <summary>Run <paramref name="job"/> on a compile thread, in the order <paramref name="priority"/> (null: urgent) puts it.</summary>
 	public static Task<T> Run<T>( Func<T> job, CompilePriority priority )
@@ -39,7 +53,9 @@ internal static class SlangWorkers
 		{
 			queue.Add( (job, priority) );
 			if ( waiting > 0 ) Monitor.Pulse( queue );
-			else if ( threads < SlangApi.MaxSessions )
+
+			// More jobs queued than threads waiting for them (a burst after the threads went down to one): another thread
+			if ( queue.Count > waiting && threads < SlangApi.MaxSessions )
 			{
 				threads++;
 				start = true;
@@ -61,8 +77,17 @@ internal static class SlangWorkers
 				while ( queue.Count == 0 )
 				{
 					waiting++;
-					Monitor.Wait( queue );
+					var woken = Monitor.Wait( queue, IdleTimeout );
 					waiting--;
+					if ( woken || queue.Count > 0 ) continue;
+
+					// Nothing to do for a while: a session goes, destroyed on this thread so its memory is this thread's to give
+					// back as it ends. Not while anything compiles; the last thread stays, and takes any session left over
+					if ( SlangApi.DestroyIdle( keep: 1 ) && threads > 1 )
+					{
+						threads--;
+						return;
+					}
 				}
 
 				var next = queue.FindIndex( q => q.Priority is null || q.Priority.Urgent );

@@ -20,7 +20,11 @@ internal static unsafe class SlangApi
 	static readonly Stack<IntPtr> idle = new();
 	static int sessions;
 
+	/// <summary>Sessions rented out or being made: while any are, none is destroyed (<see cref="DestroyIdle"/>).</summary>
+	static int busy;
+
 	public static delegate* unmanaged< byte*, IntPtr > CreateSession;
+	public static delegate* unmanaged< IntPtr, void > DestroySession;
 	public static delegate* unmanaged< IntPtr, IntPtr > CreateCompileRequest;
 	public static delegate* unmanaged< IntPtr, void > DestroyCompileRequest;
 	public static delegate* unmanaged< IntPtr, IntPtr, void > SetFileSystem;
@@ -81,12 +85,18 @@ internal static unsafe class SlangApi
 		{
 			while ( true )
 			{
-				if ( idle.Count > 0 ) return idle.Pop();
+				if ( idle.Count > 0 )
+				{
+					busy++;
+					return idle.Pop();
+				}
+
 				if ( sessions < MaxSessions ) break;
 				System.Threading.Monitor.Wait( idle );
 			}
 
 			sessions++;
+			busy++;
 		}
 
 		var made = CreateSession( null );
@@ -94,10 +104,38 @@ internal static unsafe class SlangApi
 		lock ( idle )
 		{
 			sessions--;
+			busy--;
 			System.Threading.Monitor.Pulse( idle );
 		}
 
 		throw new InvalidOperationException( "Slang didn't create a session" );
+	}
+
+	/// <summary>Global sessions alive now, rented or idle, for tests and reports.</summary>
+	public static int Sessions
+	{
+		get
+		{
+			lock ( idle ) return sessions;
+		}
+	}
+
+	/// <summary>
+	/// Destroy one idle session, on the calling thread, if more than <paramref name="keep"/> exist and no session is in use
+	/// or being made; whether one was. Slang's sessions share state that isn't safe to tear down while another compiles, so
+	/// nothing is rented meanwhile (a rent waits). A compile thread that's going away calls this, so the session's memory (its
+	/// core module, a few hundred MB) goes back to Slang's allocator from a thread that then exits, which lets the allocator
+	/// give it back to the system.
+	/// </summary>
+	public static bool DestroyIdle( int keep )
+	{
+		lock ( idle )
+		{
+			if ( sessions <= keep || idle.Count == 0 || busy > 0 ) return false;
+			DestroySession( idle.Pop() );
+			sessions--;
+			return true;
+		}
 	}
 
 	/// <summary>Give back a session <see cref="Rent"/> gave, for the next compile.</summary>
@@ -106,6 +144,7 @@ internal static unsafe class SlangApi
 		lock ( idle )
 		{
 			idle.Push( session );
+			busy--;
 			System.Threading.Monitor.Pulse( idle );
 		}
 	}
@@ -138,9 +177,25 @@ internal static unsafe class SlangApi
 			var name = OperatingSystem.IsWindows() ? "slang.dll" : OperatingSystem.IsMacOS() ? "libslang.dylib" : "libslang.so";
 			var path = Path.Combine( directory, name );
 			if ( !File.Exists( path ) ) throw new FileNotFoundException( $"The engine's Slang isn't at {path}", path );
-			library = NativeLibrary.Load( path );
 
-			CreateSession = (delegate* unmanaged< byte*, IntPtr >)Export( "spCreateSession" );
+			// Slang's allocator (mimalloc, in slang-compiler, which loads as the exports below resolve) reads its options from
+			// the environment as it loads. Memory it frees is otherwise given back to the system only when a later allocation
+			// or free gets round to it, which never comes once the compile threads go quiet: give it back as it's freed.
+			// Only while Slang loads, and only when nothing has chosen otherwise.
+			const string PurgeDelay = "MIMALLOC_PURGE_DELAY";
+			var setPurge = Environment.GetEnvironmentVariable( PurgeDelay ) is null;
+			if ( setPurge ) Environment.SetEnvironmentVariable( PurgeDelay, "0" );
+			try
+			{
+				library = NativeLibrary.Load( path );
+				CreateSession = (delegate* unmanaged< byte*, IntPtr >)Export( "spCreateSession" );
+				DestroySession = (delegate* unmanaged< IntPtr, void >)Export( "spDestroySession" );
+			}
+			finally
+			{
+				if ( setPurge ) Environment.SetEnvironmentVariable( PurgeDelay, null );
+			}
+
 			CreateCompileRequest = (delegate* unmanaged< IntPtr, IntPtr >)Export( "spCreateCompileRequest" );
 			DestroyCompileRequest = (delegate* unmanaged< IntPtr, void >)Export( "spDestroyCompileRequest" );
 			SetFileSystem = (delegate* unmanaged< IntPtr, IntPtr, void >)Export( "spSetFileSystem" );

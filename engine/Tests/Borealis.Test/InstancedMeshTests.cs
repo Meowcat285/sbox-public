@@ -180,6 +180,59 @@ public class InstancedMeshTests
 	}
 
 	/// <summary>
+	/// Placements added every frame, as clutter adds a tile's at a time while it streams in, on both paths: the object's old
+	/// run is given back when it asks for a longer one, so the kept entries stay near one run's length rather than growing
+	/// by a run per frame until the old ones are swept, and a run of another length can take the freed slots.
+	/// </summary>
+	[TestMethod]
+	[DataRow( false )]
+	[DataRow( true )]
+	public void InstancesAddedEveryFrameKeepOneRun( bool resident )
+	{
+		using var _ = ResidentMeshes( resident );
+		var world = new RenderWorld();
+		static Transform[] Placements( int count )
+		{
+			var placements = new Transform[count];
+			for ( int i = 0; i < count; i++ ) placements[i] = new Transform( new Vector3( 10 + (i % 64) * 0.5f, i / 64, 0 ) );
+			return placements;
+		}
+
+		var obj = Instances( Placements( 64 ) );
+		world.Add( obj );
+		using var system = new RenderSystem { DepthPrepass = false };
+		Borealis.Shadows.ShadowMapper.ResetCache();
+		var view = LookingDownX();
+
+		const int Frames = 200;
+		for ( int frame = 0; frame < Frames; frame++ )
+		{
+			obj.SetInstances( Placements( 64 + frame * 4 ), default );
+			CollectAndPrepare( system, world, view );
+		}
+
+		CollectAndPrepare( system, world, view );
+		var run = obj.RunLength;
+		Assert.IsTrue( system.Transforms.KeptCapacity < 4 * run, $"kept entries {system.Transforms.KeptCapacity} for one run of {run}" );
+		AssertDrawn( 64 + (Frames - 1) * 4 );
+
+		// Fewer again: the run shrinks in place of the freed slots, and nothing more is made
+		var capacity = system.Transforms.KeptCapacity;
+		obj.SetInstances( Placements( 100 ), default );
+		CollectAndPrepare( system, world, view );
+		CollectAndPrepare( system, world, view );
+		Assert.AreEqual( capacity, system.Transforms.KeptCapacity, "the shorter run fits in what was given back" );
+		AssertDrawn( 100 );
+
+		// Resident: a member per placement in its group; on the CPU the view culls them, so some draw
+		void AssertDrawn( int placements )
+		{
+			if ( resident ) Assert.AreEqual( placements, system.GetFeature<AggregateRenderFeature>().ResidentFor( system.MainPass ).MeshGroups.Single().Owner.Count, "a member per placement" );
+			else Assert.IsTrue( DrawnX( system, system.MainPass, 2 ).Sum( l => l.Count ) > 0, "the view draws them" );
+		}
+	}
+
+	/// <summary>
 	/// What the mesh feature drew a view's instances from: each placement's x and packed tint, as its transform entry says.
 	/// </summary>
 	static Dictionary<float, uint> DrawnTints( RenderSystem system )

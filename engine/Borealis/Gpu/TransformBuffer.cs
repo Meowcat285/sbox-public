@@ -134,11 +134,11 @@ internal sealed class TransformBuffer : IDisposable
 	/// </summary>
 	readonly List<(RenderObject Owner, int Index, int Count)> wantedRuns = new();
 
-	/// <summary>Runs given back, by length, for another of the same length.</summary>
-	readonly Dictionary<int, Stack<int>> freeRuns = new();
-
-	/// <summary>Kept slots made for runs and not yet taken by one: [reserve, reserveEnd).</summary>
-	int reserve, reserveEnd;
+	/// <summary>
+	/// Kept slots runs can take, as ranges in slot order, neighbours merged: runs given back and the slots made for runs. A run
+	/// takes the smallest range it fits in, and what's left of that stays free.
+	/// </summary>
+	readonly List<(int Start, int Length)> freeRanges = new();
 
 	// Slots no one has, as a stack
 	int[] free = [];
@@ -232,12 +232,20 @@ internal sealed class TransformBuffer : IDisposable
 
 		ref var keep = ref keptByIndex[index];
 		var slot = keep.Slot;
-		if ( count > 0 && (uint)slot < (uint)keptCapacity && owners[slot] == obj && runs[slot] == count )
+		if ( (uint)slot < (uint)keptCapacity && owners[slot] == obj && runs[slot] > 0 )
 		{
-			write = keep.Version != version;
-			keep.Version = version;
-			used[slot] = frame;
-			return slot;
+			if ( runs[slot] == count )
+			{
+				write = keep.Version != version;
+				keep.Version = version;
+				used[slot] = frame;
+				return slot;
+			}
+
+			// Its length changed (instances added or taken away): the old run is given back now rather than when it's swept, so
+			// an object whose count changes every frame holds one run, not one per length it had. Nothing reads it this frame,
+			// and frames in flight read their own buffers.
+			ReleaseRun( slot );
 		}
 
 		write = false;
@@ -257,9 +265,8 @@ internal sealed class TransformBuffer : IDisposable
 	}
 
 	/// <summary>
-	/// The runs asked for last frame, between frames, each in one piece with no entry written yet: one given back of the
-	/// same length, else from the slots kept for runs, which grow by half at least when they run out. An object's run asked
-	/// for twice is made once.
+	/// The runs asked for last frame, between frames, each in one piece with no entry written yet: the smallest free range
+	/// it fits in, else slots made for runs, by half the kept entries at least. An object's run asked for twice is made once.
 	/// </summary>
 	void MakeRuns()
 	{
@@ -268,24 +275,15 @@ internal sealed class TransformBuffer : IDisposable
 			// Asked for twice in a frame (the resident refresh and a view that draws it itself): made once
 			if ( (uint)index < (uint)keptByIndex.Length && keptByIndex[index] is { Version: int.MinValue, Slot: var made } && (uint)made < (uint)keptCapacity && owners[made] == owner && runs[made] == count ) continue;
 
-			int start;
-			if ( freeRuns.TryGetValue( count, out var given ) && given.Count > 0 )
+			var start = TakeRange( count );
+			if ( start < 0 )
 			{
-				start = given.Pop();
-			}
-			else
-			{
-				if ( reserveEnd - reserve < count )
-				{
-					// What's left of the old reserve becomes slots of their own
-					for ( int slot = reserveEnd - 1; slot >= reserve; slot-- ) free[freeCount++] = slot;
-					reserve = keptCapacity;
-					GrowKept( count, keepFirst: int.MaxValue );
-					reserveEnd = keptCapacity;
-				}
-
-				start = reserve;
-				reserve += count;
+				// The free range at the end, if any, grows to fit it
+				var tail = freeRanges.Count > 0 && freeRanges[^1] is var last && last.Start + last.Length == keptCapacity ? last.Length : 0;
+				var from = keptCapacity;
+				GrowKept( count - tail, keepFirst: int.MaxValue );
+				GiveRange( from, keptCapacity - from );
+				start = TakeRange( count );
 			}
 
 			if ( (uint)index >= (uint)keptByIndex.Length ) Array.Resize( ref keptByIndex, Math.Max( index + 1, keptByIndex.Length * 2 ) );
@@ -301,6 +299,70 @@ internal sealed class TransformBuffer : IDisposable
 		}
 
 		wantedRuns.Clear();
+	}
+
+	/// <summary>The first slot of the smallest free range <paramref name="count"/> slots fit in, taken from it; -1 when none does.</summary>
+	int TakeRange( int count )
+	{
+		var best = -1;
+		for ( int i = 0; i < freeRanges.Count; i++ )
+		{
+			var length = freeRanges[i].Length;
+			if ( length >= count && (best < 0 || length < freeRanges[best].Length) )
+			{
+				best = i;
+				if ( length == count ) break;
+			}
+		}
+
+		if ( best < 0 ) return -1;
+		var (start, have) = freeRanges[best];
+		if ( have == count ) freeRanges.RemoveAt( best );
+		else freeRanges[best] = (start + count, have - count);
+		return start;
+	}
+
+	/// <summary>Make slots [<paramref name="start"/>, +<paramref name="length"/>) free for runs, merged with free neighbours.</summary>
+	void GiveRange( int start, int length )
+	{
+		if ( length <= 0 ) return;
+
+		// The first range after it
+		int lo = 0, hi = freeRanges.Count;
+		while ( lo < hi )
+		{
+			var mid = (lo + hi) >> 1;
+			if ( freeRanges[mid].Start < start ) lo = mid + 1;
+			else hi = mid;
+		}
+
+		var end = start + length;
+		if ( lo < freeRanges.Count && freeRanges[lo].Start == end )
+		{
+			end += freeRanges[lo].Length;
+			freeRanges.RemoveAt( lo );
+		}
+
+		if ( lo > 0 && freeRanges[lo - 1] is var before && before.Start + before.Length == start )
+		{
+			freeRanges[lo - 1] = (before.Start, end - before.Start);
+			return;
+		}
+
+		freeRanges.Insert( lo, (start, end - start) );
+	}
+
+	/// <summary>Give back the run starting at <paramref name="slot"/>: its slots are no one's, free for another run.</summary>
+	void ReleaseRun( int slot )
+	{
+		var length = runs[slot];
+		for ( int i = 0; i < length; i++ )
+		{
+			owners[slot + i] = null;
+			runs[slot + i] = 0;
+		}
+
+		GiveRange( slot, length );
 	}
 
 	/// <summary>
@@ -335,9 +397,9 @@ internal sealed class TransformBuffer : IDisposable
 
 			if ( runs[slot] > 0 )
 			{
-				for ( int i = 0; i < runs[slot]; i++ ) owners[slot + i] = null;
-				if ( !freeRuns.TryGetValue( runs[slot], out var given ) ) freeRuns[runs[slot]] = given = new();
-				given.Push( slot );
+				var length = runs[slot];
+				ReleaseRun( slot );
+				slot += length - 1;
 				continue;
 			}
 
