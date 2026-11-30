@@ -119,7 +119,8 @@ public sealed unsafe partial class Device
 			var since = Stopwatch.GetElapsedTime( Volatile.Read( ref doingSince ) ).TotalMilliseconds;
 			var note = $"frame thread {(what is null ? "outside the device" : $"in {what}")} for {since:F0} ms; {DescribeTimeline( graphicsQueue )}"
 				+ (computeQueue != graphicsQueue ? $", {DescribeTimeline( computeQueue )}" : "")
-				+ $"; since the frame began {Allocator.DriverAllocations - frameMemory.Allocations} driver allocations and {Allocator.DriverFrees - frameMemory.Frees} frees, reserved {frameMemory.Reserved >> 20} -> {Allocator.Reserved >> 20} MiB";
+				+ $"; since the frame began {Allocator.DriverAllocations - frameMemory.Allocations} driver allocations and {Allocator.DriverFrees - frameMemory.Frees} frees, reserved {frameMemory.Reserved >> 20} -> {Allocator.Reserved >> 20} MiB"
+				+ DescribeAcquires();
 			RememberEvent( $"watch: {note}; frame going on, ms:", (long)(stalled * 1000) );
 			stallNote = $"at {stalled:F1} s: {note}";
 		}

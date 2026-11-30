@@ -1155,6 +1155,14 @@ internal unsafe struct VkSemaphoreCreateInfo
 }
 
 [StructLayout( LayoutKind.Sequential )]
+internal unsafe struct VkFenceCreateInfo
+{
+	public VkStructureType sType;
+	public void* pNext;
+	public uint flags;
+}
+
+[StructLayout( LayoutKind.Sequential )]
 internal unsafe struct VkSemaphoreTypeCreateInfo
 {
 	public VkStructureType sType;

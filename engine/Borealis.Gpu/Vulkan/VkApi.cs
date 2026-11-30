@@ -285,6 +285,11 @@ internal sealed unsafe class VkDeviceApi
 
 	public readonly delegate* unmanaged< nint, VkSemaphoreCreateInfo*, void*, ulong*, VkResult > vkCreateSemaphore;
 	public readonly delegate* unmanaged< nint, ulong, void*, void > vkDestroySemaphore;
+	public readonly delegate* unmanaged< nint, VkFenceCreateInfo*, void*, ulong*, VkResult > vkCreateFence;
+	public readonly delegate* unmanaged< nint, ulong, void*, void > vkDestroyFence;
+	public readonly delegate* unmanaged< nint, uint, ulong*, VkResult > vkResetFences;
+	public readonly delegate* unmanaged< nint, ulong, VkResult > vkGetFenceStatus;
+	public readonly delegate* unmanaged< nint, uint, ulong*, uint, ulong, VkResult > vkWaitForFences;
 	public readonly delegate* unmanaged< nint, VkSemaphoreWaitInfo*, ulong, VkResult > vkWaitSemaphores;
 	public readonly delegate* unmanaged< nint, VkSemaphoreSignalInfo*, VkResult > vkSignalSemaphore;
 	public readonly delegate* unmanaged< nint, ulong, ulong*, VkResult > vkGetSemaphoreCounterValue;
@@ -435,6 +440,11 @@ internal sealed unsafe class VkDeviceApi
 
 		vkCreateSemaphore = (delegate* unmanaged< nint, VkSemaphoreCreateInfo*, void*, ulong*, VkResult >)Need( "vkCreateSemaphore" );
 		vkDestroySemaphore = (delegate* unmanaged< nint, ulong, void*, void >)Need( "vkDestroySemaphore" );
+		vkCreateFence = (delegate* unmanaged< nint, VkFenceCreateInfo*, void*, ulong*, VkResult >)Need( "vkCreateFence" );
+		vkDestroyFence = (delegate* unmanaged< nint, ulong, void*, void >)Need( "vkDestroyFence" );
+		vkResetFences = (delegate* unmanaged< nint, uint, ulong*, VkResult >)Need( "vkResetFences" );
+		vkGetFenceStatus = (delegate* unmanaged< nint, ulong, VkResult >)Need( "vkGetFenceStatus" );
+		vkWaitForFences = (delegate* unmanaged< nint, uint, ulong*, uint, ulong, VkResult >)Need( "vkWaitForFences" );
 		vkWaitSemaphores = (delegate* unmanaged< nint, VkSemaphoreWaitInfo*, ulong, VkResult >)Need( "vkWaitSemaphores" );
 		vkSignalSemaphore = (delegate* unmanaged< nint, VkSemaphoreSignalInfo*, VkResult >)Need( "vkSignalSemaphore" );
 		vkGetSemaphoreCounterValue = (delegate* unmanaged< nint, ulong, ulong*, VkResult >)Need( "vkGetSemaphoreCounterValue" );

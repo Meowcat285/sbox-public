@@ -1571,6 +1571,16 @@ public sealed unsafe partial class Device
 		lock ( swapChains ) swapChains.Add( swapChain );
 	}
 
+	/// <summary>Each swap chain's acquired images not waited for yet, and whether they were given back (<see cref="SwapChain.DescribeAcquires"/>).</summary>
+	string DescribeAcquires()
+	{
+		SwapChain[] chains;
+		lock ( swapChains ) chains = swapChains.ToArray();
+		var text = "";
+		foreach ( var chain in chains ) text += chain.DescribeAcquires();
+		return text;
+	}
+
 	internal void Unregister( SwapChain swapChain )
 	{
 		lock ( swapChains ) swapChains.Remove( swapChain );
