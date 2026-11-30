@@ -1697,6 +1697,96 @@ public class GpuDrivenTests : RenderGpuTest
 		Device.WaitIdle();
 	}
 
+	/// <summary>Counts its before- and after-work, which draws nothing.</summary>
+	sealed class CountingCallbacks : DrawCallbacks
+	{
+		public int BeforeRuns, AfterRuns;
+
+		internal override void Render( GpuContext context, ViewPass view, MeshLayer layer, bool after )
+		{
+			if ( after ) AfterRuns++;
+			else BeforeRuns++;
+		}
+	}
+
+	/// <summary>
+	/// An object with draw callbacks draws its stretch of draws as one GPU-driven call between its before- and after-work,
+	/// not the classic way: no classic draw of its material, each piece of work run once a colour layer, and the frame the
+	/// same as without callbacks.
+	/// </summary>
+	[TestMethod]
+	public void DrawCallbackRunsDrawGpuDriven()
+	{
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, GpuDrivenMeshes = true };
+		RequireGpuDrivenDepth( backend );
+
+		var previousHost = RenderHost.Current;
+		RenderHost.Current = new BackendRenderHost( backend );
+		try
+		{
+			using var system = new RenderSystem { ParallelRecording = false };
+			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Callbacks GPU-driven test" );
+
+			var world = new RenderWorld();
+			world.Lighting.SunDirection = new Vector3( 0.5f, 0.35f, -0.8f ).Normal;
+			world.Lighting.SunColor = new Color( 1.25f, 1.15f, 1.0f );
+			world.Lighting.AmbientColor = new Color( 0.12f, 0.15f, 0.2f, 1 );
+			world.Lighting.SunShadowCascades = 0;
+
+			var (boxes, _) = Boxes( backend, backend.CreateMaterial( "Callback boxes", new Color( 0.8f, 0.6f, 0.4f ) ), 0 );
+			var (others, _) = Boxes( backend, backend.CreateMaterial( "Callback neighbours", new Color( 0.3f, 0.7f, 0.4f ) ), 120 );
+			var callbacks = new CountingCallbacks { Before = true, After = true };
+			var withCallbacks = new MeshObject( boxes, Transform.Zero );
+			world.Add( withCallbacks );
+			world.Add( new MeshObject( others, Transform.Zero ) );
+
+			var view = new RenderView { Name = "Callbacks GPU-driven", FieldOfView = 70, ZNear = 4, ZFar = 4000, ClearColor = new Color( 0.3f, 0.4f, 0.5f ), Viewport = new Rect( 0, 0, Width, Height ) };
+			view.Position = new Vector3( -500, -300, 300 );
+			view.Rotation = Rotation.LookAt( -view.Position.WithZ( view.Position.z - 40 ) );
+
+			byte[] Frame( DrawCensus census = null )
+			{
+				backend.BeginFrame();
+				RenderHost.Current.NextFrame();
+				backend.Census = census;
+				try
+				{
+					system.Render( world, view, target );
+				}
+				finally
+				{
+					backend.Census = null;
+				}
+
+				Device.WaitIdle();
+				var (texture, layout) = BackendDevice.Unwrap( target.Color );
+				var pixels = ReadBack( texture, layout );
+				BackendDevice.SetLayout( target.Color, ImageLayout.CopySource );
+				return pixels;
+			}
+
+			for ( int i = 0; i < 3; i++ ) Frame();
+			var plain = Frame();
+			withCallbacks.Callbacks = callbacks;
+			for ( int i = 0; i < 3; i++ ) Frame();
+			callbacks.BeforeRuns = callbacks.AfterRuns = 0;
+			var census = new DrawCensus();
+			var called = Frame( census );
+			census.Resolve( Device );
+
+			Assert.AreEqual( 0, Device.ValidationErrors, "no validation errors" );
+			var classic = census.Draws.Where( d => d.Path == DrawCensus.Path.Classic && d.Material == "Callback boxes" ).ToArray();
+			Assert.AreEqual( 0, classic.Length, $"the object with callbacks drew nothing classic ({string.Join( ", ", classic.Select( d => $"{d.Pass}: {d.Kind}" ).Distinct() )})" );
+			Assert.IsTrue( callbacks.BeforeRuns > 0 && callbacks.BeforeRuns == callbacks.AfterRuns, $"its work ran around its draws (before {callbacks.BeforeRuns}, after {callbacks.AfterRuns})" );
+			Assert.AreEqual( 0, Different( plain, called ), "and the frame is the one drawn without callbacks" );
+		}
+		finally
+		{
+			Device.WaitIdle();
+			RenderHost.Current = previousHost;
+		}
+	}
+
 	/// <summary>
 	/// A skinned mesh whose block of the vertex cache reaches past <see cref="BackendDevice.MaxVertexIds"/> vertices gets a
 	/// geometry record for its draws from the cache (it drew classic, and its classic draw read past the ids): the ids widen

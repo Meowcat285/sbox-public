@@ -192,4 +192,78 @@ internal sealed partial class MeshRenderFeature
 		if ( notTaken > 0 ) DrawItems( context, view, runs, left.AsSpan( 0, notTaken ), layer, ref stats, list );
 		if ( deviceLeft > 0 ) DrawItems( context, view, runs, left.AsSpan( items.Length - deviceLeft, deviceLeft ), layer, ref stats, list, left: true );
 	}
+
+	/// <summary>
+	/// Whether objects' stretches of draws with callbacks draw GPU-driven in this context (<see cref="DrawCallbackStretch"/>):
+	/// when the device draws meshes so, and not while occlusion culls.
+	/// </summary>
+	bool CallbackStretchesGpuDriven( GpuContext context ) => context.GpuDriven && Occlusion is null && overlayTransforms is not null && RenderHost.Current?.Device is { DrawsMeshesGpuDriven: true };
+
+	/// <summary>
+	/// One GPU-driven call, in order, of an object's stretch of draws with callbacks from <paramref name="start"/>: the items
+	/// after it of the same object that can draw GPU-driven, up to a frame-buffer reader in a colour layer (the frame is
+	/// copied at the first reader, so what's drawn before it is in the copy). Its before-work has run and its after-work runs
+	/// once another object's draw comes, as around its classic draws. Returns where the stretch ends; <paramref name="drawnItems"/>
+	/// is how many items from <paramref name="start"/> the device drew, a prefix, and the caller draws the rest the classic way.
+	/// </summary>
+	int DrawCallbackStretch( GpuContext context, ViewPass view, ReadOnlySpan<Run> runs, ReadOnlySpan<DrawItem> items, int start, MeshLayer layer, ref RenderStats stats, bool skinned, out int drawnItems )
+	{
+		var depth = layer.Depth;
+		var shadow = layer.LayerType == MeshLayerType.Shadow;
+		var callbacks = runs[items[start].Run].Callbacks;
+		var end = start + 1;
+		while ( end < items.Length )
+		{
+			ref readonly var next = ref runs[items[end].Run];
+			if ( next.Callbacks != callbacks || !DrawsGpuDriven( next, skinned, shadow ) || (next.ReadsFrameBuffer && !depth) ) break;
+			end++;
+		}
+
+		drawnItems = 0;
+		var count = end - start;
+		var batches = ArrayPool<GpuContext.GpuDrivenBatch>.Shared.Rent( count );
+		var drawn = ArrayPool<bool>.Shared.Rent( count );
+		try
+		{
+			var made = 0;
+			while ( made < count && TryBatchOf( runs[items[start + made].Run], items[start + made], depth, layer.ForceDepthFastPath, out batches[made] ) ) made++;
+			if ( made == 0 ) return end;
+
+			var drawnSpan = drawn.AsSpan( 0, made );
+			drawnSpan.Clear();
+			context.GpuDrivenInOrder = true;
+			try
+			{
+				context.DrawGpuDriven( layer.ShaderMode, batches.AsSpan( 0, made ), default, overlayTransforms, shadow ? view.DepthBias : 0, shadow ? view.SlopeScaledDepthBias : 0, drawnSpan );
+			}
+			finally
+			{
+				context.GpuDrivenInOrder = false;
+			}
+
+			while ( drawnItems < made && drawnSpan[drawnItems] )
+			{
+				ref readonly var run = ref runs[items[start + drawnItems].Run];
+				var triangles = (long)(run.Mesh.DrawsForLod( run.Lod )[items[start + drawnItems].Draw].IndexCount / 3) * run.Count;
+				stats.DrawnTriangles += triangles;
+				drawnItems++;
+				if ( shadow ) stats.ShadowDraws++;
+				else if ( depth ) stats.DepthDraws++;
+				else
+				{
+					if ( layer.LayerType == MeshLayerType.Translucent ) stats.TranslucentDraws++;
+					stats.Draws++;
+					stats.Instances += run.Count;
+					stats.Triangles += triangles;
+				}
+			}
+
+			return end;
+		}
+		finally
+		{
+			ArrayPool<GpuContext.GpuDrivenBatch>.Shared.Return( batches, clearArray: true );
+			ArrayPool<bool>.Shared.Return( drawn );
+		}
+	}
 }

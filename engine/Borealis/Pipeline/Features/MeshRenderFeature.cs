@@ -699,7 +699,13 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 	/// as here, with their object attributes (a dresser gives every citizen's renderers some, mostly shared sets): those
 	/// split buckets.
 	/// </summary>
-	static bool TakesGpuDriven( in Run run, bool skinned, bool shadow ) => run.Custom is null && run.Callbacks is null && run.CullDraw < 0 && !(shadow && run.ShadowTwoSided)
+	static bool TakesGpuDriven( in Run run, bool skinned, bool shadow ) => run.Callbacks is null && DrawsGpuDriven( run, skinned, shadow );
+
+	/// <summary>
+	/// <see cref="TakesGpuDriven"/> but for draw callbacks: whether a run's draws can go GPU-driven at all, as its own call
+	/// between its object's before- and after-work when it has callbacks (<see cref="DrawCallbackStretch"/>).
+	/// </summary>
+	static bool DrawsGpuDriven( in Run run, bool skinned, bool shadow ) => run.Custom is null && run.CullDraw < 0 && !(shadow && run.ShadowTwoSided)
 		&& (skinned && run.Skinned || !run.Skinned && !run.Deformed && !run.Morphable && run.Attributes is null);
 
 	/// <summary>Whether a draw <see cref="TakeGpuDriven"/> took reads the frame buffer.</summary>
@@ -1621,6 +1627,12 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 		// The object whose stretch of draws is being recorded, if it has callbacks (CRenderBatchList::m_pLastCallbackBeforeObject)
 		DrawCallbacks open = null;
 
+		// Objects with callbacks draw their stretches GPU-driven, one call each, when the device draws meshes so; the items
+		// before stretchEnd were offered to it, and what it left draws the classic way in its place
+		var stretches = !left && CallbackStretchesGpuDriven( context );
+		var skinnedGpuDriven = stretches && RenderHost.Current?.Device is { DrawsSkinnedGpuDriven: true };
+		var stretchEnd = -1;
+
 		for ( int i = 0; i < items.Length; i++ )
 		{
 			var item = items[i];
@@ -1696,6 +1708,20 @@ internal sealed partial class MeshRenderFeature : RenderFeature
 
 			// Copy on the first reader per layer (MakeFrameBufferCopy).
 			if ( run.ReadsFrameBuffer && !depth ) context.CopyFrameBuffer();
+
+			// An object's stretch of draws with callbacks: one GPU-driven call, in order, between its before- and after-work
+			if ( stretches && i >= stretchEnd && run.Callbacks is { Counts: false } && DrawsGpuDriven( run, skinnedGpuDriven, shadow ) )
+			{
+				if ( vertexAnimation != 0 ) context.SetCombo( CsVertexAnimation, vertexAnimation = 0 );
+				if ( twoSided ) context.TwoSided = twoSided = false;
+				context.SetObjectAttributes( null );
+				stretchEnd = DrawCallbackStretch( context, view, runs, items, i, layer, ref stats, skinnedGpuDriven, out var drawnItems );
+				if ( drawnItems > 0 )
+				{
+					i += drawnItems - 1;
+					continue;
+				}
+			}
 
 			var mesh = run.Mesh;
 			var drawIndex = item.Draw;
