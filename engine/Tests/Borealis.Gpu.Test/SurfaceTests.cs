@@ -2627,8 +2627,12 @@ public class SurfaceTests : GpuTest
 			SaveRgb( fromShaded, "stage-shaded" );
 			SaveRgb( clipped, "stage-clipped" );
 			Assert.IsTrue( Lit( reference ) > Width * Height / 4, "The surface drew too little to compare" );
-			Assert.IsTrue( Mean( reference, fromStage ) < 0.5, $"the own vertex stage differs by {Mean( reference, fromStage ):F3}" );
-			Assert.IsTrue( Mean( reference, fromShaded ) < 0.5, $"the shaded surface differs by {Mean( reference, fromShaded ):F3}" );
+
+			// Lavapipe picks the rope's mips a little differently for a uv read as a varying (its fine stripes up to 22 of 255
+			// apart, under 1 on average): looser there
+			var same = Device.Adapter.Software ? 1.5 : 0.5;
+			Assert.IsTrue( Mean( reference, fromStage ) < same, $"the own vertex stage differs by {Mean( reference, fromStage ):F3}" );
+			Assert.IsTrue( Mean( reference, fromShaded ) < same, $"the shaded surface differs by {Mean( reference, fromShaded ):F3}" );
 			Assert.IsTrue( Mean( reference, clipped ) > 2, $"the clip distance cut nothing: {Mean( reference, clipped ):F3} from the whole box" );
 		}
 		finally
