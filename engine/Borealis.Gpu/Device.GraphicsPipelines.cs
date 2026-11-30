@@ -318,6 +318,7 @@ public sealed unsafe partial class Device
 			RenderState = RenderStateBits.Pack( info ),
 			Parts = parts,
 			Optimised = optimised,
+			Name = info.Name,
 		} );
 
 		var handle = new PipelineHandle( index, generation );

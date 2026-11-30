@@ -101,6 +101,7 @@ public sealed unsafe partial class Device
 			BindPoint = Vulkan.Vk.BindPointGraphics,
 			RenderState = RenderStateBits.Pack( info ),
 			Pending = true,
+			Name = info.Name,
 		} );
 
 		var handle = new PipelineHandle( index, generation );

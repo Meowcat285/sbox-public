@@ -107,11 +107,12 @@ internal static class MapRun
 		var messageCounts = new System.Collections.Concurrent.ConcurrentDictionary<string, int>();
 		var driverNames = !Args.Has( "-borealis-driver-names" );
 		using var window = new SdlWindow( new SdlWindowOptions { Title = $"Borealis Lab: {ident} on Borealis.Gpu", Width = width, Height = height, Fullscreen = Args.Has( "-fullscreen" ), Exclusive = Args.String( "-fullscreen" ) is "exclusive" } );
-		// -markers: progress markers in every list, so a lost device's report (printed when it's lost) names how far each got
+		// -markers: progress markers in every list and pass, so a lost device's report (printed when it's lost) names how far
+		// each got; -listmarkers: at lists' ends only, as the game's device writes them
 		GpuDevice lostWatch = null;
 		using var gpu = GpuDevice.Create( new DeviceOptions
 		{
-			ProgressMarkers = Args.Has( "-markers" ),
+			ProgressMarkers = Args.Has( "-markers" ) || Args.Has( "-listmarkers" ),
 			PassProgressMarkers = Args.Has( "-markers" ),
 			ApplicationName = driverNames ? "Sbox" : "Borealis Lab map",
 			EngineName = driverNames ? "Source2" : "Borealis",

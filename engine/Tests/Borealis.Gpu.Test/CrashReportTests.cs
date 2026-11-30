@@ -172,7 +172,8 @@ public class CrashReportTests
 
 	/// <summary>
 	/// A list the GPU stopped part way through (its front end reached a marker the work before it never finished) is
-	/// REACHED in the breadcrumbs, with the marker it didn't finish, and the conclusion says that's where it hung.
+	/// REACHED in the breadcrumbs, with the marker it didn't finish and the pipelines it bound, and the conclusion says
+	/// that's where it hung.
 	/// </summary>
 	[TestMethod]
 	[Timeout( 60_000 )]
@@ -180,8 +181,14 @@ public class CrashReportTests
 	{
 		WithDevice( ( device, reporter ) =>
 		{
+			using var stream = typeof( BorealisGpuSample.SampleScene ).Assembly.GetManifestResourceStream( "pattern.cs.spv" );
+			var spirv = new byte[stream.Length];
+			stream.ReadExactly( spirv );
+			var pipeline = device.CreateComputePipeline( new ComputePipelineInfo { Shader = device.CreateShader( spirv, "pattern" ), Entry = "MainCs", Name = "Pattern pipeline" } );
+
 			var stuck = device.BeginCommandList( QueueType.Graphics, "Stuck list" );
 			stuck.Marker( "draw one" );
+			stuck.SetPipeline( pipeline );
 			stuck.Marker( "draw two" );
 			device.Wait( device.Submit( stuck ) );
 			device.SetMarkerProgress( stuck.MarkerSlot, 3, 2 );
@@ -191,6 +198,10 @@ public class CrashReportTests
 			var crumb = reporter.Crumb( "gpu_crash" );
 			StringAssert.Matches( crumb, new System.Text.RegularExpressions.Regex( @"\n  \d+  REACHED   frame \d+  Stuck list.*first not done 'draw two'.*\[graphics\]\n" ) );
 			StringAssert.Contains( report.Conclusion, "the GPU was part way through the work marked REACHED" );
+
+			// Native's recent shaders: the pipelines bound in the lists the GPU hadn't finished
+			StringAssert.Contains( crumb, "[recent_shaders]" );
+			StringAssert.Contains( crumb, "\n  Stuck list: Pattern pipeline\n" );
 		}, markers: true );
 	}
 
@@ -383,6 +394,7 @@ public class CrashReportTests
 
 			// The breadcrumbs name the faulting dispatch: its list reached, the work after the marker before it never done
 			StringAssert.Matches( report.Diagnostics, new System.Text.RegularExpressions.Regex( @"REACHED   frame \d+  Forced GPU fault .*done to 'Faulting dispatch'" ) );
+			StringAssert.Contains( report.Diagnostics, "Forced GPU fault: borealis_gpu_forced_fault.cs" );
 			Assert.AreEqual( 1, reporter.Sent.Count );
 
 			// A driver that loses the device for it (rather than stalling) says where it faulted

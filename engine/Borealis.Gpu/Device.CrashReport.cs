@@ -156,6 +156,7 @@ public sealed unsafe partial class Device
 
 		var faultType = AppendDeviceFaults( text, ref hadFaultAddress, ref memoryFault );
 		var outcome = AppendBreadcrumbs( text );
+		AppendRecentShaders( text );
 		AppendCheckpoints( text );
 
 		// Aftermath's dump comes on a driver thread some time after the loss is seen, so the report waits for it or it never names a shader
@@ -491,6 +492,7 @@ public sealed unsafe partial class Device
 		var submittedOn = new bool[2];
 		int reachedCount = 0, stalledCount = 0, neverSubmitted = 0;
 		var outstanding = new StringBuilder();
+		var outstandingSlots = new List<int>();
 
 		for ( var id = oldest; id <= highest; id++ )
 		{
@@ -517,11 +519,13 @@ public sealed unsafe partial class Device
 
 			if ( reached > 0 ) reachedCount++;
 			else stalledCount++;
+			if ( outstandingSlots.Count < ReportedBreadcrumbs ) outstandingSlots.Add( slot );
 			if ( reachedCount + stalledCount <= ReportedBreadcrumbs )
 				outstanding.Append( $"  {id}  {(reached > 0 ? "REACHED " : "QUEUED  ")}  frame {trail.Frame}  {trail.List ?? "(unnamed)"}{DescribeMarkers( slot )}  [{(lane == 1 ? "compute" : "graphics")}]\n" );
 		}
 
 		var total = reachedCount + stalledCount;
+		lastOutstanding = outstandingSlots;
 		text.Append( $"[breadcrumbs] {highest} recorded, {total} submitted and incomplete ({reachedCount} reached by the GPU), {neverSubmitted} never submitted\n" );
 		for ( int lane = 0; lane < 2; lane++ )
 		{
@@ -542,6 +546,24 @@ public sealed unsafe partial class Device
 		// Nothing outstanding was even started, so the GPU stopped at the last thing it completed rather than part way
 		// through the list above
 		return reachedCount == 0 ? BreadcrumbOutcome.StoppedDead : BreadcrumbOutcome.StalledInWork;
+	}
+
+	// The slots of the lists the breadcrumbs listed outstanding, oldest first, for the pipelines bound in them
+	List<int> lastOutstanding;
+
+	/// <summary>
+	/// Native's <c>[recent_shaders]</c>: the pipelines bound in the lists the GPU hadn't finished, the last few of each list,
+	/// where native listed every pipeline used in the last frames. They may include the faulting shader; inclusion alone
+	/// doesn't make it the cause.
+	/// </summary>
+	void AppendRecentShaders( StringBuilder text )
+	{
+		if ( lastOutstanding is not { Count: > 0 } slots ) return;
+		text.Append( "[recent_shaders] pipelines bound in the lists the GPU hadn't finished, oldest list first; may include the faulting shader, but inclusion does not confirm it caused the crash\n" );
+		foreach ( var slot in slots )
+		{
+			if ( DescribePipelines( slot ) is { } bound ) text.Append( $"  {markerTrails[slot].List ?? "(unnamed)"}: {bound}\n" );
+		}
 	}
 
 	/// <summary>NVIDIA's checkpoints after a loss: for each queue, the last marker each stage of the GPU reached, by name.</summary>

@@ -130,6 +130,9 @@ internal struct PipelineRecord
 
 	/// <summary>Workers are making it (<see cref="GraphicsPipelineInfo.SkipUntilReady"/>): <see cref="Pipeline"/> is 0 until then.</summary>
 	public bool Pending;
+
+	/// <summary>Its name (its shader and variant), for the device-loss report's pipelines in flight.</summary>
+	public string Name;
 }
 
 public sealed unsafe partial class Device
@@ -1133,7 +1136,7 @@ public sealed unsafe partial class Device
 		SetName( VkObjectType.Pipeline, pipeline, info.Name );
 		if ( shaderStatistics ) KeepStatistics( pipeline, info.Name );
 
-		var (index, generation) = Pipelines.Add( new PipelineRecord { Pipeline = pipeline, Layout = layout, BindPoint = Vulkan.Vk.BindPointCompute } );
+		var (index, generation) = Pipelines.Add( new PipelineRecord { Pipeline = pipeline, Layout = layout, BindPoint = Vulkan.Vk.BindPointCompute, Name = info.Name } );
 		return new PipelineHandle( index, generation );
 	}
 

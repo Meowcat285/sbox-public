@@ -41,6 +41,32 @@ public sealed unsafe partial class Device
 		public ulong Frame;
 		public QueueType Queue;
 		public bool Submitted;
+
+		// Pipelines bound in it, the last PipelinesKept in a ring of the slot's window (NotePipeline)
+		public int PipelineCount;
+	}
+
+	// Names of the pipelines each slot's list bound: the last this many, in one array made with the slots
+	const int PipelinesKept = 8;
+	string[] markerPipelines;
+
+	/// <summary>A list with marker slot <paramref name="slot"/> bound a pipeline: kept for the loss report (a store, nothing made).</summary>
+	internal void NotePipeline( int slot, string name )
+	{
+		var trail = markerTrails[slot];
+		markerPipelines[slot * PipelinesKept + (trail.PipelineCount & (PipelinesKept - 1))] = name;
+		trail.PipelineCount++;
+	}
+
+	/// <summary>The pipelines a slot's list bound, oldest first, the last <see cref="PipelinesKept"/>: "a, b (12 bound)".</summary>
+	internal string DescribePipelines( int slot )
+	{
+		var trail = markerTrails[slot];
+		var count = Volatile.Read( ref trail.PipelineCount );
+		if ( count == 0 ) return null;
+		var names = new List<string>();
+		for ( var i = Math.Max( count - PipelinesKept, 0 ); i < count; i++ ) names.Add( markerPipelines[slot * PipelinesKept + (i & (PipelinesKept - 1))] ?? "(unnamed)" );
+		return $"{string.Join( ", ", names )}{(count > PipelinesKept ? $" (the last {PipelinesKept} of {count} bound)" : "")}";
 	}
 
 	string MarkerName( int slot, uint n ) => n > NamedMarkers ? "(unnamed)" : markerNames[slot * NamedMarkers + (int)n - 1];
@@ -75,6 +101,7 @@ public sealed unsafe partial class Device
 
 		for ( int i = 0; i < MarkerSlots; i++ ) markerTrails[i] = new MarkerTrail();
 		markerNames = new string[MarkerSlots * NamedMarkers];
+		markerPipelines = new string[MarkerSlots * PipelinesKept];
 	}
 
 	/// <summary>Lists that took a marker slot so far, and those of them submitted.</summary>
@@ -107,6 +134,7 @@ public sealed unsafe partial class Device
 		trail.List = list;
 		trail.Frame = FrameNumber;
 		trail.Submitted = false;
+		trail.PipelineCount = 0;
 		Volatile.Write( ref trail.Count, 0 );
 		Volatile.Write( ref trail.Id, id );
 

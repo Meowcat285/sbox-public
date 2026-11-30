@@ -1355,6 +1355,7 @@ public sealed unsafe class CommandList
 				vk.vkCmdBindPipeline( Handle, record.BindPoint, vkPipeline );
 				boundPipelines[record.BindPoint] = vkPipeline;
 				pipelines++;
+				if ( MarkerSlot >= 0 ) device.NotePipeline( MarkerSlot, record.Name );
 			}
 			if ( record.BindPoint == Vulkan.Vk.BindPointGraphics && (!renderStateSet || record.RenderState != renderState) ) SetRenderState( record.RenderState );
 		}
