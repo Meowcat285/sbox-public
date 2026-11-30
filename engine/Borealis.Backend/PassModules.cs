@@ -65,6 +65,38 @@ public sealed partial class PassModules : IShaderModules
 	}
 	readonly Dictionary<string, (ModuleStage Stage, IReadOnlyList<SpecializationSlot> Slots, (int Resource, Annotations Annotations)[] FeatureSamplers)> stages = new( StringComparer.Ordinal );
 
+	// The files each compiled stage's compile read, with their times and lengths, and the shader files' generation they were
+	// last found unchanged in: the key is the module's own text, so an include edited (a .slangh) is only seen by these
+	readonly Dictionary<string, (long Generation, (string Path, DateTime Time, long Length)[] Files, long Build)> stageSources = new( StringComparer.Ordinal );
+
+	// Stage compiles kept, numbering each (stageSources): a program's key names its stages' compiles
+	long stageBuilds;
+
+	/// <summary>
+	/// Whether a compiled stage's sources changed since it compiled: looked at once per shader file write (the generation
+	/// moving), not per draw. A changed one is let go of, with its feature samplers, so it compiles again. Under the stages lock.
+	/// </summary>
+	bool StageSourcesChanged( string key, long generation )
+	{
+		if ( !stageSources.TryGetValue( key, out var known ) || known.Generation == generation ) return false;
+		foreach ( var (path, time, length) in known.Files )
+		{
+			var info = new FileInfo( path );
+			if ( info.Exists && info.LastWriteTimeUtc == time && info.Length == length ) continue;
+
+			stageSources.Remove( key );
+			stages.Remove( key );
+			featured.Keys.Where( k => k.StartsWith( key + "|", StringComparison.Ordinal ) ).ToList().ForEach( k => featured.Remove( k ) );
+			return true;
+		}
+
+		stageSources[key] = known with { Generation = generation };
+		return false;
+	}
+
+	static (string Path, DateTime Time, long Length)[] Stamps( IReadOnlyList<string> files )
+		=> files.Select( f => new FileInfo( f ) ).Where( f => f.Exists ).Select( f => (f.FullName, f.LastWriteTimeUtc, f.Length) ).ToArray();
+
 	/// <summary>Stages whose samplers a material's features choose (<see cref="WithFeatureSamplers"/>), by stage key and those features' values.</summary>
 	readonly Dictionary<string, ModuleStage> featured = new( StringComparer.Ordinal );
 	readonly HashSet<string> reported = new( StringComparer.Ordinal );
@@ -781,8 +813,10 @@ public sealed partial class PassModules : IShaderModules
 				return null;
 			}
 
-			var stage = Compiled( shader, module, kind, values, attributes, featureValues, out var featureKey );
+			var stage = Compiled( shader, module, kind, values, attributes, featureValues, out var featureKey, out var build );
 			if ( featureKey is not null ) samplerKey += $"{kind}:{featureKey}|";
+			// Which compile of the stage: one made again after an include changed is a variant of its own
+			if ( build != 0 ) samplerKey += $"{kind}#{build}|";
 			return stage;
 		}
 
@@ -1032,17 +1066,20 @@ public sealed partial class PassModules : IShaderModules
 	// A background compile's priority, by its task, for a draw that comes to want it to raise
 	readonly System.Runtime.CompilerServices.ConditionalWeakTable<Task<CompiledPassStage>, CompilePriority> priorities = new();
 
-	ModuleStage Compiled( ShaderFile shader, PassModule module, StageKind kind, Dictionary<string, int> values, Func<string, int?> attributes, Dictionary<string, int> featureValues, out string featureKey )
+	ModuleStage Compiled( ShaderFile shader, PassModule module, StageKind kind, Dictionary<string, int> values, Func<string, int?> attributes, Dictionary<string, int> featureValues, out string featureKey, out long build )
 	{
 		featureKey = null;
+		build = 0;
 		var key = StageKey( module, kind, values );
 		var generation = FilesGeneration;
 		(ModuleStage Stage, IReadOnlyList<SpecializationSlot> Slots, (int Resource, Annotations Annotations)[] FeatureSamplers) entry;
 		ShaderCompileException failure;
 		lock ( stages )
 		{
-			stages.TryGetValue( key, out entry );
+			// An include rewritten since it compiled: compiled again
+			if ( stages.TryGetValue( key, out entry ) && StageSourcesChanged( key, generation ) ) entry = default;
 			failure = Failure( key );
+			if ( entry.Stage is not null && stageSources.TryGetValue( key, out var sources ) ) build = sources.Build;
 		}
 
 		// Not compiled again each time it's asked for: a changed module is another key, and a shader file written is a retry
@@ -1092,8 +1129,11 @@ public sealed partial class PassModules : IShaderModules
 					var described = Describe( shader, kind, compiled, key, values.GetValueOrDefault( PassModule.GpuDrivenCombo ) == 1, values, out var featureSamplers );
 					entry = (described, compiled.Stage.Specializations, featureSamplers);
 					stages[key] = entry;
+					stageSources[key] = (generation, Stamps( compiled.Dependencies ), ++stageBuilds);
 					StagesCompiled++;
 				}
+
+				build = stageSources.TryGetValue( key, out var sources ) ? sources.Build : 0;
 			}
 		}
 

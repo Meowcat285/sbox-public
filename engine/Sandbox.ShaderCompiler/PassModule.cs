@@ -357,8 +357,9 @@ public sealed partial class PassModule
 		name = IncludeName( name );
 		var here = System.IO.Path.GetDirectoryName( from );
 
-		// Found within the last check interval: its text as read then, without looking at the disk again
-		if ( resolved.TryGetValue( (here, name), out var hit ) && Environment.TickCount64 - hit.At < IncludeCheckMs )
+		// Found within the last check interval and no source written since (Recheck): its text as read then, without looking
+		// at the disk again
+		if ( resolved.TryGetValue( (here, name), out var hit ) && Environment.TickCount64 - hit.At < IncludeCheckMs && hit.Rechecks == System.Threading.Volatile.Read( ref rechecks ) )
 		{
 			lock ( includes )
 			{
@@ -367,11 +368,11 @@ public sealed partial class PassModule
 		}
 
 		var found = FindInclude( here, name );
-		if ( found is { } f ) resolved[(here, name)] = (f.Path, Environment.TickCount64);
+		if ( found is { } f ) resolved[(here, name)] = (f.Path, Environment.TickCount64, System.Threading.Volatile.Read( ref rechecks ));
 		return found;
 	}
 
-	readonly System.Collections.Concurrent.ConcurrentDictionary<(string Here, string Name), (string Full, long At)> resolved = new();
+	readonly System.Collections.Concurrent.ConcurrentDictionary<(string Here, string Name), (string Full, long At, int Rechecks)> resolved = new();
 
 	/// <summary>An include's name as it's looked for: forward slashes, and a replaced header's replacement.</summary>
 	static string IncludeName( string name )
