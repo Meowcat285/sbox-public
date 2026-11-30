@@ -74,9 +74,9 @@ public sealed partial class SlangCompiler
 		{
 			// Current, but it may embed less than the package's files it read (made before they were embedded by where they
 			// are): its compiles stand, its source is written again whole
-			var whole = EmbeddedSources( source, text, paths, existing.DependencyNames );
-			if ( existing.Embeds( whole ) ) return OfflineResult.UpToDate;
-			existing.Reseal( output, text, whole );
+			// The names first, from the files it read, which Current just found unchanged: their texts are read only to reseal
+			if ( existing.EmbedsNames( EmbeddedNames( source, paths, existing.DependencyNames ) ) ) return OfflineResult.UpToDate;
+			existing.Reseal( output, text, EmbeddedSources( source, text, paths, existing.DependencyNames ) );
 			return OfflineResult.Compiled;
 		}
 
@@ -92,7 +92,11 @@ public sealed partial class SlangCompiler
 		// One collector per compiler: an offline compile runs one source at a time per compiler
 		// Checked where the caller tells checked from unchecked: a stage cached by an unchecked compile (its key doesn't say)
 		// isn't taken, so the check runs and what it finds is told
-		var offline = new SlangCompiler( slangDirectory, engineFolders ) { CacheFolder = CacheFolder, UseOffline = false, Warning = Warning, Unvalidated = Unvalidated, ReadsCache = checking != "|checked" };
+		// A surface's compiles are kept apart by SurfaceStages: an entry an earlier engine made with other passes (same compiler,
+		// same key) isn't put into an archive stamped with these. Entries' keys are the compiler's alone, so players' reads of
+		// shipped archives are as they were
+		var cache = CacheFolder is null || pass || raw ? CacheFolder : Path.Combine( CacheFolder, SurfaceStages.Replace( ';', '-' ).Replace( ' ', '-' ) );
+		var offline = new SlangCompiler( slangDirectory, engineFolders ) { CacheFolder = cache, UseOffline = false, Warning = Warning, Unvalidated = Unvalidated, ReadsCache = checking != "|checked" };
 		offline.saved = collector;
 		var jobs = new List<Task>();
 		var module = pass ? PassModule.Read( source, searchPaths ) : null;
@@ -166,27 +170,46 @@ public sealed partial class SlangCompiler
 	/// </summary>
 	internal List<(string Name, string Text)> EmbeddedSources( string source, string text, DependencyPaths paths, IEnumerable<string> read )
 	{
-		var root = PackageRoot( source );
-		var sources = new List<(string Name, string Text)> { (DependencyPaths.Under( source, root ), text) };
-		var names = new HashSet<string>( StringComparer.OrdinalIgnoreCase ) { sources[0].Name };
-		foreach ( var name in read.Distinct( StringComparer.Ordinal ).Order( StringComparer.Ordinal ) )
+		var names = EmbeddedNames( source, paths, read );
+		var sources = new List<(string Name, string Text)>( names.Count ) { (names[0].Name, text) };
+		foreach ( var (name, file) in names.Skip( 1 ) )
 		{
-			if ( paths.Resolve( name ) is not { } resolved || !File.Exists( resolved ) ) continue;
-			var file = Path.GetFullPath( resolved );
-			if ( engineFolders.Exists( f => DependencyPaths.Under( file, f ) is not null ) || DependencyPaths.Under( file, legacyFolder ) is not null ) continue;
-			if ( DependencyPaths.Under( file, root ) is not { } embedded || !names.Add( embedded ) ) continue;
-			sources.Add( (embedded, File.ReadAllText( file )) );
+			System.Threading.Interlocked.Increment( ref embeddedReads );
+			sources.Add( (name, File.ReadAllText( file )) );
 		}
 
 		return sources;
 	}
 
+	/// <summary>Files <see cref="EmbeddedSources"/> read for their text, for tests of what an up-to-date check reads.</summary>
+	internal static int EmbeddedReads => System.Threading.Volatile.Read( ref embeddedReads );
+	static int embeddedReads;
+
+	/// <summary>What <see cref="EmbeddedSources"/> embeds, by name and file, without reading any: the module first (its file null).</summary>
+	List<(string Name, string File)> EmbeddedNames( string source, DependencyPaths paths, IEnumerable<string> read )
+	{
+		var root = PackageRoot( source );
+		var list = new List<(string Name, string File)> { (DependencyPaths.Under( source, root ), null) };
+		var names = new HashSet<string>( StringComparer.OrdinalIgnoreCase ) { list[0].Name };
+		foreach ( var name in read.Distinct( StringComparer.Ordinal ).Order( StringComparer.Ordinal ) )
+		{
+			if ( paths.Resolve( name ) is not { } resolved ) continue;
+			var file = Path.GetFullPath( resolved );
+			if ( engineFolders.Exists( f => DependencyPaths.Under( file, f ) is not null ) || DependencyPaths.Under( file, legacyFolder ) is not null ) continue;
+			if ( DependencyPaths.Under( file, root ) is not { } embedded || !names.Add( embedded ) || !File.Exists( file ) ) continue;
+			list.Add( (embedded, file) );
+		}
+
+		return list;
+	}
+
 	/// <summary>
-	/// The root of the package the module at <paramref name="source"/> is in: the innermost content root holding it (a
-	/// project's assets), or, outside every one, its own folder.
+	/// The root of the package the module at <paramref name="source"/> is in: the folder it was written out to from a compiled
+	/// file (<see cref="SlangOutput.ExtractedRootOf"/>), else the innermost content root holding it (a project's assets), or,
+	/// outside every one, its own folder.
 	/// </summary>
 	static string PackageRoot( string source ) =>
-		ContentRoots.Where( r => !string.IsNullOrEmpty( r ) && DependencyPaths.Under( source, r ) is not null ).Select( r => Path.GetFullPath( r ).TrimEnd( '\\', '/' ) ).OrderByDescending( r => r.Length ).FirstOrDefault()
+		SlangOutput.ExtractedRootOf( source ) ?? ContentRoots.Where( r => !string.IsNullOrEmpty( r ) && DependencyPaths.Under( source, r ) is not null ).Select( r => Path.GetFullPath( r ).TrimEnd( '\\', '/' ) ).OrderByDescending( r => r.Length ).FirstOrDefault()
 		?? Path.GetDirectoryName( source );
 
 	/// <summary>

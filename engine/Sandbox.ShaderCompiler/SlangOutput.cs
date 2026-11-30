@@ -345,9 +345,12 @@ public sealed class SlangOutput
 	/// <summary>The keys of its entries.</summary>
 	internal IEnumerable<string> Keys => entries.Keys;
 
-	/// <summary>Whether it embeds exactly <paramref name="wanted"/>, names and texts in order.</summary>
-	internal bool Embeds( IReadOnlyList<(string Name, string Text)> wanted ) =>
-		sources.Count == wanted.Count && sources.Zip( wanted ).All( p => p.First.Name == p.Second.Name && p.First.Text == p.Second.Text );
+	/// <summary>
+	/// Whether it embeds exactly the files named in <paramref name="wanted"/>, in order. Their texts were embedded with the
+	/// hashes it was found current by, so the names say whether it's whole.
+	/// </summary>
+	internal bool EmbedsNames( IReadOnlyList<(string Name, string File)> wanted ) =>
+		sources.Count == wanted.Count && sources.Zip( wanted ).All( p => p.First.Name == p.Second.Name );
 
 	/// <summary>
 	/// Write it again at <paramref name="path"/> with <paramref name="embedded"/> as its source, its compiles, dependencies and

@@ -2321,8 +2321,9 @@ public class SurfaceTests : GpuTest
 	/// embeds, by their paths from the project's assets, the header beside it it names through the content root
 	/// (<c>fx/tint.slangh</c>), one beside it it names plainly, one above it (<c>../tint.slangh</c>, the same file name as the
 	/// first, other symbols) and one elsewhere in the project (<c>shared/common.slangh</c>), and none of the engine's. With its
-	/// loose sources gone and another compiler's identity, the written-out tree compiles, every include finding its own file;
-	/// a second run reads that compile from the cache.
+	/// loose sources gone and another compiler's identity, the written-out tree compiles, every include finding its own file
+	/// before a mounted library's of the same path; a second run reads that compile from the cache. Its written-out source
+	/// compiled offline again embeds the same files, and that archive alone compiles after another update.
 	/// </summary>
 	[TestMethod]
 	[TestCategory( "Slow" )]
@@ -2363,12 +2364,16 @@ public class SurfaceTests : GpuTest
 			CollectionAssert.AreEquivalent( new[] { "shaders/fx/pkg_update_rock.shader", "shaders/fx/tint.slangh", "shaders/fx/glow.slangh", "shaders/tint.slangh", "shared/common.slangh" },
 				embedded.Select( s => s.Name ).ToArray(), "the package's files, each once by its own path, and none of the engine's" );
 
-			// Published compiled alone; a player's engine is newer and mounts the package's content
+			// Published compiled alone; a player's engine is newer and mounts the package's content after a library that has a
+			// header of the same path with something else in it, which mustn't be the one the package's shader gets
 			var alone = Path.Combine( folder, "package", "shaders", "fx" );
 			Directory.CreateDirectory( alone );
 			File.Copy( compiled, Path.Combine( alone, Path.GetFileName( compiled ) ) );
+			var library = Path.Combine( folder, "library" );
+			Directory.CreateDirectory( Path.Combine( library, "shaders", "fx" ) );
+			File.WriteAllText( Path.Combine( library, "shaders", "fx", "tint.slangh" ), "static const float PkgLibrary = 1;\n" );
 			lock ( identities ) identities.Remove( bin );
-			SlangCompiler.ContentRoots = [Path.Combine( folder, "package" )];
+			SlangCompiler.ContentRoots = [library, Path.Combine( folder, "package" )];
 			var source = SlangOutput.SourceOf( Path.Combine( alone, Path.GetFileName( compiled ) ), Path.Combine( folder, "extracted" ), out var problem );
 			Assert.IsNotNull( source, problem );
 
@@ -2384,6 +2389,22 @@ public class SurfaceTests : GpuTest
 			var again = new SlangCompiler( bin, [Path.Combine( Core, "shaders" )] ) { CacheFolder = Path.Combine( folder, "cache2" ), Compiling = compiling.Add };
 			Assert.AreEqual( "PkgUpdateRock", again.CompileSurface( source ).Name );
 			Assert.AreEqual( 1, compiling.Count, string.Join( "; ", compiling ) );
+
+			// Its written-out source compiled offline again (as the shader corpus does) embeds the same package files, so that
+			// archive alone, its first written-out copy gone, compiles after another update
+			lock ( identities ) identities[bin] = "a later engine";
+			var second = Path.Combine( folder, "second.shader_c" );
+			Assert.AreEqual( OfflineResult.Compiled, new SlangCompiler( bin, [Path.Combine( Core, "shaders" )] ) { CacheFolder = Path.Combine( folder, "cache3" ), UseOffline = false }.CompileOfflineAsync( source, second, log.Add ).GetAwaiter().GetResult(), string.Join( "\n", log ) );
+			CollectionAssert.AreEqual( embedded.Select( e => e.Name ).ToArray(), SlangOutput.Read( File.ReadAllBytes( second ) ).Sources.Select( e => e.Name ).ToArray(), "the same files, the same names" );
+			Directory.Delete( Path.Combine( folder, "extracted" ), true );
+			lock ( identities ) identities.Remove( bin );
+			var elsewhere = Path.Combine( folder, "package2", "shaders", "fx" );
+			Directory.CreateDirectory( elsewhere );
+			File.Copy( second, Path.Combine( elsewhere, "pkg_update_rock.shader_c" ) );
+			SlangCompiler.ContentRoots = [library, Path.Combine( folder, "package2" )];
+			var third = SlangOutput.SourceOf( Path.Combine( elsewhere, "pkg_update_rock.shader_c" ), Path.Combine( folder, "extracted2" ), out problem );
+			Assert.IsNotNull( third, problem );
+			Assert.AreEqual( "PkgUpdateRock", new SlangCompiler( bin, [Path.Combine( Core, "shaders" )] ) { CacheFolder = Path.Combine( folder, "cache4" ) }.CompileSurface( third ).Name );
 		}
 		finally
 		{
@@ -2444,6 +2465,88 @@ public class SurfaceTests : GpuTest
 			CollectionAssert.AreEquivalent( entries.Keys.ToArray(), made.Keys.ToArray() );
 			foreach ( var (key, bytes) in entries ) CollectionAssert.AreEqual( bytes, made.TryGet( key, out var kept ) ? kept.ToArray() : null, key );
 			Assert.AreEqual( OfflineResult.UpToDate, editor.CompileOfflineAsync( module ).GetAwaiter().GetResult() );
+		}
+		finally
+		{
+			SlangCompiler.ContentRoots = roots;
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// A warm build after the surface stages changed doesn't put an older compile's passes into the new archive: a disk-cache
+	/// entry an earlier engine made for an opaque surface with a translucent pass (same compiler, same key) isn't read by the
+	/// offline compile, whose archive has no translucent pass; the game reads that archive.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void OfflineCompileDoesntTakeAnOlderStagesCacheEntry()
+	{
+		Compiler();
+		var folder = Path.Combine( Path.GetTempPath(), "borealis-stages-cache-test-" + Guid.NewGuid().ToString( "N" ) );
+		Directory.CreateDirectory( folder );
+		try
+		{
+			var bin = EngineFolders.NativeIn( Path.GetDirectoryName( Core ) );
+			var shaders = Path.Combine( Core, "shaders" );
+			var module = Path.Combine( folder, "stages_rock.shader" );
+			File.WriteAllText( module, File.ReadAllText( Path.Combine( Surfaces, "rock.shader" ) ).Replace( "public struct Rock", "public struct StagesRock", StringComparison.Ordinal ) );
+			var cache = Path.Combine( folder, "cache" );
+
+			// What an earlier engine's build left in the disk cache: the surface with a translucent colour pass
+			var compiled = new SlangCompiler( bin, [shaders] ) { CacheFolder = Path.Combine( folder, "scratch" ), UseOffline = false }.CompileSurface( module );
+			Assert.IsNull( compiled.Pass( ShaderPasses.Forward + "Translucent" ) );
+			var passes = compiled.Passes.ToDictionary( p => p.Key, p => p.Value );
+			passes[ShaderPasses.Forward + "Translucent"] = passes[ShaderPasses.Forward];
+			var old = new CompiledShader { Name = compiled.Name, Tier = compiled.Tier, Path = compiled.Path, Material = compiled.Material, Passes = passes, Generated = compiled.Generated, Hooks = compiled.Hooks, Dependencies = compiled.Dependencies };
+			CompileCache.Save( cache, new DependencyPaths( [shaders], folder ), bin, module, File.ReadAllText( module ), old );
+
+			var log = new List<string>();
+			Assert.AreEqual( OfflineResult.Compiled, new SlangCompiler( bin, [shaders] ) { CacheFolder = cache, UseOffline = false }.CompileOfflineAsync( module, log: log.Add ).GetAwaiter().GetResult(), string.Join( "\n", log ) );
+			var read = new SlangCompiler( bin, [shaders] ) { CacheFolder = Path.Combine( folder, "game" ) }.CompileSurface( module );
+			Assert.IsTrue( read.Offline, "the game reads the archive" );
+			Assert.IsNull( read.Pass( ShaderPasses.Forward + "Translucent" ), "no translucent pass from the older entry" );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
+	/// <summary>
+	/// An unchanged project's shaders, found up to date at startup, read none of their package files for their text: two
+	/// surfaces sharing a header compile offline, then each is up to date with no file read for embedding.
+	/// </summary>
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void UpToDateArchivesReadNoPackageFiles()
+	{
+		Compiler();
+		var folder = Path.Combine( Path.GetTempPath(), "borealis-uptodate-reads-test-" + Guid.NewGuid().ToString( "N" ) );
+		var assets = Path.Combine( folder, "Assets" );
+		var shaders = Path.Combine( assets, "shaders" );
+		Directory.CreateDirectory( shaders );
+		var roots = SlangCompiler.ContentRoots;
+		try
+		{
+			var bin = EngineFolders.NativeIn( Path.GetDirectoryName( Core ) );
+			File.WriteAllText( Path.Combine( shaders, "shared_glow.slangh" ), "static const float SharedGlow = 1;\n" );
+			var modules = new[] { "shared_a", "shared_b" }.Select( n =>
+			{
+				var path = Path.Combine( shaders, n + ".shader" );
+				File.WriteAllText( path, File.ReadAllText( Path.Combine( Surfaces, "rock.shader" ) )
+					.Replace( "public struct Rock", $"public struct Shared{n[^1]}Rock", StringComparison.Ordinal )
+					.Replace( "import sbox.surface;", "import sbox.surface;\n#include \"shared_glow.slangh\"", StringComparison.Ordinal )
+					.Replace( "m.Roughness = saturate( rma.r * RoughnessScale );", "m.Roughness = saturate( rma.r * RoughnessScale * SharedGlow );", StringComparison.Ordinal ) );
+				return path;
+			} ).ToArray();
+			SlangCompiler.ContentRoots = [assets];
+			var editor = new SlangCompiler( bin, [Path.Combine( Core, "shaders" )] ) { CacheFolder = Path.Combine( folder, "cache" ), UseOffline = false };
+			foreach ( var module in modules ) Assert.AreEqual( OfflineResult.Compiled, editor.CompileOfflineAsync( module ).GetAwaiter().GetResult() );
+
+			var reads = SlangCompiler.EmbeddedReads;
+			foreach ( var module in modules ) Assert.AreEqual( OfflineResult.UpToDate, editor.CompileOfflineAsync( module ).GetAwaiter().GetResult() );
+			Assert.AreEqual( reads, SlangCompiler.EmbeddedReads, "no package file read to check the archives are whole" );
 		}
 		finally
 		{

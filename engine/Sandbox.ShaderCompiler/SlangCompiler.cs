@@ -408,9 +408,18 @@ public sealed partial class SlangCompiler
 
 	/// <summary>
 	/// The include folders of the package a module written out of a compiled file came from (<see cref="SlangOutput.ExtractedRootOf"/>):
-	/// its <c>shaders</c> folder and its root, as the package's content root was searched where it was compiled. Searched after
-	/// everything else, as content roots are. Empty for any other module.
+	/// its <c>shaders</c> folder and its root, as the package's content root was searched where it was compiled; empty for any
+	/// other module. <see cref="WithPackage"/> puts them after the engine's folders and before the mounted content roots.
 	/// </summary>
+	internal static IReadOnlyList<string> WithPackage( IReadOnlyList<string> searchPaths, IReadOnlyList<string> package )
+	{
+		if ( package is not { Count: > 0 } ) return searchPaths;
+		var content = ContentFolders( ContentRoots ).ToHashSet( StringComparer.OrdinalIgnoreCase );
+		var at = 0;
+		while ( at < searchPaths.Count && !content.Contains( Path.GetFullPath( searchPaths[at] ) ) ) at++;
+		return [.. searchPaths.Take( at ), .. package, .. searchPaths.Skip( at )];
+	}
+
 	internal static IReadOnlyList<string> PackageFolders( string path ) => SlangOutput.ExtractedRootOf( path ) is { } root ? ContentFolders( [root] ).ToList() : [];
 
 	/// <summary>Told of every cache entry made or found, while an offline compile is made (<see cref="CompileOfflineAsync"/>).</summary>
@@ -554,7 +563,9 @@ public sealed partial class SlangCompiler
 		var defines = Defines( stage );
 		foreach ( var (name, value) in extraDefines ?? new Dictionary<string, string>() ) defines[name] = value;
 		// Legacy source finds the legacy include set after everything else; the engine's own Slang doesn't see it
-		List<string> paths = [.. extraSearchPaths, .. searchPaths, .. packageFolders ?? []];
+		// A package's files written out of its compiled file come after the engine's and before every other package's, as the
+		// package's own content root came before others' where it was compiled
+		List<string> paths = [.. extraSearchPaths, .. WithPackage( searchPaths, packageFolders )];
 		if ( legacy && legacyFolder is not null ) paths.Add( legacyFolder );
 		var request = new SlangRequest( slangDirectory, paths, defines, stage == StageKind.Vertex, SpirvOptimizer.Available( slangDirectory ), path =>
 		{

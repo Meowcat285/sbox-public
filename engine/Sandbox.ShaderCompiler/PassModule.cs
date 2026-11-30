@@ -299,7 +299,7 @@ public sealed partial class PassModule
 	{
 		text = ShaderFormat.ModuleText( path, text );
 		// A module written out of a compiled file finds its package's other files as the package's content root found them
-		if ( SlangCompiler.PackageFolders( path ) is { Count: > 0 } package ) searchPaths = [.. searchPaths ?? [], .. package];
+		if ( SlangCompiler.PackageFolders( path ) is { Count: > 0 } package ) searchPaths = SlangCompiler.WithPackage( searchPaths ?? [], package );
 		var appended = SurfaceDeclarations.Append( path, text, searchPaths, out var layout );
 		return new( path, appended, searchPaths ) { SurfaceLayout = layout };
 	}
