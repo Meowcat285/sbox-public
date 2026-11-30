@@ -162,7 +162,10 @@ internal sealed class HeadlessDevice : GpuDevice
 
 	public override int AllocateVertexCache( int vertices ) => Interlocked.Add( ref vertexCache, vertices ) - vertices;
 
-	public override Vector4 MorphSubrect( int handle ) => default;
+	public override Vector4 MorphSubrect( int handle ) => MorphSubrects?.Invoke( handle ) ?? default;
+
+	/// <summary>Where each morph handle's rectangle is in the atlas, as a test has it; none placed when unset.</summary>
+	public Func<int, Vector4> MorphSubrects { get; set; }
 
 	public override float RenderTime => 0;
 

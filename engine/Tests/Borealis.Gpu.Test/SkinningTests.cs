@@ -159,6 +159,32 @@ public class SkinningTests : RenderGpuTest
 	}
 
 	/// <summary>
+	/// A mesh whose morphs don't fit the atlas gets no rectangle at all, beside meshes that do, which keep theirs: the
+	/// one-texel stand-in it had read another mesh's texels for every vertex of a row. An unknown handle has none either.
+	/// </summary>
+	[TestMethod]
+	public void MorphsThatDontFitTheAtlasGetNoRectangle()
+	{
+		using var backend = new BackendDevice( Device );
+		var atlas = backend.Morphs;
+		var small = new Borealis.Source2.Models.MorphSet { Width = 64, Height = 16 };
+		var wide = new Borealis.Source2.Models.MorphSet { Width = MorphAtlas.LogicalWidth, Height = 16 };
+		var first = atlas.Queue( small, null, [], [] );
+		var overflow = atlas.Queue( wide, null, [], [] );
+		var last = atlas.Queue( small, null, [], [] );
+		atlas.Fit();
+
+		var a = atlas.Subrect( first );
+		var b = atlas.Subrect( last );
+		Assert.AreEqual( default, atlas.Subrect( overflow ), "no room: no rectangle" );
+		Assert.AreEqual( new Vector4( a.x, 64, a.z, 16 ), a, "the first keeps its place" );
+		Assert.AreEqual( new Vector4( b.x, 64, b.z, 16 ), b, "and so does the one after" );
+		Assert.IsTrue( a.x >= 1 && a.z >= 1 && (b.x >= a.x + 64 || b.z >= a.z + 16), $"apart: {a} {b}" );
+		Assert.AreEqual( default, atlas.Subrect( 99 ), "an unknown handle has none" );
+		Device.WaitIdle();
+	}
+
+	/// <summary>
 	/// Morphs move the face: the human's head with every flex controller at its maximum, composited into the morph atlas
 	/// and skinned with <c>D_MORPH</c>, differs from it with none set, and with every controller at 0 it doesn't. The atlas
 	/// is as tall as the face needs rather than native's 1024 (16 MB), is freed once nothing has morphed for a while, and

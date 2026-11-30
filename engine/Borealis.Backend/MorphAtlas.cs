@@ -173,22 +173,21 @@ internal sealed class MorphAtlas( BackendDevice device )
 
 	/// <summary>
 	/// Where a generated mesh's morphs are: u offset, u range, v offset, v range in texels, as native's
-	/// <c>SetTransformTextureMorphSubrect</c> stores them; a 1 by 1 black texel for a handle that isn't one.
+	/// <c>SetTransformTextureMorphSubrect</c> stores them; no extent for an unplaced mesh or invalid handle.
 	/// </summary>
 	public Vector4 Subrect( int handle )
 	{
 		lock ( queued )
 		{
-			if ( (uint)handle >= (uint)queued.Count ) return new Vector4( 0, 1, 0, 1 );
+			if ( (uint)handle >= (uint)queued.Count ) return default;
 			var q = queued[handle];
 			return new Vector4( q.X, q.W, q.Y, q.H );
 		}
 	}
 
 	/// <summary>
-	/// Place every queued mesh's rectangle, a row at a time below a black texel at the corner, as native's packing does
-	/// (<c>PackChartsIntoAtlas</c>; the places differ, the result doesn't), in an atlas <paramref name="height"/> texels down.
-	/// One that doesn't fit gets the black texel. Returns the texels down the placed rectangles reach.
+	/// Place the queued meshes' rectangles a row at a time (<c>PackChartsIntoAtlas</c>), in an atlas
+	/// <paramref name="height"/> texels down. Returns the texels down the placed rectangles reach.
 	/// </summary>
 	int Place( int height )
 	{
@@ -206,7 +205,7 @@ internal sealed class MorphAtlas( BackendDevice device )
 
 			if ( x + w > LogicalWidth || y + h > height )
 			{
-				(q.X, q.Y, q.W, q.H) = (0, 0, 1, 1);
+				(q.X, q.Y, q.W, q.H) = (0, 0, 0, 0);
 				continue;
 			}
 
@@ -304,7 +303,7 @@ internal sealed class MorphAtlas( BackendDevice device )
 		{
 			var (set, source) = (q.Set, q.Source);
 			if ( normals ) (q.Set, q.Source) = (null, null);
-			if ( source is not { IsValid: true } || q.W <= 1 && q.H <= 1 && q.X == 0 ) continue;
+			if ( source is not { IsValid: true } || q.W <= 0 || q.H <= 0 ) continue;
 			var atlasIndex = (uint)source.BindlessIndex;
 			var toDstX = (float)q.W / set.Width;
 			var toDstY = (float)q.H / set.Height;

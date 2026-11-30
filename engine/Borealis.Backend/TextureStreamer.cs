@@ -110,8 +110,7 @@ internal sealed class StreamedTexture
 	public TextureStreamer.Build Building { get; set; }
 
 	/// <summary>
-	/// The coarsest mip a build couldn't read its file from, or -1: builds from it or finer aren't tried again, so a file
-	/// that can't be read isn't read every frame.
+	/// The coarsest mip a build couldn't read, or -1.
 	/// </summary>
 	public int Unreadable { get; set; } = -1;
 
@@ -860,6 +859,12 @@ internal sealed class TextureStreamer
 			if ( !build.Read.IsCompleted ) continue;
 
 			var texture = build.Texture;
+			if ( !texture.Pinned && build.Top < texture.Coarsest )
+			{
+				Drop( build, i-- );
+				continue;
+			}
+
 			if ( !texture.Texture.IsValid || !build.Read.IsCompletedSuccessfully || build.Read.Result is not { } file || file.TopMip != build.Top )
 			{
 				if ( texture.Texture.IsValid ) Failed( texture, build );
@@ -1293,11 +1298,10 @@ internal sealed class TextureStreamer
 
 			foreach ( var texture in candidates )
 			{
-				var top = texture.Reachable;
-				var bytes = texture.BytesFrom( top );
 				// Its whole image is new memory until the swap; the budget is charged what it adds to the resident bytes
+				var top = FinestAffordable( texture.MipBytes, texture.Reachable, texture.ResidentTop, texture.ResidentBytes, videoGrow, budgetGrow, out var bytes );
+				if ( top < 0 ) continue;
 				var grow = bytes - texture.ResidentBytes;
-				if ( bytes > videoGrow || grow > budgetGrow ) continue;
 				waiting++;
 				if ( builds.Count >= BuildsAtOnce || (builds.Count > 0 && ahead >= UploadBytes * FramesAhead) ) continue;
 				videoGrow -= bytes;
@@ -1310,6 +1314,21 @@ internal sealed class TextureStreamer
 		}
 
 		Waiting = waiting + builds.Count;
+	}
+
+	/// <summary>
+	/// The finest mip from <paramref name="top"/> a texture holding <paramref name="residentTop"/> on (<paramref name="residentBytes"/>)
+	/// can grow to: its whole new image (<paramref name="bytes"/>) within <paramref name="videoGrow"/>, and what that adds to
+	/// the resident bytes within <paramref name="budgetGrow"/>. Short of either for the finest, it's the finest both afford;
+	/// -1 when none finer than what it holds does.
+	/// </summary>
+	internal static int FinestAffordable( long[] mipBytes, int top, int residentTop, long residentBytes, long videoGrow, long budgetGrow, out long bytes )
+	{
+		top = Math.Max( top, 0 );
+		bytes = 0;
+		for ( int mip = top; mip < mipBytes.Length; mip++ ) bytes += mipBytes[mip];
+		while ( top < residentTop && (bytes > videoGrow || bytes - residentBytes > budgetGrow) ) bytes -= mipBytes[top++];
+		return top < residentTop ? top : -1;
 	}
 
 	void StartBuild( StreamedTexture texture, int top, long bytes )

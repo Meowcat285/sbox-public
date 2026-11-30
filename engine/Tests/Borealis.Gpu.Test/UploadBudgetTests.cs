@@ -56,6 +56,49 @@ public class UploadBudgetTests : GpuTest
 	}
 
 	/// <summary>
+	/// Short of room for the finest mip it can reach, a texture grows to the finest mip that fits, finer than what it holds:
+	/// its whole new image within video memory's room, what that adds to the resident bytes within the texture budget's,
+	/// each checked on its own, either alone the limit. Each growth started takes its image from the one and what it adds from
+	/// the other.
+	/// </summary>
+	[TestMethod]
+	public void GrowthTakesTheFinestMipBothRoomsAfford()
+	{
+		// Mips of 64, 16, 4 and 1 MiB, holding the last
+		long[] mips = [64 * MiB, 16 * MiB, 4 * MiB, 1 * MiB];
+		const long Unlimited = long.MaxValue / 4;
+
+		Assert.AreEqual( 0, TextureStreamer.FinestAffordable( mips, 0, 3, MiB, Unlimited, Unlimited, out var bytes ) );
+		Assert.AreEqual( 85 * MiB, bytes, "room for all of it" );
+
+		Assert.AreEqual( 1, TextureStreamer.FinestAffordable( mips, 0, 3, MiB, 25 * MiB, Unlimited, out bytes ), "video memory alone the limit" );
+		Assert.AreEqual( 21 * MiB, bytes, "its whole image within video memory's room" );
+
+		Assert.AreEqual( 2, TextureStreamer.FinestAffordable( mips, 0, 3, MiB, Unlimited, 10 * MiB, out bytes ), "the budget alone the limit" );
+		Assert.AreEqual( 5 * MiB, bytes, "what it adds within the budget" );
+
+		// Mip 1's image fits video memory's room, but what it adds doesn't fit the budget's
+		long videoGrow = 22 * MiB, budgetGrow = 19 * MiB;
+		Assert.AreEqual( 2, TextureStreamer.FinestAffordable( mips, 0, 3, MiB, videoGrow, budgetGrow, out bytes ), "both checked" );
+		videoGrow -= bytes;
+		budgetGrow -= bytes - MiB;
+		Assert.AreEqual( 17 * MiB, videoGrow, "video memory charged its whole image" );
+		Assert.AreEqual( 15 * MiB, budgetGrow, "the budget what it adds" );
+
+		// Another texture like it, after
+		Assert.AreEqual( 2, TextureStreamer.FinestAffordable( mips, 0, 3, MiB, videoGrow, budgetGrow, out bytes ) );
+		videoGrow -= bytes;
+		budgetGrow -= bytes - MiB;
+		Assert.AreEqual( 12 * MiB, videoGrow );
+		Assert.AreEqual( 11 * MiB, budgetGrow );
+
+		Assert.AreEqual( -1, TextureStreamer.FinestAffordable( mips, 0, 3, MiB, MiB, Unlimited, out _ ), "nothing finer fits" );
+		Assert.AreEqual( -1, TextureStreamer.FinestAffordable( mips, 3, 3, MiB, Unlimited, Unlimited, out _ ), "nothing finer wanted" );
+		Assert.AreEqual( 1, TextureStreamer.FinestAffordable( mips, 1, 2, 5 * MiB, Unlimited, Unlimited, out bytes ), "from what it can reach" );
+		Assert.AreEqual( 21 * MiB, bytes );
+	}
+
+	/// <summary>
 	/// Each use uploads up to its share of the frame, the frame's bytes (<see cref="UploadBudget.FrameBytes"/>) cap them
 	/// together, and a new frame starts with nothing spent; frames a use spent its whole share in are counted.
 	/// </summary>

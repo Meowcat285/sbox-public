@@ -88,6 +88,55 @@ public class SkinningTests
 		Assert.AreEqual( slot, transforms.InstanceSlot( run.FirstInstance ), "the run's instance reads the base entry" );
 	}
 
+	sealed class MorphHandle( int handle ) : IMorphSource
+	{
+		public int Queue( GpuMesh mesh, int modelMesh ) => handle;
+	}
+
+	/// <summary>
+	/// A morphing mesh the atlas found no room for draws unmorphed, rigid or skinned, while one placed beside it in the same
+	/// frame takes its rectangle: its morph entry isn't written with an empty rectangle another mesh's texels would be read
+	/// through.
+	/// </summary>
+	[TestMethod]
+	public void MorphsTheAtlasHadNoRoomForDrawUnmorphed()
+	{
+		var rigid = TestMesh( false );
+		rigid.SetSkinning( [new RenderMesh.MeshSkin { BlendWeightCount = 1, VertexCount = 24, InverseBindPoses = [], MasterBones = [], Morphs = true }], [] );
+		var skinned = TestSkinnedMesh( 1 );
+		skinned.SkinFor( 0 ).Morphs = true;
+
+		// Handles 0 and 2 placed, 1 and 3 not
+		var world = new RenderWorld();
+		var objects = new MeshObject[4];
+		for ( int i = 0; i < 4; i++ ) world.Add( objects[i] = new MeshObject( i < 2 ? rigid : skinned, new Transform( new Vector3( 20, i * 3 - 4, 0 ) ) ) { MorphSource = new MorphHandle( i ) } );
+		static Vector4 Placed( int handle ) => new( 1 + handle * 10, 8, 1, 4 );
+		var device = HeadlessRenderHost.Headless;
+		device.MorphSubrects = handle => handle % 2 == 0 ? Placed( handle ) : default;
+
+		try
+		{
+			using var target = ViewTarget.Create( new Vector2Int( 64, 64 ) );
+			using var system = new RenderSystem();
+			Borealis.Shadows.ShadowMapper.ResetCache();
+			RenderHost.Current.NextFrame();
+			system.Render( world, LookingDownX(), target );
+
+			var feature = system.GetFeature<MeshRenderFeature>();
+			Assert.AreEqual( 2, feature.UnplacedMorphs, "the rigid and the skinned mesh without a place draw unmorphed" );
+			for ( int i = 0; i < 4; i++ )
+			{
+				var morph = system.Transforms[objects[i].SkinSlots[0] + 1];
+				var subrect = new Vector4( morph.Row0.z, morph.Row0.w, morph.Row1.w, morph.Row2.w );
+				Assert.AreEqual( i % 2 == 0 ? Placed( i ) : default, subrect, $"{(i < 2 ? "rigid" : "skinned")} mesh {i}: its morph entry" );
+			}
+		}
+		finally
+		{
+			device.MorphSubrects = null;
+		}
+	}
+
 	[TestMethod]
 	public void BonesAreWrittenOnceAFrame()
 	{

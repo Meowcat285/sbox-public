@@ -1236,6 +1236,107 @@ public class TextureStreamingTests : GpuTest
 	}
 
 	/// <summary>
+	/// A build begun before the largest side shrank, finer than it allows now, is dropped whether the cap changed during its
+	/// read or after it had uploaded some of its mips: the texture keeps the image it had, never swapping in the finer one.
+	/// </summary>
+	[TestMethod]
+	public void BuildsFinerThanANewCapAreDropped()
+	{
+		var path = StreamingTextures( 1 )[0];
+		foreach ( var partly in new[] { false, true } )
+		{
+			using var backend = new BackendDevice( Device ) { StreamTextures = true };
+			var texture = (BackendTexture)backend.MaterialTextureFile( path );
+			var stream = texture.Stream;
+			using var material = new BackendMaterial( "streamed", null, null, new( StringComparer.OrdinalIgnoreCase ) { ["g_tColor"] = texture } );
+			if ( stream.TailTop < 2 ) Assert.Inconclusive( "The texture has too few mips above its tail." );
+			var capped = stream.MaxSide >> 2;
+			var finest = 2;
+
+			void Frame()
+			{
+				backend.AskTextures( material, TextureSizes.All );
+				backend.BeginFrame();
+				Assert.IsTrue( stream.ResidentTop >= finest, $"partly {partly}: never finer than mip {finest}, holds {stream.ResidentTop}" );
+			}
+
+			// Capped, it grows to a usable image of mip 2 on
+			backend.TextureMaxSide = capped;
+			for ( int frame = 0; frame < 400 && stream.ResidentTop != 2; frame++ ) { Frame(); Thread.Sleep( 5 ); }
+			for ( int frame = 0; frame < 400 && stream.Building is not null; frame++ ) { Frame(); Thread.Sleep( 5 ); }
+			Assert.AreEqual( 2, stream.ResidentTop, $"partly {partly}" );
+			var width = Device.InfoOf( texture.Handle ).Width;
+
+			// The cap lifted: a build of every mip starts, and the cap comes back during its read, or after its first upload
+			var armed = 0;
+			if ( partly ) backend.Streamer.UploadBytesPerFrame = 1;
+			else TextureStreamer.ReadForTests = _ => { if ( Interlocked.Exchange( ref armed, 0 ) == 1 ) backend.TextureMaxSide = capped; };
+			try
+			{
+				finest = 0;
+				armed = 1;
+				backend.TextureMaxSide = 0;
+				backend.AskTextures( material, TextureSizes.All );
+				backend.BeginFrame();
+				var build = stream.Building;
+				Assert.IsNotNull( build, $"partly {partly}: a build of finer mips" );
+				Assert.AreEqual( 0, build.Top );
+				finest = 2;
+				if ( partly )
+				{
+					for ( int i = 0; i < 400 && !build.Read.IsCompleted; i++ ) Thread.Sleep( 5 );
+					Frame();
+					Assert.AreSame( build, stream.Building, "partly uploaded, not swapped in yet" );
+					Assert.IsTrue( build.NextMip >= build.Top && build.NextMip < build.Texture.Mips - 1, $"some mips written: next {build.NextMip}" );
+					backend.TextureMaxSide = capped;
+				}
+
+				for ( int frame = 0; frame < 100 && stream.Building is not null; frame++ ) { Frame(); Thread.Sleep( 5 ); }
+				Assert.IsNull( stream.Building, $"partly {partly}: dropped" );
+				for ( int frame = 0; frame < 20; frame++ ) Frame();
+				Assert.AreEqual( 2, stream.ResidentTop, $"partly {partly}: the image it had" );
+				Assert.AreEqual( width, Device.InfoOf( texture.Handle ).Width, $"partly {partly}: its image is still mip 2's" );
+				Assert.IsTrue( texture.IsValid );
+			}
+			finally
+			{
+				TextureStreamer.ReadForTests = null;
+			}
+
+			Device.WaitIdle();
+		}
+	}
+
+	/// <summary>
+	/// Short of the texture budget for every mip, a texture grows to the finest mip the budget affords rather than staying
+	/// where it is.
+	/// </summary>
+	[TestMethod]
+	public void ATextureGrowsToTheFinestMipTheBudgetAffords()
+	{
+		var path = StreamingTextures( 1 )[0];
+		using var backend = new BackendDevice( Device ) { StreamTextures = true };
+		var texture = (BackendTexture)backend.MaterialTextureFile( path );
+		var stream = texture.Stream;
+		using var material = new BackendMaterial( "streamed", null, null, new( StringComparer.OrdinalIgnoreCase ) { ["g_tColor"] = texture } );
+		if ( stream.TailTop < 2 ) Assert.Inconclusive( "The texture has too few mips above its tail." );
+
+		// The budget keeps a tenth back: this one affords every mip from 1 on, not mip 0
+		var budget = (long)((stream.BytesFrom( 1 ) / 0.9 + stream.BytesFrom( 0 ) / 0.9) / 2);
+		backend.TextureBudgetBytes = budget;
+		for ( int frame = 0; frame < 400 && stream.ResidentTop != 1; frame++ )
+		{
+			backend.AskTextures( material, TextureSizes.All );
+			backend.BeginFrame();
+			Thread.Sleep( 5 );
+		}
+
+		Assert.AreEqual( 1, stream.ResidentTop, "the finest mip the budget affords" );
+		Assert.IsTrue( backend.Streamer.ResidentBytes <= budget, "within it" );
+		Device.WaitIdle();
+	}
+
+	/// <summary>
 	/// The streamer only looks again at textures that may have come to want more mips (asked for finer, built, added,
 	/// pinned), not at every texture each frame: one that settled at its tail with nothing asking grows once it's pinned,
 	/// with no ask.
