@@ -23,6 +23,12 @@ internal sealed class BackendTexture : GpuTexture
 	/// </summary>
 	internal int DepthClears;
 
+	/// <summary>
+	/// The path the device loaded it for (<see cref="BackendDevice.LoadedMaterialTexture"/>'s holds), null for any other: a
+	/// field rather than a table beside it, whose entries the collector walks at every collection.
+	/// </summary>
+	internal string LoadedPath;
+
 	public BackendTexture( BackendDevice device, TextureHandle handle, in TextureDesc desc, string name )
 	{
 		this.device = device;

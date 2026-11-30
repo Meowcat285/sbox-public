@@ -1559,15 +1559,17 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 
 			try
 			{
-				var loaded = loadedTextures[path] = Load( path, streamed ) ?? Placeholder( path, cube: IsCubePath( path ) );
-				loadedPaths.AddOrUpdate( loaded, path );
-				return loaded;
+				var loaded = Load( path, streamed ) ?? Placeholder( path, cube: IsCubePath( path ) );
+				loaded.LoadedPath = path;
+				return loadedTextures[path] = loaded;
 			}
 			catch ( InvalidDataException e )
 			{
 				// A file that isn't a texture (a Git LFS pointer, a truncated download) draws as the placeholder from now
 				// on: thrown to whoever asked this once, so it's reported, not read and thrown again every frame
-				loadedPaths.AddOrUpdate( loadedTextures[path] = Placeholder( path, cube: IsCubePath( path ) ), path );
+				var placeholder = Placeholder( path, cube: IsCubePath( path ) );
+				placeholder.LoadedPath = path;
+				loadedTextures[path] = placeholder;
 				throw new InvalidDataException( $"{path}: {e.Message}", e );
 			}
 		}
@@ -2312,7 +2314,6 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	// hold ends (ReleaseViewHold), and a texture loaded again at the path is never charged for them. Under loadedTextures' lock
 	readonly Dictionary<GpuTexture, int> viewHolds = new( ReferenceEqualityComparer.Instance );
 	readonly HashSet<GpuTexture> retiredHeld = new( ReferenceEqualityComparer.Instance );
-	readonly ConditionalWeakTable<GpuTexture, string> loadedPaths = new();
 
 	/// <summary>
 	/// The texture <paramref name="material"/> names for <paramref name="variable"/> (<see cref="LoadedMaterialTexture"/>),
@@ -2332,7 +2333,7 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 			{
 				var texture = LoadedMaterialTexture( material, variable );
 				if ( texture is not { IsValid: true } ) return null;
-				if ( !loadedPaths.TryGetValue( texture, out var path ) ) return texture;
+				if ( texture is not BackendTexture { LoadedPath: { } path } ) return texture;
 				if ( !loadedTextures.TryGetValue( path, out var current ) || !ReferenceEquals( current, texture ) ) return null;
 				viewHolds[texture] = viewHolds.GetValueOrDefault( texture ) + 1;
 				held = true;
