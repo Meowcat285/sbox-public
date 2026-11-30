@@ -3908,7 +3908,7 @@ public class GpuDrivenTests : RenderGpuTest
 
 			// How many of the jobs a frame left copied indices to their destination: each job (destination, source, indices,
 			// page with bit 31 for 32-bit indices) read back, then its destination range, which ZeroCompacted cleared before
-			(int Jobs, int Copied) CopiedJobs( uint count )
+			(int Jobs, int Copied, long End32, long End16) CopiedJobs( uint count )
 			{
 				var state = ((IEnumerable<KeyValuePair<object, BackendDevice.VisibilityView>>)views.GetValue( backend )).Single( v => v.Value.MeshletJobs.IsValid ).Value;
 				var jobBytes = 16 + count * 16;
@@ -3921,13 +3921,16 @@ public class GpuDrivenTests : RenderGpuTest
 				var jobs = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>( Device.Map( readback ) ).ToArray();
 				Device.Destroy( readback );
 
-				var (total, copied) = (0, 0);
+				var (total, copied, end32, end16) = (0, 0, 0L, 0L);
 				for ( int j = 0; j < count; j++ )
 				{
 					var (destination, indices, page) = (jobs[4 + j * 4], jobs[4 + j * 4 + 2], jobs[4 + j * 4 + 3]);
 					if ( indices == 0 ) continue;
 					total++;
 					var wide = (page & 0x80000000u) != 0;
+					var written = wide ? indices : indices + (indices / 3 & 1) * 3;
+					if ( wide ) end32 = Math.Max( end32, destination + written );
+					else end16 = Math.Max( end16, destination + written );
 					var (buffer, at, bytes) = wide ? (state.PrepassCompacted, destination * 4L, indices * 4L) : (state.PrepassCompacted16, destination / 2 * 4L, (indices + 1) / 2 * 4L);
 					var range = Device.CreateBuffer( new BufferInfo { Size = bytes, Memory = MemoryLocation.Readback, Name = "Meshlet job's indices" } );
 					list = Device.BeginCommandList( QueueType.Graphics, "Read a meshlet job's indices" );
@@ -3937,7 +3940,7 @@ public class GpuDrivenTests : RenderGpuTest
 					if ( Device.Map( range ).ToArray().Any( b => b != 0 ) ) copied++;
 					Device.Destroy( range );
 				}
-				return (total, copied);
+				return (total, copied, end32, end16);
 			}
 
 			// Room for exactly the jobs asked for, a group a row: every job after the first is copied by a row of its own
@@ -3948,10 +3951,24 @@ public class GpuDrivenTests : RenderGpuTest
 			var rows = Frame();
 			var rowJobs = Jobs();
 			Assert.AreEqual( (asked.Asked, 1u, asked.Asked, 1u), rowJobs, "a group a row, a row a job" );
-			var (jobsWritten, jobsCopied) = CopiedJobs( asked.Asked );
+			var (jobsWritten, jobsCopied, _, _) = CopiedJobs( asked.Asked );
 			Assert.IsTrue( jobsWritten > 1, $"several jobs had indices to copy ({jobsWritten})" );
 			Assert.AreEqual( jobsWritten, jobsCopied, "every row's job copied its indices" );
 			Assert.IsTrue( Same( roomy, rows ), $"and every row's job copied its meshlet ({Differences( roomy, rows )})" );
+
+			// Room in the compacted indices for exactly what the jobs reserve: the last reservation in each buffer ends at the
+			// room's end, and its jobs copy all they reserved (a 32-bit job, or a 16-bit one of even triangles, writes no padding)
+			backend.MeshletCopyWidth = 1 << 15;
+			var (_, _, end32, end16) = CopiedJobs( asked.Asked );
+			backend.MeshletCompactedLimit = (int)Math.Max( end32, end16 );
+			Frame();
+			ZeroCompacted();
+			var exact = Frame();
+			var (exactWritten, exactCopied, exact32, exact16) = CopiedJobs( asked.Asked );
+			Assert.AreEqual( backend.MeshletCompactedLimit, (int)Math.Max( exact32, exact16 ), "a job ends at the room's end" );
+			Assert.AreEqual( exactWritten, exactCopied, "and every job copied its indices, the one at the end too" );
+			Assert.IsTrue( Same( roomy, exact ), $"the frame with room to spare ({Differences( roomy, exact )})" );
+			backend.MeshletCompactedLimit = int.MaxValue;
 
 			// One job less room than asked for, in rows of two: those past the room draw whole, the dispatch covers the jobs
 			// that fit and no more (the asked count passes the room)
@@ -4095,7 +4112,11 @@ public class GpuDrivenTests : RenderGpuTest
 			for ( int i = 0; i < 6; i++ ) Frame();
 			var roomy = Frame();
 			var asked = Large();
-			Assert.IsTrue( asked.Asked >= walls * 2, $"the walls' parts were listed ({asked.Asked})" );
+			// Each wall asks for the same parts, at least two: so with room for one part less than all, the last wall's
+			// reservation is the one that doesn't fit, and the parts with records are the other walls'
+			Assert.AreEqual( 0u, asked.Asked % walls, $"every wall asked for the same parts ({asked.Asked})" );
+			var parts = asked.Asked / walls;
+			Assert.IsTrue( parts >= 2, $"the walls' parts were listed ({asked.Asked})" );
 			Assert.AreEqual( (asked.Asked, 1u, 1u), (asked.X, asked.Y, asked.Z), "with room, a group a part" );
 
 			// Room for one part less than asked for: the last wall to ask takes its own group
@@ -4105,7 +4126,7 @@ public class GpuDrivenTests : RenderGpuTest
 			var held = Large();
 			Assert.AreEqual( asked.Asked - 1, held.Room, "the room was narrowed" );
 			Assert.AreEqual( asked.Asked, held.Asked, "every part asked for is counted, past the room" );
-			Assert.IsTrue( held.X <= held.Room && held.X > 0 && (held.Y, held.Z) == (1u, 1u), $"the parts' dispatch covers only the parts that fit ({held.X} of {held.Room})" );
+			Assert.AreEqual( (asked.Asked - parts, 1u, 1u), (held.X, held.Y, held.Z), $"the parts' dispatch covers only the walls' parts that fit, none past them ({held.X} of {held.Room})" );
 			Assert.IsTrue( Same( roomy, tight ), $"the wall without room drew from its own group, the same frame ({Differences( roomy, tight )})" );
 
 			// The cull a group a row: every batch in a row of its own
@@ -4115,6 +4136,76 @@ public class GpuDrivenTests : RenderGpuTest
 			var rows = Frame();
 			Assert.IsTrue( Same( roomy, rows ), $"every batch was culled from its own row ({Differences( roomy, rows )})" );
 			Assert.IsTrue( backend.ResidentCullCalls == 0, "each call culled its own batches" );
+			Assert.AreEqual( 0, Device.ValidationErrors, "no validation errors" );
+		}
+		finally
+		{
+			Device.WaitIdle();
+			RenderHost.Current = previousHost;
+		}
+	}
+
+	/// <summary>
+	/// The resident cull's dispatches (its expansion, its cull, a thread an entry, and the squeeze, a group a multi-draw) in
+	/// rows within the device's dispatch limits: with a row narrowed to one group, once the views are culled by the setup,
+	/// a frame of 24 aggregates of boxes (120 entries, so the cull's groups span rows) is the one drawn with wide rows.
+	/// </summary>
+	[TestMethod]
+	public void ResidentCullRunsInRows()
+	{
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = true, GpuDrivenVisibility = true, GpuDrivenResident = true, GpuDrivenResidentCull = true };
+		RequireGpuDrivenDepth( backend );
+		if ( backend.ResidentCullShader is null ) Missing.Content( "borealis_resident_cull_cs isn't compiled" );
+
+		var previousHost = RenderHost.Current;
+		RenderHost.Current = new BackendRenderHost( backend );
+		try
+		{
+			using var system = new RenderSystem { ParallelRecording = false };
+			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 4, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Resident rows test" );
+
+			var world = new RenderWorld();
+			world.Lighting.SunDirection = new Vector3( 0.5f, 0.35f, -0.8f ).Normal;
+			world.Lighting.SunColor = new Color( 1.25f, 1.15f, 1.0f );
+			world.Lighting.AmbientColor = new Color( 0.12f, 0.15f, 0.2f, 1 );
+			world.Lighting.SunShadowCascades = 0;
+			for ( int row = 0; row < 24; row++ )
+			{
+				var (boxes, fragments) = Boxes( backend, backend.CreateMaterial( $"Resident rows {row % 4}", new Color( 0.3f + row % 4 * 0.15f, 0.5f, 0.7f ) ), -1100 + row * 95 );
+				world.Add( new AggregateObject( boxes, fragments ) { IsStatic = true } );
+			}
+
+			// Rows 95 apart, boxes 80 across: no faces shared, so nothing's order decides a pixel
+			var view = new RenderView { Name = "Resident rows test", FieldOfView = 80, ZNear = 4, ZFar = 9000, ClearColor = new Color( 0.3f, 0.4f, 0.5f ), Viewport = new Rect( 0, 0, Width, Height ) };
+			view.Position = new Vector3( 0, 0, 1700 );
+			view.Rotation = Rotation.LookAt( new Vector3( 0.05f, 0, -1 ) );
+
+			byte[] Frame()
+			{
+				backend.BeginFrame();
+				RenderHost.Current.NextFrame();
+				system.Render( world, view, target );
+				Device.WaitIdle();
+				var (texture, layout) = BackendDevice.Unwrap( target.Resolved );
+				var pixels = ReadBack( texture, layout );
+				BackendDevice.SetLayout( target.Resolved, ImageLayout.CopySource );
+				return pixels;
+			}
+
+			// Until the setup culls for the view, then the frame with wide rows
+			var calls = backend.ResidentCullCalls;
+			for ( int i = 0; i < 12 && (i < 4 || backend.ResidentCullCalls == calls); i++ ) Frame();
+			Assert.IsTrue( backend.ResidentCullCalls > calls, "calls drew from the resident cull" );
+			Frame();
+			var wide = Frame();
+
+			// A group a row: the cull and the squeeze each over many rows
+			backend.CullRowGroups = 1;
+			calls = backend.ResidentCullCalls;
+			Frame();
+			var narrow = Frame();
+			Assert.IsTrue( backend.ResidentCullCalls > calls, "the narrowed frames drew from the resident cull" );
+			Assert.IsTrue( Same( wide, narrow ), $"and drew what the wide rows drew ({Differences( wide, narrow )})" );
 			Assert.AreEqual( 0, Device.ValidationErrors, "no validation errors" );
 		}
 		finally

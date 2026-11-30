@@ -47,7 +47,7 @@ cbuffer BorealisResidentCull_t
 	uint g_nResidentSqueeze;		// not 0: squeeze the empty commands out of multi-draws: byte offset of a table of them, two words each (run record, commands)
 	uint g_nResidentSqueezeRuns;	// the table's multi-draws, a group each
 	uint g_nResidentMerge;		// not 0: one-instance draws of the same command share an instanced one (WaveTakeDrawSlot)
-	uint g_nResidentPad;
+	uint g_nResidentRowGroups;	// the dispatch's groups a row: in rows within the device's dispatch limits
 };
 
 // A batch record (BatchRecord) as the culls read it: first, count, transform and run; then first visibility fragment,
@@ -314,15 +314,17 @@ void Squeeze( uint nGroup, uint nThread )
 [numthreads( 64, 1, 1 )]
 [shader( "compute" )] void MainCs( uint3 vGroupId : SV_GroupID, uint nThread : SV_GroupIndex )
 {
+	// The groups in rows (BackendDevice.CullRowGroups): those past the work return in each mode
+	uint nGroup = vGroupId.y * g_nResidentRowGroups + vGroupId.x;
 	if ( g_nResidentExpand != 0 )
 	{
-		Expand( vGroupId.x, nThread );
+		Expand( nGroup, nThread );
 		return;
 	}
 
 	if ( g_nResidentSqueeze != 0 )
 	{
-		Squeeze( vGroupId.x, nThread );
+		Squeeze( nGroup, nThread );
 		return;
 	}
 
@@ -332,7 +334,7 @@ void Squeeze( uint nGroup, uint nThread )
 
 	// Its item: the last whose first entry is at or before the group's. An item is one plan's batches and the views that
 	// cull them; items start on a multiple of 64 threads, so a group reads one item
-	uint nGroupEntry = vGroupId.x * 64;
+	uint nGroupEntry = nGroup * 64;
 	uint nItem = 0;
 	uint nHigh = g_nResidentItemCount > 0 ? g_nResidentItemCount - 1 : 0;
 	while ( nItem < nHigh )

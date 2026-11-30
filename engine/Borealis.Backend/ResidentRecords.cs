@@ -42,7 +42,8 @@ internal struct ResidentCullConstants
 	/// <summary>
 	/// Not 0: a squeeze dispatch after the cull, a group per multi-draw: the byte offset of their table (run record, then
 	/// commands, a word each) and its length. Whether the cull draws one-instance draws of the same command as one
-	/// instanced command (<see cref="BackendContext.InstancesResidentDraws"/>); then a pad word.
+	/// instanced command (<see cref="BackendContext.InstancesResidentDraws"/>); the dispatch's groups a row
+	/// (<see cref="BackendDevice.CullRowGroups"/>, set as it dispatches).
 	/// </summary>
-	public uint Squeeze, SqueezeRuns, Merge, Pad;
+	public uint Squeeze, SqueezeRuns, Merge, RowGroups;
 }

@@ -1768,7 +1768,7 @@ internal sealed partial class BackendContext
 			Runs = (uint)(region.Offset + region.Runs),
 			Draws = (uint)device.GpuDrivenTables.Slots.Draws,
 			RunTable = (uint)device.MeshletStore.RunSlotCovering( device.GpuDrivenTables.DrawRecords ),
-			Capacity = shadow is not null ? (uint)shadow.Capacity : visibility is { PrepassCapacity: > 0 } ? (uint)visibility.PrepassCapacity : BackendDevice.PrepassCompactedIndices,
+			Capacity = (uint)Math.Min( device.MeshletCompactedLimit, shadow is not null ? shadow.Capacity : visibility is { PrepassCapacity: > 0 } ? visibility.PrepassCapacity : BackendDevice.PrepassCompactedIndices ),
 			FragmentWords = shadow is not null ? uint.MaxValue : (uint)(region.Offset + region.FragmentWords) - region.FirstInstance * 4,
 			Samples = shadow is not null ? 0u : (uint)samples,
 			Frame = device.GpuDrivenFrame,

@@ -577,6 +577,9 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// </summary>
 	internal int CompactPartLimit { get; set; } = int.MaxValue;
 
+	/// <summary>Indices the meshlet pass may use of its compacted buffers, at most their room: tests lower it to an exact fit.</summary>
+	internal int MeshletCompactedLimit { get; set; } = int.MaxValue;
+
 	/// <summary>Marks left out by <see cref="MergedMarks"/>: a resident call's ids marked with the next call's, for tests.</summary>
 	internal long MarksMerged;
 

@@ -197,18 +197,21 @@ void Copy( uint nJob, uint nThread )
 
 	uint4 vJob = g_MeshletJobs.Load4( 16 + nJob * 16 );
 
-	// A meshlet's triangles at most (255, padded), within the compacted buffer: anything else isn't a job this call wrote
-	if ( vJob.z > 768 || vJob.x >= g_nMeshletCapacity || vJob.z + 3 > g_nMeshletCapacity - vJob.x )
+	// A meshlet's triangles at most (255, padded), what it writes within the compacted buffer (a 16-bit one's odd triangle
+	// count padded with a triangle, as the test pass reserved it): anything else isn't a job this call wrote
+	bool b32 = ( vJob.w & 0x80000000u ) != 0;
+	uint nWritten = b32 ? vJob.z : vJob.z + ( ( vJob.z / 3 ) & 1 ) * 3;
+	if ( vJob.z > 768 || vJob.x >= g_nMeshletCapacity || nWritten > g_nMeshletCapacity - vJob.x )
 		return;
 	ByteAddressBuffer page = g_bindless_VertexBuffers[ vJob.w & 0x7fffffffu ];
-	if ( ( vJob.w & 0x80000000u ) != 0 )
+	if ( b32 )
 	{
 		for ( uint i = nThread; i < vJob.z; i += 64 )
 			g_Compacted.Store( ( vJob.x + i ) * 4, LoadIndex( page, vJob.y + i, true ) );
 		return;
 	}
 
-	uint nPadded = vJob.z + ( ( vJob.z / 3 ) & 1 ) * 3;
+	uint nPadded = nWritten;
 	for ( uint w = nThread; w * 2 < nPadded; w += 64 )
 	{
 		// Aligned source pairs are already packed. Only unaligned pairs and the last padded word need unpacking.

@@ -844,6 +844,12 @@ internal sealed partial class BackendContext
 	/// </summary>
 	void DispatchResidentShader( ShaderFile shader, BufferHandle frameBuffer, BufferHandle stamps, int threads, BufferHandle lodFade )
 	{
+		// Its groups in rows within the device's dispatch limits, a row's width in the constants
+		var rowGroups = device.CullRowGroups;
+		var groups = (threads + 63) / 64;
+		var (columns, rows) = (Math.Min( groups, rowGroups ), (groups + rowGroups - 1) / rowGroups);
+		MemoryMarshal.AsRef<ResidentCullConstants>( residentConstants.AsSpan() ).RowGroups = (uint)rowGroups;
+
 		cullDrawer ??= new ShaderDrawer( device );
 		residentAttributes ??= new ShaderAttributes();
 		var levels = device.LodStore?.State ?? default;
@@ -866,7 +872,7 @@ internal sealed partial class BackendContext
 			if ( stats.IsValid ) residentAttributes.Set( StatsAttribute, stats );
 			if ( lodFade.IsValid ) residentAttributes.Set( LodFadeAttribute, lodFade );
 			residentAttributes.SetData( ConstantsAttribute, residentConstants );
-			cullDrawer.Dispatch( recording.List, shader, residentAttributes, threads, 1, 1 );
+			cullDrawer.Dispatch( recording.List, shader, residentAttributes, columns * 64, rows, 1 );
 			return;
 		}
 
@@ -908,8 +914,7 @@ internal sealed partial class BackendContext
 			list.SetBindings( set, variant.Sets[set], bindings[..count] );
 		}
 
-		var groupSize = Math.Max( variant.Compute.Bytecode.ThreadGroupSize.Item1, 1 );
-		list.Dispatch( (threads + groupSize - 1) / groupSize, 1, 1 );
+		list.Dispatch( columns, rows, 1 );
 	}
 
 	/// <summary>
