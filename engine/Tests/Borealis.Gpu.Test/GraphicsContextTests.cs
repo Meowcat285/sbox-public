@@ -1158,6 +1158,79 @@ public class GraphicsContextTests : GpuTest
 	}
 
 	/// <summary>
+	/// A copy of the viewport (a viewport a frame ahead of a resize, or off the target's corner) takes only the texels on
+	/// both images, each where it would land unclipped; the part of mip 0 the viewport covers but the target doesn't is
+	/// cleared, and other mips are left alone. A grab of such a viewport is the part on the target, its mips capped to that
+	/// size's chain, and a multisampled target is resolved before it's copied.
+	/// </summary>
+	[TestMethod]
+	public void CopiesAndGrabsAreCutToBothImagesTexelForTexel()
+	{
+		Assert.AreEqual( (0, 10, 10), GraphicsContext.CopySpan( -10, 20, 64, 64 ), "a negative origin: its texels land past the destination's start" );
+		Assert.AreEqual( (0, 0, 32), GraphicsContext.CopySpan( 0, 100, 64, 32 ), "cut to the smaller destination" );
+		Assert.AreEqual( (10, 0, 15), GraphicsContext.CopySpan( 10, 20, 64, 15 ) );
+		Assert.AreEqual( (0, 0, 0), GraphicsContext.CopySpan( 70, 8, 64, 64 ), "wholly off the target" );
+		Assert.AreEqual( (0, 0, 0), GraphicsContext.CopySpan( int.MaxValue, int.MaxValue, 64, 64 ), "no overflow" );
+		Assert.AreEqual( 7, GraphicsContext.MipChainLength( 64, 33 ) );
+		Assert.AreEqual( 1, GraphicsContext.MipChainLength( 1, 1 ) );
+
+		var list = Device.BeginCommandList( QueueType.Graphics, "Clipped copies" );
+		var context = new GraphicsContext( Device, drawer, list );
+		var main = context.CreateTarget( Size, Size, Format.RGBA8Unorm, name: "Main" );
+		var copy = context.CreateTarget( Size, Size, Format.RGBA8Unorm, mips: 2, name: "Copy" );
+		context.SetTarget( copy );
+		context.Clear( new Vector4( 0, 0, 1, 1 ) );
+		context.SetTarget( main );
+		context.Clear( new Vector4( 1, 0, 0, 1 ) );
+
+		// Off the target's left edge: the target's column 0 lands at the copy's column 8
+		context.Viewport = new Vector4( -8, 0, Size, Size );
+		context.CopyTarget( copy );
+		var mip1 = Device.CreateBuffer( new BufferInfo { Size = Size / 2 * Size / 2 * 4, Memory = MemoryLocation.Readback, Name = "Mip 1" } );
+		context.CopyToBuffer( copy, mip1, 1 );
+		var pixels = Finish( context, copy );
+		Assert.AreEqual( ((byte)0, (byte)0, (byte)0, (byte)0), Pixel( pixels, Size, 4, 4 ), "covered by the viewport, not the target: cleared" );
+		Assert.AreEqual( ((byte)255, (byte)0, (byte)0, (byte)255), Pixel( pixels, Size, 8, 4 ), "the target's first column, where it lands" );
+		Assert.AreEqual( ((byte)255, (byte)0, (byte)0, (byte)255), Pixel( pixels, Size, Size - 1, Size - 1 ) );
+		Assert.AreEqual( ((byte)0, (byte)0, (byte)255, (byte)255), Pixel( Device.Map( mip1 ).ToArray(), Size / 2, 4, 4 ), "mip 1 left alone" );
+		Device.Destroy( mip1 );
+
+		// A grab of a viewport past the target's corner, asking for more mips than it can have
+		var first = context;
+		list = Device.BeginCommandList( QueueType.Graphics, "Clipped grab" );
+		context = new GraphicsContext( Device, drawer, list );
+		context.Track( main, ImageLayout.CopySource );
+		context.SetTarget( main );
+		context.Viewport = new Vector4( 8, 16, Size, Size );
+		var grab = context.GrabFrame( 12, library.Load( "shaders/passes/frame/downsample_cs.shader" ), method: 1 );
+		var info = Device.InfoOf( grab );
+		Assert.AreEqual( (Size - 8, Size - 16, 6), (info.Width, info.Height, info.Mips), "the part on the target, and its chain" );
+
+		// Wholly off it: a cleared 1x1 of one mip
+		context.Viewport = new Vector4( Size + 4, 0, 16, 16 );
+		var empty = context.GrabFrame( 4, library.Load( "shaders/passes/frame/downsample_cs.shader" ), method: 1 );
+		info = Device.InfoOf( empty );
+		Assert.AreEqual( (1, 1, 1), (info.Width, info.Height, info.Mips) );
+
+		// A multisampled target: resolved, then copied
+		var msaa = Device.CreateTexture( TextureInfo.RenderTarget( Size, Size, Format.RGBA8Unorm, samples: 4, name: "Multisampled" ) );
+		list.Barrier( TextureBarrier.Transition( msaa, ImageLayout.Undefined, ImageLayout.CopyDestination, PipelineStage.TopOfPipe, MemoryAccess.None, PipelineStage.Transfer, MemoryAccess.TransferWrite ) );
+		context.Track( msaa, ImageLayout.CopyDestination );
+		context.SetTarget( msaa );
+		context.Clear( new Vector4( 0, 1, 0, 1 ) );
+		context.Viewport = new Vector4( 0, 0, Size / 2, Size / 2 );
+		var resolved = context.GrabFrame( 1, library.Load( "shaders/passes/frame/downsample_cs.shader" ), method: 1 );
+		var readback = Device.CreateBuffer( new BufferInfo { Size = Size / 2 * Size / 2 * 4, Memory = MemoryLocation.Readback, Name = "Resolved grab" } );
+		context.CopyToBuffer( resolved, readback );
+		Device.Wait( Device.Submit( context.List ) );
+		Assert.AreEqual( ((byte)0, (byte)255, (byte)0, (byte)255), Pixel( Device.Map( readback ).ToArray(), Size / 2, 3, 3 ) );
+		Device.Destroy( readback );
+		context.Release();
+		first.Release();
+		Device.Destroy( msaa );
+	}
+
+	/// <summary>
 	/// A draw that samples the target it draws into (a game's feedback effect) reads the target as it was before the draw,
 	/// as native draws it: multiplied by itself, the covered half is the square of what was there, the other half untouched,
 	/// and the draw's attributes name the target again after it.

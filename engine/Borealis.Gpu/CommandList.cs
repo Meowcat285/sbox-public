@@ -2229,11 +2229,18 @@ public sealed unsafe class CommandList
 	/// Clear a whole colour texture, or depth and stencil, in <see cref="ImageLayout.CopyDestination"/>.
 	/// </summary>
 	public void ClearTexture( TextureHandle texture, System.Numerics.Vector4 color = default, float depth = 0, byte stencil = 0 )
+		=> Clear( texture, color, depth, stencil, 0, Vulkan.Vk.RemainingMipLevels, 0, Vulkan.Vk.RemainingArrayLayers );
+
+	/// <summary>Clear one mip of one layer of a colour texture in <see cref="ImageLayout.CopyDestination"/>, leaving the rest.</summary>
+	public void ClearTextureMip( TextureHandle texture, System.Numerics.Vector4 color, int mip, int layer = 0 )
+		=> Clear( texture, color, 0, 0, (uint)mip, 1, (uint)layer, 1 );
+
+	void Clear( TextureHandle texture, System.Numerics.Vector4 color, float depth, byte stencil, uint baseMip, uint mips, uint baseLayer, uint layers )
 	{
 		OutsideRendering();
 		FlushBarriers();
 		ref var record = ref device.Get( texture );
-		var range = new VkImageSubresourceRange { aspectMask = record.Aspect, levelCount = Vulkan.Vk.RemainingMipLevels, layerCount = Vulkan.Vk.RemainingArrayLayers };
+		var range = new VkImageSubresourceRange { aspectMask = record.Aspect, baseMipLevel = baseMip, levelCount = mips, baseArrayLayer = baseLayer, layerCount = layers };
 		var value = new VkClearValue();
 
 		if ( record.Info.Format.IsDepth() )
