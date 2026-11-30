@@ -108,7 +108,7 @@ public sealed class BindingChecks
 			if ( ReferenceEquals( last[i].Value, value ) && last[i].Type == type && !(value is null && namesChanged) ) continue;
 			last[i] = (value, type);
 
-			var where = $"{shader}: binding {resource.Set}.{resource.Binding} '{resource.Name}'";
+			var where = new Where( shader, resource.Set, resource.Binding, resource.Name );
 			if ( value is null )
 			{
 				if ( NearName( resource.Name, attributes, variant ) is { } near ) Say( $"{where} was given nothing, so it reads a placeholder; the attributes have '{near}': misspelled?" );
@@ -133,19 +133,30 @@ public sealed class BindingChecks
 		CheckViewOwned( shader, attributes );
 	}
 
+	/// <summary>
+	/// The binding a problem is with: made for each binding checked, as a draw's values change, and put into words only when
+	/// there's a problem to say, so a set whose values change every frame doesn't build a string a binding a frame.
+	/// </summary>
+	readonly struct Where( string shader, int set, int binding, string name )
+	{
+		public override string ToString() => $"{shader}: binding {set}.{binding} '{name}'";
+	}
+
 	// What each variant and attribute set last had at each binding, and (last) the set's version as its view-owned names were checked
 	readonly Dictionary<(ShaderVariant, ShaderAttributes), (object Value, Type Type)[]> lastValues = new();
 	static readonly object Unchecked = new();
 
-	void CheckStride( ShaderVariant variant, in ShaderResource resource, BufferHandle buffer, string where )
+	void CheckStride( ShaderVariant variant, in ShaderResource resource, BufferHandle buffer, Where where )
 	{
 		var given = gpu.StrideOf( buffer );
 		if ( given == 0 ) return;
 		for ( int s = 0; s < StageCount; s++ )
 		{
 			if ( StageAt( variant, s ) is not { } stage ) continue;
-			foreach ( var binding in stage.Reflection.Bindings )
+			var bindings = stage.Reflection.Bindings;
+			for ( int b = 0; b < bindings.Count; b++ )
 			{
+				var binding = bindings[b];
 				// A byte-address buffer reads words of whatever it's given. In SPIR-V it's a uint array, as a
 				// StructuredBuffer<uint> is (Slang names both StructuredBuffer): a VFX shader's variable says which, a module's
 				// doesn't, so a module's 4-byte elements aren't checked
@@ -159,7 +170,7 @@ public sealed class BindingChecks
 		}
 	}
 
-	void CheckConstants( ShaderVariant variant, in ShaderResource resource, byte[] data, string where )
+	void CheckConstants( ShaderVariant variant, in ShaderResource resource, byte[] data, Where where )
 	{
 		var name = resource.Variable.Name;
 		for ( int s = 0; s < StageCount; s++ )
@@ -183,7 +194,7 @@ public sealed class BindingChecks
 		return block is null ? [] : block.Members.Select( m => (m.Name, m.Offset) );
 	}
 
-	void CompareFields( Type type, ConstantBufferLayout layout, IEnumerable<(string Name, int Offset)> members, int bytes, string where )
+	void CompareFields( Type type, ConstantBufferLayout layout, IEnumerable<(string Name, int Offset)> members, int bytes, Where where )
 	{
 		if ( bytes < layout.Size ) Say( $"{where} is {layout.Size} bytes, and was given a {type.Name} of {bytes}" );
 		if ( FieldOffsets( type ) is not { } fields )
