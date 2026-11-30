@@ -325,9 +325,8 @@ public sealed unsafe partial class Device : IDisposable
 					&& subgroupSizes.minSubgroupSize <= 32 && subgroupSizes.maxSubgroupSize >= 32,
 			};
 
-			var rawBuffers = RawBuffersFor( StorageBuffersPerLayout );
-			fixedStorageBuffers = rawBuffers + FixedSingleBuffers;
-			Bindless = new BindlessTable( this, bindlessTextures, bindlessSamplers, bindlessStorage, rawBuffers, features.storageBufferUpdateAfterBind );
+			Bindless = new BindlessTable( this, bindlessTextures, bindlessSamplers, bindlessStorage, RawBuffersFor( StorageBuffersPerLayout ), features.storageBufferUpdateAfterBind );
+			fixedStorageBuffers = Bindless.BufferCount + FixedSingleBuffers;
 			if ( options.PipelineCacheFolder is { } folder ) pipelineCachePath = PipelineCacheFile.PathFor( folder, properties.vendorID, properties.deviceID, properties.driverVersion, new ReadOnlySpan<byte>( properties.pipelineCacheUUID, 16 ) );
 			var cacheData = pipelineCachePath is null ? null : PipelineCacheFile.Load( pipelineCachePath );
 			CreatePipelineCache( cacheData ?? options.PipelineCacheData );

@@ -26,8 +26,19 @@ internal sealed unsafe class BindlessTable : IDisposable
 	readonly SlotAllocator storage;
 	readonly SlotAllocator buffers;
 
-	/// <summary>How many raw buffers binding 63 holds (<see cref="Device.RawBuffersFor"/>).</summary>
+	/// <summary>
+	/// How many raw buffers binding 63 holds: <see cref="Device.RawBuffersFor"/>, fewer when the whole set wouldn't fit
+	/// the device at that (<c>vkGetDescriptorSetLayoutSupport</c>).
+	/// </summary>
 	public int BufferCount { get; }
+
+	/// <summary>Whether the device can make a set layout of <paramref name="info"/>.</summary>
+	bool Supported( VkDescriptorSetLayoutCreateInfo* info )
+	{
+		var support = new VkDescriptorSetLayoutSupport { sType = VkStructureType.DescriptorSetLayoutSupport };
+		vk.vkGetDescriptorSetLayoutSupport( vk.Device, info, &support );
+		return support.supported != 0;
+	}
 
 	public ulong SetLayout { get; }
 	public ulong Set { get; }
@@ -41,43 +52,78 @@ internal sealed unsafe class BindlessTable : IDisposable
 	ulong defaultTexture, defaultStorage, defaultSampler, defaultBuffer, defaultBufferSize;
 
 	/// <summary>
-	/// Hands out slots from <paramref name="first"/>: never-used ones first, then freed ones.
+	/// Hands out slots from <paramref name="first"/>: never-used ones first, then freed ones. With a <paramref name="split"/>
+	/// below the capacity, the slots from it up are a high range that asks for high slots take first, and the rest take
+	/// last: so the low slots stay for what has to name its slot in few bits.
 	/// </summary>
-	sealed class SlotAllocator( int capacity, int stride, string kind, int first = 0 )
+	sealed class SlotAllocator( int capacity, int stride, string kind, int first = 0, int split = int.MaxValue )
 	{
 		readonly Stack<int> free = new();
+		readonly Stack<int> freeHigh = new();
+		readonly int split = Math.Min( split, capacity );
 		int next = first;
+		int nextHigh = Math.Min( split, capacity );
 
 		/// <summary>How many slots the array has.</summary>
 		public int Capacity => capacity;
 
-		/// <summary>The first slot never handed out: it and every slot after it hold nothing.</summary>
-		public int Next
+		/// <summary>The slots never handed out, low range then high: they hold nothing.</summary>
+		public ((int First, int End) Low, (int First, int End) High) Unused
 		{
-			get { lock ( free ) return next; }
+			get
+			{
+				lock ( free ) return ((next, split), (nextHigh, capacity));
+			}
 		}
 
 		public int Allocate() => TryAllocate( out var slot ) ? slot : throw new GpuException( $"The bindless table is out of {kind} slots ({capacity})" );
 
-		/// <summary>A slot, or false when no more than <paramref name="reserve"/> are left.</summary>
-		public bool TryAllocate( out int slot, int reserve = 0 )
+		/// <summary>
+		/// A slot, or false when no more than <paramref name="reserve"/> are left: from the high range first with
+		/// <paramref name="high"/>, else from the low range first.
+		/// </summary>
+		public bool TryAllocate( out int slot, int reserve = 0, bool high = false )
 		{
 			lock ( free )
 			{
 				slot = -1;
-				if ( free.Count + (capacity - next) / stride <= reserve ) return false;
-				if ( free.TryPop( out slot ) ) return true;
-				slot = next;
-				next += stride;
-				return true;
+				var lowLeft = free.Count + (split - next) / stride;
+				var highLeft = freeHigh.Count + (capacity - nextHigh) / stride;
+				if ( lowLeft + highLeft <= reserve ) return false;
+				return high ? TakeHigh( out slot ) || TakeLow( out slot ) : TakeLow( out slot ) || TakeHigh( out slot );
 			}
+		}
+
+		bool TakeLow( out int slot )
+		{
+			if ( free.TryPop( out slot ) ) return true;
+			slot = next;
+			if ( next >= split ) return false;
+			next += stride;
+			return true;
+		}
+
+		bool TakeHigh( out int slot )
+		{
+			if ( freeHigh.TryPop( out slot ) ) return true;
+			slot = nextHigh;
+			if ( nextHigh >= capacity ) return false;
+			nextHigh += stride;
+			return true;
 		}
 
 		public void Release( int slot )
 		{
-			lock ( free ) free.Push( slot );
+			lock ( free ) (slot >= split ? freeHigh : free).Push( slot );
 		}
 	}
+
+	/// <summary>
+	/// Raw buffer slots a shader can name in 10 bits (the GPU-driven ids name their instance records' frame chunk so):
+	/// buffers that can be read another way (<see cref="TryAddBuffer"/> with a reserve: skinned meshes' vertices) take
+	/// the slots past them first, and everything else these first.
+	/// </summary>
+	public const int EncodableBuffers = 1024;
 
 	public BindlessTable( Device device, int textureCount, int samplerCount, int storageCount, int bufferCount, bool storageBufferUpdateAfterBind )
 	{
@@ -88,7 +134,6 @@ internal sealed unsafe class BindlessTable : IDisposable
 		textures = new SlotAllocator( textureCount, 2, "texture", first: 2 );
 		samplers = new SlotAllocator( samplerCount, 1, "sampler" );
 		storage = new SlotAllocator( storageCount, 1, "storage texture" );
-		buffers = new SlotAllocator( BufferCount, 1, "raw buffer" );
 
 		var all = device.StageAll;
 		var bindings = stackalloc VkDescriptorSetLayoutBinding[6];
@@ -117,6 +162,16 @@ internal sealed unsafe class BindlessTable : IDisposable
 			bindingCount = 6,
 			pBindings = bindings,
 		};
+
+		// The whole set must fit the device, not only each binding its limit (maxPerSetDescriptors and the like): fewer raw
+		// buffers, halving down to the fewest, until the device says it does
+		while ( BufferCount > Device.MinRawBuffers && !Supported( &layoutInfo ) )
+		{
+			BufferCount = Math.Max( BufferCount / 2, Device.MinRawBuffers );
+			bindings[5].descriptorCount = (uint)BufferCount;
+		}
+
+		buffers = new SlotAllocator( BufferCount, 1, "raw buffer", split: EncodableBuffers );
 
 		ulong layout;
 		vk.vkCreateDescriptorSetLayout( vk.Device, &layoutInfo, null, &layout ).Check( "vkCreateDescriptorSetLayout (bindless)" );
@@ -267,10 +322,13 @@ internal sealed unsafe class BindlessTable : IDisposable
 	/// </summary>
 	public int AddBuffer( ulong buffer, ulong offset, ulong size ) => TryAddBuffer( buffer, offset, size, out var slot ) ? slot : throw new GpuException( $"The bindless table is out of raw buffer slots ({BufferCount})" );
 
-	/// <summary>As <see cref="AddBuffer"/>, or false when no more than <paramref name="reserve"/> raw buffer slots are left.</summary>
+	/// <summary>
+	/// As <see cref="AddBuffer"/>, or false when no more than <paramref name="reserve"/> raw buffer slots are left. With a
+	/// reserve (a buffer that can be read another way), from the slots past <see cref="EncodableBuffers"/> first.
+	/// </summary>
 	public bool TryAddBuffer( ulong buffer, ulong offset, ulong size, out int slot, int reserve = 0 )
 	{
-		if ( !buffers.TryAllocate( out slot, reserve ) ) return false;
+		if ( !buffers.TryAllocate( out slot, reserve, high: reserve > 0 ) ) return false;
 		var info = new VkDescriptorBufferInfo { buffer = buffer, offset = offset, range = size == 0 ? Vulkan.Vk.WholeSize : size };
 		Write( ShaderAbi.BindlessBuffers, (uint)slot, VkDescriptorType.StorageBuffer, null, &info );
 		return true;
@@ -328,8 +386,13 @@ internal sealed unsafe class BindlessTable : IDisposable
 	/// <summary>Point every slot of an array from the first never handed out to its end at a default, in one write.</summary>
 	void WriteRest( uint binding, VkDescriptorType type, SlotAllocator slots, VkDescriptorImageInfo image, VkDescriptorBufferInfo buffer )
 	{
-		var first = slots.Next;
-		var count = slots.Capacity - first;
+		var (low, high) = slots.Unused;
+		WriteRange( binding, type, low.First, low.End - low.First, image, buffer );
+		WriteRange( binding, type, high.First, high.End - high.First, image, buffer );
+	}
+
+	void WriteRange( uint binding, VkDescriptorType type, int first, int count, VkDescriptorImageInfo image, VkDescriptorBufferInfo buffer )
+	{
 		if ( count <= 0 ) return;
 
 		var isBuffer = type == VkDescriptorType.StorageBuffer;

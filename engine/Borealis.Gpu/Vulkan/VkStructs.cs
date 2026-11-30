@@ -1051,6 +1051,14 @@ internal unsafe struct VkDescriptorSetLayoutCreateInfo
 }
 
 [StructLayout( LayoutKind.Sequential )]
+internal unsafe struct VkDescriptorSetLayoutSupport
+{
+	public VkStructureType sType;
+	public void* pNext;
+	public uint supported;
+}
+
+[StructLayout( LayoutKind.Sequential )]
 internal unsafe struct VkDescriptorSetLayoutBindingFlagsCreateInfo
 {
 	public VkStructureType sType;

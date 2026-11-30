@@ -269,6 +269,7 @@ internal sealed unsafe class VkDeviceApi
 	public readonly delegate* unmanaged< nint, ulong, void*, void > vkDestroyPipelineLayout;
 
 	public readonly delegate* unmanaged< nint, VkDescriptorSetLayoutCreateInfo*, void*, ulong*, VkResult > vkCreateDescriptorSetLayout;
+	public readonly delegate* unmanaged< nint, VkDescriptorSetLayoutCreateInfo*, VkDescriptorSetLayoutSupport*, void > vkGetDescriptorSetLayoutSupport;
 	public readonly delegate* unmanaged< nint, ulong, void*, void > vkDestroyDescriptorSetLayout;
 	public readonly delegate* unmanaged< nint, VkDescriptorPoolCreateInfo*, void*, ulong*, VkResult > vkCreateDescriptorPool;
 	public readonly delegate* unmanaged< nint, ulong, void*, void > vkDestroyDescriptorPool;
@@ -428,6 +429,7 @@ internal sealed unsafe class VkDeviceApi
 		vkDestroyPipelineLayout = (delegate* unmanaged< nint, ulong, void*, void >)Need( "vkDestroyPipelineLayout" );
 
 		vkCreateDescriptorSetLayout = (delegate* unmanaged< nint, VkDescriptorSetLayoutCreateInfo*, void*, ulong*, VkResult >)Need( "vkCreateDescriptorSetLayout" );
+		vkGetDescriptorSetLayoutSupport = (delegate* unmanaged< nint, VkDescriptorSetLayoutCreateInfo*, VkDescriptorSetLayoutSupport*, void >)Need( "vkGetDescriptorSetLayoutSupport" );
 		vkDestroyDescriptorSetLayout = (delegate* unmanaged< nint, ulong, void*, void >)Need( "vkDestroyDescriptorSetLayout" );
 		vkCreateDescriptorPool = (delegate* unmanaged< nint, VkDescriptorPoolCreateInfo*, void*, ulong*, VkResult >)Need( "vkCreateDescriptorPool" );
 		vkDestroyDescriptorPool = (delegate* unmanaged< nint, ulong, void*, void >)Need( "vkDestroyDescriptorPool" );

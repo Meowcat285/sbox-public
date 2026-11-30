@@ -214,8 +214,46 @@ public class BindlessBufferTests
 		Assert.AreEqual( Device.MaxRawBuffers, Device.RawBuffersFor( uint.MaxValue ), "up to the most" );
 
 		using var device = Create( true, new List<DeviceMessage>() );
-		Assert.AreEqual( Device.RawBuffersFor( device.StorageBuffersPerLayout ), device.RawBufferSlots, $"this device's array (its layouts bind {device.StorageBuffersPerLayout} storage buffers)" );
+		Assert.IsTrue( device.RawBufferSlots <= Device.RawBuffersFor( device.StorageBuffersPerLayout ), $"this device's array: {device.RawBufferSlots}, as its limits allow or fewer where the whole set wouldn't fit (its layouts bind {device.StorageBuffersPerLayout} storage buffers)" );
 		Assert.IsTrue( device.RawBufferSlots >= Device.MinRawBuffers );
+	}
+
+	/// <summary>
+	/// With an array larger than the slots a GPU-driven id can name (10 bits), buffers that can be read another way (asked
+	/// for with a reserve: skinned meshes' vertices) take the slots past those first, so the frame's chunks of instance records,
+	/// which the ids name by slot, still get a low one: skinned models taking the low slots left frame chunks past 1,023, and
+	/// every id over them (object motion, the ids' normals) read as none.
+	/// </summary>
+	[TestMethod]
+	public void BuffersReadAnotherWayLeaveTheEncodableSlots()
+	{
+		using var device = Create( true, new List<DeviceMessage>() );
+		if ( device.RawBufferSlots <= BindlessTable.EncodableBuffers + 64 ) Assert.Inconclusive( $"the device's raw buffer array is {device.RawBufferSlots}" );
+
+		var buffers = new List<BufferHandle>();
+		BufferHandle Make()
+		{
+			var buffer = device.CreateBuffer( new BufferInfo { Size = 16, Usage = BufferUsage.Storage, Name = "slot test" } );
+			buffers.Add( buffer );
+			return buffer;
+		}
+
+		try
+		{
+			// More skinned-like buffers than the low slots hold, then one the ids name
+			for ( int i = 0; i < BindlessTable.EncodableBuffers + 32; i++ )
+			{
+				Assert.IsTrue( device.TryBindlessIndex( Make(), out var slot, 128 ) );
+				if ( i < device.RawBufferSlots - BindlessTable.EncodableBuffers ) Assert.IsTrue( slot >= BindlessTable.EncodableBuffers, $"a buffer read another way takes a high slot first ({slot})" );
+			}
+
+			var chunk = device.BindlessIndex( Make() );
+			Assert.IsTrue( chunk < BindlessTable.EncodableBuffers, $"and a buffer the ids name gets a slot they can name ({chunk})" );
+		}
+		finally
+		{
+			foreach ( var buffer in buffers ) device.Destroy( buffer );
+		}
 	}
 
 	static Device Create( bool updateAfterBind, List<DeviceMessage> messages )

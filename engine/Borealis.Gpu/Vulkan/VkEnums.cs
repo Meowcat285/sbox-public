@@ -87,6 +87,7 @@ internal enum VkStructureType
 	DebugUtilsMessengerCreateInfoExt = 1000128004,
 	ImageViewUsageCreateInfo = 1000117002,
 	DescriptorSetLayoutBindingFlagsCreateInfo = 1000161000,
+	DescriptorSetLayoutSupport = 1000168001,
 	PhysicalDeviceDescriptorIndexingProperties = 1000161002,
 	PhysicalDeviceSubgroupProperties = 1000094000,
 	PhysicalDeviceDriverProperties = 1000196000,
