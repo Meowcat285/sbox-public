@@ -10,6 +10,9 @@ namespace Borealis;
 /// </summary>
 internal sealed class DepthChainLayer( params DepthPrepassLayer[] prepasses ) : RenderLayer( "Hi-Z Depth Downsample" )
 {
+	/// <summary>Draws nothing into the frame's colour or depth: it makes the depth chain.</summary>
+	public override bool DrawsIntoFrame( RenderFrame frame ) => false;
+
 	static readonly StringToken DepthChainName = new( "DepthChainDownsample" );
 	static readonly StringToken DepthChainPrevFrameName = new( "DepthChainDownsamplePrevFrame" );
 

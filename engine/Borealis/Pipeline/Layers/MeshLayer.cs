@@ -161,6 +161,9 @@ internal abstract class MeshLayer : RenderLayer
 
 	public override bool IsShared => true;
 
+	/// <summary>It draws into the frame when the main view has runs of it (its clear alone leaves the frame as cleared).</summary>
+	public override bool DrawsIntoFrame( RenderFrame frame ) => frame.RunCount( this ) > 0;
+
 	/// <summary>
 	/// Add the main view's work when this layer is shared.
 	/// </summary>

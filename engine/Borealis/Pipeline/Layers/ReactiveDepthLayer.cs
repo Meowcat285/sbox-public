@@ -9,6 +9,9 @@ namespace Borealis;
 /// </summary>
 internal sealed class ReactiveDepthLayer : MeshLayer
 {
+	/// <summary>Draws nothing into the frame's colour or depth: it makes the overlays' reactive depth.</summary>
+	public override bool DrawsIntoFrame( RenderFrame frame ) => false;
+
 	static readonly StringToken DepthMode = new( "Depth" );
 
 	GpuTexture depth;

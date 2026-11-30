@@ -35,6 +35,13 @@ internal abstract class RenderLayer
 	/// </summary>
 	public virtual FrameResources Reads( RenderFrame frame ) => FrameResources.Untracked;
 
+	/// <summary>
+	/// Whether this layer may draw into the frame's colour or depth this frame, asked as the frame is planned, for the layers
+	/// before its output (<see cref="RenderFrame.DrawsNothing"/>). True unless a layer knows better: a mesh layer draws when
+	/// it has runs; one that only makes what others read (a depth chain, shadow maps, effects' textures) never does.
+	/// </summary>
+	public virtual bool DrawsIntoFrame( RenderFrame frame ) => true;
+
 	/// <summary>Whether this layer has externally visible work in addition to its declared outputs.</summary>
 	public virtual bool HasSideEffects => Writes == FrameResources.None;
 

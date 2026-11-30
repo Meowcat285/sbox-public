@@ -248,11 +248,15 @@ internal sealed class StagePlan
 		outputStart = count;
 	}
 
-	/// <summary>Whether Borealis schedules scene stage <paramref name="stage"/> for this view (<see cref="ResolveScene"/>).</summary>
+	/// <summary>
+	/// Whether anything draws at scene stage <paramref name="stage"/> for this view (<see cref="ResolveScene"/>), which Borealis
+	/// schedules it by. The first runs whether or not (it starts the frame's pipeline textures); with nothing drawing there it
+	/// reads nothing of the frame, so a frame whose stages draw nothing (an empty scene) builds no depth chain for them.
+	/// </summary>
 	public bool DrawsInScene( Stage stage )
 	{
 		for ( var i = 0; i < SceneStages.Length && i < count; i++ )
-			if ( steps[i].Stage == stage ) return steps[i].Runs;
+			if ( steps[i].Stage == stage ) return steps[i].Draws;
 		return true;
 	}
 

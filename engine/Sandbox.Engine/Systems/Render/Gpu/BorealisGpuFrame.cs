@@ -229,7 +229,14 @@ internal sealed class BorealisGpuFrame : IDisposable
 		// Made here, outside any block: materials can't be made while drawing
 		if ( Multisampled ) depthResolve ??= Material.FromShader( "shaders/depthresolve.shader" );
 		depthResolved = false;
+		DrewNothing = false;
 	}
+
+	/// <summary>
+	/// Borealis drew nothing into the frame (<c>RenderFrame.DrawsNothing</c>, an empty scene): its depth is far everywhere, so
+	/// its depth resolved to one sample is a clear (<see cref="ResolvedDepth"/>). Set after <see cref="Adopt"/>, which resets it.
+	/// </summary>
+	internal bool DrewNothing { get; set; }
 
 	static Material depthResolve;
 	Texture resolvedDepth, resolveScratch;
@@ -274,7 +281,9 @@ internal sealed class BorealisGpuFrame : IDisposable
 		backend.BindRenderTarget( resolveTarget );
 		Graphics.Viewport = new Rect( 0, 0, Depth.Width, Depth.Height );
 		Graphics.Clear( global::Color.Transparent, false, true, true );
-		Graphics.Blit( depthResolve, resolveAttributes );
+
+		// A frame nothing drew into holds far depth, which the clear wrote
+		if ( !DrewNothing ) Graphics.Blit( depthResolve, resolveAttributes );
 		depthResolved = true;
 		return resolvedDepth;
 	}

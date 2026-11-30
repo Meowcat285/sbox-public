@@ -6,6 +6,9 @@ namespace Borealis;
 /// </summary>
 internal sealed class ContactShadowLayer : RenderLayer
 {
+	/// <summary>Draws nothing into the frame's colour or depth: it makes the contact shadow mask.</summary>
+	public override bool DrawsIntoFrame( RenderFrame frame ) => false;
+
 	public ContactShadowLayer() : base( "Contact Shadows" )
 	{
 	}

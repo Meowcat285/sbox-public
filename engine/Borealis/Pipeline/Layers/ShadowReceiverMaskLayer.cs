@@ -8,6 +8,9 @@ namespace Borealis;
 /// </summary>
 internal sealed class ShadowReceiverMaskLayer : RenderLayer
 {
+	/// <summary>Draws nothing into the frame's colour or depth: it makes the shadows' receiver masks.</summary>
+	public override bool DrawsIntoFrame( RenderFrame frame ) => false;
+
 	static readonly StringToken DepthName = new( "ReceiverDepth" );
 	static readonly StringToken MasksName = new( "ReceiverMasks" );
 	static readonly StringToken[] RowNames = [new( "ReceiverRow0" ), new( "ReceiverRow1" ), new( "ReceiverRow2" ), new( "ReceiverRow3" )];

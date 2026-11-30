@@ -236,7 +236,9 @@ internal sealed partial class SceneBridge
 		if ( backend is not null && frame is not null && (plan.OutputInputs & StageInputs.Depth) != 0 )
 		{
 			// One sample, as the grab's target has (made for the stages after the scene already, or now, binding its own target)
+			var timed = backend.BeginTimed( "Post depth resolve" );
 			backend.OutputDepth = frame.ResolvedDepth();
+			backend.EndTimed( timed );
 			if ( frame.Multisampled ) gpuView.Bind();
 		}
 
@@ -480,6 +482,7 @@ internal sealed partial class SceneBridge
 		}
 
 		frame.Adopt( state.GpuTarget, state.System.Frame.Constants, state.System.BloomObjects, state.System.ReactiveDepth, state.System.DepthChain, state.System.ObjectMotion );
+		frame.DrewNothing = state.System.Frame.DrawsNothing;
 
 		gpuView.LayerType = SceneLayerType.Translucent;
 		if ( upscaling ) gpuView.Viewport = state.View.Viewport;
@@ -508,6 +511,9 @@ internal sealed partial class SceneBridge
 					FoldTonemap = uberMaterial is not null && !reactiveMask,
 				}, camera );
 				if ( (plan.FrameInputs & StageInputs.Depth) != 0 ) frame.BindDepth( gpuView );
+
+				// Borealis drew nothing into the frame: post processing starts from its clear colour (not upscaled)
+				camera.FrameUniform = frame.DrewNothing && !upscaling;
 
 				foreach ( ref readonly var step in plan.FrameSteps )
 				{
@@ -545,6 +551,7 @@ internal sealed partial class SceneBridge
 		{
 			backend.NotesDepthUse = false;
 			camera.StagePlan = outerPlan;
+			camera.FrameUniform = false;
 		}
 
 		frame.End();
@@ -715,7 +722,15 @@ internal sealed partial class SceneBridge
 	{
 		if ( !BorealisGpuCustomDraw.HasOverlays( view, out var withDepth ) ) return;
 
-		var depth = !withDepth ? null : frame.Multisampled ? frame.ResolvedDepth() : frame.Depth;
+		Texture depth = null;
+		if ( withDepth && frame.Multisampled )
+		{
+			var resolve = Gpu?.BeginTimed( "Post depth resolve" ) ?? default;
+			depth = frame.ResolvedDepth();
+			Gpu?.EndTimed( resolve );
+		}
+		else if ( withDepth ) depth = frame.Depth;
+
 		if ( depth is not null && frame.Multisampled ) gpuView.Bind();
 		var timed = Gpu?.BeginTimed( "Output overlays" ) ?? default;
 		try

@@ -9,6 +9,9 @@ namespace Borealis;
 /// </summary>
 internal sealed class ScreenSpaceReflectionsLayer( OpaqueLayer opaque ) : RenderLayer( "Screen-space reflections" )
 {
+	/// <summary>Draws nothing into the frame's colour or depth: it makes the reflections texture.</summary>
+	public override bool DrawsIntoFrame( RenderFrame frame ) => false;
+
 	/// <summary>
 	/// Whether Borealis traces screen-space reflections, on a device whose opaque pass can write normals and roughness
 	/// (<see cref="GpuDevice.WritesForwardNormals"/>), for a camera that has them. The host keeps it as the graphics settings
@@ -73,6 +76,9 @@ internal sealed class ScreenSpaceReflectionsLayer( OpaqueLayer opaque ) : Render
 /// </summary>
 internal sealed class ScreenSpaceReflectionsHistoryLayer( ScreenSpaceReflectionsLayer reflections ) : RenderLayer( "Screen-space reflections history" )
 {
+	/// <summary>Draws nothing into the frame's colour or depth: it makes the reflections' history.</summary>
+	public override bool DrawsIntoFrame( RenderFrame frame ) => false;
+
 	public override bool IsNeeded( RenderFrame frame ) => reflections.IsNeeded( frame );
 
 	public override void Record( RenderFrame frame, GpuContext rc, ref RenderStats stats )

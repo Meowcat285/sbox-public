@@ -5,6 +5,9 @@ namespace Borealis;
 /// </summary>
 internal sealed class OcclusionCullLayer : RenderLayer
 {
+	/// <summary>Draws nothing into the frame's colour or depth: it makes the occlusion cull's lists.</summary>
+	public override bool DrawsIntoFrame( RenderFrame frame ) => false;
+
 	const GpuStage Transfer = GpuStage.Transfer;
 	const GpuStage Compute = GpuStage.ComputeShader;
 	const GpuStage DrawIndirect = GpuStage.DrawIndirect;

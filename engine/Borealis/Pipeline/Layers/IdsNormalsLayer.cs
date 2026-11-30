@@ -11,6 +11,9 @@ namespace Borealis;
 /// </summary>
 internal sealed class IdsNormalsLayer : RenderLayer
 {
+	/// <summary>Draws nothing into the frame's colour or depth: it makes normals and motion from the ids.</summary>
+	public override bool DrawsIntoFrame( RenderFrame frame ) => false;
+
 	static readonly StringToken NormalsName = new( "BorealisIdsNormals" );
 	static readonly StringToken NormalsOnName = new( "BorealisIdsNormalsOn" );
 	static readonly StringToken MotionName = new( "BorealisObjectMotion" );

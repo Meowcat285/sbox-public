@@ -23,7 +23,14 @@ internal sealed class OpaqueLayer : MeshLayer
 	{
 		frame.BindFrame( rc, normals: true );
 
-		// The main frame already cleared the skybox target, and the stage after the prepass cleared it when it draws colour
-		if ( start && !frame.IsSkybox && !frame.ColorBeforeOpaque ) rc.Clear( frame.Clear, clearDepth: !frame.System.DepthPrepass );
+		// The main frame already cleared the skybox target, and the stage after the prepass cleared it when it draws colour. A
+		// multisampled frame that draws nothing leaves its colour: its output clears the resolved colour instead (OutputLayer).
+		// Not while it keeps reflections' normals, cleared with colour, which a later frame's trace reads
+		if ( start && !frame.IsSkybox && !frame.ColorBeforeOpaque )
+		{
+			var color = !frame.DrawsNothing || frame.Output.Target.Samples <= 1 || frame.Normals is not null;
+			var depth = !frame.System.DepthPrepass;
+			if ( color || depth ) rc.Clear( frame.Clear, clearColor: color, clearDepth: depth );
+		}
 	}
 }

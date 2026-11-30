@@ -574,6 +574,8 @@ internal sealed partial class FrameRecorder : IDisposable
 			made |= record.Layer.Writes;
 		}
 
+		frame.DrawsNothing = DrawsNothing( frame, first, end );
+
 		// A child frame's layers go in its place, appending records past this frame's
 		for ( int i = first; i < end; i++ )
 		{
@@ -582,6 +584,21 @@ internal sealed partial class FrameRecorder : IDisposable
 			records[i].Planned = layerCount;
 			records[i].Layer.AddTo( this, frame );
 		}
+	}
+
+	/// <summary>
+	/// Whether none of a frame's layers kept before its output draws into its colour or depth (<see cref="RenderFrame.DrawsNothing"/>).
+	/// </summary>
+	bool DrawsNothing( RenderFrame frame, int first, int end )
+	{
+		for ( int i = first; i < end; i++ )
+		{
+			ref var record = ref records[i];
+			if ( record.Layer is OutputLayer ) break;
+			if ( record.Decision == LayerDecision.Kept && record.Layer.DrawsIntoFrame( frame ) ) return false;
+		}
+
+		return true;
 	}
 
 	/// <summary>

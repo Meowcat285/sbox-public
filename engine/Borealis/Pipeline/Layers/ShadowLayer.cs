@@ -6,6 +6,9 @@ namespace Borealis;
 /// </summary>
 internal sealed class ShadowLayer : MeshLayer
 {
+	/// <summary>Draws nothing into the frame's colour or depth: it makes the shadow maps.</summary>
+	public override bool DrawsIntoFrame( RenderFrame frame ) => false;
+
 	static readonly StringToken DepthMode = new( "Depth" );
 
 	public ShadowLayer() : base( "Shadow" )
@@ -51,6 +54,9 @@ internal sealed class ShadowLayer : MeshLayer
 /// </summary>
 internal sealed class ShadowsReadyLayer : RenderLayer
 {
+	/// <summary>Draws nothing into the frame's colour or depth: it makes the shadow maps readable.</summary>
+	public override bool DrawsIntoFrame( RenderFrame frame ) => false;
+
 	public ShadowsReadyLayer() : base( "Shadows Ready" ) { }
 
 	public override bool IsNeeded( RenderFrame frame ) => frame.System.ShadowMaps.Drawn.Length > 0;

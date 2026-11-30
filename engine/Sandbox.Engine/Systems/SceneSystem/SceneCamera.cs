@@ -800,8 +800,17 @@ public sealed partial class SceneCamera : IDisposable, IManagedCamera, Rendering
 	/// <summary>
 	/// CMAA2 filters a camera's own frames. Cube faces, child views and reflections draw without it.
 	/// </summary>
+	/// <summary>
+	/// The frame entering post processing is one colour: the renderer drew nothing into it (an empty scene) and nothing drew
+	/// over it since. Set by the renderer around the frame's steps. Anti-aliasing finds no edges in it, so it's skipped.
+	/// </summary>
+	internal bool FrameUniform { get; set; }
+
 	void ApplyAntiAliasing()
 	{
+		// Nothing to smooth; what it keeps stays for the next frame that draws
+		if ( FrameUniform ) return;
+
 		if ( !DisableAntiAliasing && !Graphics.IsCapture && RenderSettings.Instance.AntiAliasMode == AntiAliasMode.Cmaa2
 			&& Graphics.ToolsVisMode == (int)SceneCameraDebugMode.Normal )
 		{

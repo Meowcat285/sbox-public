@@ -36,6 +36,15 @@ internal sealed class StageLayer : RenderLayer
 	public override bool IsNeeded( RenderFrame frame ) => frame.Stages is { } stages
 		&& (Stage == RenderStage.AfterDepthPrepass || !stages.RendersInsideFrame( Stage ) || stages.MayDrawAt( Stage ));
 
+	/// <summary>
+	/// Its stage draws into the frame when it's drawn inside the frame and anything may draw there (the stages the host runs
+	/// on the finished frame draw after its output's resolve). After the prepass, which always runs, only the camera's command
+	/// lists do (<see cref="IRenderStages.DrawsAt"/>, <see cref="RenderFrame.ColorBeforeOpaque"/>): its effects are dispatches,
+	/// with no frame target bound.
+	/// </summary>
+	public override bool DrawsIntoFrame( RenderFrame frame ) => frame.Stages is { } stages && stages.RendersInsideFrame( Stage )
+		&& (Stage == RenderStage.AfterDepthPrepass ? stages.DrawsAt( Stage ) : stages.MayDrawAt( Stage ));
+
 	// A camera's command lists and effects read what native's hook layers could: the depth chain (Depth::Get), and bloom's
 	// objects (the bloom effect). A stage nothing may draw at reads none of it: a frame whose stages draw nothing (an editor's
 	// empty scene) doesn't build the depth chain for them. What draws after the frame builds its own if it reads one
@@ -69,6 +78,9 @@ internal sealed class StageLayer : RenderLayer
 /// </summary>
 internal sealed class EarlyStageLayer : RenderLayer
 {
+	/// <summary>Draws nothing into the frame's colour or depth: it makes ambient occlusion or reflections.</summary>
+	public override bool DrawsIntoFrame( RenderFrame frame ) => false;
+
 	public RenderStage Stage { get; }
 	public StageQueue Queue { get; }
 
@@ -111,11 +123,17 @@ internal sealed class OutputLayer : RenderLayer
 	/// <summary>
 	/// Resolve the scene; seed a multisampled output's scratch with a draw over the view's viewport, since a transfer blit
 	/// needs single-sampled images. The scratch is resolved into the texture over that viewport alone (<see cref="OutputResolveLayer"/>).
+	/// A frame that drew nothing (<see cref="RenderFrame.DrawsNothing"/>) has its clear colour in every sample: the resolved
+	/// colour is cleared to it instead, and the multisampled colour wasn't cleared (<see cref="OpaqueLayer"/>).
 	/// </summary>
 	public override void Record( RenderFrame frame, GpuContext rc, ref RenderStats stats )
 	{
 		var output = frame.Output;
-		if ( output.Target.Samples > 1 ) rc.Resolve( output );
+		if ( output.Target.Samples > 1 )
+		{
+			if ( frame.DrawsNothing ) rc.ClearTexture( output.Target.Resolved, frame.Clear );
+			else rc.Resolve( output );
+		}
 		if ( output.Scratch is { } scratch )
 		{
 			var viewport = OutputFlipLayer.Within( frame.View.Viewport, scratch );

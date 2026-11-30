@@ -150,6 +150,13 @@ internal sealed class RenderFrame
 	internal bool ColorBeforeOpaque;
 
 	/// <summary>
+	/// Nothing draws into this frame's colour or depth before its output: every layer kept until then has nothing to draw or
+	/// only makes what others read (<see cref="RenderLayer.DrawsIntoFrame"/>), as in an empty scene. Its colour is the clear
+	/// colour and its depth far everywhere. Set as the frame is planned (<see cref="FrameRecorder.AddFrame"/>).
+	/// </summary>
+	internal bool DrawsNothing;
+
+	/// <summary>
 	/// Release per-frame references after submission.
 	/// </summary>
 	internal void End()

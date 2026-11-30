@@ -7,6 +7,9 @@ namespace Borealis;
 /// </summary>
 internal sealed class BloomLayer : MeshLayer
 {
+	/// <summary>Draws nothing into the frame's colour or depth: it makes bloom's input.</summary>
+	public override bool DrawsIntoFrame( RenderFrame frame ) => false;
+
 	static readonly StringToken ForwardMode = new( "Forward" );
 	static readonly StringToken BloomInput = new( "QuarterResEffectsBloomInputTexture" );
 
@@ -92,6 +95,9 @@ internal sealed class BloomLayer : MeshLayer
 /// </summary>
 internal sealed class QuarterDepthDownsampleLayer : RenderLayer
 {
+	/// <summary>Draws nothing into the frame's colour or depth: it makes bloom's quarter depth.</summary>
+	public override bool DrawsIntoFrame( RenderFrame frame ) => false;
+
 	readonly BloomLayer bloom;
 
 	public QuarterDepthDownsampleLayer( BloomLayer bloom ) : base( "Quarter Depth Downsample" )
