@@ -94,6 +94,8 @@ internal class ToolsDll : IToolsDll
 	/// this method exists because we can't access the scene editor session from GameMenuDll to render cameras in the game viewport FROM the editor scene
 	/// and we probably don't want to either
 	/// </summary>
+	public void OnRenderAhead() => SceneRenderingWidget.PreFrameAhead();
+
 	public void OnRender()
 	{
 		// Panel surfaces first: the game view's frame, drawn last, goes to the render thread

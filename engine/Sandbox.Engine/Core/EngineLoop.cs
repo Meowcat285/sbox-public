@@ -53,6 +53,7 @@ internal static class EngineLoop
 	static readonly ProfileScope CpuToolsFrame = new( "Engine.ToolsFrame" );
 	static readonly ProfileScope CpuOutput = new( "Engine.ClientOutput" );
 	static readonly ProfileScope CpuToolsRender = new( "Engine.ToolsRender" );
+	static readonly ProfileScope CpuToolsRenderAhead = new( "Engine.ToolsRenderAhead" );
 
 	internal static void RunFrame( CMaterialSystem2AppSystemDict appDict, out bool wantsQuit )
 	{
@@ -429,6 +430,13 @@ internal static class EngineLoop
 	{
 		using var cpu = CpuOutput.Start();
 		RenderedFrames++;
+
+		// The editor's part of this frame that doesn't need the render thread done, while it still draws the last frame
+		if ( Application.IsEditor )
+		{
+			using ( CpuToolsRenderAhead.Start() )
+				IToolsDll.Current?.OnRenderAhead();
+		}
 
 		// The render thread has finished the last frame (the game window's, or the editor's game view's) before anything here
 		// touches the render side or the device

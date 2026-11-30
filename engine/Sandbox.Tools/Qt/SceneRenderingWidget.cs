@@ -331,7 +331,7 @@ public class SceneRenderingWidget : Frame
 		{
 			using ( GizmoInstance.PushScope() )
 			{
-				PreFrame();
+				if ( preFramedAhead != this ) PreFrame();
 				if ( play && DrawsGame() )
 				{
 					DrawGameView();
@@ -364,6 +364,39 @@ public class SceneRenderingWidget : Frame
 	}
 
 	static readonly Action NoOverlay = () => { };
+
+	// The widget whose PreFrame ran ahead of the render thread's join this frame (PreFrameAhead), which its frame doesn't run again
+	static SceneRenderingWidget preFramedAhead;
+
+	/// <summary>
+	/// In the frame's output before the main thread joins the render thread (<c>EngineLoop.OnClientOutput</c>): the scene view
+	/// that this frame hands to the render thread (<see cref="RenderAll"/>) runs its <see cref="PreFrame"/> (the editor's camera,
+	/// tools and gizmo drawing) now, while the render thread still draws the last frame. Its changes wait for the sync point and
+	/// what it records is kept apart from the frame being drawn, as with the editor's update before it
+	/// (<see cref="Sandbox.Rendering.RenderSync.DeferWrites"/>). Only the scene view's extract and hand-over are left for after the join.
+	/// Nothing while the scene view isn't handed over (no render thread, a game playing in a play widget, writes not deferred).
+	/// </summary>
+	internal static void PreFrameAhead()
+	{
+		preFramedAhead = null;
+		if ( !Sandbox.Rendering.RenderSync.DeferWrites || !BorealisGpuFrameThread.Draws || RenderBackend.Default is not BorealisGpuRenderBackend ) return;
+		if ( GameMode.PlayWidget is not null && Game.IsPlaying ) return;
+		if ( SceneViewToHandOver() is not { borealis: not null } widget ) return;
+
+		preFramedAhead = widget;
+		try
+		{
+			using ( widget.Scene.PushScope() )
+			using ( widget.GizmoInstance.PushScope() )
+				widget.PreFrame();
+		}
+		catch ( Exception e )
+		{
+			if ( widget.renderFailed ) return;
+			widget.renderFailed = true;
+			Log.Error( e, $"Exception preparing {widget.Scene}" );
+		}
+	}
 
 	// The widget whose frame goes to the render thread this frame while no game plays in a play widget (RenderAll)
 	static SceneRenderingWidget handOver;
@@ -608,6 +641,7 @@ public class SceneRenderingWidget : Frame
 		}
 
 		if ( last is { Visible: true } ) last.RenderCatching();
+		preFramedAhead = null;
 	}
 
 	/// <summary>
