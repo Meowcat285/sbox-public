@@ -112,6 +112,7 @@ public class GpuCounterTests : GpuTest
 		} );
 
 		var counters = device.Counters;
+		if ( counters is null && notes.Any( x => x.Contains( "Hardware Not Supported" ) ) ) Assert.Inconclusive( "GPUPerfAPI doesn't support this GPU" );
 		Assert.IsNotNull( counters, string.Join( "\n", notes ) );
 		Assert.IsTrue( counters.PassCount >= 1 );
 		Assert.AreEqual( "GPUTime", counters.Counters[0].Name );
