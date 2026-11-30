@@ -8,7 +8,6 @@ using System.Globalization;
 using System.IO;
 using System.IO.Hashing;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -367,10 +366,7 @@ internal class SlangMaterialCompiler : ResourceCompiler
 
 		try
 		{
-			using var buffer = kv.Save();
-			var bytes = new byte[buffer.TellMaxPut()];
-			Marshal.Copy( buffer.Base(), bytes, 0, bytes.Length );
-			return bytes;
+			return kv.Save();
 		}
 		finally
 		{

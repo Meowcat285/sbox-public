@@ -61,10 +61,29 @@ internal unsafe static partial class Interop
 			return null;
 
 		var span = MemoryMarshal.CreateReadOnlySpanFromNullTerminated( (byte*)pointer );
+		if ( span.Length > CachedStringBytes )
+			return GetString( pointer );
+
+		return GetCachedString( span );
+	}
+
+	/// <summary>
+	/// As <see cref="GetCachedString(IntPtr)"/>, for exactly the supplied number of UTF-8 bytes.
+	/// </summary>
+	public static string GetCachedString( IntPtr pointer, int byteLen )
+	{
+		if ( pointer == IntPtr.Zero || byteLen < 0 )
+			return null;
+
+		return GetCachedString( new ReadOnlySpan<byte>( (byte*)pointer, byteLen ) );
+	}
+
+	static string GetCachedString( ReadOnlySpan<byte> span )
+	{
 		if ( span.IsEmpty )
 			return string.Empty;
 		if ( span.Length > CachedStringBytes )
-			return GetString( pointer );
+			return Encoding.UTF8.GetString( span );
 
 		var cache = cachedStrings ??= new CachedString[CachedStrings];
 		for ( int i = 0; i < cache.Length; i++ )

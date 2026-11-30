@@ -2,7 +2,7 @@
 internal unsafe readonly partial struct KeyValues3
 {
 	/// <summary>
-	/// As <c>GetMemberString</c>, through <see cref="Sandbox.Interop.GetCachedString"/>: for members read again and again with
+	/// As <c>GetMemberString</c>, through <see cref="Sandbox.Interop.GetCachedString(IntPtr, int)"/>: for members read again and again with
 	/// the same few values (animation events' attachments), so a repeat allocates nothing.
 	/// </summary>
 	internal string GetMemberStringCached( string key )
@@ -11,7 +11,7 @@ internal unsafe readonly partial struct KeyValues3
 		var name = new Sandbox.Interop.InteropString( key, stackalloc byte[256] );
 		try
 		{
-			return Sandbox.Interop.GetCachedString( __N.KeyValues3_GetMemberString( self, name.Pointer ) );
+			return __N.KeyValues3_GetMemberString( self, name.Pointer ).TakeCachedString();
 		}
 		finally
 		{
