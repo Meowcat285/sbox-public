@@ -5,16 +5,18 @@ namespace Borealis;
 /// Runs before <c>AfterDepthPrepass</c>, after a prepass, when a later layer reads it: stages, glass, volumetric fog,
 /// contact shadows (<see cref="FrameResources.DepthChain"/>). On graphics even with an async compute queue: the reflections'
 /// trace reads it at once, so graphics would only wait for it, it builds in one dispatch there (two on compute), and a view
-/// with nothing else for compute would overlap nothing but it.
+/// with nothing else for compute would overlap nothing but it. A frame whose prepasses draw nothing (an empty scene, the
+/// editor's empty view) has its depth cleared to far everywhere, so the chain is cleared to far instead of built.
 /// </summary>
-internal sealed class DepthChainLayer : RenderLayer
+internal sealed class DepthChainLayer( params DepthPrepassLayer[] prepasses ) : RenderLayer( "Hi-Z Depth Downsample" )
 {
 	static readonly StringToken DepthChainName = new( "DepthChainDownsample" );
 	static readonly StringToken DepthChainPrevFrameName = new( "DepthChainDownsamplePrevFrame" );
 
 	GpuTexture chain;
 
-	public DepthChainLayer() : base( "Hi-Z Depth Downsample" ) { }
+	// This frame's prepasses draw nothing: the depth holds only its clear
+	bool cleared;
 
 	public override bool IsNeeded( RenderFrame frame ) => frame.System.DepthPrepass;
 
@@ -36,13 +38,31 @@ internal sealed class DepthChainLayer : RenderLayer
 		chain = frame.System.OcclusionActive ? frame.System.OcclusionHistory.Target( width, height ) : frame.System.Transients.Get( TransientTextureRole.DepthChain, SharedPasses.DepthChainDesc( width, height ) );
 		frameContext.Attributes.Set( DepthChainName, chain );
 		frameContext.Attributes.Set( DepthChainPrevFrameName, chain );
+		cleared = PrepassesEmpty( frame );
+	}
+
+	/// <summary>
+	/// Whether none of the frame's prepasses has a run, so the depth they leave is the clear (reverse-Z far, 0) everywhere.
+	/// False without the prepasses to ask (a pipeline of its own).
+	/// </summary>
+	bool PrepassesEmpty( RenderFrame frame )
+	{
+		if ( prepasses.Length == 0 ) return false;
+		foreach ( var prepass in prepasses )
+		{
+			if ( prepass.IsNeeded( frame ) && frame.RunCount( prepass ) > 0 ) return false;
+		}
+
+		return true;
 	}
 
 	public override void Record( RenderFrame frame, GpuContext rc, ref RenderStats stats )
 	{
 		var viewport = frame.View.Viewport;
 		var target = frame.Output.Target;
-		SharedPasses.BuildDepthChain( rc, target.Depth, chain, target.Samples > 1, (int)viewport.Width, (int)viewport.Height );
+		// Far depth's min and max in every mip, as building the chain of a cleared depth makes
+		if ( cleared ) rc.ClearTexture( chain, Color.Transparent );
+		else SharedPasses.BuildDepthChain( rc, target.Depth, chain, target.Samples > 1, (int)viewport.Width, (int)viewport.Height );
 
 		// Readable by the draws and passes after it: a device that tracks layouts by hand binds only what's readable
 		rc.BarrierComputeToPixelShaderRead( chain );

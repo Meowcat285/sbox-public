@@ -27,19 +27,20 @@ public sealed partial class RenderSystem
 		var opaque = new OpaqueLayer();
 		reflections = new ScreenSpaceReflectionsLayer( opaque );
 		overlayPrepass = new OverlayDepthPrepassLayer();
+		var prepass = new DepthPrepassLayer( overlayPrepass );
 		return
 		[
 			new OcclusionCullLayer( early: true ),
 
 			// Viewmodels claim depth and stencil before the world.
 			overlayPrepass,
-			new DepthPrepassLayer( overlayPrepass ),
+			prepass,
 
 			new OcclusionCullLayer( early: false ),
 			new LateDepthPrepassLayer( overlayPrepass ),
 
 			// Pass inputs and outputs determine queue waits; this list is also the serial execution order.
-			new DepthChainLayer(),
+			new DepthChainLayer( overlayPrepass, prepass ),
 
 			// On graphics before the depth goes to async compute: the shadow maps' culls read it
 			new ShadowReceiverMaskLayer(),
