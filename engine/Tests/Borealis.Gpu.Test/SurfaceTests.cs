@@ -3871,8 +3871,11 @@ public class SurfaceTests : GpuTest
 	}
 
 	/// <summary>
-	/// Draws on several threads find a material's record, mostly without the lock, while another thread's materials grow the
-	/// records into new buffers again and again: every offset and buffer a draw is given holds that material's record.
+	/// Draws on several threads find materials' records, mostly without the lock, while another thread's materials grow the
+	/// records into new buffers again and again: every offset and buffer a draw is given holds that material's record. One
+	/// material is first written after a growth, past the end of the buffer before it, so only a grown buffer holds it; once
+	/// the growing stops, every draw is given the buffer the records are in now, not one they moved out of. A reader's failure
+	/// is reported here, after every reader has stopped.
 	/// </summary>
 	[TestMethod]
 	[Timeout( 60_000 )]
@@ -3880,53 +3883,105 @@ public class SurfaceTests : GpuTest
 	{
 		using var records = new SurfaceRecords( Device );
 		using var rock = new Rock { Tint = new Vector3( 0.25f, 0.5f, 0.75f ) };
+		using var late = new Rock { Tint = new Vector3( 0.75f, 0.5f, 0.25f ) };
 		var others = new List<Rock>();
+		var readers = new List<System.Threading.Thread>();
+		var stop = 0;
+		Exception failed = null;
 		try
 		{
-			var offset = records.Offset( rock, out var holder );
-			var expected = Device.Map( holder ).Slice( (int)offset, rock.RecordSize ).ToArray();
-			var grows = records.Grows;
-			var lockedBefore = records.LockedLookups;
-			const int writes = 40000;
-
-			var stop = 0;
-			var wrong = 0;
-			long reads = 0;
-			var readers = new List<System.Threading.Thread>();
-			for ( int r = 0; r < 4; r++ )
+			byte[] Record( SurfaceMaterial material )
 			{
-				readers.Add( new System.Threading.Thread( () =>
-				{
-					while ( System.Threading.Volatile.Read( ref stop ) == 0 )
-					{
-						var at = records.Offset( rock, out var buffer );
-						if ( !Device.Map( buffer ).Slice( (int)at, expected.Length ).SequenceEqual( expected ) ) System.Threading.Interlocked.Increment( ref wrong );
-						System.Threading.Interlocked.Increment( ref reads );
-					}
-				} ) );
+				var at = records.Offset( material, out var buffer );
+				return Device.Map( buffer ).Slice( (int)at, material.RecordSize ).ToArray();
 			}
 
-			foreach ( var reader in readers ) reader.Start();
+			var expected = Record( rock );
+			byte[] expectedLate = null;
+			System.Runtime.CompilerServices.StrongBox<BufferHandle> final = null;
+			var lockedBefore = records.LockedLookups;
+			var grows = records.Grows;
+			var writes = 0;
+			long reads = 0, lateReads = 0, finalReads = 0;
 
-			// Grows the records several times over, no frame passing, so no buffer they moved out of goes meanwhile
-			for ( int i = 0; i < writes; i++ )
+			void Check( SurfaceMaterial material, byte[] bytes, BufferHandle now )
 			{
-				var other = new Rock { Tint = new Vector3( i / (float)writes, 0.5f, 0.5f ) };
+				var at = records.Offset( material, out var buffer );
+				if ( !Device.Map( buffer ).Slice( (int)at, bytes.Length ).SequenceEqual( bytes ) ) throw new InvalidOperationException( $"{material} at {at} in {buffer}: other bytes than its record" );
+				if ( now.IsValid && buffer != now ) throw new InvalidOperationException( $"{material} given {buffer} after the records moved to {now}" );
+			}
+
+			for ( int r = 0; r < 4; r++ )
+			{
+				var reader = new System.Threading.Thread( () =>
+				{
+					try
+					{
+						while ( System.Threading.Volatile.Read( ref stop ) == 0 )
+						{
+							var now = System.Threading.Volatile.Read( ref final )?.Value ?? default;
+							Check( rock, expected, now );
+							if ( System.Threading.Volatile.Read( ref expectedLate ) is { } lateBytes )
+							{
+								Check( late, lateBytes, now );
+								System.Threading.Interlocked.Increment( ref lateReads );
+							}
+
+							System.Threading.Interlocked.Increment( ref reads );
+							if ( now.IsValid ) System.Threading.Interlocked.Increment( ref finalReads );
+						}
+					}
+					catch ( Exception e )
+					{
+						System.Threading.Interlocked.CompareExchange( ref failed, e, null );
+					}
+				} );
+				readers.Add( reader );
+				reader.Start();
+			}
+
+			bool Waited( ref long count, long atLeast )
+			{
+				var start = System.Diagnostics.Stopwatch.StartNew();
+				while ( System.Threading.Volatile.Read( ref count ) < atLeast && System.Threading.Volatile.Read( ref failed ) is null && start.Elapsed.TotalSeconds < 20 ) System.Threading.Thread.Sleep( 1 );
+
+				// A reader that failed meanwhile is the failure to report
+				Assert.IsNull( System.Threading.Volatile.Read( ref failed ), failed?.ToString() );
+				return System.Threading.Volatile.Read( ref count ) >= atLeast;
+			}
+
+			void Write()
+			{
+				var other = new Rock { Tint = new Vector3( writes++ / 40000f, 0.5f, 0.5f ) };
 				others.Add( other );
 				records.Offset( other );
 			}
 
+			// Grown once; the late material's record then goes past the end of the buffer before, and readers look it up
+			var first = records.Use.Size;
+			while ( records.Grows == grows ) Write();
+			expectedLate = Record( late );
+			Assert.IsTrue( records.Offset( late ) >= first, $"the late record at {records.Offset( late )}, past the first buffer's {first} bytes" );
+			Assert.IsTrue( Waited( ref lateReads, 100 ), $"readers looked the late material up: {lateReads}" );
+
+			// Grown several times more, no frame passing, so no buffer they moved out of goes meanwhile
+			var lateGrows = records.Grows;
+			while ( records.Grows - lateGrows < 3 ) Write();
+
+			// Then every lookup is given the buffer the records are in now
+			System.Threading.Volatile.Write( ref final, new System.Runtime.CompilerServices.StrongBox<BufferHandle>( records.Buffer ) );
+			Assert.IsTrue( Waited( ref finalReads, 400 ), $"readers looked up after the growing stopped: {finalReads}" );
+
 			System.Threading.Volatile.Write( ref stop, 1 );
 			foreach ( var reader in readers ) reader.Join();
-
-			Assert.IsTrue( records.Grows - grows >= 3, $"the records grew {records.Grows - grows} times" );
-			Assert.IsTrue( reads > 1000, $"{reads} reads" );
-			Assert.AreEqual( 0, wrong, $"{wrong} of {reads} reads found other bytes than the material's record" );
-			var readersLocked = records.LockedLookups - lockedBefore - writes;
+			Assert.IsNull( failed, failed?.ToString() );
+			var readersLocked = records.LockedLookups - lockedBefore - writes - 1;
 			Assert.IsTrue( readersLocked < reads / 2, $"most reads took no lock: {readersLocked} of {reads}" );
 		}
 		finally
 		{
+			System.Threading.Volatile.Write( ref stop, 1 );
+			foreach ( var reader in readers ) reader.Join();
 			foreach ( var other in others ) other.Dispose();
 		}
 	}

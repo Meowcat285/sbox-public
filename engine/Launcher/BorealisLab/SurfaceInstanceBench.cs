@@ -157,7 +157,7 @@ internal static class SurfaceInstanceBench
 			// Timing the lock costs the locked lookups alone (two timestamps under the lock): only in a pass of its own, -lock-wait
 			SurfaceRecords.TimeLock = Args.Has( "-lock-wait" );
 			var lockFree = Args.Has( "-compare-lock" ) ? new[] { true, false } : new[] { SurfaceRecords.LockFreeReads };
-			Console.WriteLine( "path | reads | workload | CPU ms/frame | GPU ms/frame | record KB written/frame | KB copied by growth/frame | growths | restarts | lock wait ms/frame | records MB" );
+			Console.WriteLine( "path | reads | workload | CPU ms/frame | GPU ms/frame | record KB written/frame | KB copied by growth/frame | growths | restarts | lock wait ms/frame (n/a without -lock-wait) | records MB" );
 			for ( int run = 0; run < runs; run++ )
 			{
 				foreach ( var driven in run % 2 == 0 ? (ReadOnlySpan<bool>)[false, true] : [true, false] )
@@ -169,7 +169,7 @@ internal static class SurfaceInstanceBench
 						{
 							var (written, copied, grows, restarts, wait) = (records.BytesWritten, records.BytesCopied, records.Grows, records.Restarts, records.LockWaitTicks);
 							var (cpu, gpuMs) = Frames( workload, frames );
-							Console.WriteLine( $"{(driven ? "GPU-driven" : "classic")} | {(free ? "lock-free" : "locked")} | {workload} | {cpu:F3} | {gpuMs:F3} | {(records.BytesWritten - written) / 1024.0 / frames:F1} | {(records.BytesCopied - copied) / 1024.0 / frames:F1} | {records.Grows - grows} | {records.Restarts - restarts} | {(records.LockWaitTicks - wait) * 1000.0 / Stopwatch.Frequency / frames:F4} | {records.Use.Size / 1048576.0:F1}" );
+							Console.WriteLine( $"{(driven ? "GPU-driven" : "classic")} | {(free ? "lock-free" : "locked")} | {workload} | {cpu:F3} | {gpuMs:F3} | {(records.BytesWritten - written) / 1024.0 / frames:F1} | {(records.BytesCopied - copied) / 1024.0 / frames:F1} | {records.Grows - grows} | {records.Restarts - restarts} | {(SurfaceRecords.TimeLock ? $"{(records.LockWaitTicks - wait) * 1000.0 / Stopwatch.Frequency / frames:F4}" : "n/a")} | {records.Use.Size / 1048576.0:F1}" );
 						}
 					}
 			}
