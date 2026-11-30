@@ -105,7 +105,7 @@ public static class SurfaceClassWriter
 		const string values = "global::Sandbox.Internal.SurfaceValues";
 		if ( field.Kind is "int" or "uint" or "bool" )
 		{
-			var fallback = field.Default is { Length: > 0 } d && !float.IsNaN( d[0] ) && !float.IsInfinity( d[0] ) ? (field.Kind == "uint" ? unchecked( (int)(uint)Math.Max( 0f, Math.Min( d[0], uint.MaxValue ) ) ) : (int)d[0]) : 0;
+			var fallback = field.Default is { Length: > 0 } d && !float.IsNaN( d[0] ) && !float.IsInfinity( d[0] ) ? (field.Kind == "uint" ? unchecked((int)(uint)Math.Max( 0f, Math.Min( d[0], uint.MaxValue ) )) : (int)d[0]) : 0;
 			var read = $"{values}.Int( Material, {name}, {fallback.ToString( CultureInfo.InvariantCulture )} )";
 			return field.Kind switch { "uint" => $"unchecked( (uint){read} )", "bool" => $"{read} != 0", _ => read };
 		}
