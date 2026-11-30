@@ -703,6 +703,11 @@ enum PipelineTextureSlot{
 struct UniformIndex{
   int index;
 };
+#if defined( PROGRAM ) && PROGRAM == VFX_PROGRAM_VS && defined( BOREALIS_NO_VERTEX_WAVES ) && BOREALIS_NO_VERTEX_WAVES
+#define STAGE_HAS_WAVES 0
+#else
+#define STAGE_HAS_WAVES 1
+#endif
 struct Bindless{
   static inline Texture2D GetTexture2D(int nIndex){...}
   static inline Texture2DMS<float4>GetTexture2DMS(int nIndex){...}
@@ -797,6 +802,7 @@ struct BinnedLight{
 #ifndef COMMON_CLASSES_CLUSTER_CULLING_HLSL
 #define COMMON_CLASSES_CLUSTER_CULLING_HLSL
 #include "sbox/view.slangh"
+#include "sbox/classes/bindless.slangh"
 #ifdef CLUSTERED_LIGHT_CULLING_CS
 RWStructuredBuffer<uint>ClusterItemCounts<Attribute("ClusterItemCounts");
 >;
@@ -807,6 +813,13 @@ StructuredBuffer<uint>ClusterItemCounts EXTERNAL_DESC_SET(t,g_viewSet,6);
 StructuredBuffer<uint>ClusterItemIndices EXTERNAL_DESC_SET(t,g_viewSet,7);
 #endif
 #include "sbox/view_environment.slangh"
+#if !STAGE_HAS_WAVES
+#define ClusterWaveBitOr( x ) ( x )
+#define ClusterWaveMin( x ) ( x )
+#else
+#define ClusterWaveBitOr( x ) WaveActiveBitOr( x )
+#define ClusterWaveMin( x ) WaveActiveMin( x )
+#endif
 enum ClusterItemType{
   ClusterItemType_Light,ClusterItemType_EnvMap,ClusterItemType_Decal
 };
@@ -1629,6 +1642,11 @@ struct EnvMapBlend{
 };
 float3 SampleEnvironmentMapLevel(float3 vReflectionDirWs,float flLevel,uint nEnvMap){...}
 TextureCube EnvMapTexture(dynamic_uniform UniformIndex nEnvMap){...}
+#if STAGE_HAS_WAVES
+#define ClusterEnvMapTexture( nEnvMap ) EnvMapTexture( asDynamicUniform( UniformIndex( nEnvMap ) ) )
+#else
+#define ClusterEnvMapTexture( nEnvMap ) Bindless::GetTextureCube( (int)BinnedEnvMapBuffer[nEnvMap].GetCubemapIndex() )
+#endif
 float3 SampleEnvironmentMapLevel(float3 vReflectionDirWs,float flLevel,uint nEnvMap,TextureCube tEnvMap){...}
 #endif
 == sbox/envmap_filtering.slangh

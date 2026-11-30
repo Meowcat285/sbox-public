@@ -5,6 +5,7 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Enumeration;
 using System.Text;
 using CompiledSound = Borealis.Source2.Sounds.SoundResource;
 
@@ -20,12 +21,20 @@ namespace ResourceTests;
 [TestClass]
 public unsafe class CompiledResourceReaderTests
 {
-	/// <summary>Every compiled file with this extension under the game folder, but the caches.</summary>
+	/// <summary>
+	/// Every compiled file with this extension under the game folder, but the caches and other tests' scratch folders
+	/// (named with a GUID, made and removed while these tests run).
+	/// </summary>
 	static List<(string Path, byte[] Data)> Files( string extension )
 	{
 		var root = Environment.CurrentDirectory;
 		var files = new List<(string, byte[])>();
-		foreach ( var path in Directory.EnumerateFiles( root, "*" + extension, SearchOption.AllDirectories ) )
+		var paths = new FileSystemEnumerable<string>( root, ( ref FileSystemEntry entry ) => entry.ToFullPath(), new EnumerationOptions { RecurseSubdirectories = true } )
+		{
+			ShouldIncludePredicate = ( ref FileSystemEntry entry ) => !entry.IsDirectory && entry.FileName.EndsWith( extension, StringComparison.OrdinalIgnoreCase ),
+			ShouldRecursePredicate = ( ref FileSystemEntry entry ) => !IsScratchFolder( entry.FileName.ToString() ),
+		};
+		foreach ( var path in paths )
 		{
 			var relative = Path.GetRelativePath( root, path ).Replace( '\\', '/' );
 			if ( relative.StartsWith( ".source2/" ) || relative.StartsWith( "download/" ) || relative.Contains( "/.source2/" ) ) continue;
@@ -39,6 +48,11 @@ public unsafe class CompiledResourceReaderTests
 		if ( files.Count == 0 ) Assert.Inconclusive( $"No {extension} files under {root}" );
 		return files;
 	}
+
+	/// <summary>A folder a test made for itself: its name ends in a GUID (<c>name_0123...cdef</c>, with or without dashes).</summary>
+	static bool IsScratchFolder( string name ) =>
+		name.Length >= 32 && Guid.TryParseExact( name.AsSpan( name.Length - 32 ), "N", out _ ) ||
+		name.Length >= 36 && Guid.TryParseExact( name.AsSpan( name.Length - 36 ), "D", out _ );
 
 	/// <summary>Every failure of every file, each file's first few; the test fails if there are any.</summary>
 	sealed class Failures
