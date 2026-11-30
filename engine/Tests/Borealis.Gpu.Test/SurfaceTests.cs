@@ -77,8 +77,10 @@ public class SurfaceTests : GpuTest
 		Assert.AreEqual( "g_TransformBuffer", annotations["g_TransformData"].Attribute );
 
 		// As vfx compiles them: a specialization constant, so the pipeline folds the branches it guards, and a constant buffer
-		// member of the same name, so the layout matches the compiled shader's
-		StringAssert.Contains( text, $"int DDGIEnabled; [vk::constant_id( {VfxIncludes.SpecializationId( "DDGIEnabled" )} )] const int DDGIEnabled__Spec = 0;\n#define DDGIEnabled DDGIEnabled__Spec" );
+		// member of the same name, so the layout matches the compiled shader's; its baked switch says which one is read
+		var id = VfxIncludes.SpecializationId( "DDGIEnabled" );
+		StringAssert.Contains( text, $"int DDGIEnabled; [vk::constant_id( {id} )] const int DDGIEnabled__Spec = 0; [vk::constant_id( {id + VfxIncludes.BakedSwitchOffset} )] const bool DDGIEnabled__Baked = true;\n"
+			+ "#define DDGIEnabled ( DDGIEnabled__Baked ? DDGIEnabled__Spec : DDGIEnabled )" );
 		Assert.AreEqual( "DDGI_Enabled", annotations["DDGIEnabled"].Attribute );
 
 		var sampler = BackendContext.SurfaceSampler( annotations["ShadowDepthPCFSampler"] );
