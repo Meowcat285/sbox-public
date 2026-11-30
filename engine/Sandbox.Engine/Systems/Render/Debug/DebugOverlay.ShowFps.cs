@@ -1,5 +1,6 @@
 using System.Globalization;
 using Sandbox.Diagnostics;
+using Sandbox.UI;
 
 namespace Sandbox;
 
@@ -26,25 +27,27 @@ internal static partial class DebugOverlay
 		static ulong _drawnFrame;
 
 		const float FontSize = 12, Pad = 6, Margin = 8, GraphHeight = 36;
-		static readonly Color Background = new( 0.05f, 0.05f, 0.05f, 0.72f );
+		static readonly Color Background = new( 0.05f, 0.05f, 0.05f, 0.8f );
 		static readonly Color LabelColor = new( 0.58f, 0.58f, 0.58f );
-		static readonly Color ValueColor = new( 0.9f, 0.9f, 0.9f );
 		static readonly Color UnitColor = new( 0.46f, 0.46f, 0.46f );
 		static readonly Color GraphColor = new( 0.62f, 0.62f, 0.62f );
 		static readonly Color BudgetLineColor = new( 1f, 1f, 1f, 0.18f );
 		internal static readonly Color Amber = new( 1f, 0.68f, 0.2f );
 		internal static readonly Color Red = new( 1f, 0.3f, 0.25f );
 
-		// One string per printable ASCII character, so a number is drawn a character at a time from text that's laid out once
-		static readonly string[] Glyphs = MakeGlyphs();
-		static float _advanceFor = -1, _advance;
+		const string Font = "Roboto Mono";
+		const int Weight = 500;
 
-		static string[] MakeGlyphs()
-		{
-			var glyphs = new string[128];
-			for ( int c = 33; c < 127; c++ ) glyphs[c] = ((char)c).ToString();
-			return glyphs;
-		}
+		// The panel's text as glyph instances, built when the numbers, the level or the size change and handed to the painter
+		// as they are every other frame: walking a layout's glyphs costs far more than drawing them
+		static readonly List<GPUBoxInstance> _text = new( 256 );
+		static (int Refresh, int Level, float ScreenHeight) _textBuiltFor;
+
+		// Our own hold on each layout. The text cache drops one that isn't drawn through it for two frames, and making it again
+		// allocates; these are only used when the text is built, a few times a second
+		static readonly TextRendering.TextBlock[] _chars = new TextRendering.TextBlock[128];
+		static readonly Dictionary<string, TextRendering.TextBlock> _labels = new();
+		static float _blocksSize, _advance;
 
 		/// <summary>
 		/// Draws the overlay for the current level, and moves <paramref name="pos"/> below it so other overlays don't cover it.
@@ -63,70 +66,84 @@ internal static partial class DebugOverlay
 			readout.Update( DevTools.Frames, RealTime.NowDouble, level, MainCpu, RenderCpu );
 			if ( level >= 4 ) readout.UpdateGraph( DevTools.Frames );
 
+			// Sized like the UI, relative to 1080p, but never so small it can't be read
 			var scale = MathF.Max( Screen.Height / 1080f, 0.85f );
 			var size = MathF.Round( FontSize * scale );
-			var style = new TextStyle( "Roboto Mono", size, ValueColor ) { FontWeight = 500, Alignment = TextFlag.LeftTop };
-			painter.TextStyle = style;
-			if ( _advanceFor != size )
-			{
-				// The monospace advance: what a second character adds
-				_advance = painter.MeasureText( "00" ).x - painter.MeasureText( "0" ).x;
-				_advanceFor = size;
-			}
+			if ( size != _blocksSize ) MakeBlocks( size );
 
 			float adv = _advance, line = MathF.Ceiling( size * 1.4f ), pad = MathF.Round( Pad * scale ), margin = MathF.Round( Margin * scale );
 			int labelChars = level == 1 ? 4 : 7, valueChars = level >= 4 ? 9 : level == 1 ? 4 : 6, unitChars = level == 1 ? 0 : 4;
 			var rows = readout.RowCount( level );
-			var width = pad * 2 + adv * (labelChars + valueChars + unitChars);
 			var graphHeight = level >= 4 ? MathF.Round( GraphHeight * scale ) + pad : 0;
-			var panel = new Rect( margin, margin, MathF.Round( width ), pad * 2 + line * rows + graphHeight );
+			var panel = new Rect( margin, margin, MathF.Round( pad * 2 + adv * (labelChars + valueChars + unitChars) ), pad * 2 + line * rows + graphHeight );
+
+			var builtFor = (readout.Refreshes, level, Screen.Height);
+			if ( builtFor != _textBuiltFor )
+			{
+				_textBuiltFor = builtFor;
+				_text.Clear();
+				var y = panel.Top + pad;
+				var labelX = panel.Left + pad;
+				var valueRight = labelX + adv * (labelChars + valueChars);
+				for ( int r = 0; r < rows; r++ )
+				{
+					ref readonly var row = ref readout.Rows[r];
+					AddText( Label( row.Label ), labelX, y, LabelColor );
+					var text = row.Text;
+					var x = valueRight - adv * text.Length;
+					for ( int i = 0; i < text.Length; i++ )
+					{
+						var c = text[i];
+						if ( c > 32 && c < 127 ) AddText( _chars[c] ??= Block( Glyph( c ), size ), x + adv * i, y, row.Color );
+					}
+
+					if ( unitChars > 0 ) AddText( Label( row.Unit ), valueRight + adv, y, UnitColor );
+					y += line;
+				}
+			}
 
 			painter.Fill = Background;
 			painter.Stroke = Stroke.None;
 			painter.Rect( panel );
-
-			var y = panel.Top + pad;
-			var labelX = panel.Left + pad;
-			var valueRight = labelX + adv * (labelChars + valueChars);
-			var unitX = valueRight + adv;
-			for ( int r = 0; r < rows; r++ )
-			{
-				ref readonly var row = ref readout.Rows[r];
-				Label( painter, style, row.Label, LabelColor, labelX, y );
-				var text = row.Text;
-				Run( painter, style, text, row.Color, valueRight - adv * text.Length, y, adv );
-				if ( unitChars > 0 ) Label( painter, style, row.Unit, UnitColor, unitX, y );
-				y += line;
-			}
+			painter.Glyphs( _text, BlendMode.Normal, default );
 
 			if ( level >= 4 )
-				DrawGraph( painter, new Rect( labelX, y + pad, panel.Width - pad * 2, graphHeight - pad ) );
+				DrawGraph( painter, new Rect( panel.Left + pad, panel.Bottom - graphHeight, panel.Width - pad * 2, graphHeight - pad ) );
 
 			pos.y = MathF.Max( pos.y, panel.Bottom + OverlaySpacing );
 		}
 
 		/// <summary>
-		/// Text that doesn't change, laid out once. Its layout box is the same every time, so it's the same cached layout.
+		/// The layouts for a text size, and the monospace advance: what a second character adds to the first.
 		/// </summary>
-		static void Label( Painter painter, TextStyle style, string text, Color color, float x, float y )
+		static void MakeBlocks( float size )
 		{
-			if ( string.IsNullOrEmpty( text ) ) return;
-			painter.TextStyle = style with { Color = color };
-			painter.Text( text, new Rect( x, y, style.FontSize * 16, style.FontSize * 3 ) );
+			_blocksSize = size;
+			Array.Clear( _chars );
+			_labels.Clear();
+			_advance = Block( "00", size ).Layout.MeasuredWidth - Block( "0", size ).Layout.MeasuredWidth;
 		}
 
-		/// <summary>
-		/// A run of characters at a fixed advance, each from its own once laid out text, so changing numbers lay nothing out.
-		/// </summary>
-		static void Run( Painter painter, TextStyle style, ReadOnlySpan<char> text, Color color, float x, float y, float advance )
+		static TextRendering.TextBlock Block( string text, float size )
+			=> TextRendering.GetOrCreateTextBlock( new TextRendering.Scope( text, Color.White, size, Font, Weight ), TextFlag.LeftTop );
+
+		static TextRendering.TextBlock Label( string text )
 		{
-			if ( text.IsEmpty ) return;
-			painter.TextStyle = style with { Color = color };
-			for ( int i = 0; i < text.Length; i++ )
-			{
-				var c = text[i];
-				if ( c > 32 && c < 127 ) painter.Text( Glyphs[c], new Rect( x + advance * i, y, style.FontSize * 3, style.FontSize * 3 ) );
-			}
+			if ( string.IsNullOrEmpty( text ) ) return null;
+			if ( !_labels.TryGetValue( text, out var block ) ) _labels[text] = block = Block( text, _blocksSize );
+			return block;
+		}
+
+		// A string per printable character, made the first time each is shown
+		static readonly string[] _glyphs = new string[128];
+		static string Glyph( char c ) => _glyphs[c] ??= c.ToString();
+
+		static void AddText( TextRendering.TextBlock block, float x, float y, Color color )
+		{
+			if ( block?.Layout is null ) return;
+			var options = GpuFontText.Options.Default;
+			options.TextColor = color;
+			GpuFontText.Build( block.Layout, new Vector2( MathF.Floor( x ), MathF.Floor( y ) ) + block.BlockOrigin, options, _text );
 		}
 
 		static void DrawGraph( Painter painter, Rect area )
