@@ -122,7 +122,7 @@ public class UiShaderTests : GpuTest
 		using var backend = new BackendDevice( device, ShaderFileTests.Files );
 		var library = backend.Shaders;
 		using var defaults = new ShaderDefaults( device );
-		var shader = library.Load( "shaders/ui_cssbox_batched.shader" );
+		var shader = library.Load( "shaders/ui/ui_cssbox_batched.shader" );
 		using var drawer = new ShaderDrawer( device, library, defaults );
 
 		var red = new Vector4( 1, 0, 0, 1 );

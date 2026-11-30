@@ -215,7 +215,7 @@ Texture2D g_tPattern < Channel( R, Box( Pattern ), Linear ); OutputFormat( BC7 )
 
 #if ( D_OUTLINE_PASS == OUTLINE_OUTSIDE )
 // How much of the pixel the outline covers: 1 to half a pixel inside its width from the edge, 0 half a pixel past it (as
-// Hud/line.shader's analytical antialiasing)
+// ui/hud/line.shader's analytical antialiasing)
 float OutlineCoverage( PixelInput i )
 {
 	float2 vA = i.vOutlineEdge.xy;

@@ -36,7 +36,7 @@ public class RedrawnDrawTests : GpuTest
 	{
 		using var backend = new BackendDevice( Device, ShaderFileTests.Files );
 		using var defaults = new ShaderDefaults( Device );
-		var shader = backend.Shaders.Load( "shaders/ui_cssbox_batched.shader" );
+		var shader = backend.Shaders.Load( "shaders/ui/ui_cssbox_batched.shader" );
 		if ( shader is null ) Missing.Content( "ui_cssbox_batched isn't built" );
 		using var drawer = new ShaderDrawer( Device, backend.Shaders, defaults );
 		Device.SkipDrawsUntilReady = true;

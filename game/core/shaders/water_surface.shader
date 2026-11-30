@@ -7,7 +7,7 @@
 // specular and dielectric Fresnel; it fogs what it didn't capture already fogged. The WaterBody's render attributes drive
 // it, as they drive the .shader.
 import sbox.surface;
-import water_surface_shading;
+import water.water_surface_shading;
 
 /// What the water's vertex stage reads of its clipmap mesh: a level's cell coordinates, and its level and side.
 public struct WaterVertex

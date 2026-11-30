@@ -68,7 +68,7 @@ public class MaterialServiceTests : GpuTest
 	/// </summary>
 	byte[] Frame( GraphicsContext context, TextureHandle main, TextureHandle layer, TextureHandle mipped )
 	{
-		var filter = library.Load( "shaders/ui_filter.shader" );
+		var filter = library.Load( "shaders/ui/ui_filter.shader" );
 		context.SetTarget( layer );
 		context.Clear( new Vector4( 0.25f, 0.5f, 0.75f, 1 ) );
 		context.SetTarget( mipped );
@@ -169,7 +169,7 @@ public class MaterialServiceTests : GpuTest
 	[TestMethod]
 	public void SetsForGoneTexturesAreFreed()
 	{
-		var filter = library.Load( "shaders/ui_filter.shader" );
+		var filter = library.Load( "shaders/ui/ui_filter.shader" );
 		var context = new GraphicsContext( Device, drawer, null );
 		context.Begin( Device.BeginCommandList( QueueType.Graphics, "Targets" ) );
 		var main = context.CreateTarget( Size, Size, Format.RGBA8Unorm, name: "Main" );

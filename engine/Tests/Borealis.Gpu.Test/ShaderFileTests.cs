@@ -288,7 +288,7 @@ public class ShaderDrawTests : GpuTest
 		// The HUD line is a module alone: a library with modules on describes it
 		using var backend = new Borealis.Backend.BackendDevice( Device );
 		var library = backend.Shaders;
-		var shader = library.Load( "shaders/Hud/line.shader" );
+		var shader = library.Load( "shaders/ui/hud/line.shader" );
 		Assert.IsNotNull( shader, "the HUD line's module" );
 		var stage = library.Variant( shader, "Forward", new int[shader.Features.StaticCombos.Length] ).Vertex;
 		var data = new byte[stage.MaterialBuffer.Size];
@@ -1081,7 +1081,7 @@ public class ShaderDrawTests : GpuTest
 	}
 
 	/// <summary>A small pass module (the engine's ui_basic.shader), as a .shader dropped into a folder would be.</summary>
-	static string PassModuleText() => System.IO.File.ReadAllText( System.IO.Path.Combine( ContentFiles.FindGame().Roots.First( r => System.IO.File.Exists( System.IO.Path.Combine( r, "shaders", "sbox", "pass.slangh" ) ) ), "shaders", "ui_basic.shader" ) );
+	static string PassModuleText() => System.IO.File.ReadAllText( System.IO.Path.Combine( ContentFiles.FindGame().Roots.First( r => System.IO.File.Exists( System.IO.Path.Combine( r, "shaders", "sbox", "pass.slangh" ) ) ), "shaders", "ui", "ui_basic.shader" ) );
 
 	/// <summary>
 	/// A .shader written into the very root that was looked in and missed loads as soon as it's told written: the device's

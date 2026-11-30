@@ -5,7 +5,7 @@
 // ShadingModelStandard::Shade does. Everything comes from the terrain's render attributes, as for the .shader: the
 // material has no values of its own.
 import sbox.surface;
-import terrain_surface_layers;
+import terrain.terrain_surface_layers;
 
 /// What the terrain's vertex stage reads of the meshlet mesh: its block-local grid position.
 public struct TerrainVertex

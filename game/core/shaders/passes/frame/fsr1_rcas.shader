@@ -22,13 +22,13 @@ RWTexture2D<float4>	g_tFsrOutput	< Attribute( "FsrOutput" ); >;
 
 #define A_GPU 1
 #define A_HLSL 1
-#include "common/ffx/ffx_a.h"
+#include "passes/frame/ffx/ffx_a.h"
 
 #define FSR_RCAS_F 1
 AF4 FsrRcasLoadF( ASU2 p ) { return g_tFsrInput.Load( int3( p, 0 ) ); }
 void FsrRcasInputF( inout AF1 r, inout AF1 g, inout AF1 b ) {}
 
-#include "common/ffx/ffx_fsr1.h"
+#include "passes/frame/ffx/ffx_fsr1.h"
 
 void FsrRcasFilter( int2 pos, AU4 con )
 {

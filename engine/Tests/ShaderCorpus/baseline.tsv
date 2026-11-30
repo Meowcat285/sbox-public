@@ -1,9 +1,6 @@
 # The shader corpus's last accepted results (SboxBuild shader-corpus --update): id, then ok, fail, refused, skip or error
-core/Hud/line.shader	ok
 core/atmosphere_sky.shader	ok
 core/blendable.shader	ok
-core/common/DDGI/ddgi_depth_copy_cs.shader	ok
-core/common/DDGI/ddgi_integrate_cs.shader	ok
 core/depth_only.shader	ok
 core/error.shader	ok
 core/eyeball.shader	ok
@@ -55,6 +52,8 @@ core/passes/gpu_driven/borealis_shadow_receivers_cs.shader	ok
 core/passes/gpu_driven/borealis_shadow_tiles_cs.shader	ok
 core/passes/lighting/clustered_light_culling_cs.shader	ok
 core/passes/lighting/cs_volumetric_fog.shader	ok
+core/passes/lighting/ddgi/ddgi_depth_copy_cs.shader	ok
+core/passes/lighting/ddgi/ddgi_integrate_cs.shader	ok
 core/passes/lighting/envmap_filtering_cs.shader	ok
 core/passes/lighting/gtao_cs.shader	ok
 core/passes/lighting/lightmap_bake_cs.shader	ok
@@ -117,15 +116,16 @@ core/tools/tools_visualize_tangent_frame.shader	ok
 core/tools/visualize_quad_overdraw.shader	ok
 core/tools_shading_complexity.shader	ok
 core/tools_wireframe.shader	ok
-core/ui.shader	ok
-core/ui_backdropfilter.shader	ok
-core/ui_basic.shader	ok
-core/ui_borderwrap.shader	ok
-core/ui_cssbox.shader	ok
-core/ui_cssbox_batched.shader	ok
-core/ui_dropshadow.shader	ok
-core/ui_filter.shader	ok
-core/ui_text.shader	ok
+core/ui/hud/line.shader	ok
+core/ui/ui.shader	ok
+core/ui/ui_backdropfilter.shader	ok
+core/ui/ui_basic.shader	ok
+core/ui/ui_borderwrap.shader	ok
+core/ui/ui_cssbox.shader	ok
+core/ui/ui_cssbox_batched.shader	ok
+core/ui/ui_dropshadow.shader	ok
+core/ui/ui_filter.shader	ok
+core/ui/ui_text.shader	ok
 core/unlit.shader	ok
 core/vertex_color.shader	ok
 core/water.shader	ok

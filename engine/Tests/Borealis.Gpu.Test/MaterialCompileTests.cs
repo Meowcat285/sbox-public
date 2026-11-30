@@ -290,7 +290,7 @@ public class MaterialCompileTests
 		var native = EngineFolders.NativeIn( Path.GetDirectoryName( Path.GetDirectoryName( shaders ) ) );
 		if ( !File.Exists( Path.Combine( native, EngineFolders.Library( "slang" ) ) ) ) Missing.Content( "The engine's Slang isn't built" );
 		var compiler = new SlangCompiler( native, [shaders] );
-		var module = Module( "ui_basic" );
+		var module = Module( "ui/ui_basic" );
 		var read = new List<string>();
 		foreach ( var stage in new[] { StageKind.Vertex, StageKind.Pixel } )
 			read.AddRange( compiler.CompilePass( module, stage, module.Combos( stage ).ToDictionary( c => c.Name, c => c.Min ) ).Dependencies );

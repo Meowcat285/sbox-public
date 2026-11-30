@@ -120,6 +120,22 @@ public static class ShaderAliases
 		["scene_renderer_attribute_test"] = "tests/scene_renderer_attribute_test",
 		["scene_renderer_depth_chain"] = "tests/scene_renderer_depth_chain",
 		["scene_renderer_mesh"] = "tests/scene_renderer_mesh",
+
+		// The UI's shaders and the HUD's lines
+		["ui"] = "ui/ui",
+		["ui_backdropfilter"] = "ui/ui_backdropfilter",
+		["ui_basic"] = "ui/ui_basic",
+		["ui_borderwrap"] = "ui/ui_borderwrap",
+		["ui_cssbox"] = "ui/ui_cssbox",
+		["ui_cssbox_batched"] = "ui/ui_cssbox_batched",
+		["ui_dropshadow"] = "ui/ui_dropshadow",
+		["ui_filter"] = "ui/ui_filter",
+		["ui_text"] = "ui/ui_text",
+		["Hud/line"] = "ui/hud/line",
+
+		// DDGI's probe updates, from common/
+		["common/DDGI/ddgi_depth_copy_cs"] = "passes/lighting/ddgi/ddgi_depth_copy_cs",
+		["common/DDGI/ddgi_integrate_cs"] = "passes/lighting/ddgi/ddgi_integrate_cs",
 	};
 
 	/// <summary>

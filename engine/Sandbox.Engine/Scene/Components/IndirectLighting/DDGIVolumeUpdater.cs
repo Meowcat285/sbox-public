@@ -46,8 +46,8 @@ class DDGIProbeUpdaterCubemapper : IDisposable
 		_volume = volume;
 		_pendingProbes = new List<Vector3Int>();
 
-		DepthCopyShader ??= new ComputeShader( "common/DDGI/ddgi_depth_copy_cs" );
-		IntegrateShader ??= new ComputeShader( "common/DDGI/ddgi_integrate_cs" );
+		DepthCopyShader ??= new ComputeShader( "shaders/passes/lighting/ddgi/ddgi_depth_copy_cs.shader" );
+		IntegrateShader ??= new ComputeShader( "shaders/passes/lighting/ddgi/ddgi_integrate_cs.shader" );
 
 		// Initialize camera for probe captures
 		_camera = new SceneCamera
