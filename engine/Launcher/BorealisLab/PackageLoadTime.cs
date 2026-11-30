@@ -63,7 +63,13 @@ internal static class PackageLoadTime
 				device.Passes.CompileInBackground = false;
 				var compiles = 0;
 				var errors = new List<string>();
-				device.Passes.Info = m => { if ( m.Contains( "run-time shader compile", StringComparison.Ordinal ) ) System.Threading.Interlocked.Increment( ref compiles ); };
+				var compiled = new List<string>();
+				device.Passes.Info = m =>
+				{
+					if ( !m.Contains( "run-time shader compile", StringComparison.Ordinal ) ) return;
+					System.Threading.Interlocked.Increment( ref compiles );
+					lock ( compiled ) compiled.Add( m );
+				};
 				device.Passes.Error = m => { lock ( errors ) errors.Add( m ); };
 				RenderHost.Current = new BackendRenderHost( device );
 
@@ -84,6 +90,12 @@ internal static class PackageLoadTime
 				gpu.WaitIdle();
 				Console.WriteLine( $"  {run}: mount {mountTime.TotalSeconds:F2} s ({mount.Stages} stages, {mount.Failed} failed, {mountCompiles} run-time compiles), "
 					+ $"to first draw of {drawn} {clock.Elapsed.TotalSeconds:F2} s; {compiles} run-time compiles in all{(errors.Count > 0 ? $"; {errors.Count} errors: {errors[0]}" : "")}" );
+
+				// With offline compiles, what still compiled at run time, and why (RuntimeShaderCompiles)
+				if ( Args.String( "-package-load-embedded" ) is not null )
+				{
+					foreach ( var line in compiled ) Console.WriteLine( $"    {line}" );
+				}
 			}
 		}
 		finally
