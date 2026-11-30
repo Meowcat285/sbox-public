@@ -2063,7 +2063,8 @@ public class SurfaceTests : GpuTest
 			Assert.IsTrue( module.Has( StageKind.Pixel ), "found by the variant that has it" );
 
 			var log = new List<string>();
-			var offline = new SlangCompiler( bin, [folder, shaders] ) { CacheFolder = Path.Combine( folder, "cache1" ), UseOffline = false };
+			// The project's compiler: the engine's shaders its engine folders, the module's own folder found beside it
+			var offline = new SlangCompiler( bin, [shaders] ) { CacheFolder = Path.Combine( folder, "cache1" ), UseOffline = false };
 			Assert.AreEqual( OfflineResult.Compiled, offline.CompileOfflineAsync( path, log: log.Add ).GetAwaiter().GetResult(), string.Join( "\n", log ) );
 			Assert.AreEqual( OfflineResult.UpToDate, offline.CompileOfflineAsync( path ).GetAwaiter().GetResult() );
 			var compiled = SlangOutput.PathOf( path );
