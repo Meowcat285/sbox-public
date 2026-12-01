@@ -1,5 +1,6 @@
 using Borealis.Gpu;
 using Borealis.Source2.Shaders;
+using Sandbox.ShaderCompiler;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
@@ -1978,6 +1979,19 @@ public sealed partial class ShaderDrawer : IDisposable
 						BindlessTexture bindless => SlotOf( bindless ),
 						_ => null,
 					};
+
+					// A generic stage's combo read at run time (GenericCombos): the draw's combo, which its attributes' values
+					// version doesn't follow, so the bytes aren't kept
+					if ( given is null && GenericCombos.IsMember( variable.Name, out _ ) )
+					{
+						cacheable = false;
+						if ( attributes.GetCombo( variable.BindingId ) is { } combo )
+						{
+							given = scratch1;
+							given[0] = combo;
+						}
+					}
+
 					break;
 				default:
 					// A texture's size can change with no change to the attributes

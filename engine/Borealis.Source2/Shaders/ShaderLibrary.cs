@@ -713,6 +713,40 @@ public sealed class ShaderLibrary : IDisposable
 	}
 
 	/// <summary>
+	/// A stand-in for <see cref="Variant(ShaderFile, string, ReadOnlySpan{int}, Func{string, int?}, Func{string, int?}, bool, out bool)"/>'s
+	/// variant while it or its pipeline is made: the same stages in their generic form (<see cref="IShaderModules.CompileGeneric"/>),
+	/// which read the dynamic combos they can from <c>$Globals</c>, with the render states of these values. Its stages are
+	/// shared by every value of those combos, so their pipeline parts are made once for all of them. Null when the shader has
+	/// no module or no generic form; with <paramref name="pending"/>, not yet: its stages are compiling.
+	/// </summary>
+	public ShaderVariant GenericVariant( ShaderFile shader, string mode, ReadOnlySpan<int> features, Func<string, int?> dynamicCombos, Func<string, int?> attributes, out bool pending )
+	{
+		pending = false;
+		if ( Modules is not { } modules || shader.Outdated is not null ) return null;
+		var drawMode = shader.Mode( mode );
+		if ( drawMode is null ) return null;
+		scoped Span<int> carried = default;
+		scoped ReadOnlySpan<int> selectedFeatures = features;
+		if ( !string.IsNullOrEmpty( drawMode.Fallback ) )
+		{
+			carried = stackalloc int[MaxFallbackFeatures];
+			var count = ResolveFallbacks( ref shader, ref drawMode, mode, features, carried );
+			if ( count < 0 ) return null;
+			selectedFeatures = carried[..count];
+		}
+
+		if ( (CompiledFirst && !shader.ModuleOnly) || !modules.Has( shader ) ) return null;
+		var compiled = modules.CompileGeneric( shader, drawMode, selectedFeatures, dynamicCombos, attributes );
+		if ( ReferenceEquals( compiled, ModuleProgram.Pending ) )
+		{
+			pending = true;
+			return null;
+		}
+
+		return compiled is null ? null : ModuleVariant( shader, drawMode, compiled );
+	}
+
+	/// <summary>
 	/// A static and dynamic combo of one of <paramref name="shader"/>'s programs for a mode and feature values; with
 	/// <paramref name="statesOnly"/>, without their shaders (<see cref="ShaderProgram.LoadComboStates"/>). Throws if the
 	/// static combo was never compiled.

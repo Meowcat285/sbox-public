@@ -168,7 +168,7 @@ public sealed partial class PassModules : IShaderModules
 	/// <summary>
 	/// Mark what's recorded until the scope is disposed as drawn unseen (a loading scene's view behind the loading screen): a
 	/// variant whose stages are still compiling starts them on the compile threads and draws nothing meanwhile, a module-only
-	/// shader's too, rather than waiting for them. Borealis's own passes are still waited for (<see cref="Compile(ShaderFile, ShaderMode, ReadOnlySpan{int}, Func{string, int?}, Func{string, int?}, bool)"/>).
+	/// shader's too, rather than waiting for them. Borealis's own passes are still waited for (<see cref="Compile(ShaderFile, ShaderMode, ReadOnlySpan{int}, Func{string, int?}, Func{string, int?}, bool, bool)"/>).
 	/// </summary>
 	public UnseenScope Unseen()
 	{
@@ -767,10 +767,15 @@ public sealed partial class PassModules : IShaderModules
 	public ModuleProgram Compile( ShaderFile shader, ShaderMode mode, ReadOnlySpan<int> features, Func<string, int?> dynamicCombos, Func<string, int?> attributes ) =>
 		Compile( shader, mode, features, dynamicCombos, attributes, gpuDriven: false );
 
-	ModuleProgram Compile( ShaderFile shader, ShaderMode mode, ReadOnlySpan<int> features, Func<string, int?> dynamicCombos, Func<string, int?> attributes, bool gpuDriven )
+	/// <inheritdoc/>
+	public ModuleProgram CompileGeneric( ShaderFile shader, ShaderMode mode, ReadOnlySpan<int> features, Func<string, int?> dynamicCombos, Func<string, int?> attributes ) =>
+		Compile( shader, mode, features, dynamicCombos, attributes, gpuDriven: false, generic: true );
+
+	ModuleProgram Compile( ShaderFile shader, ShaderMode mode, ReadOnlySpan<int> features, Func<string, int?> dynamicCombos, Func<string, int?> attributes, bool gpuDriven, bool generic = false )
 	{
 		var module = ModuleOf( shader );
 		if ( module is null ) return null;
+		var anyGeneric = false;
 
 		var featureValues = FeatureValues( module, shader, features );
 		var settings = Settings( mode );
@@ -794,6 +799,7 @@ public sealed partial class PassModules : IShaderModules
 		ModuleStage Stage( StageKind kind, out Dictionary<string, int> values, bool start = false )
 		{
 			values = null;
+			var stageModule = module;
 			if ( !module.MayHave( kind ) ) return null;
 			// A GPU-driven form where the stage's condition doesn't hold for the values asked (a skinned draw's) is none at all,
 			// even where other rules would take those values back
@@ -807,13 +813,24 @@ public sealed partial class PassModules : IShaderModules
 			// A device without wave operations in vertex shaders (Lavapipe) rejects vertex modules that use them: modules
 			// leave them out where this is set
 			if ( kind == StageKind.Vertex && !VertexWaves ) values[NoVertexWaves] = 1;
+
+			// The generic form compiles without the combos it reads at run time; the values stay whole for its render states
+			var compileValues = values;
+			if ( generic && module.Generic( kind ) is { } form )
+			{
+				stageModule = form.Module;
+				compileValues = new Dictionary<string, int>( values, StringComparer.Ordinal );
+				foreach ( var combo in form.Runtime ) compileValues.Remove( combo );
+				anyGeneric = true;
+			}
+
 			if ( start )
 			{
-				waiting |= Start( module, kind, values ) is { IsCompleted: false };
+				waiting |= Start( stageModule, kind, compileValues ) is { IsCompleted: false };
 				return null;
 			}
 
-			var stage = Compiled( shader, module, kind, values, attributes, featureValues, out var featureKey, out var build );
+			var stage = Compiled( shader, stageModule, kind, compileValues, attributes, featureValues, out var featureKey, out var build );
 			if ( featureKey is not null ) samplerKey += $"{kind}:{featureKey}|";
 			// Which compile of the stage: one made again after an include changed is a variant of its own
 			if ( build != 0 ) samplerKey += $"{kind}#{build}|";
@@ -825,6 +842,10 @@ public sealed partial class PassModules : IShaderModules
 			// Every stage it needs compiles at once, on the compile threads; then each is waited for in turn, or, in the
 			// background, none is: the shader's programs draw until they're done. Drawn unseen, nothing draws meanwhile
 			foreach ( var kind in Kinds ) Stage( kind, out _, start: true );
+
+			// A generic form only where a stage reads a combo at run time: otherwise it's the variant itself
+			if ( generic && !anyGeneric ) return null;
+			if ( generic && waiting ) return ModuleProgram.Pending;
 			if ( waiting && !Borealis( module ) && waitingHere == 0 && (System.Threading.Volatile.Read( ref unseen ) > 0 || (CompileInBackground && !shader.ModuleOnly)) )
 			{
 				System.Threading.Interlocked.Increment( ref pendingAsks );
@@ -851,7 +872,7 @@ public sealed partial class PassModules : IShaderModules
 				Compute = compute,
 				Task = task,
 				Mesh = mesh,
-				Key = $"{module.Text.GetHashCode()}|{(gpuDriven ? "gpudriven|" : "")}{vertex?.Name}|{pixel?.Name}|{compute?.Name}|{task?.Name}|{mesh?.Name}|{Key( pixel?.RenderStates )}|{Key( vertex )}{Key( pixel )}{Key( compute )}{Key( task )}{Key( mesh )}{samplerKey}",
+				Key = $"{module.Text.GetHashCode()}|{(gpuDriven ? "gpudriven|" : generic ? "generic|" : "")}{vertex?.Name}|{pixel?.Name}|{compute?.Name}|{task?.Name}|{mesh?.Name}|{Key( pixel?.RenderStates )}|{Key( vertex )}{Key( pixel )}{Key( compute )}{Key( task )}{Key( mesh )}{samplerKey}",
 			};
 		}
 		catch ( NoGpuDrivenForm )
@@ -862,6 +883,13 @@ public sealed partial class PassModules : IShaderModules
 		{
 			bool first;
 			lock ( reported ) first = reported.Add( $"{module.Path}|{e.Errors}" );
+			if ( generic )
+			{
+				// Its draws skip while their variant is made, as before
+				if ( first ) Info?.Invoke( $"Borealis.Gpu: {Path.GetFileName( shader.Name )} has no stand-in: its generic form doesn't compile: {e.Errors}" );
+				return null;
+			}
+
 			// One made from a package's embedded source says why its draws stay classic (what it can't express), as information
 			if ( first && gpuDriven && EmbeddedGpuDriven.Generates( module.Text ) ) Info?.Invoke( $"Borealis.Gpu: {Path.GetFileName( shader.Name )} draws classic: its GPU-driven form doesn't compile: {e.Errors}" );
 			else if ( first && gpuDriven ) Error?.Invoke( $"{Path.GetFileName( module.Path )}'s GPU-driven form doesn't compile, so {Path.GetFileName( shader.Name )}'s GPU-driven draws stay classic: {e.Errors}" );

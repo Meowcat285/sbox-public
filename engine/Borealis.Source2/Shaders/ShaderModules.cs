@@ -22,6 +22,14 @@ public interface IShaderModules
 	ModuleProgram Compile( ShaderFile shader, ShaderMode mode, ReadOnlySpan<int> features, Func<string, int?> dynamicCombos, Func<string, int?> attributes );
 
 	/// <summary>
+	/// <see cref="Compile"/>'s stages in their generic form: the dynamic combos each stage can read at run time read from
+	/// <c>$Globals</c> rather than compiled in, so one compile serves every value of them (the render states are still the
+	/// values'). A stand-in for draws whose own variant or pipeline isn't made yet. Null when no stage reads a combo at run
+	/// time or the form doesn't compile; <see cref="ModuleProgram.Pending"/> while it compiles.
+	/// </summary>
+	ModuleProgram CompileGeneric( ShaderFile shader, ShaderMode mode, ReadOnlySpan<int> features, Func<string, int?> dynamicCombos, Func<string, int?> attributes ) => null;
+
+	/// <summary>
 	/// The render states <see cref="Compile"/>'s pixel stage carries for these feature values with every dynamic combo at its
 	/// first value (<see cref="ModuleStage.RenderStates"/>), read from the module without compiling it; null when it can't
 	/// say, and the stages are compiled for them.

@@ -114,7 +114,7 @@ public sealed unsafe partial class Device
 		}
 	}
 
-	void SaySkipped( PipelineHandle handle, string name, double ms )
+	void SaySkipped( PipelineHandle handle, string name, double ms, double made )
 	{
 		(int Draws, long FirstFrame) skipped;
 		lock ( skippedByPipeline )
@@ -125,7 +125,7 @@ public sealed unsafe partial class Device
 
 		if ( skipped.Draws == 0 ) return;
 		message?.Invoke( new DeviceMessage( MessageSeverity.Info, "Borealis.Gpu.DrawsSkipped",
-			$"{name}: {skipped.Draws} draws skipped over {(long)FrameNumber - skipped.FirstFrame + 1} frames while a worker made its pipeline ({ms:F0} ms)" ) );
+			$"{name}: {skipped.Draws} draws skipped over {(long)FrameNumber - skipped.FirstFrame + 1} frames while a worker made its pipeline (queued {ms - made:F0} ms, made in {made:F0} ms) ({ms:F0} ms)" ) );
 	}
 
 	/// <summary>
@@ -1037,12 +1037,13 @@ public sealed unsafe partial class Device
 		{
 			Interlocked.Add( ref aheadTicks, System.Diagnostics.Stopwatch.GetTimestamp() - started );
 			if ( alive && parts is not null && !optimised ) QueueOptimise( handle, parts, layout );
-			SaySkipped( handle, info.Name, (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency );
+			var aheadMs = (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+			SaySkipped( handle, info.Name, aheadMs, aheadMs );
 			return false;
 		}
 
 		var took = System.Diagnostics.Stopwatch.GetTimestamp() - requested;
-		SaySkipped( handle, info.Name, took * 1000.0 / System.Diagnostics.Stopwatch.Frequency );
+		SaySkipped( handle, info.Name, took * 1000.0 / System.Diagnostics.Stopwatch.Frequency, (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency );
 		Interlocked.Add( ref deferredTicks, took );
 		Interlocked.Add( ref deferredFrames, (long)(FrameNumber - frame) );
 		long max;
