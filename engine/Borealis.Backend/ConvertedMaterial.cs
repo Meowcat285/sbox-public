@@ -39,7 +39,8 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 
 	/// <summary>
 	/// Set the fields a shader variable fills (<c>g_vColorTint</c>: a field whose <c>[Source]</c> it is, or named for it with
-	/// vfx's prefixes), as code setting it on the material does. False when the surface has no such field.
+	/// vfx's prefixes, a <c>[Source]</c> field too unless the name is another field's source), as code setting it on the
+	/// material does. False when the surface has no such field.
 	/// </summary>
 	public bool Set( string variable, ReadOnlySpan<float> value )
 	{
@@ -289,15 +290,30 @@ internal sealed class ConvertedMaterial : SurfaceMaterial
 		return attributes;
 	}
 
-	static bool Fills( MaterialField field, string variable )
+	bool Fills( MaterialField field, string variable )
 	{
-		if ( field.Source is { } source ) return string.Equals( source, variable, StringComparison.OrdinalIgnoreCase );
+		if ( field.Source is { } source && string.Equals( source, variable, StringComparison.OrdinalIgnoreCase ) ) return true;
 		foreach ( var prefix in Prefixes )
 		{
-			if ( variable.Length == prefix.Length + field.Name.Length && variable.StartsWith( prefix, StringComparison.OrdinalIgnoreCase ) && variable.EndsWith( field.Name, StringComparison.OrdinalIgnoreCase ) ) return true;
+			if ( variable.Length != prefix.Length + field.Name.Length || !variable.StartsWith( prefix, StringComparison.OrdinalIgnoreCase ) || !variable.EndsWith( field.Name, StringComparison.OrdinalIgnoreCase ) ) continue;
+
+			// A [Source] field also takes its own name, as code that sets it by the field names it; the name another field is
+			// filled from by source stays that field's
+			return field.Source is null || !IsSource( variable );
 		}
 
-		return field.IsTexture && Numbered( field, variable );
+		return field.IsTexture && field.Source is null && Numbered( field, variable );
+	}
+
+	/// <summary>Whether a field's <c>[Source]</c> is <paramref name="variable"/>.</summary>
+	bool IsSource( string variable )
+	{
+		for ( int f = 0; f < layout.Fields.Count; f++ )
+		{
+			if ( string.Equals( layout.Fields[f].Source, variable, StringComparison.OrdinalIgnoreCase ) ) return true;
+		}
+
+		return false;
 	}
 
 	/// <summary>
