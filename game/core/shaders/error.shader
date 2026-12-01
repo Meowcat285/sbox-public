@@ -29,6 +29,8 @@
 #include "sbox/pass.slangh"
 
 Mode( Default );
+// Depth layers draw the same; GPU-driven, its pixel stage there writes the visibility prepass's ids
+Mode( Depth, S_MODE_DEPTH );
 
 //-------------------------------------------------------------------------------------------------------------------------------------------------------------
 
@@ -64,8 +66,12 @@ struct PS_INPUT
 
 // !!! DO NOT INCLUDE ANY OTHER FILES IN THIS SHADER !!!
 
+// GPU-driven: its position pulled by vertex index, its transform from the instance record, so a missing or broken
+// material's draws stay in their buckets
+GpuDrivenVariant( 1 );
+
 // Main ---------------------------------------------------------------------------------------------------------------------------------------------------
-[shader( "vertex" )] PS_INPUT MainVs( VS_INPUT i )
+PS_INPUT ErrorVertex( VS_INPUT i )
 {
 	PS_INPUT o;
 
@@ -88,18 +94,55 @@ struct PS_INPUT
 	return o;
 }
 
+#if ( BOREALIS_GPU_DRIVEN )
+#include "sbox/gpu_driven.slangh"
+
+// What GPU-driven stages pass on ahead of their own outputs: the draw, and the vertex's ids
+struct GpuDrivenOutput
+{
+	nointerpolation uint nDraw : BOREALIS_DRAW;
+	nointerpolation uint2 vIds : BOREALIS_VERTEX;
+	PS_INPUT o;
+};
+
+[shader( "vertex" )] GpuDrivenOutput MainVs( uint nVertex : SV_VulkanVertexID, uint nInstance : SV_VulkanInstanceID )
+{
+	uint2 vInstance = BorealisGpuDrivenInstance( nInstance );
+	uint4 vDraw = BorealisGpuDrivenDraw( vInstance.y );
+
+	VS_INPUT i = (VS_INPUT)0;
+	i.vPositionOs = asfloat( BorealisGpuDrivenFetch( vDraw.x, 0, nVertex, true ).xyz );	// POSITION
+	i.nInstanceTransformID = vInstance.x;
+
+	GpuDrivenOutput o;
+	o.o = ErrorVertex( i );
+	o.nDraw = vInstance.y;
+	o.vIds = BorealisGpuDrivenIds( nInstance, nVertex );
+	return o;
+}
+#else
+[shader( "vertex" )] PS_INPUT MainVs( VS_INPUT i ) { return ErrorVertex( i ); }
+#endif
+
 #endif // VS
 
 //-------------------------------------------------------------------------------------------------------------------------------------------------------------
 #if ( PROGRAM == VFX_PROGRAM_PS )
 // DO NOT INCLUDE ANY FILES IN THIS SHADER!
 
+GpuDrivenVariant( 1 );
+
+#if ( BOREALIS_GPU_DRIVEN )
+// The view's sets and constants, its time among them (a GPU-driven stage reads no $Globals)
+#include "sbox/gpu_driven.slangh"
+#else
 // MUST MATCH DESCRIPTOR SETS IN COMMON.FXC
 ExternalDescriptorSet g_globalLateBoundBindlessSet Slot 1;
 ExternalDescriptorSet g_viewSet Slot 2;
 
 // Constants ----------------------------------------------------------------------------------------------------------------------------------------------
 float g_flTime < Attribute( "Time" ); Default( 0.0 ); >;
+#endif
 
 // Main ---------------------------------------------------------------------------------------------------------------------------------------------------
 struct PS_OUTPUT
@@ -110,7 +153,7 @@ struct PS_OUTPUT
 	float4 vColor3 : SV_Target3;
 };
 
-[shader( "pixel" )] PS_OUTPUT MainPs( PS_INPUT i )
+PS_OUTPUT ErrorPixel( PS_INPUT i )
 {
 	PS_OUTPUT o;
 	
@@ -122,6 +165,27 @@ struct PS_OUTPUT
 
 	return o;
 }
+
+#if ( BOREALIS_GPU_DRIVEN && S_MODE_DEPTH )
+// The ids at target 1, which the visibility prepass reads (a depth pass without it drops the outputs)
+struct GpuDrivenDepthOutput
+{
+	float4 vColor0 : SV_Target0;
+	uint2 vId : SV_Target1;
+};
+
+[shader( "pixel" )] GpuDrivenDepthOutput MainPs( nointerpolation uint nDraw : BOREALIS_DRAW, nointerpolation uint2 vIds : BOREALIS_VERTEX, PS_INPUT i )
+{
+	GpuDrivenDepthOutput o;
+	o.vColor0 = ErrorPixel( i ).vColor0;
+	o.vId = uint2( vIds.x + 1, vIds.y );
+	return o;
+}
+#elif ( BOREALIS_GPU_DRIVEN )
+[shader( "pixel" )] PS_OUTPUT MainPs( nointerpolation uint nDraw : BOREALIS_DRAW, nointerpolation uint2 vIds : BOREALIS_VERTEX, PS_INPUT i ) { return ErrorPixel( i ); }
+#else
+[shader( "pixel" )] PS_OUTPUT MainPs( PS_INPUT i ) { return ErrorPixel( i ); }
+#endif
 
 #endif // PS
 

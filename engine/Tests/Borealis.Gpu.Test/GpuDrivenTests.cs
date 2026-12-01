@@ -3654,6 +3654,87 @@ public class GpuDrivenTests : RenderGpuTest
 	}
 
 	/// <summary>
+	/// A mesh whose material isn't there draws with the error shader GPU-driven: in the opaque pass's buckets and the
+	/// prepass, nothing of it classic, covering the pixels the classic draw covers, in its red alone.
+	/// </summary>
+	[TestMethod]
+	public void MissingMaterialsDrawGpuDriven()
+	{
+		using var backend = new BackendDevice( Device ) { GpuDrivenGeometry = true, GpuDriven = false, GpuDrivenMeshes = true };
+		RequireGpuDrivenDepth( backend );
+		if ( backend.Content.Find( BackendDevice.ErrorMaterial ) is null ) { Missing.Content( "No compiled error material" ); return; }
+
+		var previousHost = RenderHost.Current;
+		RenderHost.Current = new BackendRenderHost( backend );
+		try
+		{
+			using var system = new RenderSystem { ParallelRecording = false };
+			using var target = ViewTarget.Create( new Vector2Int( Width, Height ), 1, TextureFormat.RGBA16161616F, TextureFormat.D32FS8, "Missing material test" );
+			var world = new RenderWorld();
+			world.Lighting.SunShadowCascades = 0;
+			world.Add( new MeshObject( ObjectAttributeTests.BoxMesh( backend, backend.LoadMaterial( "materials/not_installed/missing_for_test.vmat" ) ), new Transform( Vector3.Zero, Rotation.Identity, 2 ) ) );
+
+			var view = new RenderView { Name = "Missing material", FieldOfView = 60, ZNear = 4, ZFar = 4000, ClearColor = Color.Black, Viewport = new Rect( 0, 0, Width, Height ) };
+			view.Position = new Vector3( -1500, 0, 0 );
+			view.Rotation = Rotation.LookAt( Vector3.Forward );
+
+			byte[] Frame( bool gpuDriven, DrawCensus census = null )
+			{
+				backend.GpuDriven = gpuDriven;
+				backend.BeginFrame();
+				RenderHost.Current.NextFrame();
+				backend.Census = census;
+				try
+				{
+					system.Render( world, view, target );
+				}
+				finally
+				{
+					backend.Census = null;
+				}
+
+				Device.WaitIdle();
+				var (texture, layout) = BackendDevice.Unwrap( target.Color );
+				var pixels = ReadBack( texture, layout );
+				BackendDevice.SetLayout( target.Color, ImageLayout.CopySource );
+				return pixels;
+			}
+
+			var classic = Frame( false );
+			Frame( true );
+			var census = new DrawCensus();
+			var driven = Frame( true, census );
+
+			Assert.AreEqual( 0, Device.ValidationErrors, "no validation errors" );
+			Assert.IsFalse( census.Draws.Any( d => d.Path == DrawCensus.Path.Classic && (d.Pass.EndsWith( "Depth Prepass", StringComparison.Ordinal ) || d.Pass.EndsWith( "Opaque Forward", StringComparison.Ordinal )) ), "nothing draws the classic way in the prepass or the opaque pass" );
+			Assert.IsTrue( census.Draws.Any( d => d.Path == DrawCensus.Path.Bucket && d.Pass.EndsWith( "Opaque Forward", StringComparison.Ordinal ) ), "the box is in the opaque pass's buckets" );
+
+			// Its checker pulses with time, which the two frames read at different moments: the same pixels covered, red alone
+			int covered = 0, coveredClassic = 0, unlike = 0, notRed = 0;
+			for ( int i = 0; i < classic.Length; i += 8 )
+			{
+				var inClassic = BitConverter.ToHalf( classic, i ) > (Half)0.01f;
+				var inDriven = BitConverter.ToHalf( driven, i ) > (Half)0.01f;
+				if ( inClassic != inDriven ) unlike++;
+				if ( inDriven ) covered++;
+				if ( inClassic ) coveredClassic++;
+				if ( (float)BitConverter.ToHalf( driven, i + 2 ) > 0.01f || (float)BitConverter.ToHalf( driven, i + 4 ) > 0.01f ) notRed++;
+			}
+
+			var first = $"{(float)BitConverter.ToHalf( driven, 0 )},{(float)BitConverter.ToHalf( driven, 2 )},{(float)BitConverter.ToHalf( driven, 4 )}";
+			var rows = string.Join( "; ", census.Draws.Select( d => $"{d.Pass}|{d.Path}|{d.Shader}" ).Distinct() );
+			Assert.AreEqual( 0, unlike, $"the same pixels covered ({covered} against {coveredClassic} of {classic.Length / 8}; first pixel {first}; {rows})" );
+			Assert.AreEqual( 0, notRed, "red alone" );
+			Assert.IsTrue( covered > 100, $"the box covers the view ({covered} pixels)" );
+		}
+		finally
+		{
+			Device.WaitIdle();
+			RenderHost.Current = previousHost;
+		}
+	}
+
+	/// <summary>
 	/// Fading objects (tint alpha below one: the faded list, dithered opaque under <c>D_OPAQUE_FADE</c>) draw GPU-driven, in
 	/// the opaque pass and the sun's shadows: nothing of theirs draws the classic way there, and the frame is the classic path's.
 	/// </summary>
