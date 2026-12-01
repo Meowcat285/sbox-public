@@ -226,6 +226,11 @@ internal partial class Test( bool noBuild = true, string filter = null, bool lav
 			environment["VK_DRIVER_FILES"] = lavapipeIcd;
 			environment["VK_LOADER_LAYERS_DISABLE"] = "~implicit~";
 			environment["SBOX_TEST_REQUIRE"] = "gpu";
+
+			// glibc gives each thread that allocates its own heap arena and keeps what's freed in it. Lavapipe's and the shader
+			// compiler's many threads grew one M-Z host to 7.2 GB that way (2.9 GB with two arenas, and faster), and with the
+			// other test processes running alongside, the OOM killer ended a Lavapipe host mid-run in CI
+			if ( OperatingSystem.IsLinux() ) environment["MALLOC_ARENA_MAX"] = "2";
 		}
 
 		// Steam's game server finds steamclient.so through the loader's path (or ~/.steam/sdk64), which is read once at
