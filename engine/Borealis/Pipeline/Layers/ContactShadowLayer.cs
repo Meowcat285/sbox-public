@@ -2,7 +2,7 @@ namespace Borealis;
 
 /// <summary>
 /// Screen-space sun shadows using <c>ContactShadows.Render</c>, before <c>AfterDepthPrepass</c>.
-/// Supplements cascades, including static casters excluded by baked suns.
+/// Supplements cascades when the sun renders shadows for static casters.
 /// </summary>
 internal sealed class ContactShadowLayer : RenderLayer
 {
@@ -36,7 +36,7 @@ internal sealed class ContactShadowLayer : RenderLayer
 		var lighting = frame.World.Lighting;
 		var view = frame.View;
 		if ( frame.Stages is null || !frame.System.DepthPrepass || !frame.System.Shadows || view.Orthographic || view.Reflection ) return null;
-		if ( !frame.Settings.ContactShadows || !lighting.SunEnabled || !lighting.SunShadows || !lighting.SunContactShadows ) return null;
+		if ( !frame.Settings.ContactShadows || !lighting.SunEnabled || !lighting.SunShadows || lighting.SunShadowsBaked || !lighting.SunContactShadows ) return null;
 
 		var width = (int)view.Viewport.Width;
 		var height = (int)view.Viewport.Height;
