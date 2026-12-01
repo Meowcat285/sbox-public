@@ -112,6 +112,10 @@ public static partial class EmbeddedCompatibility
 		// The view's lights buffer before it was BinnedLightBufferV2 (cs2water's own light loop)
 		if ( BinnedLightBufferUse().IsMatch( body ) && !BinnedLightBufferDeclaration().IsMatch( body ) ) body = "#define BinnedLightBuffer BinnedLightBufferV2\n" + body;
 
+		// The view's light lists before the cluster lists were merged (RUN IT AGAIN's own light loop): the lights are the merged
+		// buffers' first section, laid out as those were, so a buffer bound by the older name binds the merged one
+		body = ClusterLightListAttribute().Replace( body, m => $"Attribute( \"ClusterItem{m.Groups["list"].Value}\" )" );
+
 		// terrain/TerrainClipmap.hlsl's one mesh of rings around the camera, before the clipmap was instanced blocks: the mesh
 		// the engine draws now is a block per instance, so the vertex input takes the instance and the call places the vertex
 		// in its block (sbox/embedded_end.slangh)
@@ -299,6 +303,9 @@ public static partial class EmbeddedCompatibility
 
 	[GeneratedRegex( @"\bStructuredBuffer\s*<[^>]*>\s*BinnedLightBuffer\b|#define\s+BinnedLightBuffer\b" )]
 	private static partial Regex BinnedLightBufferDeclaration();
+
+	[GeneratedRegex( @"\bAttribute\s*\(\s*""ClusterLight(?<list>Counts|Indices)""\s*\)" )]
+	private static partial Regex ClusterLightListAttribute();
 
 	/// <summary>An older BinnedLight's shadow frusta, each light with its own.</summary>
 	[GeneratedRegex( @"\.\s*NumShadowFrusta\s*\(" )]
