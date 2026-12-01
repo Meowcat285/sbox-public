@@ -375,7 +375,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	/// captured behind it), its reflections coming in meanwhile.
 	/// Left alone when something else shows or hides the screen meanwhile.
 	/// </summary>
-	internal static Task RevealWhenDrawn( Scene scene ) => RevealWhenDrawn( scene, StillMaking, () => EnvmapsUncaptured( scene ) );
+	internal static Task RevealWhenDrawn( Scene scene ) => RevealWhenDrawn( scene, ShownFramesStillMaking(), () => EnvmapsUncaptured( scene ) );
 
 	/// <summary>
 	/// The camera a scene would show in the window: its main camera when that's active, else its active camera drawing into
@@ -414,11 +414,33 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	}
 
 	/// <summary>
-	/// Whether the game window's device is still making models, shaders or pipelines its frames asked for, or streaming the
-	/// texture mips they asked for. Textures as well, as <see cref="WaitForContent"/> waits for them: the player's view first
-	/// asks for its textures in these frames, and they streamed in for half a second after the screen went (Mow the Lawn).
+	/// What says the frames behind the screen still make something (<see cref="RevealWhenDrawn(Scene)"/>), asked once per frame
+	/// drawn: the game window's device still makes models or the shader stages its frames asked for, or streams the texture
+	/// mips they asked for, or a draw was skipped since it was last asked, its pipeline not made yet (<see cref="StillMaking"/>).
+	/// Textures as well, as <see cref="WaitForContent"/> waits for them: the player's view first asks for its textures in these
+	/// frames, and they streamed in for half a second after the screen went (Mow the Lawn).
 	/// </summary>
-	static bool StillMaking() => (RenderBackend.Default as BorealisGpuRenderBackend)?.services is { } services && (services.LoadingModels || services.CompilingShaders || services.StreamingTextures);
+	static Func<bool> ShownFramesStillMaking()
+	{
+		long seen = -1;
+		return () => (RenderBackend.Default as BorealisGpuRenderBackend)?.services is { } services
+			&& StillMaking( services.LoadingModels, services.CompilingStages, services.StreamingTextures, services.Gpu.DeferredPipelines.FramesWithSkips, ref seen );
+	}
+
+	/// <summary>
+	/// Whether the frames still make something: models, shader stages or textures, or a draw was skipped since the last ask
+	/// (<paramref name="framesWithSkips"/>, the device's count of frames that skipped a draw, against <paramref name="seen"/>,
+	/// what it was then; -1 the first time, which counts as making). Not every pipeline pending: an envmap probe's capture
+	/// asks for pipelines no frame shown draws with (its faces' single-sample targets), and with an empty pipeline cache the
+	/// screen waited its whole <see cref="RevealWaitSeconds"/> for them (cold Flatgrass on an RX 5700 XT: 3 s, a capture's
+	/// skipped draws being made after it anyway).
+	/// </summary>
+	internal static bool StillMaking( bool loadingModels, bool compilingStages, bool streamingTextures, long framesWithSkips, ref long seen )
+	{
+		var skipped = seen < 0 || framesWithSkips != seen;
+		seen = framesWithSkips;
+		return loadingModels || compilingStages || streamingTextures || skipped;
+	}
 
 	/// <summary>
 	/// <see cref="RevealWhenDrawn(Scene)"/>, with what says the frames still make something given, and what says envmap probes

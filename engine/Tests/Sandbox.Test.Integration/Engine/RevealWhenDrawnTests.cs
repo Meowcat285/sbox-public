@@ -64,6 +64,25 @@ public class RevealWhenDrawnTests
 	}
 
 	/// <summary>
+	/// The frames still make something (<see cref="BorealisGpuRenderBackend.StillMaking"/>) while models load, stages
+	/// compile or textures stream, or while a draw was skipped since the last ask (the device's frames with skipped draws
+	/// moved); a pipeline pending that no frame drew with doesn't hold them. Before, every pending pipeline did: an envmap
+	/// capture's, which no frame shown draws with, held a cold Flatgrass load's screen for its whole 3 s limit.
+	/// </summary>
+	[TestMethod]
+	public void FramesStillMakeWhileTheySkipDraws()
+	{
+		long seen = -1;
+		Assert.IsTrue( BorealisGpuRenderBackend.StillMaking( false, false, false, 5, ref seen ), "not known the first time" );
+		Assert.IsFalse( BorealisGpuRenderBackend.StillMaking( false, false, false, 5, ref seen ), "no draw skipped since" );
+		Assert.IsTrue( BorealisGpuRenderBackend.StillMaking( false, false, false, 6, ref seen ), "a frame skipped a draw since" );
+		Assert.IsFalse( BorealisGpuRenderBackend.StillMaking( false, false, false, 6, ref seen ) );
+		Assert.IsTrue( BorealisGpuRenderBackend.StillMaking( true, false, false, 6, ref seen ), "models loading" );
+		Assert.IsTrue( BorealisGpuRenderBackend.StillMaking( false, true, false, 6, ref seen ), "stages compiling" );
+		Assert.IsTrue( BorealisGpuRenderBackend.StillMaking( false, false, true, 6, ref seen ), "textures streaming" );
+	}
+
+	/// <summary>
 	/// It stays while the scene's envmap probes wait for their first capture, then goes as it would have: captured after the
 	/// screen went, Construct's probes drew faces from places nothing had drawn from yet, and what draws them grew to it in the
 	/// first seconds of play (25-40 MiB allocated in the 5 s after the screen went, 2 MiB with them captured behind it).

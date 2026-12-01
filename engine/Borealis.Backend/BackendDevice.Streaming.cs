@@ -325,7 +325,13 @@ public sealed partial class BackendDevice
 	/// A load waits behind its loading screen until it's false, as for <see cref="LoadingModels"/>, so the first frame it
 	/// shows compiles nothing.
 	/// </summary>
-	public bool CompilingShaders => Passes.Compiling > 0 || (surfaces?.Compiling ?? 0) > 0 || Gpu.DeferredPipelines.Pending > 0 || LoadPipelinesPending;
+	public bool CompilingShaders => CompilingStages || Gpu.DeferredPipelines.Pending > 0;
+
+	/// <summary>
+	/// <see cref="CompilingShaders"/> but for pipelines whose draws are skipped meanwhile: shader stages and surfaces being
+	/// compiled, and the compute pipelines a load queued ahead (<see cref="QueueLoadPipelines"/>).
+	/// </summary>
+	public bool CompilingStages => Passes.Compiling > 0 || (surfaces?.Compiling ?? 0) > 0 || LoadPipelinesPending;
 
 	/// <summary>The time between the last two frames' starts, for the load budget.</summary>
 	void TimeFrame()
