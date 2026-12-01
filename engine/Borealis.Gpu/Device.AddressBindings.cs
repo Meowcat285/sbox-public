@@ -7,48 +7,36 @@ using System.Runtime.InteropServices;
 namespace Borealis.Gpu;
 
 /// <summary>
-/// Which resource a faulting GPU address belonged to. With VK_EXT_device_address_binding_report the driver says, through a
-/// debug messenger, each GPU address range it binds and each it takes back: AMD's say it of each image bound to memory, as a
-/// range of the memory block it's bound in, when it's bound (and when the block goes). The report comes during the
-/// <c>vkBind*Memory</c> call, so the device names the range after what that thread is binding, and takes it back itself when
-/// it frees that memory. It keeps the ranges bound now and the last ones taken back, so the device-loss report names what a
-/// fault address lies in, or lay in before it was freed.
+/// Tracks live and recently freed GPU address ranges for device-loss reports. The driver calls back during
+/// <c>vkBind*Memory</c>, so the binding thread can supply the resource name.
 /// </summary>
 public sealed unsafe partial class Device
 {
-	/// <summary>A GPU address range the driver bound, or took back, and what Borealis.Gpu was binding there.</summary>
+	/// <summary>A GPU address range and the resource bound to it.</summary>
 	internal readonly record struct AddressRange( ulong Base, ulong Size, VkObjectType Type, string Name, bool Internal, ulong Frame, long Ticks );
 
-	/// <summary>
-	/// How many ranges taken back are kept for the report: a few frames' worth of a busy load; more with
-	/// <see cref="BufferAddresses"/>, which a map change takes back by the ten thousand.
-	/// </summary>
+	/// <summary>Buffer tracking needs a larger history because many buffers can be freed during a map change.</summary>
 	const int UnboundKept = 8192, UnboundKeptWithBuffers = 131072;
 
-	// Ranges bound now, by base address, and the last taken back (a ring)
 	readonly Dictionary<ulong, AddressRange> boundRanges = new();
 	AddressRange[] unboundRanges = new AddressRange[UnboundKept];
 	int unboundNext, unboundCount;
 	readonly object addressLock = new();
 
-	// Where each resource the driver reported is on the GPU, by its block and offset, so freeing it takes its range back
+	// Map each allocation to its reported address so freeing the allocation retires its range.
 	readonly Dictionary<(ulong Memory, ulong Offset), ulong> placedAt = new();
 
-	// What this thread is binding to memory now, which a binding report during the call is about
+	// Binding context for synchronous callbacks on this thread.
 	[ThreadStatic] static VkObjectType bindingType;
 	[ThreadStatic] static string bindingName;
 	[ThreadStatic] static ulong bindingMemory, bindingOffset;
 
-	// The messenger the driver's binding reports come to: one of their own, made once the device has the extension
 	ulong bindingMessenger;
 
-	/// <summary>Whether the driver reports the address ranges it binds (the device was made with VK_EXT_device_address_binding_report).</summary>
+	/// <summary>Whether the driver reports GPU address bindings through VK_EXT_device_address_binding_report.</summary>
 	internal bool AddressReports { get; private set; }
 
-	/// <summary>
-	/// Whether each buffer's address range is noted for the report (<see cref="DeviceOptions.BufferAddresses"/>, the
-	/// device made with buffer device addresses): drivers report only images' ranges.
-	/// </summary>
+	/// <summary>Track buffer addresses explicitly because the driver may report only image bindings.</summary>
 	internal bool BufferAddresses
 	{
 		get => bufferAddresses;
@@ -61,7 +49,6 @@ public sealed unsafe partial class Device
 
 	bool bufferAddresses;
 
-	/// <summary>Have the driver's address binding reports (information, of their own type) come to <see cref="DebugCallback"/>.</summary>
 	void ListenForAddressBindings()
 	{
 		if ( Instance.vkCreateDebugUtilsMessengerEXT == null )
@@ -84,7 +71,6 @@ public sealed unsafe partial class Device
 		else AddressReports = false;
 	}
 
-	/// <summary>While a resource is bound to memory: what a binding report during the call names.</summary>
 	internal readonly ref struct BindingScope( bool set )
 	{
 		public void Dispose()
@@ -95,10 +81,7 @@ public sealed unsafe partial class Device
 		}
 	}
 
-	/// <summary>
-	/// Name the binding reports this thread gets, until the scope ends, after a <paramref name="type"/> called <paramref name="name"/>
-	/// bound to <paramref name="memory"/>.
-	/// </summary>
+	/// <summary>Associate driver callbacks on this thread with the resource until the scope ends.</summary>
 	BindingScope BindingMemory( VkObjectType type, string name, in Allocation memory )
 	{
 		if ( !AddressReports ) return default;
@@ -108,7 +91,6 @@ public sealed unsafe partial class Device
 		return new BindingScope( true );
 	}
 
-	/// <summary>Note a buffer's address range (<see cref="BufferAddresses"/>), once it's bound to <paramref name="memory"/>.</summary>
 	void NoteBufferAddress( ulong buffer, string name, long size, in Allocation memory )
 	{
 		var info = new VkBufferDeviceAddressInfo { sType = VkStructureType.BufferDeviceAddressInfo, buffer = buffer };
@@ -138,7 +120,7 @@ public sealed unsafe partial class Device
 		Allocator.Free( memory );
 	}
 
-	/// <summary>Keep a range taken back for the report. Under the lock.</summary>
+	/// <summary>Caller holds the address lock.</summary>
 	void TakeBack( in AddressRange range )
 	{
 		unboundRanges[unboundNext] = range;
@@ -146,7 +128,8 @@ public sealed unsafe partial class Device
 		unboundCount = Math.Min( unboundCount + 1, unboundRanges.Length );
 	}
 
-	/// <summary>A binding report from the debug messenger: a range bound, or taken back.</summary>
+	AddressRange RecentUnbound( int i ) => unboundRanges[(unboundNext - 1 - i + unboundRanges.Length) % unboundRanges.Length];
+
 	void NoteAddressBinding( VkDebugUtilsMessengerCallbackDataEXT* data )
 	{
 		VkDeviceAddressBindingCallbackDataEXT* binding = null;
@@ -167,26 +150,25 @@ public sealed unsafe partial class Device
 		{
 			if ( binding->bindingType == 0 )
 			{
-				// A range bound where another still was (its resource freed without the device seeing it) takes it back
+				// Reusing an address retires the previous binding even if its release went unreported.
 				if ( boundRanges.Remove( range.Base, out var replaced ) ) TakeBack( replaced );
 				boundRanges[range.Base] = range;
 				if ( bindingName is not null ) placedAt[(bindingMemory, bindingOffset)] = range.Base;
 				return;
 			}
 
-			// Taken back by the driver (its block freed): kept with what was bound there
 			if ( boundRanges.Remove( range.Base, out var bound ) ) range = range with { Type = bound.Type, Name = bound.Name };
 			TakeBack( range );
 		}
 	}
 
-	/// <summary>Every range bound now, for the tests.</summary>
+	/// <summary>Snapshot of all live bindings.</summary>
 	internal AddressRange[] BoundRanges()
 	{
 		lock ( addressLock ) return [.. boundRanges.Values];
 	}
 
-	/// <summary>The latest range bound to a resource of that name now, or taken back from one (<paramref name="unbound"/>); null if none. For the tests.</summary>
+	/// <summary>Find the most recent matching live or retired binding by name.</summary>
 	internal AddressRange? AddressRangeOf( string name, bool unbound )
 	{
 		lock ( addressLock )
@@ -194,7 +176,7 @@ public sealed unsafe partial class Device
 			if ( !unbound ) return boundRanges.Values.Where( r => r.Name == name ).OrderByDescending( r => r.Ticks ).Cast<AddressRange?>().FirstOrDefault();
 			for ( int i = 0; i < unboundCount; i++ )
 			{
-				var range = unboundRanges[(unboundNext - 1 - i + unboundRanges.Length) % unboundRanges.Length];
+				var range = RecentUnbound( i );
 				if ( range.Name == name ) return range;
 			}
 
@@ -202,10 +184,7 @@ public sealed unsafe partial class Device
 		}
 	}
 
-	/// <summary>
-	/// What the GPU addresses from <paramref name="address"/> to <paramref name="address"/> + <paramref name="precision"/>
-	/// lie in: the ranges bound there now and taken back from there lately, newest first.
-	/// </summary>
+	/// <summary>Describe live and recently freed bindings that overlap the fault range, newest first.</summary>
 	internal string DescribeAddress( ulong address, ulong precision )
 	{
 		if ( !AddressReports && !bufferAddresses ) return "no address binding reports (VK_EXT_device_address_binding_report)";
@@ -221,7 +200,7 @@ public sealed unsafe partial class Device
 
 			for ( int i = 0; i < unboundCount; i++ )
 			{
-				var range = unboundRanges[(unboundNext - 1 - i + unboundRanges.Length) % unboundRanges.Length];
+				var range = RecentUnbound( i );
 				if ( range.Base < end && address < range.Base + range.Size ) found.Add( (range, true) );
 			}
 		}
@@ -234,17 +213,13 @@ public sealed unsafe partial class Device
 		return string.Join( "; ", lines );
 	}
 
-	/// <summary>A range for the report: what it was, where, and when it was bound or taken back.</summary>
 	string Describe( in AddressRange range, bool unbound )
 	{
 		var ago = $"{Stopwatch.GetElapsedTime( range.Ticks ).TotalMilliseconds:F0} ms, {FrameNumber - Math.Min( FrameNumber, range.Frame )} frames ago";
 		return $"{range.Type} '{range.Name ?? "unnamed"}'{(range.Internal ? " (the driver's own)" : "")} 0x{range.Base:X}+0x{range.Size:X}, {(unbound ? "taken back" : "bound")} {ago}";
 	}
 
-	/// <summary>
-	/// For an address in no range: the ranges (bound now or taken back) ending nearest below it and starting nearest above,
-	/// with how far, for a read past the end of a buffer.
-	/// </summary>
+	/// <summary>Find the closest ranges on either side of an unmapped address to help identify out-of-bounds accesses.</summary>
 	string Nearest( ulong address, ulong end )
 	{
 		(AddressRange Range, bool Unbound)? below = null, above = null;
@@ -257,7 +232,7 @@ public sealed unsafe partial class Device
 			}
 
 			foreach ( var range in boundRanges.Values ) Consider( range, false );
-			for ( int i = 0; i < unboundCount; i++ ) Consider( unboundRanges[(unboundNext - 1 - i + unboundRanges.Length) % unboundRanges.Length], true );
+			for ( int i = 0; i < unboundCount; i++ ) Consider( RecentUnbound( i ), true );
 		}
 
 		var text = "";

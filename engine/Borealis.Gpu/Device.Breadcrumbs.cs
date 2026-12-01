@@ -5,9 +5,7 @@ namespace Borealis.Gpu;
 
 public sealed partial class Device
 {
-	// Rare things the process did that touch the driver's memory or what the GPU may read (driver allocations and frees,
-	// bulk frees of retired resources, block moves, the engine's collections after a close), kept apart from the submissions,
-	// which only reach back a fraction of a second at a high frame rate, so a loss report shows the seconds before the GPU stopped
+	// Keep rare memory events in a separate ring so frequent submissions cannot evict them.
 	readonly (string What, long Detail, long Ticks, int Thread)[] breadcrumbs = new (string, long, long, int)[1024];
 	int breadcrumbNext;
 	long breadcrumbsNoted;
@@ -16,8 +14,7 @@ public sealed partial class Device
 	public const double BreadcrumbSeconds = 40;
 
 	/// <summary>
-	/// Note something rare the process did, for loss reports (<see cref="DescribeBreadcrumbs"/>): listed with when it happened
-	/// and on which thread, beside the submissions. <paramref name="what"/> is a constant; any thread.
+	/// Record a constant event name, timestamp and calling thread for device-loss reports. Callable from any thread.
 	/// </summary>
 	public void Breadcrumb( string what, long detail = 0 )
 	{
@@ -31,16 +28,12 @@ public sealed partial class Device
 		}
 	}
 
-	/// <summary>Breadcrumbs noted so far, for the tests.</summary>
 	internal long BreadcrumbsNoted
 	{
 		get { lock ( breadcrumbs ) return breadcrumbsNoted; }
 	}
 
-	/// <summary>
-	/// The breadcrumbs of the last <see cref="BreadcrumbSeconds"/>, oldest first, each with how long ago it was and its
-	/// thread (the frame thread's marked), and the queues' last finished work for lining them up with the GPU's stop.
-	/// </summary>
+	/// <summary>List recent breadcrumbs oldest first, with their age and calling thread.</summary>
 	public string DescribeBreadcrumbs()
 	{
 		var text = new System.Text.StringBuilder();

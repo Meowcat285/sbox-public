@@ -1,6 +1,5 @@
 using Borealis.Gpu.Memory;
 using Borealis.Gpu.Vulkan;
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -8,9 +7,8 @@ using System.Threading;
 namespace Borealis.Gpu;
 
 /// <summary>
-/// A Vulkan device: the queues work is submitted to, and owner of every resource made on it. Resources are named by
-/// handles and destroyed through <see cref="Destroy(BufferHandle)"/> and friends, which wait for the GPU to finish with
-/// them. See docs/reference/borealis-gpu.md.
+/// Owns the Vulkan queues and resources for a device. Destroying a resource by handle defers its release until the
+/// GPU finishes using it.
 /// </summary>
 public sealed unsafe partial class Device : IDisposable
 {
@@ -20,13 +18,9 @@ public sealed unsafe partial class Device : IDisposable
 	internal readonly MemoryAllocator Allocator;
 	internal readonly VkPhysicalDeviceLimits Limits;
 
-	// The most work groups a dispatch may ask for in each dimension
 	readonly (uint X, uint Y, uint Z) maxGroups;
 
-	/// <summary>
-	/// Throw for a dispatch of a negative count (which Vulkan reads as billions of groups) or more groups than the device
-	/// allows: either keeps the GPU busy until the device is lost, taking every other process on the GPU with it.
-	/// </summary>
+	/// <summary>Vulkan interprets negative counts as unsigned. Reject out-of-range dispatches before they reach the GPU.</summary>
 	internal void CheckGroupCounts( int x, int y, int z )
 	{
 		if ( x < 0 || y < 0 || z < 0 || (uint)x > maxGroups.X || (uint)y > maxGroups.Y || (uint)z > maxGroups.Z )
@@ -47,17 +41,14 @@ public sealed unsafe partial class Device : IDisposable
 	public DeviceCapabilities Capabilities { get; }
 
 	/// <summary>
-	/// Every shader stage Borealis uses (<c>VkShaderStageFlags</c>): vertex, fragment and compute, and task and mesh with
-	/// <see cref="DeviceCapabilities.MeshShaders"/>. Not tessellation or geometry, which it has none of: push constants
-	/// visible to them as well read wrong on AMD's driver without mesh shaders.
+	/// Shader stages used by Borealis. Exposing push constants to unused geometry or tessellation stages can corrupt
+	/// reads on AMD drivers.
 	/// </summary>
 	internal uint StageAll { get; }
 
 	/// <summary>
-	/// The stages compute layouts' push constants are visible to: <see cref="StageAll"/> on a device with graphics pipeline
-	/// libraries, compute alone on one without. AMD's driver (26.11.2) keeps compute pipelines in its shader cache, on
-	/// disk too, by their layout but not by whether the device has pipeline libraries, which moves push constants: a
-	/// pipeline made first on one kind of device read zeros on the other. Different layouts keep the two apart.
+	/// Use distinct compute push-constant layouts with and without pipeline libraries. AMD's shader cache keys on the layout
+	/// but can reuse incompatible push-constant offsets across these configurations.
 	/// </summary>
 	internal uint ComputePushStages { get; }
 
@@ -67,15 +58,14 @@ public sealed unsafe partial class Device : IDisposable
 	/// <summary>Frames the CPU may record ahead of the GPU.</summary>
 	public int FramesInFlight { get; }
 
-	/// <summary>Errors the validation layer has reported. Tests check it stays 0.</summary>
+	/// <summary>Number of errors reported by the validation layer.</summary>
 	public int ValidationErrors => validationErrors;
 
 	/// <summary>Whether the validation layer is on.</summary>
 	public bool ValidationEnabled { get; }
 
 	/// <summary>
-	/// Whether <see cref="CommandList.SetBindings"/> binds the slot's last set again when the bindings are the same, rather
-	/// than writing another.
+	/// Reuse the last transient descriptor set when <see cref="CommandList.SetBindings"/> receives identical bindings.
 	/// </summary>
 	public bool ReusesTransientSets { get; set; } = true;
 
@@ -96,7 +86,7 @@ public sealed unsafe partial class Device : IDisposable
 		if ( VkGlobal.vkEnumerateInstanceVersion != null ) VkGlobal.vkEnumerateInstanceVersion( &loaderVersion );
 		if ( loaderVersion < Vulkan.Vk.ApiVersion13 ) throw new GpuException( $"The Vulkan loader is {Vulkan.Vk.ApiMajor( loaderVersion )}.{Vulkan.Vk.ApiMinor( loaderVersion )}; Borealis.Gpu needs 1.3" ) { Stage = "loader" };
 
-		// Hardware counters: GPUPerfAPI initialises before the instance, and needs its extensions
+		// GPUPerfAPI must request extensions before instance creation.
 		var counterSelection = options.GpuCounters;
 		if ( counterSelection is not null && GpuCounters.Prepare() is { } noCounters )
 		{
@@ -106,7 +96,6 @@ public sealed unsafe partial class Device : IDisposable
 
 		countersPrepared = counterSelection is not null;
 
-		// Instance
 		var available = InstanceExtensions();
 		var extensions = new List<string>();
 		if ( countersPrepared && available.Contains( Gpa.InstanceExtension ) ) extensions.Add( Gpa.InstanceExtension );
@@ -258,10 +247,9 @@ public sealed unsafe partial class Device : IDisposable
 				};
 
 			deviceExtensions = DeviceExtensions( PhysicalDevice );
-			ReportAdapter();
+			crashReporter?.SetTag( "gpu_vendor", VendorTag( Adapter.VendorId ) );
 
-			// Aftermath watches the device from its creation, so it's turned on before it: for the process's device (the one with
-			// a crash reporter), on NVIDIA GPUs
+			// Enable Aftermath before creating the NVIDIA device so it can observe creation.
 			if ( crashReporter is not null )
 			{
 				aftermath = Aftermath.ForProcess( Adapter.VendorId, crashDumpFolder, options.ApplicationName, options.GpuDiagnostics, out var noAftermath );
@@ -341,7 +329,6 @@ public sealed unsafe partial class Device : IDisposable
 		}
 		catch ( Exception e )
 		{
-			// Made on the chosen GPU or not at all: say which, for the startup failure's report
 			if ( e is GpuException { Stage: null } failed && Adapter is { } chosen )
 			{
 				failed.Stage = Vk is null ? "device" : "setup";
@@ -370,10 +357,8 @@ public sealed unsafe partial class Device : IDisposable
 	}
 
 	/// <summary>
-	/// Held while a device is made or torn down: AMD's driver (RX 580, 26.5.2) crashes in a device's setup calls (such as
-	/// vkCreateDescriptorPool) while another device in the process is made or torn down, as parallel GPU tests do (Intel's
-	/// doesn't), so they're made and torn down in turn. A slow teardown (a hung GPU, a large pipeline cache) holds up the next
-	/// device's creation.
+	/// Serialize device creation and teardown across the process. Some AMD drivers crash when setup calls overlap another
+	/// device's creation or teardown.
 	/// </summary>
 	static readonly Lock Lifetimes = new();
 
@@ -395,8 +380,7 @@ public sealed unsafe partial class Device : IDisposable
 	{
 		using var strings = new NativeStrings();
 		var layerName = layer is null ? null : strings.Add( layer );
-		// The count can change between the two calls (another thread's instance loading layers, as parallel tests do): ask
-		// again while the array came back too small, and read no further than it
+		// Other threads can load layers between enumeration calls. Retry if the result outgrows the array.
 		uint count;
 		VkExtensionProperties[] props;
 		VkResult result;
@@ -532,21 +516,15 @@ public sealed unsafe partial class Device : IDisposable
 	/// </summary>
 	internal static readonly int FixedStorageBuffers = MinRawBuffers + FixedSingleBuffers;
 
-	/// <summary>
-	/// The raw buffer array's size on a device binding <paramref name="limit"/> storage buffers in a layout: as many as fit
-	/// beside the other fixed buffers and <see cref="RawBufferPipelineRoom"/>, from <see cref="MinRawBuffers"/> to
-	/// <see cref="MaxRawBuffers"/>, so skinned meshes' vertex buffers (a slot each) don't run out of slots.
-	/// </summary>
+	/// <summary>Reserve storage buffer slots for fixed bindings and per-pipeline sets before sizing the raw buffer array.</summary>
 	internal static int RawBuffersFor( uint limit ) => (int)Math.Clamp( (long)limit - FixedSingleBuffers - RawBufferPipelineRoom, MinRawBuffers, MaxRawBuffers );
 
 	/// <summary>Storage buffers this device's pipeline layouts hold before their own: <see cref="FixedStorageBuffers"/> with its raw buffer array's size.</summary>
 	int fixedStorageBuffers = FixedStorageBuffers;
 
 	/// <summary>
-	/// What every pipeline layout's fixed sets need that a device's limits don't allow, or null: the storage buffers of the
-	/// bindless and view sets (<see cref="FixedStorageBuffers"/>) in every stage, and the samplers s&amp;box's shaders declare
-	/// (<c>g_bindless_Sampler[2048]</c>). Layouts with the bindless set are update-after-bind pools' layouts, so its
-	/// update-after-bind limits apply whether or not the buffer bindings update after bind.
+	/// Check fixed sampler and storage buffer requirements against the update-after-bind limits. Those limits apply to
+	/// the entire bindless layout, including bindings that cannot update after binding.
 	/// </summary>
 	internal static string BindlessLimitProblem( in VkPhysicalDeviceDescriptorIndexingProperties indexing )
 	{
@@ -561,9 +539,7 @@ public sealed unsafe partial class Device : IDisposable
 	static uint StorageBufferLimit( in VkPhysicalDeviceDescriptorIndexingProperties indexing ) => Math.Min( indexing.maxPerStageDescriptorUpdateAfterBindStorageBuffers, indexing.maxDescriptorSetUpdateAfterBindStorageBuffers );
 
 	/// <summary>
-	/// Why a pipeline layout whose own sets hold <paramref name="own"/> storage buffers can't be made on a device that binds
-	/// <paramref name="limit"/> in a layout, or null: the room left beside the fixed sets' <paramref name="fixedBuffers"/>
-	/// (<see cref="FixedStorageBuffers"/> when not given).
+	/// Return the storage buffer limit violation for the combined fixed and per-pipeline sets, or null if they fit.
 	/// </summary>
 	internal static string PipelineStorageBufferProblem( int own, uint limit, int fixedBuffers = -1 )
 	{
@@ -596,7 +572,6 @@ public sealed unsafe partial class Device : IDisposable
 
 	VkDeviceApi CreateLogicalDevice( DeviceOptions options, out Features enabled, out bool asyncCompute )
 	{
-		// Queues: a graphics family that also computes, and a compute-only family for async compute if there is one
 		uint familyCount;
 		Instance.vkGetPhysicalDeviceQueueFamilyProperties( PhysicalDevice, &familyCount, null );
 		var families = new VkQueueFamilyProperties[familyCount];
@@ -619,7 +594,6 @@ public sealed unsafe partial class Device : IDisposable
 		queueInfos[0] = new VkDeviceQueueCreateInfo { sType = VkStructureType.DeviceQueueCreateInfo, queueFamilyIndex = (uint)graphics, queueCount = 1, pQueuePriorities = &priority };
 		queueInfos[1] = new VkDeviceQueueCreateInfo { sType = VkStructureType.DeviceQueueCreateInfo, queueFamilyIndex = (uint)compute, queueCount = 1, pQueuePriorities = &priority };
 
-		// Features: what's required, and what's wanted where it's there
 		var s13 = new VkPhysicalDeviceVulkan13Features { sType = VkStructureType.PhysicalDeviceVulkan13Features };
 		var s12 = new VkPhysicalDeviceVulkan12Features { sType = VkStructureType.PhysicalDeviceVulkan12Features, pNext = &s13 };
 		var s11 = new VkPhysicalDeviceVulkan11Features { sType = VkStructureType.PhysicalDeviceVulkan11Features, pNext = &s12 };
@@ -631,8 +605,7 @@ public sealed unsafe partial class Device : IDisposable
 		var e11 = new VkPhysicalDeviceVulkan11Features { sType = VkStructureType.PhysicalDeviceVulkan11Features, pNext = &e12 };
 		var features = new VkPhysicalDeviceFeatures2 { sType = VkStructureType.PhysicalDeviceFeatures2, pNext = &e11 };
 
-		// GeometryShader isn't for geometry stages (Borealis has none): SPIR-V's Geometry capability covers pixel shaders that
-		// read SV_PrimitiveID, as sbox/quad_overdraw.slangh does in sky and tools_shading_complexity
+		// SPIR-V requires the Geometry capability for fragment shaders that read SV_PrimitiveID.
 		ReadOnlySpan<VkFeature> core =
 		[
 			VkFeature.FullDrawIndexUint32, VkFeature.ImageCubeArray, VkFeature.IndependentBlend, VkFeature.GeometryShader, VkFeature.SampleRateShading,
@@ -688,18 +661,15 @@ public sealed unsafe partial class Device : IDisposable
 		if ( options.Presentation && deviceExtensions.Contains( "VK_KHR_swapchain" ) ) extensions.Add( "VK_KHR_swapchain" );
 		if ( countersPrepared ) AddCounterExtensions( extensions );
 
-		// Slang compiles half types and f16tof32 to SPIR-V's Float16, which needs shaderFloat16 or AMD's older extension:
-		// GCN cards (RX 580) have only the extension
+		// Slang emits Float16 for half types and f16tof32. Older AMD drivers expose it only through the extension.
 		if ( e12.values[VkPhysicalDeviceVulkan12Features.ShaderFloat16] == 0 && deviceExtensions.Contains( "VK_AMD_gpu_shader_half_float" ) )
 			extensions.Add( "VK_AMD_gpu_shader_half_float" );
 
-		// What a library working on the device asks for (a vendor upscaler), where the device has it
 		foreach ( var name in options.OptionalDeviceExtensions?.Invoke( Instance.Instance, PhysicalDevice ) ?? [] )
 		{
 			if ( deviceExtensions.Contains( name ) && !extensions.Contains( name ) ) extensions.Add( name );
 		}
 
-		// Device fault reports, for what the GPU was doing when the device is lost
 		var fault = new VkPhysicalDeviceFaultFeaturesEXT { sType = VkStructureType.PhysicalDeviceFaultFeaturesExt };
 		if ( deviceExtensions.Contains( "VK_EXT_device_fault" ) )
 		{
@@ -711,13 +681,11 @@ public sealed unsafe partial class Device : IDisposable
 				extensions.Add( "VK_EXT_device_fault" );
 				fault.deviceFault = 1;
 
-				// The vendor's own fault data, written beside the report for the vendor to decode (as native kept it)
 				fault.deviceFaultVendorBinary = supportedFault.deviceFaultVendorBinary;
 				e13.pNext = &fault;
 			}
 		}
 
-		// The GPU address ranges the driver binds and takes back, for which resource a fault address lies in when the device is lost
 		var addressBinding = new VkPhysicalDeviceAddressBindingReportFeaturesEXT { sType = VkStructureType.PhysicalDeviceAddressBindingReportFeaturesExt };
 		if ( options.ProgressMarkers && messenger != 0 && deviceExtensions.Contains( "VK_EXT_device_address_binding_report" ) )
 		{
@@ -733,14 +701,10 @@ public sealed unsafe partial class Device : IDisposable
 			}
 		}
 
-		// Progress markers, for how far the GPU got when the device is lost
 		if ( options.ProgressMarkers && deviceExtensions.Contains( "VK_AMD_buffer_marker" ) ) extensions.Add( "VK_AMD_buffer_marker" );
 
-		// NVIDIA's checkpoints where the markers are: the last each stage of the GPU started and finished, read after a loss
 		if ( options.ProgressMarkers && deviceExtensions.Contains( "VK_NV_device_diagnostic_checkpoints" ) ) extensions.Add( "VK_NV_device_diagnostic_checkpoints" );
 
-		// Aftermath's instrumentation as native's -gpu_diagnostics had it: shader debug information, resource tracking and the
-		// driver's own checkpoints at every draw, dispatch and copy
 		var diagnosticsFeatures = new VkPhysicalDeviceDiagnosticsConfigFeaturesNV { sType = VkStructureType.PhysicalDeviceDiagnosticsConfigFeaturesNv };
 		var diagnosticsConfig = new VkDeviceDiagnosticsConfigCreateInfoNV { sType = VkStructureType.DeviceDiagnosticsConfigCreateInfoNv, flags = 0x1 | 0x2 | 0x4 };
 		if ( options.GpuDiagnostics && aftermath is not null && deviceExtensions.Contains( "VK_NV_device_diagnostics_config" ) )
@@ -758,7 +722,6 @@ public sealed unsafe partial class Device : IDisposable
 			}
 		}
 
-		// Presenting the newest image ready at each vertical blank, dropping older ones (PresentMode.FifoLatestReady)
 		var latestReady = new VkPhysicalDevicePresentModeFifoLatestReadyFeaturesEXT { sType = VkStructureType.PhysicalDevicePresentModeFifoLatestReadyFeaturesExt };
 		if ( extensions.Contains( "VK_KHR_swapchain" ) && deviceExtensions.Contains( "VK_EXT_present_mode_fifo_latest_ready" ) )
 		{
@@ -775,7 +738,6 @@ public sealed unsafe partial class Device : IDisposable
 			}
 		}
 
-		// Shader statistics, for measuring register use
 		var executables = new VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR { sType = VkStructureType.PhysicalDevicePipelineExecutablePropertiesFeaturesKhr };
 		if ( options.ShaderStatistics && deviceExtensions.Contains( "VK_KHR_pipeline_executable_properties" ) )
 		{
@@ -785,10 +747,8 @@ public sealed unsafe partial class Device : IDisposable
 			e13.pNext = &executables;
 		}
 
-		// Memory budgets, for how much of each heap the process is using
 		if ( deviceExtensions.Contains( "VK_EXT_memory_budget" ) ) extensions.Add( "VK_EXT_memory_budget" );
 
-		// Task and mesh shaders, where the device has both
 		var mesh = new VkPhysicalDeviceMeshShaderFeaturesEXT { sType = VkStructureType.PhysicalDeviceMeshShaderFeaturesExt };
 		if ( options.MeshShaders && deviceExtensions.Contains( "VK_EXT_mesh_shader" ) )
 		{
@@ -805,7 +765,6 @@ public sealed unsafe partial class Device : IDisposable
 			}
 		}
 
-		// Graphics pipeline libraries that link fast: pipelines are linked from parts made ahead (Device.GraphicsPipelines)
 		var library = new VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT { sType = VkStructureType.PhysicalDeviceGraphicsPipelineLibraryFeaturesExt };
 		if ( options.PipelineLibraries && deviceExtensions.Contains( "VK_EXT_graphics_pipeline_library" ) && deviceExtensions.Contains( "VK_KHR_pipeline_library" ) )
 		{
@@ -815,8 +774,7 @@ public sealed unsafe partial class Device : IDisposable
 			var libraryProperties = new VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT { sType = VkStructureType.PhysicalDeviceGraphicsPipelineLibraryPropertiesExt };
 			var properties = new VkPhysicalDeviceProperties2 { sType = VkStructureType.PhysicalDeviceProperties2, pNext = &libraryProperties };
 			Instance.vkGetPhysicalDeviceProperties2( PhysicalDevice, &properties );
-			// NVIDIA's drivers draw nothing from some of the pipelines linked from parts (players' reports, 2026-11-21: the menu
-			// stays black), so pipelines are made whole there until that's found; BOREALIS_PIPELINE_LIBRARY=1 links them anyway
+			// Some NVIDIA drivers draw nothing with linked pipelines. BOREALIS_PIPELINE_LIBRARY=1 overrides the workaround.
 			var nvidia = properties.properties.vendorID == 0x10DE && Environment.GetEnvironmentVariable( "BOREALIS_PIPELINE_LIBRARY" ) != "1";
 			if ( supportedLibrary.graphicsPipelineLibrary != 0 && libraryProperties.graphicsPipelineLibraryFastLinking != 0 && !nvidia )
 			{
@@ -877,25 +835,23 @@ public sealed unsafe partial class Device : IDisposable
 	/// <summary>Whether swap chains can present with <see cref="PresentMode.FifoLatestReady"/> (VK_EXT_present_mode_fifo_latest_ready).</summary>
 	internal bool FifoLatestReady { get; private set; }
 
-	/// <summary>Whether the device was made with VK_EXT_device_fault.</summary>
+	/// <summary>Whether the device supports fault reports through VK_EXT_device_fault.</summary>
 	bool faultReports;
 
 	/// <summary>Whether the driver's fault report includes the vendor's binary (VK_EXT_device_fault's deviceFaultVendorBinary).</summary>
 	bool faultVendorBinary;
 
-	/// <summary>Whether the device was made with Aftermath's instrumentation (VK_NV_device_diagnostics_config, <see cref="DeviceOptions.GpuDiagnostics"/>).</summary>
+	/// <summary>Whether Aftermath instrumentation is enabled through VK_NV_device_diagnostics_config.</summary>
 	bool diagnosticsConfigured;
 
 	/// <summary>NVIDIA Aftermath's crash dumps for the process's device, or null.</summary>
 	Aftermath aftermath;
 
-	/// <summary>Whether the device was made with VK_EXT_memory_budget.</summary>
+	/// <summary>Whether VK_EXT_memory_budget is enabled.</summary>
 	bool memoryBudget;
 
 	/// <summary>
-	/// Each memory heap's size and, with VK_EXT_memory_budget, how much of it this process uses (every device it has,
-	/// Source 2's too) and the budget the OS gives it, which shrinks as other processes use the heap: "device local: process
-	/// 8236 MiB, budget 23746 of 24560 MiB (814 MiB elsewhere)".
+	/// Describe each memory heap's size and, with VK_EXT_memory_budget, the process-wide usage and current OS budget.
 	/// </summary>
 	public string DescribeMemory()
 	{
@@ -915,10 +871,8 @@ public sealed unsafe partial class Device : IDisposable
 
 		if ( Allocator.OverBudgetAllocations > 0 ) heaps.Add( $"{Allocator.OverBudgetAllocations} allocations refused over budget" );
 
-		// Video memory ran out and device allocations went to system memory (MemoryAllocator.SystemFallbackBytes)
 		if ( Allocator.SystemFallbackBytes > 0 ) heaps.Add( $"{Allocator.SystemFallbackBytes >> 20} MiB of device allocations in system memory" );
 
-		// Blocks drained and what moved out of them (Device.Relocation): the last move's frame, for a loss soon after one
 		if ( Allocator.DrainsBegun > 0 ) heaps.Add( $"blocks drained: {Allocator.DrainsBegun} begun, {Allocator.DrainsEmptied} emptied, {Allocator.DrainsAbandoned} given up, {Allocator.TailDrains} into a block their size" );
 		if ( Relocations > 0 )
 		{
@@ -955,7 +909,7 @@ public sealed unsafe partial class Device : IDisposable
 	/// </summary>
 	public long PeakDeviceLocalUsed => Allocator.PeakUsage( LargestDeviceLocalHeap() );
 
-	/// <summary>Start <see cref="PeakDeviceLocalUsed"/> again from the use now (a load's start).</summary>
+	/// <summary>Reset <see cref="PeakDeviceLocalUsed"/> to the current usage.</summary>
 	public void ResetPeakDeviceLocal() => Allocator.ResetPeaks();
 
 	int LargestDeviceLocalHeap()
@@ -980,10 +934,7 @@ public sealed unsafe partial class Device : IDisposable
 	/// </summary>
 	public int GetMemoryHeaps( Span<MemoryHeapBudget> heaps ) => Allocator.GetHeaps( heaps );
 
-	/// <summary>
-	/// Every memory block the allocator holds and what's allocated in each, as they are now. Walks the whole allocator under
-	/// its lock and allocates: for diagnostics when asked, never every frame.
-	/// </summary>
+	/// <summary>Snapshot every allocator block and its allocations. This holds the allocator lock and allocates memory.</summary>
 	public IReadOnlyList<MemoryMapBlock> MemoryMap() => Allocator.Map();
 
 	/// <summary>
@@ -1145,8 +1096,6 @@ public sealed unsafe partial class Device : IDisposable
 		if ( disposed ) return;
 		disposed = true;
 
-		// Workers holding a lease (TryLease) finish first; one still running after the wait tears the device down itself as
-		// it lets go, so nothing it calls finds the device gone
 		if ( CloseLeases() ) Teardown();
 	}
 

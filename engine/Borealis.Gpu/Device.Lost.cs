@@ -19,23 +19,18 @@ public sealed partial class Device
 	volatile bool timelinePast;
 
 	/// <summary>
-	/// Whether the device is lost: a queue call returned <c>VK_ERROR_DEVICE_LOST</c>, or the GPU stopped reaching what was
-	/// waited for (<see cref="HangSeconds"/>, which keeps what's in flight until the GPU is seen to finish it). Nothing submitted finishes after it; waits return at once and submissions
-	/// throw a <see cref="GpuException"/> whose <see cref="GpuException.IsDeviceLost"/> is set.
+	/// Whether the driver reported device loss or a GPU wait timed out. Further submissions throw
+	/// <see cref="GpuException"/> and waits return immediately.
 	/// </summary>
 	public bool IsLost => Volatile.Read( ref lost ) != 0;
 
 	/// <summary>
-	/// Whether the device was taken as lost on the host's word alone: a wait or an acquire ran past <see cref="HangSeconds"/>
-	/// while the driver only said it timed out. Nothing more is submitted, as for any loss, but what was submitted may still be
-	/// running: its command lists and destroyed resources are kept until the GPU reaches them or the device is disposed.
+	/// Whether the host timed out without driver-confirmed loss. Submitted work may still run, so keep its resources
+	/// alive.
 	/// </summary>
 	internal bool IsHung => IsLost && !driverLost;
 
-	/// <summary>
-	/// After a timeline query failed with <paramref name="result"/> while the device is already lost: true when the driver
-	/// says it's lost (everything submitted is done then), false for anything else.
-	/// </summary>
+	/// <summary>Record driver-confirmed loss and return true for VK_ERROR_DEVICE_LOST.</summary>
 	internal bool DriverSaysLost( VkResult result, string call )
 	{
 		if ( result != VkResult.ErrorDeviceLost ) return false;
@@ -45,13 +40,12 @@ public sealed partial class Device
 	}
 
 	/// <summary>
-	/// What the device said when it was lost, taken at that moment: the call that saw it, the driver's fault report and the
-	/// last lists submitted (<see cref="DescribeRecentSubmissions"/>). Null while it isn't lost, and for a moment after
-	/// <see cref="IsLost"/> turns true, while the thread that saw the loss writes it (<see cref="WaitForLostReport"/>).
+	/// Diagnostics captured by the thread that detects the loss. May be null briefly after <see cref="IsLost"/> becomes
+	/// true.
 	/// </summary>
 	public string LostReport => Volatile.Read( ref lostReport );
 
-	// Published last, after what the crash report reads of the loss (lostCall and the rest): seen, those are too
+	// Publish last so a reader that sees the report also sees the loss context.
 	string lostReport;
 	long lostTicks;
 
@@ -59,8 +53,8 @@ public sealed partial class Device
 	public const double LostReportWaitSeconds = 5;
 
 	/// <summary>
-	/// Once the device is lost, wait until the thread that saw it has written its report (<see cref="LostReport"/>), or
-	/// until <see cref="LostReportWaitSeconds"/> after the loss: one deadline for every caller. Whether the report is there.
+	/// Wait for the loss report and return whether it is available. All callers share the deadline measured from device
+	/// loss.
 	/// </summary>
 	public bool WaitForLostReport()
 	{
@@ -79,11 +73,8 @@ public sealed partial class Device
 	internal Action LostMarkedForTests { get; set; }
 
 	/// <summary>
-	/// How long a wait for the GPU may go without it reaching the value before the device is taken as lost. A Windows GPU
-	/// timeout resets the device after about 2 s and Linux's after about 10 s; a wait still going well after that is waiting
-	/// for something that will never be signalled. A software rasteriser (Lavapipe) has no GPU timeout, and its queue compiles
-	/// each shader variant the first time it draws with it, sharing the CPU with everything else (a test runner's other
-	/// processes): one submission can take tens of seconds there, so it waits <see cref="SoftwareHangSeconds"/> by default.
+	/// Maximum GPU wait in seconds before declaring a hang. Software rasterisers get a longer default because they can
+	/// compile shaders during submission.
 	/// </summary>
 	public double HangSeconds
 	{
@@ -99,12 +90,7 @@ public sealed partial class Device
 	/// <summary>How long a wait goes before it's said once in the device's messages, with what was in flight.</summary>
 	const double SlowWaitSeconds = 5;
 
-	/// <summary>
-	/// Take the device as lost (once): note what it was doing, tell the message callback, and from now on stop waiting for
-	/// the GPU. <paramref name="call"/> is the call that saw it (the report's failing call and <c>gpu_crash_call</c> tag),
-	/// <paramref name="result"/> what it returned (VK_ERROR_DEVICE_LOST by default), and <paramref name="queue"/> the queue
-	/// it was about.
-	/// </summary>
+	/// <summary>Capture the first loss, including the failing call and queue, and notify the message callback.</summary>
 	internal void MarkLost( string reason, bool byDriver = false, string call = null, string result = null, QueueType queue = QueueType.Graphics )
 	{
 		if ( byDriver ) driverLost = true;
@@ -143,12 +129,7 @@ public sealed partial class Device
 	/// <summary>Throw for a failed Vulkan call, taking the device as lost first when that's why it failed.</summary>
 	internal void Check( VkResult result, string call )
 	{
-		if ( result == VkResult.ErrorDeviceLost )
-		{
-			lostReturned = true;
-			MarkLost( $"{call} returned VK_ERROR_DEVICE_LOST", byDriver: true, call: call );
-		}
-
+		DriverSaysLost( result, call );
 		result.Check( call );
 	}
 
@@ -203,10 +184,8 @@ public sealed partial class Device
 	}
 
 	/// <summary>
-	/// Before teardown on a device taken as lost on a host timeout alone (<see cref="IsHung"/>), wait once more, up to
-	/// <see cref="HangSeconds"/>, for each queue to finish what was flushed to it: the GPU may still be running it, and on a
-	/// software rasteriser, whose queue is threads of this process, destroying what it runs ended the process. A GPU that still
-	/// doesn't get there is left to its driver.
+	/// After a host timeout, the GPU may still use flushed resources. Give both queues one final shared deadline
+	/// before teardown, especially for software rasterisers running on process threads.
 	/// </summary>
 	unsafe void WaitHungQueues()
 	{

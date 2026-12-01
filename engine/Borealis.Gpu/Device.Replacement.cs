@@ -1,13 +1,8 @@
-using System.Threading;
-
 namespace Borealis.Gpu;
 
 /// <summary>
-/// Giving a texture another image under the same handle (<see cref="Replace"/>): a streamed texture's image of other mips,
-/// a copy in other memory. The handle, its bindless slots, the persistent sets that bind it and the views made of it stay,
-/// so nothing that holds the slot or the handle is made again; only the Vulkan image, memory and default views change. The
-/// bindless table and persistent sets can't be written while work that may read them is pending, so replacements wait,
-/// batched, until a frame that begins with the GPU idle (as <see cref="RelocateDraining"/>).
+/// Batch image replacements at frame boundaries after draining the GPU. Texture and view handles, bindless slots and
+/// persistent sets continue to reference the live texture.
 /// </summary>
 public sealed unsafe partial class Device
 {
@@ -15,9 +10,8 @@ public sealed unsafe partial class Device
 	public int ReplaceAfterFrames { get; set; } = 16;
 
 	/// <summary>
-	/// Seconds a replacement waits for others to join it as well as <see cref="ReplaceAfterFrames"/>, or 0 for none: at a few
-	/// hundred frames a second, frames alone had a game's streaming swap images (each swap a wait for the GPU, a frame's worth)
-	/// three times a second.
+	/// Minimum seconds to batch replacements in addition to <see cref="ReplaceAfterFrames"/>. Zero disables the time
+	/// limit.
 	/// </summary>
 	public double ReplaceAfterSeconds { get; set; }
 
@@ -30,8 +24,7 @@ public sealed unsafe partial class Device
 	/// <inheritdoc cref="TexturesReplaced"/>
 	public long ReplacementWaits { get; private set; }
 
-	// New images by the texture they're for, until BeginFrame swaps them in, with their video bytes and the live image's as
-	// they were queued: whoever takes one out (the swap, a withdrawal, the texture destroyed) counts them without looking either up
+	// Store both image sizes with each replacement so removing it can update accounting without looking up either image.
 	readonly Dictionary<TextureHandle, (TextureHandle Image, long ImageBytes, long LiveBytes)> replacements = new();
 	readonly List<(TextureHandle Live, TextureHandle Image)> replacing = new();
 
@@ -43,10 +36,7 @@ public sealed unsafe partial class Device
 	long replaceBytes, replacedBytes;
 	bool replaceNow;
 
-	/// <summary>
-	/// Bytes of new images waiting to be swapped in (<see cref="Replace"/>): made and written, but nothing samples them yet,
-	/// while the images they replace still take their memory.
-	/// </summary>
+	/// <summary>Device-local bytes occupied by replacement images awaiting publication.</summary>
 	public long ReplacingBytes
 	{
 		get
@@ -55,10 +45,7 @@ public sealed unsafe partial class Device
 		}
 	}
 
-	/// <summary>
-	/// Bytes of the images waiting replacements will replace: in use until the swap, then destroyed with the frame
-	/// (<see cref="RetiringBytes"/> until the GPU is done with them).
-	/// </summary>
+	/// <summary>Device-local bytes occupied by images that pending replacements will retire.</summary>
 	public long ReplacedBytes
 	{
 		get
@@ -74,19 +61,15 @@ public sealed unsafe partial class Device
 	}
 
 	/// <summary>
-	/// Give <paramref name="texture"/> the image <paramref name="image"/> holds, in a coming <see cref="BeginFrame"/> that finds
-	/// no work pending: until then <paramref name="texture"/> keeps its image, so everything that samples it samples that, and
-	/// the old one is destroyed once the swap is done. <paramref name="image"/> is the caller's no more: its handle is
-	/// destroyed with the old image, and must be completely written (submitted) by then. Same format, dimension, layers,
-	/// samples and usage, but any size and mips: views of <paramref name="texture"/> made with <see cref="CreateView"/> are
-	/// made again over the new image, so they must fit it. A second image for the same texture before the swap replaces the
-	/// first.
+	/// Transfer ownership of <paramref name="image"/> to replace <paramref name="texture"/> at a later frame boundary.
+	/// Submit all writes before the swap. The old image retires after the swap, and a newer request supersedes a pending one.
+	/// The replacement must match format, dimension, layer count, samples and usage. Its size and mip count may change if existing views still fit.
 	/// </summary>
 	public void Replace( TextureHandle texture, TextureHandle image ) => ReplaceWhile( texture, image, null );
 
 	/// <summary>
-	/// <see cref="Replace"/>, swapped in only while <paramref name="publish"/> (asked on the thread that begins frames, under
-	/// the replacements' lock, when the swap is due) says so: until then, or until <see cref="Withdraw"/>, it waits.
+	/// The frame thread checks <paramref name="publish"/> under the replacements lock before publishing.
+	/// A pending replacement can be withdrawn, superseded by a newer request, or discarded when its target is destroyed.
 	/// </summary>
 	public void ReplaceWhile( TextureHandle texture, TextureHandle image, Func<bool> publish )
 	{
@@ -142,10 +125,8 @@ public sealed unsafe partial class Device
 	}
 
 	/// <summary>
-	/// Take back <paramref name="image"/> while it's still the replacement waiting for <paramref name="texture"/>
-	/// (<see cref="Replace"/>): the texture keeps its image, and the new one is destroyed. False when it isn't (swapped in,
-	/// taken back already, or another image waits now), when nothing changes. Safe while the texture is being destroyed:
-	/// whichever takes the replacement out counts it.
+	/// Destroy <paramref name="image"/> if it is still the pending replacement for <paramref name="texture"/>. Returns
+	/// true only if the pending image was withdrawn.
 	/// </summary>
 	public bool Withdraw( TextureHandle texture, TextureHandle image )
 	{
@@ -162,7 +143,6 @@ public sealed unsafe partial class Device
 		return true;
 	}
 
-	// Whether a waiting replacement is held back by its check (ReplaceWhile's publish)
 	bool Withheld( TextureHandle texture ) => replacementChecks.Count > 0 && replacementChecks.TryGetValue( texture, out var publish ) && !publish();
 
 	/// <summary>Have every waiting replacement swapped in by the next <see cref="BeginFrame"/>: video memory ran short.</summary>
@@ -174,10 +154,7 @@ public sealed unsafe partial class Device
 	/// <summary>Whether replacements waiting <paramref name="frames"/> frames and <paramref name="seconds"/> seconds are due by both limits.</summary>
 	internal static bool ReplacementsDue( ulong frames, double seconds, int afterFrames, double afterSeconds ) => frames >= (ulong)Math.Max( afterFrames, 0 ) && seconds >= afterSeconds;
 
-	/// <summary>
-	/// In <see cref="BeginFrame"/>: once the replacements are due, wait for the GPU, then give each texture its new image and
-	/// write what names it again. Put off to the next frame while anything records.
-	/// </summary>
+	/// <summary>Apply due replacements at the frame boundary once recording stops and the GPU drains.</summary>
 	void ApplyReplacements()
 	{
 		lock ( replacements )
@@ -185,7 +162,7 @@ public sealed unsafe partial class Device
 			if ( replacements.Count == 0 ) return;
 			if ( !replaceNow && replaceBytes < ReplaceAfterBytes && !ReplacementsDue( FrameNumber - replaceSince, System.Diagnostics.Stopwatch.GetElapsedTime( replaceSinceTicks ).TotalSeconds, ReplaceAfterFrames, ReplaceAfterSeconds ) ) return;
 
-			// Nothing to swap in when every one waiting is held back: no wait for the GPU for none
+			// Skip the GPU wait if every replacement is withheld.
 			var any = false;
 			foreach ( var (live, _) in replacements ) any |= !Withheld( live );
 			if ( !any ) return;
@@ -194,14 +171,12 @@ public sealed unsafe partial class Device
 		if ( IsLost || !TryBeginMove() ) return;
 		try
 		{
-			// Everything recorded has been sent; once the GPU has run it, nothing pending reads the old images or the slots.
-			// Not seen to finish (the device was lost while waiting): the replacements stay waiting, old and new images kept
+			// Keep both images if the GPU cannot confirm it finished reading the old bindings.
 			Flush();
 			if ( !WaitSubmitted( QueueWaitReason.Replacement ) ) return;
 			ReplacementWaits++;
 
-			// Views of the textures made over their new images first, under the lock so no image is replaced meanwhile: one
-			// that can't be made leaves every replacement waiting
+			// Prepare all views under the lock so a failed view leaves the batch pending.
 			lock ( replacements )
 			{
 				foreach ( var (live, waiting) in replacements )
@@ -226,7 +201,6 @@ public sealed unsafe partial class Device
 				}
 				else
 				{
-					// Those held back stay waiting, their bytes with them
 					foreach ( var (live, _) in replacing )
 					{
 						replacements.Remove( live, out var waiting );
@@ -248,7 +222,6 @@ public sealed unsafe partial class Device
 				TexturesReplaced++;
 			}
 
-			// Views made of them over the new images, and every set that names them, in their slots
 			if ( movedTextures.Count > 0 ) Breadcrumb( "replacement images swap in, textures:", movedTextures.Count );
 			PutViewsIn();
 			if ( movedTextures.Count > 0 )
@@ -256,7 +229,7 @@ public sealed unsafe partial class Device
 				RelocatedBindings += RewriteSets( new TexturesIn( movedTextures, movedViews ) );
 			}
 
-			// What the handles hold now is the old images: they go once the frame is done, as anything destroyed does
+			// The replacement handles own the old images, which retire with this frame.
 			foreach ( var (_, image) in replacing ) Destroy( image );
 			foreach ( var view in oldViews ) DestroyViewLater( view );
 		}

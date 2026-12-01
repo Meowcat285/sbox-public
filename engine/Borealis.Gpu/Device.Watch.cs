@@ -6,15 +6,14 @@ namespace Borealis.Gpu;
 
 public sealed unsafe partial class Device
 {
-	// The thread frames begin on, what it's doing in the device (a constant name, or null outside it) and since when
+	// Frame-thread activity sampled by the watchdog. Activity names have process lifetime.
 	int frameThread;
 	string doing;
 	long doingSince;
 
-	// When the current frame began (BeginFrame), and what the hang watch noted while it went on too long
 	long frameBegan;
 
-	// The allocator's driver calls and reserved bytes when the frame began, for what the watch says went on during it
+	// Snapshot used to report allocator activity during a stalled frame.
 	(long Allocations, long Frees, ulong Reserved) frameMemory;
 	volatile string stallNote;
 	Thread watchThread;
@@ -27,12 +26,11 @@ public sealed unsafe partial class Device
 	public int FrameStalls { get; private set; }
 
 	/// <summary>
-	/// Note that the frame thread is in <paramref name="what"/> (a constant) until the scope ends, for the hang watch: a
-	/// frame that stops says where its thread was. Nothing on other threads, or without the watch.
+	/// Open a profiler zone on the calling thread. On the watched frame thread, also expose the current operation until
+	/// the scope ends.
 	/// </summary>
 	internal Doing Enter( string what )
 	{
-		// A profiler zone of the same name, on any thread
 		var profiler = Profiler;
 		profiler?.BeginZone( ZoneName( what ), 0x8080FFFF );
 
@@ -72,10 +70,7 @@ public sealed unsafe partial class Device
 		watchThread?.Join();
 	}
 
-	/// <summary>
-	/// At the start of each frame (<see cref="BeginFrame"/>): say how long the last one went on when the watch noted it, and
-	/// time this one from here.
-	/// </summary>
+	/// <summary>Report the duration of a stalled frame and restart the watchdog timer for the next frame.</summary>
 	void WatchFrame()
 	{
 		if ( watchThread is null ) return;
@@ -94,10 +89,7 @@ public sealed unsafe partial class Device
 	}
 
 	/// <summary>
-	/// The hang watch's thread: while a frame goes on past <see cref="StallSeconds"/>, and again each time it doubles, note
-	/// where the frame thread is (the device call it's in, or outside the device) and how far each queue's timeline has got,
-	/// both among a loss report's events and for the frame's warning when it ends. A GPU timeout shows as the frame thread
-	/// stopped in a call the driver holds while our queues have finished all they were given, or as a queue that stopped.
+	/// Record the frame thread's activity and queue progress at the stall threshold and each time the duration doubles.
 	/// </summary>
 	void Watch()
 	{
@@ -126,7 +118,7 @@ public sealed unsafe partial class Device
 		}
 	}
 
-	/// <summary>A queue's timeline read now, without taking the device as lost (that's left to the frame thread's calls).</summary>
+	/// <summary>Sample queue progress without marking the device lost from the watchdog thread.</summary>
 	string DescribeTimeline( DeviceQueue queue )
 	{
 		ulong value;

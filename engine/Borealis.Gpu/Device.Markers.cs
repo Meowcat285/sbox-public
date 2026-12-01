@@ -4,14 +4,12 @@ using System.Threading;
 namespace Borealis.Gpu;
 
 /// <summary>
-/// Progress markers (<see cref="DeviceOptions.ProgressMarkers"/>): each list takes a slot of two words in host memory when it
-/// begins, and every marker it records writes its number into both, one as the GPU's front end reaches it and one once the
-/// work before it has finished. After the device is lost the words say how far the GPU got in each list.
+/// AMD buffer markers use two host-memory words per list to track the last marker reached and the last one whose
+/// preceding work completed. NVIDIA checkpoints record progress in the driver.
 /// </summary>
 public sealed unsafe partial class Device
 {
-	// Lists' slots, reused in turn: more than the lists of the frames in flight, so a slot isn't reused while the GPU
-	// may still write it
+	// When the ring wraps, a pending list can still write to its reused slot.
 	const int MarkerSlots = 4096;
 
 	bool bufferMarkers;
@@ -21,37 +19,32 @@ public sealed unsafe partial class Device
 	long nextMarkerSlot;
 	readonly MarkerTrail[] markerTrails = new MarkerTrail[MarkerSlots];
 
-	// Names a slot keeps of its markers: the first this many, in a window of one array made with the slots (lists of names
-	// per slot grew as lists reached them, allocating in every frame until each slot had been through the longest lists)
+	// Store a fixed number of names per slot to avoid allocating during recording.
 	const int NamedMarkers = 128;
 	string[] markerNames;
 
 	/// <summary>
-	/// A slot's list and how many markers it has written: marker n is named at <c>n - 1</c> of the slot's window. Only the
-	/// thread recording the slot's list writes it, the count after the name; a loss report reads it.
+	/// The recording thread counts every marker and publishes the first 128 names before their corresponding counts.
 	/// </summary>
 	sealed class MarkerTrail
 	{
 		public string List;
 		public int Count;
 
-		// Which list began in the slot (the slots' count when it took it: ids rise with every list), the frame it began in,
-		// and the queue and timeline value it was submitted with once it was (set as it's submitted, read by a loss report)
+		// Id distinguishes successive users of the same slot. Queue and Value are set at submission and read by loss reports.
 		public long Id;
 		public ulong Frame;
 		public QueueType Queue;
 		public ulong Value;
 		public bool Submitted;
 
-		// Pipelines bound in it, the last PipelinesKept in a ring of the slot's window (NotePipeline)
 		public int PipelineCount;
 	}
 
-	// Names of the pipelines each slot's list bound: the last this many, in one array made with the slots
+	// Number of recently bound pipeline names retained per slot.
 	const int PipelinesKept = 8;
 	string[] markerPipelines;
 
-	/// <summary>A list with marker slot <paramref name="slot"/> bound a pipeline: kept for the loss report (a store, nothing made).</summary>
 	internal void NotePipeline( int slot, string name )
 	{
 		var trail = markerTrails[slot];
@@ -110,11 +103,7 @@ public sealed unsafe partial class Device
 
 	long markerListsSubmitted;
 
-	/// <summary>
-	/// A list with a marker slot was submitted to <paramref name="queue"/>, signalling <paramref name="value"/> on its
-	/// timeline once done: the loss report tells it from one never handed to the GPU, and one the queue was seen to finish
-	/// from one whose markers alone say so.
-	/// </summary>
+	/// <summary>Records the queue and timeline value a list was submitted with, so loss reports can tell unsubmitted and finished lists apart.</summary>
 	internal void MarkerListSubmitted( int slot, QueueType queue, ulong value )
 	{
 		if ( slot < 0 ) return;

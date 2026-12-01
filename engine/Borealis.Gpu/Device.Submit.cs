@@ -20,9 +20,8 @@ internal sealed unsafe class DeviceQueue : IDisposable
 	public readonly object SubmitLock = new();
 
 	/// <summary>
-	/// Held around each Vulkan call on the queue itself (<c>vkQueueSubmit2</c>, <c>vkQueuePresentKHR</c>), which Vulkan wants
-	/// externally synchronised. Taken inside <see cref="SubmitLock"/> by submissions; a present takes this alone, so what only
-	/// keeps the queue's books (the frame switch with nothing held) doesn't wait for a present on another thread.
+	/// Serializes Vulkan queue calls. Submissions take this lock inside <see cref="SubmitLock"/>. Presentation takes it
+	/// alone.
 	/// </summary>
 	public readonly object HandleLock = new();
 
@@ -61,8 +60,8 @@ internal sealed unsafe class DeviceQueue : IDisposable
 	}
 
 	/// <summary>
-	/// The value the GPU has reached; everything submitted once the driver says the device is lost. A device taken as lost on
-	/// a host timeout alone (<see cref="Device.IsHung"/>) still reads the timeline: its GPU may yet be running what was submitted.
+	/// Last value reached by the GPU. A confirmed device loss retires submissions, but a host timeout still requires a
+	/// timeline query.
 	/// </summary>
 	public ulong Completed
 	{
@@ -83,8 +82,7 @@ internal sealed unsafe class DeviceQueue : IDisposable
 
 			device.Check( result, "vkGetSemaphoreCounterValue" );
 
-			// Past anything submitted: the driver signalled everything pending because the device is lost, before any call
-			// returned VK_ERROR_DEVICE_LOST. Nothing may be submitted after it (a signal below the timeline's value is invalid)
+			// A value past all submissions indicates driver loss. A subsequent submission would signal a value below the timeline.
 			if ( value > Submitted )
 			{
 				device.TimelinePastSubmitted( Type, value, Submitted );
@@ -112,9 +110,8 @@ internal sealed unsafe class DeviceQueue : IDisposable
 	}
 
 	/// <summary>
-	/// Wait on the CPU until the GPU reaches <paramref name="value"/>, which must have been submitted. Returns at once when the
-	/// device is lost, and takes it as lost if the GPU stops getting anywhere (<see cref="Device.HangSeconds"/>). The
-	/// <see cref="Stopwatch"/> ticks it waited: 0 when the GPU was there already.
+	/// Wait for a submitted value, returning the wait in <see cref="Stopwatch"/> ticks or zero if already reached.
+	/// Return immediately on device loss and mark a stalled queue lost after <see cref="Device.HangSeconds"/>.
 	/// </summary>
 	public long Wait( ulong value )
 	{
@@ -174,10 +171,8 @@ public sealed unsafe partial class Device
 	internal bool MakingUploadPagesAhead => Volatile.Read( ref makingUploadPages ) != 0;
 
 	/// <summary>
-	/// At a frame's start: when lists had to make pages of the biggest size last frame (none were free), make twice as many on
-	/// a worker, up to <see cref="MaxUploadPagesAhead"/>, so the frames of a burst (a map's first frames, a new view) find
-	/// them free rather than each making its own on the recording thread (the driver's allocation, about a millisecond
-	/// each). Unused ones are trimmed with the other free pages (<see cref="TrimSpares"/>).
+	/// After large-page misses, preallocate up to twice the missed pages on a worker to avoid driver allocations during
+	/// recording.
 	/// </summary>
 	void MakeUploadPagesAhead()
 	{
@@ -208,9 +203,7 @@ public sealed unsafe partial class Device
 		}, (this, count), preferLocal: false );
 	}
 
-	/// <summary>Destroy an upload page once the GPU is done with it.</summary>
-	// Pages made for one big request (CommandList.BigPageSize), kept for the next ones: a streamed texture's large mips came each
-	// with an allocation from the driver on the thread writing it, a few milliseconds, and its free later
+	// Reuse oversized upload pages to keep repeated allocations off the recording thread.
 	readonly List<UploadPage> freeBigPages = new();
 	long freeBigPageBytes;
 
@@ -298,9 +291,7 @@ public sealed unsafe partial class Device
 		Destroy( page.Buffer );
 	}
 
-	// Descriptor pools for command lists' transient sets, shared by every list: a list keeps one when its frame retires and
-	// gives the rest back reset, and a recording thread takes one rather than making one (making them cost ~70 ms of
-	// recording in a map's first seconds). When few are left, more are made ahead on a worker
+	// Lists keep one transient descriptor pool at retirement and return the rest for reuse. A worker replenishes the shared spares.
 	readonly ConcurrentBag<ulong> freeDescriptorPools = new();
 	int makingDescriptorPools;
 	const int DescriptorPoolsLow = 8;
@@ -378,10 +369,7 @@ public sealed unsafe partial class Device
 	/// <summary>Which of the <see cref="FramesInFlight"/> slots the current frame uses.</summary>
 	public int FrameSlot => (int)(FrameNumber % (ulong)FramesInFlight);
 
-	/// <summary>
-	/// Wait until the GPU has finished every frame before the current one, without sending anything of this one: what they
-	/// used (their slots' per-frame memory) is free for this frame then.
-	/// </summary>
+	/// <summary>Wait for all earlier frames without submitting work from the current frame.</summary>
 	public void WaitForEarlierFrames()
 	{
 		for ( int i = 0; i < frames.Length; i++ )
@@ -435,9 +423,8 @@ public sealed unsafe partial class Device
 	}
 
 	/// <summary>
-	/// Held while the frame switches (the carry, the flush, the new frame number), and by <see cref="BeginList"/> while it
-	/// adds a list to the frame: frames may begin on a thread of their own while others record (the game's frame thread).
-	/// Taken inside the queues' submit locks, as a list made under one (scope pairing) takes it.
+	/// Protects list registration and frame switching. Acquire inside the queue submit locks because scope pairing may
+	/// begin a list under those locks.
 	/// </summary>
 	readonly object frameSwitch = new();
 
@@ -484,9 +471,7 @@ public sealed unsafe partial class Device
 		doing.Dispose();
 		doing = Enter( "BeginFrame: recycle" );
 
-		// Lists another thread began in this frame since it switched stay; those of the frame that last used the slot go. On a
-		// device taken as lost on a host timeout the waits above returned without the GPU getting there: its lists stay until
-		// it's seen to (or the device is disposed), as the GPU may still be running them
+		// Keep lists recorded in the new frame. After a host timeout the GPU may still use lists from the old slot.
 		var slotDone = !IsHung || (graphicsQueue.HasReached( frame.Graphics ) && computeQueue.HasReached( frame.Compute ));
 		var recycle = recycling;
 		lock ( frame.Lists )
@@ -495,9 +480,7 @@ public sealed unsafe partial class Device
 			{
 				if ( frame.Lists[i].Frame == FrameNumber || !slotDone ) continue;
 
-				// Submitted after its frame closed (a DeferUploads scope or the engine's uploads spanning frames) and not done:
-				// the wait above doesn't cover it, and its command buffer may still be running or waiting in the queue's next
-				// submission. It goes with this frame, whose wait will
+				// A late submission is outside this slot's wait. Carry it forward until its timeline completes.
 				if ( frame.Lists[i].Submitted.IsValid && !IsComplete( frame.Lists[i].Submitted ) )
 				{
 					frame.Lists[i].Frame = FrameNumber;
@@ -512,7 +495,7 @@ public sealed unsafe partial class Device
 		}
 		carried.Clear();
 
-		// Spares before the frame's resources come back: those every frame in flight left unused (TrimSpares)
+		// Measure spares before the retiring frame returns its resources.
 		for ( int q = 0; q < freeLists.Length; q++ ) freeListsLow[q] = Math.Min( freeListsLow[q], freeLists[q].Count );
 		freeDescriptorPoolsLow = Math.Min( freeDescriptorPoolsLow, freeDescriptorPools.Count );
 
@@ -528,8 +511,7 @@ public sealed unsafe partial class Device
 		doing.Dispose();
 	}
 
-	// Lists the frame switch recycled, for a worker to reset before recorders take them (CommandList.ResetAhead); whether the
-	// worker is queued, and how many run
+	// A worker resets recycled lists before recording threads need them.
 	readonly ConcurrentQueue<CommandList> resetting = new();
 	int resetterQueued, resettersRunning;
 	Resetter resetter;
@@ -549,7 +531,7 @@ public sealed unsafe partial class Device
 				while ( resetting.TryDequeue( out var list ) ) list.ResetAhead();
 				Volatile.Write( ref resetterQueued, 0 );
 
-				// One queued after the last dequeue and before the flag cleared found it set: take it here
+				// Pick up lists queued between the last dequeue and clearing the flag.
 				if ( resetting.IsEmpty || Interlocked.Exchange( ref resetterQueued, 1 ) != 0 ) return;
 			}
 		}
@@ -572,14 +554,9 @@ public sealed unsafe partial class Device
 
 	long frameSlotWaitTicks;
 
-	/// <summary>
-	/// <see cref="Stopwatch"/> ticks <see cref="BeginFrame"/> has spent waiting for the GPU to finish the frame whose slot it
-	/// takes, added up: where the threads driving frames wait when the GPU is what limits the frame rate. Take the difference
-	/// over a run of frames.
-	/// </summary>
+	/// <summary>Cumulative <see cref="Stopwatch"/> ticks spent in <see cref="BeginFrame"/> waiting to reuse a frame slot.</summary>
 	public long FrameSlotWaitTicks => Interlocked.Read( ref frameSlotWaitTicks );
 
-	// The frame's lists as BeginFrame recycles them, kept
 	readonly List<CommandList> recycling = new();
 	readonly List<CommandList> carried = new();
 
@@ -613,9 +590,7 @@ public sealed unsafe partial class Device
 		}
 	}
 
-	/// <summary>
-	/// Free upload pages kept past what the last window of frames used at most (<see cref="TrimSpares"/>): a 4 MiB spare.
-	/// </summary>
+	/// <summary>Base target for spare upload pages per size class. Emptying a block can release the last spare.</summary>
 	internal const int KeptFreeUploadPages = 1;
 
 	/// <summary>
@@ -631,11 +606,7 @@ public sealed unsafe partial class Device
 	/// </summary>
 	internal readonly int[] ExtraFreeUploadPages = new int[3];
 
-	/// <summary>
-	/// Trims in a row that made no page of a size before it keeps one fewer extra (<see cref="ExtraFreeUploadPages"/>): each map
-	/// load made again pages the menu's trims had freed, so every load kept one more of each size for good (Construct, five
-	/// loads: 26 MiB of spare pages at the menu). A frame that needs more every few seconds makes them within a trim or two.
-	/// </summary>
+	/// <summary>Consecutive trims without a new allocation before releasing an extra spare of that size.</summary>
 	internal const int ExtraFreeUploadPagesQuietTrims = 4;
 
 	// Pages made of each size when the last trim looked, and trims in a row since that made none
@@ -654,9 +625,6 @@ public sealed unsafe partial class Device
 
 	// Pages made of each size when the trim last freed some of it (-1: it hasn't since they were looked at)
 	readonly long[] madeWhenTrimmed = [-1, -1, -1];
-
-	/// <summary>Free upload pages of every size, for tests.</summary>
-	internal int FreePageCount => FreePages[0].Count + FreePages[1].Count + FreePages[2].Count;
 
 	/// <summary>Frames a free upload page has to go unused before it's freed.</summary>
 	internal const ulong UploadPageIdleFrames = 300;
@@ -679,20 +647,14 @@ public sealed unsafe partial class Device
 	long trimFromTicks;
 
 	/// <summary>
-	/// Free spare upload pages, command lists and descriptor pools that stayed unused for <see cref="UploadPageIdleFrames"/> frames, past
-	/// <see cref="KeptFreeUploadPages"/> and <see cref="KeptFreeCommandLists"/>: a load's uploads take hundreds of pages
-	/// (Construct's held 1.4 GB of mapped memory from then on), and a map's frames take over a hundred lists, whose command
-	/// pools keep the driver's command memory (Construct's held ~370 MB of video memory in the menu after it); steady
-	/// frames take a few. The pages freed are those in the emptiest memory blocks, so blocks drain rather than each keeping
-	/// a page or two (Construct had 100 MiB of 4 MiB holes in upload blocks). Command lists and descriptor pools go by a
-	/// longer window of their own (<see cref="CommandListSpareSeconds"/>).
+	/// Trim upload pages from the emptiest blocks first so whole blocks can be released. Command lists and descriptor
+	/// pools use a longer idle window.
 	/// </summary>
 	void TrimSpares()
 	{
 		for ( int i = 0; i < ListsFreedPerFrame && listsToFree.TryDequeue( out var spare ); i++ ) spare.Destroy();
 		TrimBigPages();
-		// The spare pages of each size: what was free when the last frame started less what lists took since (a frame's own
-		// pages aren't taken yet when it starts, so the free count alone overstates the spare by a frame's worth)
+		// Subtract pages taken since the frame began to measure spares outside the frame's own demand.
 		for ( int c = 0; c < FreePages.Length; c++ )
 		{
 			var taken = Volatile.Read( ref UploadPagesTakenBySize[c] );
@@ -711,7 +673,7 @@ public sealed unsafe partial class Device
 
 		for ( int c = 0; c < FreePages.Length; c++ )
 		{
-			// Pages of this size made again since the last trim freed some: keep one more from now on
+			// Keep an extra page if a recent trim forced a new allocation.
 			var made = Volatile.Read( ref UploadPagesMadeBySize[c] );
 			if ( madeWhenTrimmed[c] >= 0 && made > madeWhenTrimmed[c] )
 			{
@@ -719,7 +681,6 @@ public sealed unsafe partial class Device
 				madeWhenTrimmed[c] = -1;
 			}
 
-			// None of this size made for a while (a map's load is over): keep one fewer extra
 			quietTrims[c] = made == madeAtTrim[c] ? quietTrims[c] + 1 : 0;
 			madeAtTrim[c] = made;
 			if ( quietTrims[c] >= ExtraFreeUploadPagesQuietTrims && ExtraFreeUploadPages[c] > 0 )
@@ -736,7 +697,7 @@ public sealed unsafe partial class Device
 			trimPages.Clear();
 			while ( FreePages[c].TryTake( out var page ) ) trimPages.Add( page );
 
-			// A Comparison, kept: sorting with an IComparer makes a delegate of its Compare each time
+			// Cache the comparison delegate to avoid allocating one per sort.
 			trimPages.Sort( pagesByBlock ??= new PagesByBlock( this ).Compare );
 			for ( int i = 0; i < trimPages.Count; i++ )
 			{
@@ -752,7 +713,6 @@ public sealed unsafe partial class Device
 		trimFromTicks = System.Diagnostics.Stopwatch.GetTimestamp();
 	}
 
-	// FreeLonePages': the spare pages, and each shared block they're in with their bytes and largest there
 	readonly List<UploadPage> lonePages = new();
 	readonly Dictionary<Memory.MemoryBlock, (ulong Bytes, ulong Largest)> pagesInBlocks = new();
 
@@ -768,12 +728,8 @@ public sealed unsafe partial class Device
 	}
 
 	/// <summary>
-	/// Free the spare upload pages in the emptiest shared block that holds nothing but pages, when it's at most a quarter
-	/// full and the kind's other blocks have room for them (<see cref="Memory.MemoryAllocator.PagesMayMove"/>): the next
-	/// pages lists need are made in that room, those in use there go at later trims, and the block, emptied, goes back.
-	/// Pages sat wherever they were made: with Construct loaded, nine 256 KiB pages kept a 16 MiB upload block while another
-	/// had room for them. A block that holds something else as well is left alone, as it wouldn't empty. Part of
-	/// <see cref="TrimSpares"/>.
+	/// Release spare pages from the emptiest eligible upload block so later allocations can use space in other blocks.
+	/// <see cref="Memory.MemoryAllocator.PagesMayMove"/> checks occupancy and destination capacity.
 	/// </summary>
 	void FreeLonePages()
 	{
@@ -791,7 +747,6 @@ public sealed unsafe partial class Device
 			pagesInBlocks[block] = (held.Bytes + (ulong)page.Size, Math.Max( held.Largest, (ulong)page.Size ));
 		}
 
-		// The emptiest block of pages alone that may give its spares up
 		Memory.MemoryBlock emptiest = null;
 		ulong emptiestUsed = ulong.MaxValue;
 		foreach ( var (block, held) in pagesInBlocks )
@@ -826,18 +781,15 @@ public sealed unsafe partial class Device
 	internal int LonePagesFreed { get; private set; }
 
 	/// <summary>
-	/// Seconds spare command lists have to go unused, as well as <see cref="UploadPageIdleFrames"/> frames, before they're
-	/// freed (when the allocator goes by time, <see cref="Memory.MemoryAllocator.SpareSeconds"/>): a view that comes and goes
-	/// every few seconds (a water body's refraction) takes a few dozen lists more while it draws, and lists freed between had
-	/// to be made and their pools grown again each time it came back.
+	/// Minimum idle seconds before trimming command lists when the allocator uses a time limit. The frame threshold also
+	/// applies.
 	/// </summary>
 	internal double CommandListSpareSeconds { get; set; } = 30;
 
 	ulong listTrimFrom;
 	long listTrimFromTicks;
 
-	// Spare lists taken out to be freed, a few each frame: a load's sixty-odd lists destroyed at once took 33 ms of one
-	// frame while the window was captured (0.3-0.5 ms each)
+	// Spread driver destruction across frames.
 	readonly Queue<CommandList> listsToFree = new();
 	internal const int ListsFreedPerFrame = 2;
 
@@ -863,9 +815,7 @@ public sealed unsafe partial class Device
 			if ( freed == 0 ) continue;
 			commandListsFreed += freed;
 
-			// The demand dropped by as many lists as are kept or more (a load's or a busy stretch's end): the spares kept still
-			// hold what those frames grew their pools to. A smaller drop (a view that comes and goes) leaves their memory: steady
-			// frames take them next, and each would grow its pool again while it records (a whole frame's recording 3-4x slower)
+			// Release retained command memory after a large drop in demand. Smaller fluctuations would force the pools to grow again during recording.
 			if ( freed < KeptFreeCommandLists ) continue;
 			int kept = 0;
 			while ( kept < keptLists.Length && freeLists[q].TryTake( out var list ) ) keptLists[kept++] = list;
@@ -957,8 +907,7 @@ public sealed unsafe partial class Device
 	{
 		var queue = QueueFor( list.Queue );
 
-		// Waits on the list's own queue are ordered by barriers, so only the other queue's latest is waited for, and the
-		// acquired image's semaphore: two at most however many points are given
+		// Same-queue barriers order local work. At most one cross-queue timeline wait and one acquire semaphore are needed.
 		var waitInfos = stackalloc VkSemaphoreSubmitInfo[2];
 		var waitCount = 0u;
 
@@ -992,14 +941,12 @@ public sealed unsafe partial class Device
 		var signals = stackalloc VkSemaphoreSubmitInfo[2];
 		var signalCount = 1u;
 
-		// The window system can hold an image a while after the acquire returns it: waited for here, on the CPU and before the
-		// queue's locks (the present that gives an image back takes one), the GPU never waits for the presentation engine
+		// Wait for the drawable before taking queue locks because presentation may need them to return an image.
 		if ( swapChain is not null && swapChain.WaitsForImages && swapChain.SubmitsForImage == 0 && !AcquireDoneOnReturn ) swapChain.WaitForAcquired();
 
 		lock ( queue.SubmitLock )
 		{
-			// Nothing about the queue, the swap chain or the list's layouts changes until Vulkan has taken the submission: a
-			// failed one leaves them as they were, with what was held still held, and the list's gate is let go either way
+			// Publish queue, swap chain and layout changes only after Vulkan accepts the submission. Release the list's gate on either outcome.
 			var value = 0ul;
 			var pendingBefore = -1;
 			var suspendedBefore = queue.Suspended;
@@ -1009,8 +956,7 @@ public sealed unsafe partial class Device
 				list.EndForSubmit();
 				ThrowIfLost( "vkQueueSubmit2" );
 
-				// A second submission for the same acquired image would wait for an acquire already waited for, and signal a present
-				// semaphore already signalled: the queue would wait forever. It goes as an ordinary submission
+				// Only the first submission for an acquired image may consume its acquire semaphore and signal presentation.
 				if ( swapChain is not null && swapChain.SubmitsForImage > 0 )
 				{
 					swapChain.RepeatedSubmits++;
@@ -1029,10 +975,8 @@ public sealed unsafe partial class Device
 					signals[signalCount++] = new VkSemaphoreSubmitInfo { sType = VkStructureType.SemaphoreSubmitInfo, semaphore = swapChain.PresentSemaphore, stageMask = Vulkan.Vk.Stage2AllCommands };
 				}
 
-				// Lists waiting to go with this one go first, in one submission, unless this one waits: its waits are its own. Then
-				// they go as a submission of their own in the same call, signalling the value the last of them took (as FlushLocked
-				// would). They stay in the queue's pending lists until the call succeeds. Waiting for an acquire that's already done costs
-				// them nothing, and a submission fewer saves the GPU the gap between two (~0.1 ms a frame on an M5 Pro)
+				// Pending lists go first. If the new list needs a separate wait, submit the pending lists as their own batch in the same call.
+				// Keep them pending until Vulkan accepts the submission.
 				var heldCount = 0;
 				var heldValue = 0ul;
 				VkCommandBufferSubmitInfo* held = null;
@@ -1103,8 +1047,7 @@ public sealed unsafe partial class Device
 				using ( Enter( "vkQueueSubmit2" ) ) using ( InCall( "vkQueueSubmit2"u8 ) ) Check( QueueSubmit( queue, submitCount, submits ), "vkQueueSubmit2" );
 				accepted = true;
 
-				// Vulkan has it: the list says so at once, so a failure after this (a profiler's zone, say) is never taken
-				// for one before it, which would free what the GPU is about to use
+				// Mark the list submitted immediately after Vulkan accepts it so later failures cannot free in-flight resources.
 				var point = new SyncPoint( list.Queue, value );
 				list.Submitted = point;
 				queue.Pending.Clear();
@@ -1121,8 +1064,7 @@ public sealed unsafe partial class Device
 			}
 			catch when ( !accepted )
 			{
-				// Back as it was: the scope pairing for this list goes, the value it took is given back, and what was held stays
-				// held for the next submission (or is dropped with it if the device is lost)
+				// Restore the timeline value and scope pairing on failure. Held lists remain pending unless the device is lost.
 				if ( pendingBefore >= 0 )
 				{
 					queue.Pending.RemoveRange( pendingBefore, queue.Pending.Count - pendingBefore );
@@ -1153,11 +1095,9 @@ public sealed unsafe partial class Device
 	internal VkResult FailSubmitsForTests { get; set; }
 
 	/// <summary>
-	/// Submit a recorded command list to go to the GPU with the next submission to its queue, in the same
-	/// <c>vkQueueSubmit</c>: one submission of many lists runs without the drain and cache flush between submissions. It's
-	/// ordered after everything submitted before it like any other. It reaches the GPU with the next <see cref="Submit"/>
-	/// or <see cref="Flush()"/>, or when anything waits for it (<see cref="Wait"/>, <see cref="WaitIdle"/>,
-	/// <see cref="BeginFrame"/>, a submission on another queue). Returns the point reached when it's done.
+	/// Queue a recorded list for the next submission on its queue, preserving order. <see cref="Submit"/>,
+	/// <see cref="Flush()"/> or a wait flushes pending lists.
+	/// Returns the timeline point that signals completion.
 	/// </summary>
 	public SyncPoint SubmitLater( CommandList list )
 	{
@@ -1372,12 +1312,8 @@ public sealed unsafe partial class Device
 	internal void AddBarrierTicks( long ticks ) => Interlocked.Add( ref barrierTicks, ticks );
 
 	/// <summary>
-	/// For after the device is lost: the driver's fault report (only valid then), the process's memory use
-	/// (<see cref="DescribeMemory"/>), each queue's timeline, then the last lists submitted, oldest first, each with its
-	/// queue, timeline value, when it was submitted (a list held for one submission is "held"; one submitted directly says
-	/// how many held lists went with it), whether the timeline had passed it when last read before the loss, and with
-	/// <see cref="DeviceOptions.ProgressMarkers"/> how far the GPU got in it. A timeline read after the loss can't be
-	/// trusted: drivers may signal everything pending.
+	/// Report fault data, memory usage, queue timelines and recent submissions in order, with progress markers when enabled.
+	/// Use pre-loss timeline readings because the driver may signal all pending work after loss.
 	/// </summary>
 	public string DescribeRecentSubmissions()
 	{
@@ -1396,8 +1332,7 @@ public sealed unsafe partial class Device
 
 		lock ( recentSubmissions )
 		{
-			// The submissions around the first the GPU hadn't finished (where a hang or fault usually is), any the GPU got part
-			// way through (the list it stopped in, when finished lists not yet read as done come before it), then the latest
+			// Include submissions around the first unfinished list, any partially executed lists and the most recent submissions.
 			var now = Stopwatch.GetTimestamp();
 			var skipped = false;
 			for ( int i = 0; i < recentSubmissions.Length; i++ )
@@ -1525,9 +1460,8 @@ public sealed unsafe partial class Device
 	}
 
 	/// <summary>
-	/// What <see cref="TryWait"/> makes of its wait's <paramref name="result"/>: false on the timeout, true once reached, and
-	/// true once the device is lost, taken as lost then rather than thrown. Its watcher waits on a thread of its own, where a
-	/// throw ended the process before the frame's own check of the loss could log what the GPU was doing and say so.
+	/// A host watcher treats device loss as completion so the frame thread can report it. A timeout leaves the wait
+	/// pending.
 	/// </summary>
 	internal bool TryWaitDone( VkResult result )
 	{
@@ -1570,16 +1504,13 @@ public sealed unsafe partial class Device
 	// Copies outside any frame, which wait
 	//
 
-	// A thread's deferred uploads (DeferUploads): its writes on this device go into one list, not a submission each
+	// The device and copy list used by this thread's outer upload scope.
 	[ThreadStatic] static Device deferringDevice;
 	[ThreadStatic] static CommandList deferredList;
 
 	/// <summary>
-	/// Until the scope is disposed, this thread's <see cref="WriteBuffer"/> and <see cref="WriteTexture"/> on this device are
-	/// recorded into one list rather than each submitted and waited for. Disposing it ends the list with a barrier that makes
-	/// the writes visible to everything after it and sends it with the next submission (<see cref="SubmitLater"/>), so work
-	/// submitted after it reads them. For loading many resources in a frame without stalling on each. A scope inside
-	/// another on the same thread shares the outer one.
+	/// The outer scope batches this thread's upload copies for its device and queues them with a visibility barrier on disposal.
+	/// Mapped-buffer writes happen immediately.
 	/// </summary>
 	public UploadScope DeferUploads()
 	{
@@ -1684,9 +1615,8 @@ public sealed unsafe partial class Device
 	}
 
 	/// <summary>
-	/// Submit a list, wait for it, and recycle it at once rather than with its frame: a load that writes many textures
-	/// before the first frame would otherwise keep every write's upload memory until then. Whether the GPU is seen to have
-	/// finished it: false once the device is lost while waiting, when it may still be running.
+	/// Wait for the submitted copy and recycle its list immediately so uploads before the first frame can reuse memory.
+	/// Returns false if completion cannot be confirmed.
 	/// </summary>
 	bool SubmitAndRecycle( CommandList list, QueueWaitReason reason = QueueWaitReason.Upload )
 	{
@@ -1698,10 +1628,8 @@ public sealed unsafe partial class Device
 	}
 
 	/// <summary>
-	/// Recycle a list submitted at <paramref name="submitted"/> (what <see cref="Submit"/> returned) now rather than with its
-	/// frame, once the GPU has finished it. False when it hasn't, or the list began before the current frame (its frame
-	/// recycles it). For lists submitted while no frame begins: a window presenting its last output again through a long load
-	/// took a list each time, each holding a command pool of its own until the next frame (about a thousand in one load).
+	/// Recycle a completed list before its frame ends. Returns false if the list is still in flight or belongs to an
+	/// earlier frame.
 	/// </summary>
 	public bool TryRecycle( CommandList list, SyncPoint submitted )
 	{
@@ -1727,10 +1655,8 @@ public sealed unsafe partial class Device
 	public void WriteBuffer<T>( BufferHandle buffer, ReadOnlySpan<T> data, long offset = 0 ) where T : unmanaged => WriteBuffer( buffer, MemoryMarshal.AsBytes( data ), offset );
 
 	/// <summary>
-	/// Fill one mip of one layer of a texture now, from tightly packed rows, and wait (or, in a <see cref="DeferUploads"/>
-	/// scope, with the scope's list). It's left in
-	/// <see cref="ImageLayout.ShaderRead"/>, after <paramref name="from"/> (Undefined for a new texture, which is also what
-	/// discards the rest of its contents).
+	/// Write tightly packed rows to one mip and layer and leave it in <see cref="ImageLayout.ShaderRead"/>.
+	/// Wait for the copy unless inside <see cref="DeferUploads"/>. Use <see cref="ImageLayout.Undefined"/> for new contents or to discard prior contents.
 	/// </summary>
 	public void WriteTexture( TextureHandle texture, ReadOnlySpan<byte> data, int mip = 0, int layer = 0, ImageLayout from = ImageLayout.Undefined )
 	{
@@ -1849,10 +1775,7 @@ public sealed unsafe partial class Device
 				if ( slot >= 0 ) return true;
 				if ( !Bindless.TryAddBuffer( record.Buffer, 0, (ulong)record.Size, out slot, reserve, encodable ) ) return false;
 
-				// Without update-after-bind a bound table's descriptors may be read as it's bound: lists bind it again
-				// before their next draw or dispatch, so what they record next sees the new slot. The epoch moves after the
-				// descriptor's written and before the slot's published (a release write), so no thread can hold the slot
-				// while its list's binding still predates it
+				// Publish the slot only after writing its descriptor and advancing the epoch. Recording threads that see the slot must also see the need to rebind.
 				if ( !Bindless.BuffersUpdateAfterBind ) Interlocked.Increment( ref BindlessEpoch );
 				Volatile.Write( ref record.BindlessSlot, slot + 1 );
 				return true;

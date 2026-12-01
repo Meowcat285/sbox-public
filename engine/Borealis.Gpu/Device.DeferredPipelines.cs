@@ -1,4 +1,3 @@
-using Borealis.Gpu.Vulkan;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -10,19 +9,15 @@ public readonly record struct PartManifestStats( int Loaded, int Queued, int Dro
 /// <summary>Pipelines made on workers while their draws were skipped (<see cref="Device.DeferredPipelines"/>).</summary>
 public readonly record struct DeferredPipelineStats( int Made, int Pending, int Failed, double AverageMs, double MaxMs, double AverageFrames, long SkippedDraws, long FramesWithSkips );
 
-/// <summary>
-/// Pipelines made on the builder threads while the draws that use them are skipped
-/// (<see cref="GraphicsPipelineInfo.SkipUntilReady"/>), and parts made ahead (<see cref="Device.QueuePipelineParts"/>).
-/// </summary>
+/// <summary>Builds deferred graphics pipelines and prepares pipeline parts on worker threads.</summary>
 public sealed unsafe partial class Device
 {
-	// What a draw is waiting for goes first, then parts a run linked before (the part manifest), then guesses; all are made
-	// by the builder threads. A part queued from the manifest carries its line, dropped if the part fails to make
+	// Prioritize skipped draws, then recorded parts, then guesses.
 	readonly List<(PipelineHandle Handle, GraphicsPipelineInfo Info, ulong Layout, ulong Frame, long Requested)> buildQueue = new();
 	readonly PriorityQueue<(GraphicsPipelineInfo Info, PipelineParts Parts, string Line), int> prepareQueue = new();
 	readonly PriorityQueue<(GraphicsPipelineInfo Info, PipelineParts Parts, string Line), int> speculativeQueue = new();
 
-	// A skipped pipeline's fragment part, made by another builder alongside the rest of it: goes before everything
+	// A spare builder can compile a deferred pipeline's fragment part in parallel.
 	readonly Queue<(GraphicsPipelineInfo Info, PipelineParts Parts, string Line)> urgentQueue = new();
 
 	// Pipelines made ahead of any draw (CreateGraphicsPipelineAhead): after everything else, the lowest order first
@@ -68,9 +63,8 @@ public sealed unsafe partial class Device
 	}
 
 	/// <summary>
-	/// Whether pipelines made with <see cref="GraphicsPipelineInfo.SkipUntilReady"/> are made on workers while their draws are
-	/// skipped; off makes them where they're asked for, as every other pipeline is (tests that check a frame's pixels, say).
-	/// On unless <c>-no-skip-draws</c> or <c>BOREALIS_SKIP_DRAWS=0</c>.
+	/// Build pipelines marked <see cref="GraphicsPipelineInfo.SkipUntilReady"/> on workers and skip their draws until ready.
+	/// Enabled unless <c>-no-skip-draws</c> or <c>BOREALIS_SKIP_DRAWS=0</c> is set.
 	/// </summary>
 	public bool SkipDrawsUntilReady { get; set; } = !Environment.GetCommandLineArgs().Contains( "-no-skip-draws", StringComparer.OrdinalIgnoreCase )
 		&& Environment.GetEnvironmentVariable( "BOREALIS_SKIP_DRAWS" ) != "0";
@@ -98,16 +92,14 @@ public sealed unsafe partial class Device
 	int namedSkips;
 
 	/// <summary>
-	/// Once <paramref name="pipeline"/>, which workers are still making (<see cref="GraphicsPipelineInfo.SkipUntilReady"/>),
-	/// is made: say which it was, how many draws were skipped with it and over how many frames (<c>Borealis.Gpu.DrawsSkipped</c>),
-	/// if any were. For draws that have no stand-in to draw with meanwhile. Does nothing for a pipeline that's made.
+	/// Report skipped draws and frames under <c>Borealis.Gpu.DrawsSkipped</c> when this pipeline becomes ready. Has no
+	/// effect on ready pipelines.
 	/// </summary>
 	public void NameSkippedDraws( PipelineHandle pipeline )
 	{
 		if ( IsReady( pipeline ) ) return;
 		lock ( skippedByPipeline )
 		{
-			// Made since it was looked at: nothing would say it
 			if ( !skippedByPipeline.TryAdd( pipeline, (0, 0) ) ) return;
 			if ( IsReady( pipeline ) ) skippedByPipeline.Remove( pipeline );
 			namedSkips = skippedByPipeline.Count;
@@ -155,11 +147,9 @@ public sealed unsafe partial class Device
 	}
 
 	/// <summary>
-	/// A pipeline made on the builder threads after everything else they make (pipelines draws skip, parts made ahead and
-	/// guessed), and only while no pipeline a draw skips is pending, the lowest <paramref name="order"/> first, for a draw
-	/// that may want it later: a stand-in for pipelines that aren't made yet. <see cref="IsReady"/> says when it's made; a command list skips draws with it until then, as for
-	/// <see cref="GraphicsPipelineInfo.SkipUntilReady"/>, but it isn't one <see cref="DeferredPipelines"/> counts. Not made
-	/// if the device stops first.
+	/// Queue a pipeline at the lowest builder priority, with lower <paramref name="order"/> values first.
+	/// Draws skip it until <see cref="IsReady"/> returns true. Excluded from <see cref="DeferredPipelines"/> and may
+	/// remain unbuilt at shutdown.
 	/// </summary>
 	public PipelineHandle CreateGraphicsPipelineAhead( in GraphicsPipelineInfo info, int order = 0 )
 	{
@@ -200,10 +190,7 @@ public sealed unsafe partial class Device
 
 	int buildingAheadPipelines;
 
-	/// <summary>
-	/// A pipeline made ahead can start: only once no pipeline a draw skips is queued or being made, so they never take
-	/// builders from those (a load's, a new value's). Under the build queue's lock.
-	/// </summary>
+	/// <summary>Ahead builds can start only when no skipped draw needs a builder. Caller holds the build queue lock.</summary>
 	bool AheadPipelineReady => aheadQueue.Count > 0 && buildQueue.Count == 0 && buildingDeferred == 0 && !holdAhead;
 
 	/// <summary>
@@ -258,8 +245,7 @@ public sealed unsafe partial class Device
 		var handle = new PipelineHandle( index, generation );
 		lock ( buildQueue )
 		{
-			// Its fragment part, the slowest, on another builder while this one makes the others; the link waits for it. None
-			// for one made whole (MakesWholeAtOnce)
+			// A spare builder can compile the fragment part in parallel unless the pipeline will be built whole.
 			if ( splitParts && UsesLibraries( info ) && info.FragmentShader.IsValid && !MakesWholeAtOnce( info, layout ) ) urgentQueue.Enqueue( (info, PipelineParts.FragmentShader, null) );
 			buildQueue.Add( (handle, info, layout, FrameNumber, System.Diagnostics.Stopwatch.GetTimestamp()) );
 			StartBuilders();
@@ -270,10 +256,8 @@ public sealed unsafe partial class Device
 	}
 
 	/// <summary>
-	/// Make a pipeline's parts on the builder threads, after any pipeline a draw is waiting for
-	/// (<see cref="PreparePipelineParts"/> makes them on the calling thread). <paramref name="speculative"/> parts (a guess
-	/// at what draws will ask for) go after the part manifest's, the lowest <paramref name="order"/> first. Does nothing
-	/// without pipeline libraries.
+	/// Queue parts on builder threads when pipeline libraries are enabled. Pipelines needed by draws take priority,
+	/// followed by manifest entries and then speculative parts in ascending <paramref name="order"/>.
 	/// </summary>
 	public void QueuePipelineParts( in GraphicsPipelineInfo info, PipelineParts parts = PipelineParts.All, bool speculative = false, int order = int.MaxValue ) => Queue( info, parts, null, speculative, order );
 
@@ -282,9 +266,7 @@ public sealed unsafe partial class Device
 	{
 		if ( !UsesLibraries( info ) ) return;
 
-		// A guess at a pipeline linked optimised at once (a pixel stage that discards, on AMD's drivers): it's made whole, or
-		// compiled again in its optimised link, so no part made ahead for it is linked. On a cold load of Flatgrass on an
-		// RX 5700 XT such guesses were 55 s of the builders' processor time, made alongside the pipelines the load waited for
+		// Optimised links recompile their parts, so speculative compilation would duplicate work.
 		if ( speculative && LinksOptimisedAtOnce( info ) )
 		{
 			Interlocked.Increment( ref guessesSkipped );
@@ -339,7 +321,7 @@ public sealed unsafe partial class Device
 		spirvFolder = System.IO.Path.Combine( folder, "spirv" );
 		queueingRecordedParts = options.QueueingRecordedParts;
 
-		// Vertex input and output parts need no shader: made now, before any draw
+		// Vertex input and fragment output parts can be built before any shader modules exist.
 		foreach ( var entry in partManifest.TakeUnshaded() ) QueueRecorded( entry, default );
 
 		// Shader parts from the SPIR-V kept beside the manifest, in the order the last run first needed them, so a first
@@ -391,7 +373,7 @@ public sealed unsafe partial class Device
 		}
 	}
 
-	/// <summary>A module was made with pipeline libraries and a manifest: its SPIR-V is kept beside the manifest, once.</summary>
+	/// <summary>Persist each module's SPIR-V once for manifest replay.</summary>
 	void KeepSpirv( UInt128 hash, ReadOnlySpan<byte> spirv )
 	{
 		if ( partManifest is null ) return;
@@ -499,12 +481,8 @@ public sealed unsafe partial class Device
 	readonly HashSet<string> computeQueuedPending = new();
 
 	/// <summary>
-	/// Make a compute pipeline on the builder threads now, ahead of where it's asked for: <see cref="CreateComputePipeline"/>
-	/// with the same shader (by its SPIR-V, or by its module without a part manifest), entry point, constants and set layouts
-	/// takes it then, or waits for the builder making it. For pipelines a load knows its frames will ask for (a cull, a cube
-	/// filter), so a frame's thread doesn't make them: hundreds of milliseconds each with an empty driver cache. Each is
-	/// queued once a run, before parts made ahead; does nothing once the pipeline was made. False when it queued nothing:
-	/// shader statistics are kept, or the pipeline was made, is being made or was queued before.
+	/// Return true if the compute pipeline was queued for background compilation.
+	/// A matching <see cref="CreateComputePipeline"/> can compile a queued job itself or wait for a builder that has started it.
 	/// </summary>
 	public bool QueueComputePipeline( in ComputePipelineInfo info )
 	{
@@ -529,10 +507,8 @@ public sealed unsafe partial class Device
 	}
 
 	/// <summary>
-	/// Whether <see cref="CreateComputePipeline"/> of <paramref name="info"/> would be quick: true once a builder has made it
-	/// (or it was made before, or it can't be made ahead); else it's queued (<see cref="QueueComputePipeline"/>) and false
-	/// while a builder makes it. For a dispatch redrawn every frame, which is skipped until then rather than its thread making
-	/// the pipeline: 0.1-0.5 s each with an empty driver cache.
+	/// Queue the compute pipeline if needed. Returns false while a dispatch should wait for the builder and true when it
+	/// can proceed.
 	/// </summary>
 	public bool ComputePipelineReady( in ComputePipelineInfo info )
 	{
@@ -552,12 +528,8 @@ public sealed unsafe partial class Device
 	const PipelineParts WholeAhead = (PipelineParts)0x200;
 
 	/// <summary>
-	/// Make a graphics pipeline ahead on the builder threads, after any pipeline a draw waits for, so creating it later is
-	/// quick: its parts with pipeline libraries (<see cref="QueuePipelineParts"/>); without them (pipelines made whole, as on
-	/// NVIDIA) the whole pipeline, made into the device's pipeline cache and let go, which <see cref="CreateGraphicsPipeline"/>
-	/// then finds at once (one made meanwhile waits for it). For pipelines a frame's thread makes itself when first drawn (a
-	/// draw through a material object): the menu's UI, a load's morph atlas, 0.5-1.2 s each with an empty driver cache.
-	/// Does nothing while shader statistics are kept.
+	/// Precompile pipeline parts or warm the cache with a whole pipeline after pending draws have been served.
+	/// Disabled while shader statistics are collected.
 	/// </summary>
 	public void WarmGraphicsPipeline( in GraphicsPipelineInfo info )
 	{
@@ -595,10 +567,8 @@ public sealed unsafe partial class Device
 	}
 
 	/// <summary>
-	/// The line for a compute pipeline, which keys one made ahead (<see cref="QueueComputePipeline"/>) and the part manifest's
-	/// record of it; null when a set's layout went. Without the manifest (no pipeline libraries, as on NVIDIA) modules aren't
-	/// hashed, and the line keys it within this run only, by its module's handle: a pipeline a load queued was otherwise made
-	/// where it was first dispatched, 0.1-0.8 s of a recording worker each with an empty driver cache.
+	/// Manifest entries key compute pipelines by shader hash. Without a manifest, the module handle is a process-local key.
+	/// Return null when the pipeline cannot be prepared ahead.
 	/// </summary>
 	string ComputeLine( in ComputePipelineInfo info )
 	{
@@ -771,12 +741,8 @@ public sealed unsafe partial class Device
 	bool buildersYield;
 
 	/// <summary>
-	/// Whether the pipeline builder threads run below normal priority, so the threads drawing and simulating frames take a
-	/// processor from them first; the host sets it while frames are watched (no loading screen). The game's physics workers
-	/// wait for each other at every solver stage, so one that loses its processor to a builder for a time slice holds up the
-	/// whole step: with a backlog of pipelines after a load, normal-priority builders made frames of 100-170 ms. Behind a
-	/// loading screen they stay at normal priority: below it, the load's own threads starve them while the draws about to be
-	/// shown wait.
+	/// Lower builder priority during gameplay so frame and physics workers can run. Normal priority during loading lets
+	/// builders finish pipelines needed for the first frame.
 	/// </summary>
 	public bool BuildersYield
 	{
@@ -799,10 +765,8 @@ public sealed unsafe partial class Device
 	ThreadPriority BuilderPriority => builderPriority ?? (buildersYield ? ThreadPriority.BelowNormal : ThreadPriority.Normal);
 
 	/// <summary>
-	/// Builders making things ahead at once, at most (under the queue's lock): all but the last two. While they yield
-	/// (<see cref="BuildersYield"/>) where a thread's priority does nothing (outside Windows .NET leaves every thread at the
-	/// same nice value), a quarter of the processors: with an empty driver cache the pipeline manifest's replay at startup,
-	/// six builders on eight processors, made the menu show 3.5 s later.
+	/// Reserve builders for draws. When thread priority control is unavailable, limit ahead builds by processor count
+	/// while yielding.
 	/// </summary>
 	int AheadLimit => buildersYield && builderPriority is null && !OperatingSystem.IsWindows()
 		? Math.Max( Math.Min( Environment.ProcessorCount / 4, builders.Length - ReservedBuilders ), 1 )
@@ -849,10 +813,7 @@ public sealed unsafe partial class Device
 				while ( (holdBuilders || urgentQueue.Count == 0 && buildQueue.Count == 0 && (prepareQueue.Count == 0 && speculativeQueue.Count == 0 && !AheadPipelineReady || buildingAhead >= AheadLimit)) && !stopBuilding ) Monitor.Wait( buildQueue );
 				if ( stopBuilding ) return;
 
-				// Pipelines draws skip first, in the order asked for, each made by one builder; a fragment part split off for one
-				// (Defer) only by a builder with no pipeline to start, so it shortens one being made. Taken first, a backlog's
-				// split parts (each a compile of seconds with empty caches) all went before any pipeline: none of a hundred was
-				// made in the 10 s after a cold Construct load
+				// Start a pipeline needed by a draw before assigning spare builders to its fragment part.
 				isJob = TakeDeferred( out job );
 				if ( isJob ) DeferredTaken?.Invoke( job.Handle );
 				var urgent = !isJob && urgentQueue.TryDequeue( out prepare );
@@ -890,7 +851,7 @@ public sealed unsafe partial class Device
 				// A part made ahead that fails is made again, and reported, by the pipeline that needs it (and a manifest's line
 				// for it dropped; not when its shader went meanwhile); a pipeline that fails stays unready and its draws skipped,
 				// so it's reported here, once (each is made once)
-				// A pipeline destroyed while it was made (its shaders with it, at shutdown) is no failure: nothing draws it
+				// A pipeline destroyed during shutdown has no draws waiting for it.
 				if ( (isJob || aheadPipeline) && Pipelines.IsAlive( job.Handle.Index, job.Handle.Generation ) )
 				{
 					if ( isJob ) Interlocked.Increment( ref deferredFailed );
@@ -924,11 +885,8 @@ public sealed unsafe partial class Device
 	}
 
 	/// <summary>
-	/// The next pipeline draws skip for a builder to make (under the build queue's lock): the one a draw skipped in the latest
-	/// frame (<see cref="PipelineRecord.LastSkipped"/>), the oldest asked for of those; the oldest when none was skipped later
-	/// than the rest. A view drawn every frame (the camera shown, its HUD and sprites) goes before what one capture's face or one
-	/// unseen render asked for: behind a cold Construct load's screen the HUD's pipeline waited 20 s behind 130 an envmap
-	/// probe's capture had asked for, and the HUD was missing for 15 s after the screen went. Taken in turn they were FIFO.
+	/// Prefer pipelines skipped in the most recent frame, breaking ties by request order. Caller holds the build queue
+	/// lock.
 	/// </summary>
 	bool TakeDeferred( out (PipelineHandle Handle, GraphicsPipelineInfo Info, ulong Layout, ulong Frame, long Requested) job )
 	{
@@ -976,42 +934,7 @@ public sealed unsafe partial class Device
 			if ( shader.IsValid && !Shaders.IsAlive( shader.Index, shader.Generation ) ) throw new InvalidOperationException( $"its shader module {shader.Index} was destroyed before the pipeline was made; destroy a pipeline before its shaders" );
 		}
 
-		ulong pipeline;
-		LinkedParts parts = null;
-		var optimised = false;
-		var started = System.Diagnostics.Stopwatch.GetTimestamp();
-		using ( Zone( ZonePipeline ) )
-		{
-			if ( MakesWholeAtOnce( info, layout ) )
-			{
-				pipeline = MakeWholeAtOnce( info, layout );
-				optimised = true;
-			}
-			else if ( UsesLibraries( info ) )
-			{
-				parts = AcquireParts( info, layout );
-				optimised = LinksOptimisedAtOnce( info );
-				try
-				{
-					pipeline = Link( parts, layout, optimised );
-					Interlocked.Increment( ref linksMade );
-					if ( optimised ) Interlocked.Increment( ref optimisedMade );
-				}
-				catch
-				{
-					ReleaseParts( parts );
-					throw;
-				}
-			}
-			else
-			{
-				pipeline = MakeGraphics( info, PipelineParts.All, library: false, layout, null, 0, shaderStatistics ? CaptureStatistics : 0 );
-			}
-		}
-
-		CountPipeline( started );
-		SetName( VkObjectType.Pipeline, pipeline, info.Name );
-		if ( shaderStatistics ) KeepStatistics( pipeline, info.Name );
+		var (pipeline, parts, optimised) = BuildGraphicsPipeline( info, layout, timeLink: false, out var started );
 
 		bool alive;
 		lock ( partLock )
@@ -1027,7 +950,7 @@ public sealed unsafe partial class Device
 			}
 			else
 			{
-				// Destroyed while it was made: nothing ever bound it
+				// The handle is gone, so no recorded list can reference this pipeline.
 				Vk.vkDestroyPipeline( Vk.Device, pipeline, null );
 				if ( parts is not null ) ReleaseParts( parts );
 			}

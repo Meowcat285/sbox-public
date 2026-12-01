@@ -8,13 +8,8 @@ using System.Threading;
 namespace Borealis.Gpu;
 
 /// <summary>
-/// A resource's memory that couldn't be had, in the crash reports as native's renderer put it (ReportAllocationFailure): the
-/// tags <c>vk_alloc_call</c>, <c>_result</c>, <c>_size</c>, <c>_pool</c>, <c>_vram</c>, <c>_commit</c>, <c>_dedicated</c>,
-/// <c>_fallback</c>, <c>_frame_age</c>, <c>_frames_behind</c> and <c>_staging</c>, which tell a leak or streaming over
-/// its budget from a system memory retry that can't work, and a <c>gpu_alloc</c> breadcrumb with each heap's driver and
-/// allocator numbers (zero driver budgets as such) and, on Windows, the process's commit. Native's failure ended the
-/// process; Borealis.Gpu's throws to its caller, which may go on with less, so the tags stay for whatever comes next and
-/// the first is sent as a report of its own.
+/// Reports allocation failures with driver budgets, allocator usage and frame backlog. The first failure also sends a
+/// crash report.
 /// </summary>
 public sealed unsafe partial class Device
 {
@@ -23,11 +18,7 @@ public sealed unsafe partial class Device
 	/// <summary>Out-of-memory allocation failures reported so far.</summary>
 	public int AllocationFailures => Volatile.Read( ref allocationFailures );
 
-	/// <summary>
-	/// Report an allocation for <paramref name="name"/> that ran out of memory (<see cref="MemoryAllocator.LastFailure"/>):
-	/// a buffer of <paramref name="usage"/> in <paramref name="location"/>, or an image (a target when
-	/// <paramref name="target"/>). Returns the report's text.
-	/// </summary>
+	/// <summary>Consume the allocator's last failure and return its diagnostic text, or null if no failure is pending.</summary>
 	internal string ReportAllocationFailure( string name, in VkMemoryRequirements requirements, bool image, bool target, BufferUsage usage, MemoryLocation location )
 	{
 		if ( MemoryAllocator.LastFailure is not { } failure ) return null;
@@ -44,7 +35,7 @@ public sealed unsafe partial class Device
 		var deviceResult = VkName( failure.DeviceResult.ToString() );
 		var fallbackResult = failure.FallbackResult is { } retried ? VkName( retried.ToString() ) : "not_tried";
 
-		// The driver's numbers (which count other processes and the swap chains) beside the allocator's own
+		// The driver also accounts for allocations outside this allocator, including swap chains.
 		RefreshMemoryBudget();
 		Span<MemoryHeapBudget> heaps = stackalloc MemoryHeapBudget[16];
 		var heapCount = Allocator.GetHeaps( heaps );
@@ -52,7 +43,7 @@ public sealed unsafe partial class Device
 		var text = new StringBuilder();
 		foreach ( var heap in heaps[..heapCount] )
 		{
-			// Zero driver budgets are classified apart; a heap really over its budget still wins
+			// An over-budget heap takes precedence over a heap with an unknown budget.
 			if ( memoryBudget && heap.DeviceLocal && heap.Budget > 0 && heap.Usage > heap.Budget ) vram = "over";
 			else if ( memoryBudget && heap.DeviceLocal && heap.Budget == 0 ) { if ( vram != "over" ) vram = "no_budget"; }
 			else if ( memoryBudget && heap.DeviceLocal && heap.Usage * 20 >= heap.Budget * 19 && vram == "ok" ) vram = "near";
@@ -62,7 +53,6 @@ public sealed unsafe partial class Device
 
 		text.Append( $"  allocator: {Allocator.DriverAllocations} driver allocations, {Allocator.DriverFrees} frees, {Allocator.SystemFallbackBytes >> 20} MiB in system memory after video memory ran out, upload pages {Interlocked.Read( ref UploadPageBytes ) >> 20} MiB\n" );
 
-		// Frames' memory is recycled only once the GPU has finished them
 		var behind = 0;
 		for ( var frame = FrameNumber; frame > 0 && behind < 64 && !IsFrameComplete( frame - 1 ); frame-- ) behind++;
 		var began = FrameStarts[(int)(FrameNumber & (FrameHistory - 1))];
@@ -81,8 +71,7 @@ public sealed unsafe partial class Device
 		var staging = Interlocked.Read( ref UploadPageBytes ) >> 20;
 		var report = $"vkAllocateMemory failed for '{name ?? "unnamed"}' ({pool} pool): {requirements.size / 1048576.0:F2} MiB, alignment {requirements.alignment}, memoryTypeBits 0x{requirements.memoryTypeBits:x}, dedicated {YesNo( failure.Dedicated )}; video memory {deviceResult}, system memory retry {fallbackResult}\n{text}";
 
-		// Every failure's tags, for whatever report follows; a breadcrumb for the first few, so a storm of them doesn't
-		// push everything else out
+		// Limit breadcrumbs so repeated allocation failures leave room for other events.
 		if ( crashReporter is { } reporter )
 		{
 			reporter.SetTag( "vk_alloc_commit", commit );
@@ -98,7 +87,6 @@ public sealed unsafe partial class Device
 			reporter.SetTag( "vk_alloc_dedicated", YesNo( failure.Dedicated ) );
 			if ( count <= 8 ) reporter.Breadcrumb( "gpu_alloc", report );
 
-			// Native's ended the process here; the first is sent as its own report, grouped by native's fatal message
 			if ( count == 1 ) reporter.Send( failure.FallbackResult is null && location == MemoryLocation.Device ? "vkAllocateMemory failed - out of video memory" : "vkAllocateMemory failed - out of video and system memory", exiting: false );
 		}
 
@@ -123,7 +111,7 @@ public sealed unsafe partial class Device
 	[DllImport( "kernel32.dll", EntryPoint = "GlobalMemoryStatusEx" )]
 	static extern int GlobalMemoryStatusEx( MemoryStatusEx* status );
 
-	/// <summary>Windows' commit the process can still make and its limit, and physical memory available and in all.</summary>
+	/// <summary>Available commit and commit limit for this process, plus available and total system RAM, in bytes.</summary>
 	static bool SystemCommit( out ulong available, out ulong limit, out ulong physicalAvailable, out ulong physical )
 	{
 		var status = new MemoryStatusEx { Length = (uint)sizeof( MemoryStatusEx ) };

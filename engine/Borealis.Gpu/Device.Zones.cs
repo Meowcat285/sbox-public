@@ -2,10 +2,7 @@ using System.Runtime.InteropServices;
 
 namespace Borealis.Gpu;
 
-/// <summary>
-/// Begins and ends profiler zones (Tracy in the engine): a zone's name is a UTF-8 string that lives for the process, its colour
-/// 0xRRGGBBAA. What <see cref="Device.Profiler"/> takes.
-/// </summary>
+/// <summary>Profiler zones on the calling thread. Names are process-lifetime UTF-8 strings and colours use 0xRRGGBBAA.</summary>
 public interface IDeviceProfiler
 {
 	/// <summary>Begin a zone on the calling thread.</summary>
@@ -18,8 +15,8 @@ public interface IDeviceProfiler
 public sealed partial class Device
 {
 	/// <summary>
-	/// Profiler zones around the device's slow calls (shader module and pipeline creation), on whichever thread makes them; null
-	/// for none.
+	/// Profiler for device operations, including shader and pipeline creation, on the calling thread. Null disables
+	/// zones.
 	/// </summary>
 	public IDeviceProfiler Profiler { get; set; }
 

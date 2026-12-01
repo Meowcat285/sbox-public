@@ -4,10 +4,8 @@ using System.Collections.Concurrent;
 namespace Borealis.Gpu;
 
 /// <summary>
-/// The driver's statistics for each pipeline's shaders (<see cref="DeviceOptions.ShaderStatistics"/>,
-/// VK_KHR_pipeline_executable_properties): one entry per executable the driver made for a pipeline (a stage, or stages it
-/// merged), with its wave size and every statistic it reports by name, such as RADV's VGPRs, SGPRs, spills and waves per
-/// SIMD. Kept as each pipeline is made.
+/// Collects driver statistics per pipeline executable through VK_KHR_pipeline_executable_properties. An executable
+/// can cover multiple shader stages.
 /// </summary>
 public sealed unsafe partial class Device
 {
@@ -16,7 +14,10 @@ public sealed unsafe partial class Device
 	bool shaderStatistics;
 	readonly ConcurrentQueue<ShaderStatistics> statistics = new();
 
-	/// <summary>Every pipeline's executables made so far, with their statistics; empty without <see cref="DeviceOptions.ShaderStatistics"/>.</summary>
+	/// <summary>
+	/// Statistics for pipeline executables created on this device. Empty when
+	/// <see cref="DeviceOptions.ShaderStatistics"/> is disabled.
+	/// </summary>
 	public IReadOnlyCollection<ShaderStatistics> ShaderStatistics => statistics;
 
 	void KeepStatistics( ulong pipeline, string name )
@@ -62,8 +63,5 @@ public sealed unsafe partial class Device
 	}
 }
 
-/// <summary>
-/// One executable of a pipeline, as the driver reports it: the pipeline's name, the executable's (the driver's, such as
-/// "Fragment Shader"), the Vulkan stages it covers, its wave size, and its statistics by the driver's names.
-/// </summary>
+/// <summary>A pipeline executable's driver-reported name, shader stage mask, wave size and named statistics.</summary>
 public sealed record ShaderStatistics( string Pipeline, string Executable, uint Stages, int WaveSize, IReadOnlyDictionary<string, double> Values );

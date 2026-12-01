@@ -3,8 +3,8 @@ using Borealis.Gpu.Vulkan;
 namespace Borealis.Gpu;
 
 /// <summary>
-/// A descriptor set that lives until it's destroyed (<see cref="Device.CreateBindingSet"/>), written once and bound by
-/// <see cref="CommandList.SetBindingSet"/> as often as needed. Default is none.
+/// A persistent descriptor set created by <see cref="Device.CreateBindingSet"/> and bound with
+/// <see cref="CommandList.SetBindingSet"/>. The default handle names no set.
 /// </summary>
 public readonly record struct BindingSetHandle( uint Index, uint Generation )
 {
@@ -18,7 +18,7 @@ internal struct BindingSetRecord
 	public ulong SetLayout;
 	public BindingLayoutHandle Layout;
 
-	/// <summary>What it holds, as last written, so a resource remade or moved in place can be written again.</summary>
+	/// <summary>Retain the bindings so they can be rewritten after a resource moves.</summary>
 	public List<Binding> Bindings;
 }
 
@@ -27,9 +27,8 @@ public sealed unsafe partial class Device
 	internal readonly HandlePool<BindingSetRecord> BindingSets = new( "binding set" );
 	internal ref BindingSetRecord Get( BindingSetHandle handle ) => ref BindingSets.Get( handle.Index, handle.Generation );
 
-	// Persistent sets come from pools that are never reset; a destroyed set goes back to a free list for its layout once
-	// the GPU is done with it, so pools need no free flag. The lists go with their layout: the driver may give a later
-	// layout the same Vulkan handle
+	// Recycle persistent sets by layout after the GPU finishes with them. The free list belongs to the layout
+	// because the driver can reuse its Vulkan handle.
 	readonly List<ulong> bindingSetPools = new();
 	readonly Dictionary<BindingLayoutHandle, Stack<ulong>> freeBindingSets = new();
 
@@ -68,9 +67,7 @@ public sealed unsafe partial class Device
 		}
 	}
 
-	/// <summary>
-	/// Rewrite some of a persistent set's bindings. The caller makes sure no submitted work that hasn't finished uses it.
-	/// </summary>
+	/// <summary>Update bindings in a persistent set. The caller must wait for submitted work using the set to finish.</summary>
 	public void WriteBindingSet( BindingSetHandle bindingSet, ReadOnlySpan<Binding> bindings )
 	{
 		var gated = EnterGate();
@@ -86,7 +83,7 @@ public sealed unsafe partial class Device
 		}
 	}
 
-	// Lists of what persistent sets hold, kept for the next set: view sets are made and destroyed every frame
+	// Reuse binding lists because view sets are created and destroyed every frame.
 	readonly Stack<List<Binding>> freeBindingLists = new();
 
 	/// <summary>What a persistent set holds after <paramref name="bindings"/> are written to it; allocates nothing once the list has room.</summary>
@@ -104,9 +101,8 @@ public sealed unsafe partial class Device
 	readonly List<Binding> rewrites = new();
 
 	/// <summary>
-	/// Write again every binding of every persistent set that names a resource <paramref name="names"/> picks: one remade
-	/// or moved in place, whose Vulkan object changed under the same handle. Only while no work that uses the sets is
-	/// pending. Allocates nothing once its scratch has room. Returns the bindings written.
+	/// Rewrite persistent bindings that match the filter after their Vulkan resources change.
+	/// No work using these sets may be pending. Returns the number of bindings rewritten.
 	/// </summary>
 	int RewriteSets<T>( T names ) where T : IBindingFilter
 	{
@@ -132,7 +128,6 @@ public sealed unsafe partial class Device
 		return written;
 	}
 
-	/// <summary>Which bindings <see cref="RewriteSets"/> writes again.</summary>
 	internal interface IBindingFilter
 	{
 		bool Names( in Binding binding );
@@ -168,10 +163,7 @@ public sealed unsafe partial class Device
 		}
 	}
 
-	/// <summary>
-	/// <see cref="DefaultViewSet"/> over zeroed buffers of its own, so a pipeline whose shaders read the view set can draw
-	/// on any list.
-	/// </summary>
+	/// <summary>Zeroed view buffers allow shaders to read the default view set on any command list.</summary>
 	void CreateDefaultViewSet()
 	{
 		const int uniformSize = 16 * 1024, storageSize = 64 * 1024;
@@ -191,10 +183,7 @@ public sealed unsafe partial class Device
 		DefaultViewSet = CreateBindingSet( ViewSetLayout, bindings );
 	}
 
-	/// <summary>
-	/// The resources bindless slots that hold nothing point at (<see cref="BindlessTable.SetDefaults"/>): a transparent black
-	/// 1x1 texture and storage texture, a point sampler and a zeroed buffer of the device's own.
-	/// </summary>
+	/// <summary>Empty bindless slots use transparent black textures, a point sampler and a zeroed buffer.</summary>
 	void CreateBindlessDefaults()
 	{
 		const int bufferSize = 256;
@@ -214,7 +203,7 @@ public sealed unsafe partial class Device
 		var buffer = CreateBuffer( new BufferInfo { Size = bufferSize, Usage = BufferUsage.Storage, Name = "Bindless default buffer" } );
 		WriteBuffer( buffer, new byte[bufferSize] );
 
-		// What empty slots point at stays where it is, and so do their blocks
+		// Pin the fallback resources so empty slots always refer to the same objects.
 		Get( buffer ).Pinned = true;
 		Get( texture ).Pinned = true;
 		Get( storage ).Pinned = true;
@@ -267,7 +256,6 @@ public sealed unsafe partial class Device
 		}
 	}
 
-	/// <summary>Write <paramref name="bindings"/> into a descriptor set.</summary>
 	internal void WriteDescriptors( ulong descriptorSet, ReadOnlySpan<Binding> bindings )
 	{
 		var writes = stackalloc VkWriteDescriptorSet[Math.Max( bindings.Length, 1 )];
@@ -336,7 +324,6 @@ public sealed unsafe partial class Device
 		Vk.vkUpdateDescriptorSets( Vk.Device, (uint)bindings.Length, writes, 0, null );
 	}
 
-	// Without the null descriptor feature an empty view is undefined behaviour on the GPU (a write through one can fault): the
-	// binding is refused on the CPU instead
+	// Binding an empty view without null descriptor support can fault the GPU.
 	ArgumentException NoView( in Binding binding, string kind ) => new( $"Binding {binding.Slot}: {Get( binding.Texture ).Info.Name ?? "a texture"} has no {kind} view (made without {(kind == "storage" ? "TextureUsage.Storage" : "TextureUsage.Sampled")})" );
 }

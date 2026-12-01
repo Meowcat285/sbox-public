@@ -65,7 +65,7 @@ internal sealed class PipelinePart( PartKey key, uint kind, UInt128 shader, UInt
 	/// <summary>Pipelines linked from it that are alive, and links of it under way.</summary>
 	public int Users;
 
-	/// <summary>No longer in the cache (its shader was destroyed): destroyed when its last user goes.</summary>
+	/// <summary>Evicted parts live until the last pipeline releases them.</summary>
 	public bool Dropped;
 }
 
@@ -264,25 +264,41 @@ public sealed unsafe partial class Device
 	}
 
 	/// <summary>
-	/// Create a graphics pipeline, through the device's pipeline cache. With pipeline libraries
-	/// (<see cref="DeviceCapabilities.PipelineLibraries"/>) it's a fast link of four parts (three for a mesh pipeline, which
-	/// has no vertex input), each made once for every pipeline
-	/// that agrees on what it reads (<see cref="PreparePipelineParts"/> makes them ahead); an optimised link made on a
-	/// background thread replaces it under the same handle once ready, and the fast one goes when the GPU is done with it.
-	/// Every graphics pipeline takes its cull mode, front face, depth and stencil state as dynamic state, which the command
-	/// list sets when it binds it.
+	/// Create a graphics pipeline using the device cache. With <see cref="DeviceCapabilities.PipelineLibraries"/>,
+	/// pipelines can share parts and replace a fast link with an optimised link under the same handle.
+	/// The command list sets culling, front face, depth and stencil state when it binds the pipeline.
 	/// </summary>
 	public PipelineHandle CreateGraphicsPipeline( in GraphicsPipelineInfo info )
 	{
 		var layout = PipelineLayout( info.Sets, graphics: true );
 		if ( info.MeshShader.IsValid && !Capabilities.MeshShaders ) throw new InvalidOperationException( $"{info.Name}: the device has no mesh shaders" );
-		// One linked optimised at once is made on the builders too: that link takes as long as making the parts
+		// Optimised links can be as expensive as compilation, so eligible draws defer them to builders.
 		if ( info.SkipUntilReady && SkipDrawsUntilReady && !(UsesLibraries( info ) && PartsReady( info, layout ) && !LinksOptimisedAtOnce( info )) ) return Defer( info, layout );
 
+		var (pipeline, parts, optimised) = BuildGraphicsPipeline( info, layout, timeLink: true, out _ );
+
+		var (index, generation) = Pipelines.Add( new PipelineRecord
+		{
+			Pipeline = pipeline,
+			Layout = layout,
+			BindPoint = Vulkan.Vk.BindPointGraphics,
+			RenderState = RenderStateBits.Pack( info ),
+			Parts = parts,
+			Optimised = optimised,
+			Name = info.Name,
+		} );
+
+		var handle = new PipelineHandle( index, generation );
+		if ( parts is not null && !optimised ) QueueOptimise( handle, parts, layout );
+		return handle;
+	}
+
+	(ulong Pipeline, LinkedParts Parts, bool Optimised) BuildGraphicsPipeline( in GraphicsPipelineInfo info, ulong layout, bool timeLink, out long started )
+	{
 		ulong pipeline;
 		LinkedParts parts = null;
 		var optimised = false;
-		var started = System.Diagnostics.Stopwatch.GetTimestamp();
+		started = System.Diagnostics.Stopwatch.GetTimestamp();
 		using ( Zone( ZonePipeline ) )
 		{
 			if ( MakesWholeAtOnce( info, layout ) )
@@ -296,9 +312,9 @@ public sealed unsafe partial class Device
 				optimised = LinksOptimisedAtOnce( info );
 				try
 				{
-					var linkStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+					var linkStarted = timeLink ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
 					pipeline = Link( parts, layout, optimised );
-					Interlocked.Add( ref linkTicks, System.Diagnostics.Stopwatch.GetTimestamp() - linkStarted );
+					if ( timeLink ) Interlocked.Add( ref linkTicks, System.Diagnostics.Stopwatch.GetTimestamp() - linkStarted );
 					Interlocked.Increment( ref linksMade );
 					if ( optimised ) Interlocked.Increment( ref optimisedMade );
 				}
@@ -317,21 +333,7 @@ public sealed unsafe partial class Device
 		CountPipeline( started );
 		SetName( VkObjectType.Pipeline, pipeline, info.Name );
 		if ( shaderStatistics ) KeepStatistics( pipeline, info.Name );
-
-		var (index, generation) = Pipelines.Add( new PipelineRecord
-		{
-			Pipeline = pipeline,
-			Layout = layout,
-			BindPoint = Vulkan.Vk.BindPointGraphics,
-			RenderState = RenderStateBits.Pack( info ),
-			Parts = parts,
-			Optimised = optimised,
-			Name = info.Name,
-		} );
-
-		var handle = new PipelineHandle( index, generation );
-		if ( parts is not null && !optimised ) QueueOptimise( handle, parts, layout );
-		return handle;
+		return (pipeline, parts, optimised);
 	}
 
 	/// <summary>
@@ -341,7 +343,6 @@ public sealed unsafe partial class Device
 	/// </summary>
 	public void PreparePipelineParts( in GraphicsPipelineInfo info, PipelineParts parts = PipelineParts.All ) => PrepareParts( info, parts, guess: false );
 
-	// With guess, a guess's parts (counted in PartGuesses)
 	void PrepareParts( in GraphicsPipelineInfo info, PipelineParts parts, bool guess )
 	{
 		if ( !UsesLibraries( info ) ) return;
@@ -461,11 +462,10 @@ public sealed unsafe partial class Device
 					if ( make ) cache[key] = part = new PipelinePart( key, (uint)kind, shader, task ) { Guessed = guess };
 					if ( use ) part.Users++;
 
-					// A guess's part linked: the guess was right (counted once)
 					guessUsed = use && part.Guessed && !part.GuessUsed;
 					if ( guessUsed ) part.GuessUsed = true;
 
-					// Linked by a pipeline: kept for the next run, once a run (never per frame: a pipeline is made once)
+					// Record each linked part once per run for manifest replay.
 					record = use && partManifest is not null && !part.Recorded;
 					if ( record ) part.Recorded = true;
 				}
@@ -677,7 +677,6 @@ public sealed unsafe partial class Device
 		return key.Key();
 	}
 
-	/// <summary>A shader's SPIR-V hash; zero for none.</summary>
 	UInt128 ShaderHash( ShaderHandle shader ) => shader.IsValid ? Shaders.Get( shader.Index, shader.Generation ).Hash : 0;
 
 	static BlendState BlendOf( in GraphicsPipelineInfo info, int target ) => info.Blend is { Length: > 0 } ? info.Blend[Math.Min( target, info.Blend.Length - 1 )] : BlendState.Opaque;
@@ -733,11 +732,8 @@ public sealed unsafe partial class Device
 	readonly HashSet<ulong> wholeMaking = new();
 
 	/// <summary>
-	/// Wait until no other thread makes a whole pipeline with this <see cref="WholeKey"/>, then mark it as made here. Pipelines
-	/// that differ only in dynamic state (culling, front face, depth test, write and compare, depth bias, stencil) are one
-	/// pipeline to the driver: made after the first, the pipeline cache gives it at once, but made alongside it on another
-	/// builder, it was compiled again (cold Construct: 15 of 174 pipelines, 7 s of the processors, 0.5-1 s each). A key that
-	/// matches pipelines that differ otherwise only makes one wait for the other.
+	/// Serialize whole pipelines with the same key so concurrent builders can reuse the driver's cache.
+	/// Dynamic state is excluded from the key. A hash collision only serializes two builds.
 	/// </summary>
 	void EnterWhole( ulong key )
 	{
@@ -1017,11 +1013,9 @@ public sealed unsafe partial class Device
 	//
 
 	/// <summary>
-	/// Whether pipelines whose pixel shader discards are linked optimised from the start rather than fast linked first: AMD's
-	/// driver (26.10.1 on the 7900 XTX) draws the pixels such a shader discards when a pipeline is linked from libraries
-	/// without link-time optimisation, with the discard as OpDemoteToHelperInvocation, and as OpKill with derivatives taken
-	/// after it (a fading object's dither drew solid until its optimised link was in). On with AMD's drivers. A pipeline that
-	/// skips its draws until ready is linked so on the builder threads, never where it's asked for.
+	/// Some AMD drivers incorrectly draw discarded fragments in fast-linked pipelines using OpDemoteToHelperInvocation or
+	/// OpKill with later derivatives.
+	/// Use an optimised initial link for these pipelines. Deferred draws link on builder threads.
 	/// </summary>
 	internal bool LinksDiscardsOptimised { get; set; }
 
@@ -1032,11 +1026,8 @@ public sealed unsafe partial class Device
 	static readonly bool linksAllOptimised = Environment.GetEnvironmentVariable( "BOREALIS_LINK_OPTIMISED" ) == "1";
 
 	/// <summary>
-	/// Whether a pipeline linked optimised at once (<see cref="LinksDiscardsOptimised"/>) is made whole instead, as its parts
-	/// aren't all made: an optimised link compiles the whole pipeline again after its parts were compiled, so making it
-	/// whole takes one compile where making the parts and linking them took two (each 3-10 s for a map's pixel shaders on an
-	/// RX 5700 XT with empty caches). Its parts are made only for pipelines that fast link them. <c>BOREALIS_DISCARD_WHOLE=0</c>
-	/// links it from parts, to compare.
+	/// Build a pipeline whole when it needs an optimised initial link and its parts are missing, to avoid compiling it twice.
+	/// <c>BOREALIS_DISCARD_WHOLE=0</c> forces a link from parts.
 	/// </summary>
 	bool MakesWholeAtOnce( in GraphicsPipelineInfo info, ulong layout ) => makesWholeAtOnce && UsesLibraries( info ) && !linksAllOptimised && LinksOptimisedAtOnce( info ) && !PartsReady( info, layout );
 
@@ -1073,17 +1064,12 @@ public sealed unsafe partial class Device
 
 	static readonly bool optimiseLinksByDefault = Environment.GetEnvironmentVariable( "BOREALIS_OPTIMISED_LINKS" ) != "0";
 
-	/// <summary>
-	/// Whether fast links are replaced by optimised ones; <c>BOREALIS_OPTIMISED_LINKS=0</c> keeps the fast ones, to compare,
-	/// and tests turn it off to check what a pipeline draws before its optimised link is in.
-	/// </summary>
+	/// <summary>Replace fast links in the background. <c>BOREALIS_OPTIMISED_LINKS=0</c> disables replacement.</summary>
 	internal bool OptimisesLinks { get; set; } = optimiseLinksByDefault;
 
 	/// <summary>
-	/// Keep the optimised links (<see cref="OptimisesLinks"/>) from starting while it's set: the host sets it behind a loading
-	/// screen, where they're for the frames after it and take processors from the pipelines and shaders the load waits for
-	/// (a cold load of Flatgrass on an RX 5700 XT made 28 of them in its last 10 s, 35 s of processor time). A fast link draws
-	/// the same meanwhile. One already being made finishes. Set every frame; the lock only when it changes.
+	/// Pause new optimised links during loading to leave builders available for pipelines needed by draws. Links already
+	/// in progress finish.
 	/// </summary>
 	public bool HoldOptimisedLinks
 	{

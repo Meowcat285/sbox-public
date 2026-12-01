@@ -9,9 +9,8 @@ public sealed class DeviceOptions
 	public string ApplicationName { get; init; } = "Borealis";
 
 	/// <summary>
-	/// The engine's name, which drivers and tools see. Drivers choose per-application profiles by these two names, and
-	/// a profile can change results: AMD's does trilinear filtering differently for Source 2's names (<c>Sbox</c>,
-	/// <c>Source2</c>) than for others.
+	/// Engine name exposed to drivers and tools. Drivers use it with <see cref="ApplicationName"/> to select profiles
+	/// that can affect rendering, including AMD trilinear filtering.
 	/// </summary>
 	public string EngineName { get; init; } = "Borealis";
 
@@ -25,87 +24,76 @@ public sealed class DeviceOptions
 	/// </summary>
 	public bool SynchronizationValidation { get; init; }
 
-	/// <summary>
-	/// With <see cref="Validation"/>, also report the layer's best practices checks (as warnings), for
-	/// tests that hold what a device makes to them.
-	/// </summary>
+	/// <summary>Enable best-practices warnings in the validation layer.</summary>
 	internal bool BestPracticesValidation { get; init; }
 
 	/// <summary>
-	/// With <see cref="Validation"/>, also instrument shaders to check on the GPU what they read: descriptors indexed out of
-	/// range, never written or whose resource is gone, and out-of-bounds buffer accesses. Much slower; for tests.
+	/// Instrument shaders to detect invalid descriptor and buffer accesses on the GPU. Requires <see cref="Validation"/>
+	/// and adds execution overhead.
 	/// </summary>
 	public bool GpuAssistedValidation { get; init; }
 
 	/// <summary>
-	/// With <see cref="GpuAssistedValidation"/>, check each descriptor a shader reads in the shader itself (index in range,
-	/// written, resource alive) and buffer accesses through descriptors. Off, the descriptors shaders read are still noted on
-	/// the GPU and checked on the CPU after the submission (never written, resource gone), with no lookups of the layer's own
-	/// in the shader: on RDNA4 (driver 26.11) those lookups make the GPU reset, so tests of sampled bindless reads turn
-	/// them off. On by default.
+	/// Check descriptor indices, resource lifetime and buffer bounds in shaders during GPU-assisted validation.
+	/// Disabling this avoids driver resets on some AMD GPUs while retaining post-submission checks of recorded descriptor accesses.
 	/// </summary>
 	public bool GpuAssistedDescriptorChecks { get; init; } = true;
 
 	/// <summary>
-	/// Write progress markers (VK_AMD_buffer_marker, when the device has it) into host memory at each list's start and end,
-	/// so a report after the device is lost shows how far the GPU got in each list
-	/// (<see cref="Device.DescribeRecentSubmissions"/>); with <see cref="PassProgressMarkers"/>, at every label too.
+	/// Write host-visible list start and end markers using VK_AMD_buffer_marker where supported.
+	/// <see cref="Device.DescribeRecentSubmissions"/> uses them to locate a GPU stall.
 	/// </summary>
 	public bool ProgressMarkers { get; init; }
 
 	/// <summary>
-	/// With <see cref="ProgressMarkers"/>, a marker at either end of every label (each pass) as well, so the report names the
-	/// pass the GPU stopped in. Off by default: two markers per pass cost ~0.02 ms of CPU a frame.
+	/// With <see cref="ProgressMarkers"/>, mark the start and end of each label to identify a stalled pass. Disabled by
+	/// default.
 	/// </summary>
 	public bool PassProgressMarkers { get; init; }
 
 	/// <summary>
-	/// Where the device's crash diagnostics go: tags and breadcrumbs for the next report as things fail (an allocation, the
-	/// device lost), and a report sent when the device is lost (<see cref="Device.ReportLoss"/>) or can't be made. Null
-	/// sends nothing.
+	/// Receives diagnostic tags and breadcrumbs, startup failures and device-loss reports. Null disables reporting.
 	/// </summary>
 	public ICrashReporter CrashReporter { get; init; }
 
-	/// <summary>For tests: every GPU is turned down, as one without what Borealis.Gpu needs would be.</summary>
+	/// <summary>Simulate startup with no compatible adapter.</summary>
 	internal bool RejectAdaptersForTests { get; init; }
 
 	/// <summary>
-	/// Extra GPU crash instrumentation, as native's <c>-gpu_diagnostics</c>: NVIDIA Aftermath's shader debug information,
-	/// resource tracking and automatic checkpoints (VK_NV_device_diagnostics_config), which cost CPU time as lists are
-	/// recorded and pipelines made. Aftermath's crash dumps and the progress markers don't need it.
+	/// Enable Aftermath shader debug information, resource tracking and automatic checkpoints through
+	/// VK_NV_device_diagnostics_config.
+	/// Crash dumps and progress markers work independently.
 	/// </summary>
 	public bool GpuDiagnostics { get; init; }
 
 	/// <summary>
-	/// The folder crash dumps are written under, as native wrote them under the game folder: the driver's fault data in
-	/// <c>gpu_crash_dumps</c>, Aftermath's dumps in <c>aftermath_dumps</c>. Null writes none.
+	/// Root folder for driver fault data in <c>gpu_crash_dumps</c> and Aftermath data in <c>aftermath_dumps</c>. Null
+	/// disables dump files.
 	/// </summary>
 	public string CrashDumpFolder { get; init; }
 
 	/// <summary>
-	/// Watch the frames from a thread of the device's own: one that goes on over a second is noted (where the frame thread
-	/// was in the device, how far each queue had got) among a loss report's events and in a warning when it ends, so a GPU
-	/// timeout that comes while the frame thread waits on the driver says where it waited.
+	/// Monitor frame progress on a dedicated thread. For frames over one second, record the frame thread's device call
+	/// and queue progress and warn when the frame ends.
 	/// </summary>
 	public bool HangWatch { get; init; }
 
 	/// <summary>
-	/// Keep the driver's statistics for each pipeline's shaders (VK_KHR_pipeline_executable_properties, when the device
-	/// has it): registers, spills, wave size and the like, in <see cref="Device.ShaderStatistics"/>. For measuring.
+	/// Collect per-executable shader statistics in <see cref="Device.ShaderStatistics"/> when
+	/// VK_KHR_pipeline_executable_properties is available.
 	/// </summary>
 	public bool ShaderStatistics { get; init; }
 
 	/// <summary>
-	/// An artificial video memory budget in bytes, or 0 for the driver's: device-local allocations past it fail as they would
-	/// when video memory is full, so a run can be tried out of memory on any machine (textures and geometry go to system
-	/// memory and streaming drops detail). From <c>-borealisgpu-vrambudget &lt;MiB&gt;</c> or <c>BOREALIS_GPU_MEMORY_BUDGET</c> (MiB).
+	/// Artificial video memory budget in bytes for exercising allocation failures and system-memory fallback. Zero uses
+	/// the driver's budget.
+	/// <c>-borealisgpu-vrambudget &lt;MiB&gt;</c> and <c>BOREALIS_GPU_MEMORY_BUDGET</c> specify the budget in MiB.
 	/// </summary>
 	public long MemoryBudgetBytes { get; init; } = MemoryBudgetSwitch();
 
 	/// <summary>
-	/// Note each buffer's GPU address range (Vulkan 1.2's buffer device addresses), so the device-loss report names the
-	/// buffer a fault address lies in, or lay in before it was freed: drivers' address binding reports name only images.
-	/// For device-loss hunts. From <c>-borealisgpu-bufferaddresses</c> or <c>BOREALIS_GPU_BUFFER_ADDRESSES=1</c>.
+	/// Track GPU addresses of live and recently freed buffers for device-loss reports when drivers only report image bindings.
+	/// Enable with <c>-borealisgpu-bufferaddresses</c> or <c>BOREALIS_GPU_BUFFER_ADDRESSES=1</c>.
 	/// </summary>
 	public bool BufferAddresses { get; init; } = Environment.GetCommandLineArgs().Contains( "-borealisgpu-bufferaddresses", StringComparer.OrdinalIgnoreCase )
 		|| Environment.GetEnvironmentVariable( "BOREALIS_GPU_BUFFER_ADDRESSES" ) == "1";
@@ -141,24 +129,23 @@ public sealed class DeviceOptions
 	public bool MeshShaders { get; init; } = true;
 
 	/// <summary>
-	/// Use update-after-bind for the bindless table's storage buffers where the device has it; off makes the device as one
-	/// without it, so tests reach the fallback (<see cref="BindlessTable"/>'s raw buffers updated while unused instead).
+	/// Allow update-after-bind for bindless storage buffers when supported. Disable to exercise the update-while-unused
+	/// fallback.
 	/// </summary>
 	internal bool StorageBufferUpdateAfterBind { get; init; } = true;
 
 	/// <summary>
-	/// Link graphics pipelines from parts (VK_EXT_graphics_pipeline_library) where the device links them fast; off makes
-	/// each pipeline whole. See <see cref="DeviceCapabilities.PipelineLibraries"/>. Off by default when the process has the
-	/// <c>-no-pipeline-library</c> switch or <c>BOREALIS_PIPELINE_LIBRARY=0</c>, for comparisons.
-	/// Off on NVIDIA until its linked pipelines draw (<c>BOREALIS_PIPELINE_LIBRARY=1</c> turns them on there).
+	/// Use fast graphics pipeline libraries where supported. Disable with <c>-no-pipeline-library</c> or
+	/// <c>BOREALIS_PIPELINE_LIBRARY=0</c>.
+	/// NVIDIA drivers require an explicit <c>BOREALIS_PIPELINE_LIBRARY=1</c> opt-in.
 	/// </summary>
 	public bool PipelineLibraries { get; init; } = !Environment.GetCommandLineArgs().Contains( "-no-pipeline-library", StringComparer.OrdinalIgnoreCase )
 		&& Environment.GetEnvironmentVariable( "BOREALIS_PIPELINE_LIBRARY" ) != "0";
 
 	/// <summary>
-	/// Keep the pipeline parts pipelines linked in <c>pipeline-parts.txt</c> in <see cref="PipelineCacheFolder"/>, and make
-	/// them on the builder threads in the next run as soon as their shaders' modules are made (vertex input and output parts
-	/// when the device is). On unless <c>-no-part-manifest</c> or <c>BOREALIS_PART_MANIFEST=0</c>. Needs pipeline libraries.
+	/// Save linked parts in <c>pipeline-parts.txt</c> under <see cref="PipelineCacheFolder"/> and prebuild them as their
+	/// shaders become available next run.
+	/// Requires pipeline libraries. Disable with <c>-no-part-manifest</c> or <c>BOREALIS_PART_MANIFEST=0</c>.
 	/// </summary>
 	public bool PipelinePartManifest { get; init; } = !Environment.GetCommandLineArgs().Contains( "-no-part-manifest", StringComparer.OrdinalIgnoreCase )
 		&& Environment.GetEnvironmentVariable( "BOREALIS_PART_MANIFEST" ) != "0";
@@ -201,10 +188,7 @@ public sealed class DeviceOptions
 	/// <summary>Validation and driver messages. Called on any thread. Errors are also counted in <see cref="Device.ValidationErrors"/>.</summary>
 	public Action<DeviceMessage> Message { get; init; }
 
-	/// <summary>
-	/// Called with a module's SPIR-V hash on the thread that made it, before it queues the part manifest's parts for it. For
-	/// tests: holding the loader of the manifest's kept SPIR-V here opens the window between making a module and queuing.
-	/// </summary>
+	/// <summary>Test hook called after module creation and before its recorded parts are queued, on the creating thread.</summary>
 	internal Action<UInt128> QueueingRecordedParts { get; init; }
 }
 
@@ -248,7 +232,7 @@ public sealed class AdapterInfo
 	/// <summary>Whether it's a discrete GPU.</summary>
 	public bool Discrete { get; init; }
 
-	/// <summary>Whether it shares memory with the CPU (integrated, or the Deck's APU).</summary>
+	/// <summary>Whether the GPU shares system memory with the CPU.</summary>
 	public bool Integrated { get; init; }
 
 	/// <summary>Whether it's a software rasteriser (Lavapipe, SwiftShader).</summary>
@@ -264,8 +248,8 @@ public sealed class AdapterInfo
 	public ulong DeviceLocalBytes { get; init; }
 
 	/// <summary>
-	/// Whether it has device-local memory the host can't map (a memory type that's device-local and not host-visible). Every
-	/// GPU does; a software rasteriser's memory (Lavapipe's) is all host-visible.
+	/// Whether any device-local memory type is inaccessible to the host. Software rasterisers can expose only
+	/// host-visible memory.
 	/// </summary>
 	public bool HostHiddenMemory { get; init; }
 
@@ -292,8 +276,8 @@ public sealed class DeviceCapabilities
 	public bool DrawIndirectCount { get; init; }
 
 	/// <summary>
-	/// Whether the driver records a counted indirect draw as its maximum count of separate draws, so it costs what the most
-	/// it could draw would, not what the count draws (KosmicKrisp, <see cref="Device"/>'s <c>UnrollsCountedDraws</c>).
+	/// Whether the driver records one indirect draw per possible draw, making recording cost proportional to the maximum
+	/// draw count.
 	/// </summary>
 	public bool CountedDrawsUnrolled { get; init; }
 

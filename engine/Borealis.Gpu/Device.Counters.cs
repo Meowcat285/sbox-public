@@ -4,12 +4,10 @@ namespace Borealis.Gpu;
 
 public sealed partial class Device
 {
-	// Whether GPUPerfAPI was initialised for this device (DeviceOptions.GpuCounters), so its extensions go on
 	readonly bool countersPrepared;
 
 	/// <summary>
-	/// Hardware performance counters per GPU scope, where the device was made with <see cref="DeviceOptions.GpuCounters"/>
-	/// and GPUPerfAPI could open it; null otherwise.
+	/// Hardware counters for GPU scopes, or null if counters are disabled or GPUPerfAPI could not open the device.
 	/// </summary>
 	public GpuCounters Counters { get; private set; }
 

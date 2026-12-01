@@ -79,7 +79,7 @@ internal struct ViewRecord
 	public int BindlessIndex;
 	public int StorageIndex;
 
-	/// <summary>What it was made with, to make it again over a texture moved in place.</summary>
+	/// <summary>Retain the view description so it can be recreated after relocation.</summary>
 	public TextureViewInfo Info;
 }
 
@@ -122,7 +122,7 @@ internal struct PipelineRecord
 	/// <summary>A graphics pipeline's dynamic render state (<see cref="RenderStateBits"/>), set when it's bound.</summary>
 	public ulong RenderState;
 
-	/// <summary>The parts it was linked from, or null for a pipeline made whole.</summary>
+	/// <summary>Shared pipeline library parts, or null for a whole pipeline.</summary>
 	public LinkedParts Parts;
 
 	/// <summary>Its optimised link has replaced the fast one.</summary>
@@ -331,10 +331,10 @@ public sealed unsafe partial class Device
 	/// <summary>A buffer's size in bytes.</summary>
 	public long SizeOf( BufferHandle buffer ) => Get( buffer ).Size;
 
-	/// <summary>Bytes of one of a buffer's elements, as it was made with (<see cref="BufferInfo.Stride"/>); 0 where it didn't say.</summary>
+	/// <summary>Buffer element stride in bytes, or zero if unspecified.</summary>
 	public int StrideOf( BufferHandle buffer ) => Get( buffer ).Stride;
 
-	/// <summary>A buffer's name, as it was made with.</summary>
+	/// <summary>The name supplied at buffer creation.</summary>
 	public string NameOf( BufferHandle buffer ) => Get( buffer ).Name;
 
 	/// <summary>Whether a handle names a buffer that hasn't been destroyed.</summary>
@@ -492,9 +492,7 @@ public sealed unsafe partial class Device
 		return new TextureHandle( index, generation );
 	}
 
-	/// <summary>
-	/// Forget a swap chain image now: the swap chain waits for the GPU before it lets its images go.
-	/// </summary>
+	/// <summary>Release a swap chain image after the swap chain has waited for the GPU.</summary>
 	internal void RemoveExternalTexture( TextureHandle texture )
 	{
 		var record = Textures.Remove( texture.Index, texture.Generation );
@@ -662,7 +660,7 @@ public sealed unsafe partial class Device
 		return MakeView( record.Image, ViewType( info.Dimension ), format, aspect, (uint)info.BaseMip, mips, (uint)info.BaseLayer, layers, usage );
 	}
 
-	/// <summary>What a texture was created with.</summary>
+	/// <summary>The texture's creation parameters.</summary>
 	public TextureInfo InfoOf( TextureHandle texture ) => Get( texture ).Info;
 
 	/// <summary>Whether a handle names a texture that hasn't been destroyed.</summary>
@@ -754,12 +752,8 @@ public sealed unsafe partial class Device
 	}
 
 	/// <summary>
-	/// Copy <paramref name="mips"/> mips of a 2D texture, every layer, from <paramref name="sourceMip"/> on into another's
-	/// from <paramref name="destinationMip"/> on, on the GPU: a streamed texture's new image takes the mips its old one holds
-	/// rather than having them read and written again. The source is in <paramref name="layout"/> and is left in it; the
-	/// destination's mips go from undefined to <see cref="ImageLayout.ShaderRead"/>. Recorded with this thread's
-	/// <see cref="DeferUploads"/> scope when it has one, or submitted and waited for. Same format and layers, and the mips'
-	/// sizes must match. The bytes copied.
+	/// Copy matching 2D mips across all layers and return the bytes copied. Format, layer count and mip dimensions must match.
+	/// Preserve the source layout and transition destination mips from undefined to shader read. A <see cref="DeferUploads"/> scope batches the copy, otherwise it submits and waits.
 	/// </summary>
 	public long CopyMips( TextureHandle source, ImageLayout layout, int sourceMip, TextureHandle destination, int destinationMip, int mips )
 	{
@@ -856,16 +850,13 @@ public sealed unsafe partial class Device
 	float requestedAnisotropyLimit = float.MaxValue;
 	float requestedGlobalMipBias;
 
-	/// <summary>
-	/// The most anisotropy any sampler filters with: the player's setting (native's <c>r_max_anisotropy</c>), unlimited
-	/// (the device's own maximum) until it's set. Change it with <see cref="SetAnisotropyLimit"/>.
-	/// </summary>
+	/// <summary>Sampler anisotropy cap, initially <see cref="float.MaxValue"/>. Sampler creation also applies the hardware limit.</summary>
 	public float AnisotropyLimit { get; private set; } = float.MaxValue;
 
 	/// <summary>
-	/// Limit every sampler's anisotropy, as native clamps each anisotropic sampler to <c>r_max_anisotropy</c>. Samplers made
-	/// anisotropic are remade in place: their handles and bindless slots stay, and the persistent sets that bind them are
-	/// rewritten. Waits for the GPU to go idle; if the device gate is busy, retries at the next <see cref="BeginFrame"/>.
+	/// Clamp anisotropy for existing and future samplers. Existing samplers keep their handles and slots as their
+	/// bindings are rewritten.
+	/// Waits for GPU idle and retries at <see cref="BeginFrame"/> if the device gate is busy.
 	/// </summary>
 	public void SetAnisotropyLimit( float limit )
 	{
@@ -876,10 +867,9 @@ public sealed unsafe partial class Device
 	}
 
 	/// <summary>
-	/// A mip bias added to each anisotropic sampler's own, as native's render device adds its global texture mip bias: not
-	/// to comparison samplers, nor those made with <see cref="SamplerInfo.FixedMipBias"/>. 0 until it's set. The temporal
-	/// upscalers set it while they run (<c>log2( scale ) - 1</c>), so textures keep the display size's detail. Change it with
-	/// <see cref="SetGlobalMipBias"/>.
+	/// Bias added to anisotropic material samplers, except comparison samplers and those with
+	/// <see cref="SamplerInfo.FixedMipBias"/>.
+	/// Temporal upscalers set it with <see cref="SetGlobalMipBias"/> to preserve texture detail at display resolution.
 	/// </summary>
 	public float GlobalMipBias { get; private set; }
 
@@ -918,8 +908,7 @@ public sealed unsafe partial class Device
 		}
 	}
 
-	// Anisotropic samplers only, as native's: those are the material textures'. Vulkan adds a sampler's bias to explicit-LOD
-	// reads too, and those (probes, environment maps, blur chains) sample through linear or point samplers.
+	// Vulkan also applies sampler bias to explicit LOD reads. Restrict global bias to the anisotropic samplers used for material textures.
 	static bool TakesGlobalMipBias( in SamplerInfo info ) => info.MaxAnisotropy > 1 && info.Compare == CompareFunction.Never && !info.FixedMipBias;
 
 	// Every anisotropic sampler remade in place, or only those the global mip bias reaches
@@ -1067,10 +1056,8 @@ public sealed unsafe partial class Device
 	}
 
 	/// <summary>
-	/// The pipeline layout of pipelines with these sets. With graphics pipeline libraries enabled, graphics layouts use
-	/// <c>VK_PIPELINE_LAYOUT_CREATE_INDEPENDENT_SETS_BIT_EXT</c> even for pipelines made whole: AMD's driver read push
-	/// constants wrong otherwise. Vulkan forbids the flag for compute pipelines. Push constants are visible to
-	/// <see cref="ComputePushStages"/> in compute layouts and to <see cref="StageAll"/> in graphics ones.
+	/// Graphics layouts need independent sets when pipeline libraries are enabled, even for whole pipelines,
+	/// because AMD drivers otherwise misread push constants. Vulkan forbids that flag on compute layouts.
 	/// </summary>
 	internal ulong PipelineLayout( BindingLayoutHandle[] sets, bool graphics )
 	{
@@ -1389,16 +1376,14 @@ public sealed unsafe partial class Device
 	readonly List<Garbage> due = new();
 
 	/// <summary>
-	/// Free something once the GPU has finished the frame it was destroyed in: every list of the frame, those still
-	/// recording or held for a later submission as well as those submitted, since any of them may use it. A frame's lists
-	/// all have their timeline values once <see cref="BeginFrame"/> has flushed them, so it's tagged then.
+	/// Tag retired objects after flushing the frame so the timeline values cover lists still recording or held for later
+	/// submission.
 	/// </summary>
 	internal void Defer( Action free )
 	{
 		lock ( garbage ) destroyedThisFrame.Add( new Garbage( free ) );
 	}
 
-	// As Defer, a resource by its record
 	void Defer( in Garbage item )
 	{
 		var bytes = item.MemoryBytes;
@@ -1411,16 +1396,10 @@ public sealed unsafe partial class Device
 	/// <summary>Retired resources freed at once that leave a breadcrumb (<see cref="Breadcrumb"/>): a bulk unload's, not a frame's few.</summary>
 	const int BulkFreeBreadcrumb = 64;
 
-	/// <summary>
-	/// An allocation's bytes if its memory type is device-local, mapped or not (an integrated GPU's memory, host-visible
-	/// video memory); 0 for system memory. What <see cref="RetiringBytes"/> and the replacements' bytes count.
-	/// </summary>
+	/// <summary>Device-local bytes, including host-visible device memory. System memory contributes zero.</summary>
 	internal static long VideoBytes( in Allocation memory ) => memory.Block is { DeviceLocal: true } ? (long)memory.Size : 0;
 
-	/// <summary>
-	/// Bytes of device-local memory (<see cref="VideoBytes"/>) held by buffers and textures destroyed and not freed yet: waiting for the GPU to
-	/// finish the frames that may use them. Memory a load or a stream's swap has let go of but can't reuse yet.
-	/// </summary>
+	/// <summary>Device-local bytes held by retired resources until their last GPU work finishes.</summary>
 	public long RetiringBytes => Interlocked.Read( ref retiringBytes );
 
 	/// <summary>Return a persistent binding set to its layout's free list once the GPU is done with it, as <see cref="Defer(Action)"/>.</summary>
@@ -1453,7 +1432,7 @@ public sealed unsafe partial class Device
 
 		lock ( due )
 		{
-			// One pass: what's due goes, what isn't moves down over it (a bulk unload frees tens of thousands at once)
+			// Compact pending entries in place during bulk unloads.
 			lock ( garbage )
 			{
 				var kept = 0;

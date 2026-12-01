@@ -3,26 +3,23 @@ using System.Threading;
 namespace Borealis.Gpu;
 
 /// <summary>
-/// Leases workers off the frame hold on the device (meshlet and LOD builds, a backend's reads and the views' resources it
-/// makes ahead): <see cref="Dispose"/> takes no new ones, waits a while for those held, and when one is still held after
-/// <see cref="WorkerWaitMilliseconds"/> leaves the device's teardown to the last <see cref="EndLease"/>, so a worker that
-/// resumes late still calls into a live device rather than one that's gone.
+/// Worker leases keep the device alive during background work. If disposal times out, the last worker to release its
+/// lease tears down the device.
 /// </summary>
 public sealed partial class Device
 {
-	// Guards the leases; pulsed as the last goes, for Dispose's wait
 	readonly object leaseLock = new();
 	int leases;
 	bool leasesClosed, teardownDeferred;
 	volatile bool tornDown;
 
 	/// <summary>
-	/// How long <see cref="Dispose"/> waits for leases still held (<see cref="TryLease"/>) before it leaves the teardown to the
-	/// last one let go (10 s).
+	/// Milliseconds <see cref="Dispose"/> waits before handing teardown to the last worker holding a lease. Defaults to
+	/// 10 seconds.
 	/// </summary>
 	public int WorkerWaitMilliseconds { get; set; } = 10_000;
 
-	/// <summary>Leases held now (<see cref="TryLease"/>), for reports and tests.</summary>
+	/// <summary>Number of outstanding worker leases.</summary>
 	public int Leases
 	{
 		get
@@ -35,8 +32,8 @@ public sealed partial class Device
 	public bool IsTornDown => tornDown;
 
 	/// <summary>
-	/// A lease on the device for a worker about to call into it: true, and the device stays alive until the matching
-	/// <see cref="EndLease"/>; false once <see cref="Dispose"/> has begun, and the worker must not call into it.
+	/// Acquire a worker lease that keeps the device alive until <see cref="EndLease"/>. If disposal has closed the
+	/// device, return false and the worker must skip device calls.
 	/// </summary>
 	public bool TryLease()
 	{
@@ -48,10 +45,7 @@ public sealed partial class Device
 		}
 	}
 
-	/// <summary>
-	/// Let a lease from <see cref="TryLease"/> go. The last one let go after <see cref="Dispose"/> gave up waiting tears the
-	/// device down, on this thread.
-	/// </summary>
+	/// <summary>Release a worker lease. If disposal timed out, the last worker tears down the device on its own thread.</summary>
 	public void EndLease()
 	{
 		lock ( leaseLock )
@@ -66,10 +60,7 @@ public sealed partial class Device
 		Teardown();
 	}
 
-	/// <summary>
-	/// At the start of <see cref="Dispose"/>: no new leases, and the held ones waited for at most
-	/// <see cref="WorkerWaitMilliseconds"/>; true to tear down now, false when the last one let go does it.
-	/// </summary>
+	/// <summary>Close admission and wait for outstanding leases. Return false if the last worker must perform teardown.</summary>
 	bool CloseLeases()
 	{
 		lock ( leaseLock )

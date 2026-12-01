@@ -4,8 +4,8 @@ using System.Threading;
 namespace Borealis.Gpu;
 
 /// <summary>
-/// What a thread waited on the CPU for the GPU for, besides a frame waiting for its slot (<see cref="Device.FrameSlotWaitTicks"/>):
-/// time that isn't spent making or uploading anything, kept apart from the upload budgets' time.
+/// Reasons for CPU waits on GPU work. Frame slot waits are tracked separately in
+/// <see cref="Device.FrameSlotWaitTicks"/>.
 /// </summary>
 public enum QueueWaitReason
 {
@@ -34,16 +34,13 @@ public sealed partial class Device
 	readonly long[] queueWaitTicks = new long[QueueWaitReasons];
 	readonly long[] queueWaitCounts = new long[QueueWaitReasons];
 
-	/// <summary>
-	/// <see cref="Stopwatch"/> ticks threads have spent waiting for the GPU for <paramref name="reason"/>, added up. Take the
-	/// difference over a run of frames.
-	/// </summary>
+	/// <summary>Cumulative <see cref="Stopwatch"/> ticks spent waiting for <paramref name="reason"/> across threads.</summary>
 	public long QueueWaitTicksFor( QueueWaitReason reason ) => Interlocked.Read( ref queueWaitTicks[(int)reason] );
 
-	/// <summary>Waits for <paramref name="reason"/> that found the GPU not there yet, so far: one for each queue that blocked.</summary>
+	/// <summary>Number of queue waits for <paramref name="reason"/> that blocked the caller.</summary>
 	public long QueueWaitsFor( QueueWaitReason reason ) => Interlocked.Read( ref queueWaitCounts[(int)reason] );
 
-	/// <summary>Every <see cref="QueueWaitTicksFor"/> added up but <see cref="QueueWaitReason.Present"/>'s (pacing): the stalls.</summary>
+	/// <summary>Queue wait time in ticks, excluding presentation pacing and frame-slot waits.</summary>
 	public long QueueWaitTicks
 	{
 		get
@@ -58,7 +55,6 @@ public sealed partial class Device
 		}
 	}
 
-	/// <summary>Add a wait's ticks (what <see cref="DeviceQueue.Wait"/> returned) to <paramref name="reason"/>.</summary>
 	void Waited( QueueWaitReason reason, long ticks )
 	{
 		if ( ticks <= 0 ) return;
@@ -67,9 +63,7 @@ public sealed partial class Device
 	}
 
 	/// <summary>
-	/// Wait for everything submitted to both queues, counted as <paramref name="reason"/>. Whether the GPU is seen to have
-	/// finished it: false once the device is lost, by the driver or a host timeout (<see cref="IsHung"/>), when what was
-	/// submitted may still be running, so nothing it may read can change.
+	/// Wait for both queues' submitted work. Return false on device loss, when a host timeout may leave resources in use.
 	/// </summary>
 	bool WaitSubmitted( QueueWaitReason reason )
 	{
@@ -80,9 +74,8 @@ public sealed partial class Device
 	}
 
 	/// <summary>
-	/// Whether the GPU is seen to have reached <paramref name="point"/> on a device that's still there. Lost is asked after
-	/// the timeline is read, as reading it can find the device lost (the timeline past what was submitted) and give the
-	/// point as reached.
+	/// Check for device loss after reading the timeline because the query itself can detect a loss and report the point
+	/// as reached.
 	/// </summary>
 	internal bool SeenToFinish( SyncPoint point ) => IsComplete( point ) && !IsLost;
 }

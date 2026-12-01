@@ -5,12 +5,7 @@ using System.Threading;
 
 namespace Borealis.Gpu;
 
-/// <summary>
-/// What a thread is doing in the driver, for a native crash on it: the crash reporter's per-thread context
-/// (<see cref="ICrashReporter.ThreadCrashContext"/>) holds the driver call and the shader it makes, which the report is
-/// tagged with (<c>vk_call</c>, <c>vk_shader</c>, <c>vk_layout_creating</c>) and, for a crash in the driver itself, grouped
-/// by, as native's renderer did around the same calls. Setting it is a few writes to memory: nothing is called per call.
-/// </summary>
+/// <summary>Records the active driver call and shader in thread-local crash context for native crash reports.</summary>
 public sealed unsafe partial class Device
 {
 	/// <summary>Native's <c>ErrorReports::GraphicsCrashContext_t</c>.</summary>
@@ -28,7 +23,7 @@ public sealed unsafe partial class Device
 	int* layoutCreates;
 	bool layoutCreatesAsked;
 
-	/// <summary>The calling thread's crash context, asked of the crash reporter once per thread; null without one.</summary>
+	/// <summary>Cache the reporter's native context per thread.</summary>
 	GraphicsCrashContext* ThreadCrashContext()
 	{
 		if ( crashReporter is null ) return null;
@@ -41,7 +36,6 @@ public sealed unsafe partial class Device
 		return threadCrashContext;
 	}
 
-	/// <summary>While a driver call runs: a native crash report on this thread names it and what it makes.</summary>
 	internal readonly ref struct CrashScope( GraphicsCrashContext* context, byte* outer )
 	{
 		public void Dispose()
@@ -53,8 +47,7 @@ public sealed unsafe partial class Device
 	}
 
 	/// <summary>
-	/// Note this thread is in driver call <paramref name="call"/> (a UTF-8 literal, which lives as long as the process),
-	/// making <paramref name="shader"/>, until the scope ends.
+	/// Record the driver call and shader until the scope ends. The call name must be a process-lifetime UTF-8 literal.
 	/// </summary>
 	internal CrashScope InCall( ReadOnlySpan<byte> call, string shader = null )
 	{
@@ -68,7 +61,9 @@ public sealed unsafe partial class Device
 		return new CrashScope( context, outer );
 	}
 
-	/// <summary>While a pipeline layout is made, on any thread: counted for <c>vk_layout_creating</c> (some drivers crash making pipelines alongside one).</summary>
+	/// <summary>
+	/// Count concurrent layout creation for crash reports. Some drivers fail when pipeline and layout creation overlap.
+	/// </summary>
 	internal readonly ref struct LayoutScope( int* count )
 	{
 		public void Dispose()
@@ -91,13 +86,7 @@ public sealed unsafe partial class Device
 		return new LayoutScope( layoutCreates );
 	}
 
-	/// <summary>The adapter in the crash reports: <c>gpu_vendor</c> as native named vendors.</summary>
-	void ReportAdapter()
-	{
-		crashReporter?.SetTag( "gpu_vendor", VendorTag( Adapter.VendorId ) );
-	}
-
-	/// <summary>Native's <c>gpu_vendor</c> tag for a PCI vendor ID.</summary>
+	/// <summary>The crash reporter's <c>gpu_vendor</c> tag for a PCI vendor ID.</summary>
 	public static string VendorTag( uint vendorId ) => vendorId switch
 	{
 		0x10DE => "nvidia",
@@ -109,10 +98,8 @@ public sealed unsafe partial class Device
 	};
 
 	/// <summary>
-	/// Send a startup failure's report: the tags <c>gpu_startup_failure</c> (the stage), <c>gpu_vendor</c>,
-	/// <c>gpu_device_id</c> and <c>gpu_driver</c> of the first GPU looked at, every GPU and what it lacked as a
-	/// <c>gpu_startup</c> breadcrumb, and, unless <paramref name="send"/> is off, the fingerprint <c>gpu_startup</c>, stage,
-	/// what the first lacked, and the report itself.
+	/// Record each adapter's startup problem and tag the first adapter. Set <paramref name="send"/> to send a report
+	/// grouped by stage and missing capability.
 	/// </summary>
 	public static void ReportStartupFailure( string stage, string message, IReadOnlyList<GpuAdapterProblem> adapters, ICrashReporter reporter, bool send = true )
 	{
@@ -126,20 +113,14 @@ public sealed unsafe partial class Device
 		reporter.SetTag( "gpu_device_id", first is null ? null : $"0x{first.VendorId:X4}:0x{first.DeviceId:X4}" );
 		reporter.SetTag( "gpu_driver", first?.DriverVersion );
 
-		// Grouped by what was missing, not by each GPU's name and driver
 		if ( !send ) return;
 		reporter.SetFingerprint( "gpu_startup", stage, MissingKey( first?.Missing ?? message ) );
 		reporter.Send( $"Borealis.Gpu couldn't start ({stage}): {(first is null ? message : $"{first.Name}: {first.Missing}")}" );
 	}
 
-	/// <summary>What was missing without the numbers that vary between GPUs and drivers: "binds 16 storage buffers" as "binds N storage buffers".</summary>
+	/// <summary>Normalize device-specific limits so equivalent startup failures group together.</summary>
 	static string MissingKey( string missing ) => System.Text.RegularExpressions.Regex.Replace( missing ?? "", @"\b\d+\b", "N" );
 
-	/// <summary>
-	/// Every handle pool tells the crash reports of a destroyed resource used, as native's fatal for a stale render
-	/// resource did: the tag <c>render_resource_stale</c> (the resource's kind) and a <c>render_resource</c> breadcrumb. The
-	/// call still throws, as before.
-	/// </summary>
 	void WatchStaleHandles()
 	{
 		if ( crashReporter is null ) return;
@@ -152,10 +133,6 @@ public sealed unsafe partial class Device
 		crashReporter.Breadcrumb( "render_resource", text );
 	}
 
-	/// <summary>
-	/// A command list used when it isn't recording (<paramref name="state"/>: submitted, or freed when it was discarded): the
-	/// tag <c>vk_cmdbuf_corrupt</c> and a <c>vk_cmdbuf</c> breadcrumb, as native's command buffer canary set them.
-	/// </summary>
 	internal void CommandListMisused( string name, string state )
 	{
 		if ( crashReporter is null ) return;
@@ -165,11 +142,7 @@ public sealed unsafe partial class Device
 
 	int texturesOutOfSpace;
 
-	/// <summary>
-	/// The bindless table has no texture slot left, which native met as its texture manager out of texture IDs: once, a
-	/// report grouped as native's (<c>texture_manager_out_of_space</c>) naming the largest groups of textures alive by the
-	/// folder of their names, so what filled it shows. The texture still fails to be made, as before.
-	/// </summary>
+	/// <summary>Report bindless texture slot exhaustion once and list the largest groups of live textures in the message.</summary>
 	internal string TexturesOutOfSpace( string problem )
 	{
 		var groups = new Dictionary<string, int>();
@@ -191,7 +164,7 @@ public sealed unsafe partial class Device
 			reporter.SetFingerprint( "texture_manager_out_of_space" );
 			reporter.Send( text, exiting: false );
 
-			// The process goes on: what it reports next groups by its own stack again
+			// Restore default grouping for subsequent reports.
 			reporter.SetFingerprint( null );
 		}
 
