@@ -272,7 +272,8 @@ public sealed partial class BackendDevice
 	/// (<see cref="TextureStreamer.Loading"/>). A map's models are then made before its first frame, as native makes them in
 	/// its load, rather than over the seconds after it. As a load starts, its meshes start new geometry pages
 	/// (<see cref="GpuDrivenTables.StartNewPages"/>), so they go with it, and the compute pipelines its first frames make
-	/// whatever the map are queued (<see cref="QueueLoadPipelines"/>).
+	/// whatever the map are queued (<see cref="QueueLoadPipelines"/>). Optimised links wait for it to end
+	/// (<see cref="Borealis.Gpu.Device.HoldOptimisedLinks"/>): the fast links draw the same meanwhile.
 	/// </summary>
 	public bool Loading
 	{
@@ -293,6 +294,7 @@ public sealed partial class BackendDevice
 			if ( streamer is { } textures ) textures.Loading = value;
 			Gpu.HoldRelocation = value;
 			Gpu.BuildersYield = !value;
+			Gpu.HoldOptimisedLinks = value;
 			Sandbox.ShaderCompiler.Slang.SlangWorkers.Yield = !value;
 		}
 	}

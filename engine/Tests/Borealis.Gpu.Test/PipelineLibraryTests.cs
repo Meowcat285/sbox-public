@@ -330,6 +330,51 @@ public class PipelineLibraryTests : GpuTest
 	}
 
 	/// <summary>
+	/// The builders take the pending pipeline a draw skipped most recently first (<see cref="Device.CountSkippedDraw"/>), the
+	/// oldest of the rest after it: a view drawn every frame goes before what one capture's face asked for. Before, they took
+	/// them as asked, and behind a cold Construct load's screen the HUD's pipeline waited 20 s behind an envmap capture's.
+	/// </summary>
+	[TestMethod]
+	public void BuildersTakeThePipelineDrawnMostRecentlyFirst()
+	{
+		var taken = new List<PipelineHandle>();
+		Device.SkipDrawsUntilReady = true;
+		Device.HoldBuilders = true;
+		Device.DeferredTaken = taken.Add;
+		try
+		{
+			var vs = Shader( "triangle.vs.spv" );
+			var ps = Shader( "triangle.ps.spv" );
+			var pipelines = new List<PipelineHandle>();
+			foreach ( var format in new[] { Format.RGBA8Unorm, Format.BGRA8Unorm, Format.RGBA16Float } )
+			{
+				var info = Triangle( vs, ps );
+				info.DepthFormat = Format.Unknown;
+				info.ColorFormats = [format];
+				info.CullMode = CullMode.Front;
+				info.SkipUntilReady = true;
+				info.Name = $"drawn most recently {format}";
+				pipelines.Add( Device.CreateGraphicsPipeline( info ) );
+			}
+
+			// The last asked for is drawn (and skipped) now
+			Device.CountSkippedDraw( pipelines[2] );
+			Device.HoldBuilders = false;
+			Assert.IsTrue( Device.WaitForPendingPipelines( TimeSpan.FromSeconds( 60 ) ) );
+			Assert.IsTrue( pipelines.All( Device.IsReady ), "all made" );
+			var mine = taken.Where( pipelines.Contains ).ToList();
+			Assert.AreEqual( 3, mine.Count );
+			Assert.AreEqual( pipelines[2], mine[0], "the one drawn first" );
+			Assert.AreEqual( pipelines[0], mine[1], "then the oldest" );
+		}
+		finally
+		{
+			Device.HoldBuilders = false;
+			Device.DeferredTaken = null;
+		}
+	}
+
+	/// <summary>
 	/// The builder threads run below normal priority while frames are watched (<see cref="Device.BuildersYield"/>), so the
 	/// threads making frames (the game's physics workers wait for each other) take a processor from them first, and at normal
 	/// priority behind a loading screen; builders already running change with it.
@@ -567,6 +612,74 @@ public class PipelineLibraryTests : GpuTest
 		finally
 		{
 			Device.LinksDiscardsOptimised = links;
+		}
+	}
+
+	/// <summary>
+	/// A guess at the parts of a pipeline linked optimised at once (<c>Device.LinksDiscardsOptimised</c>: its pixel shader
+	/// discards) isn't queued: the pipeline is made whole, or compiled again in its optimised link, so no guessed part would be
+	/// linked. A guess at one that fast links is made. Before, a cold Flatgrass load's guesses were 55 s of the builders'
+	/// processor time on an RX 5700 XT, 79 of 82 parts never linked.
+	/// </summary>
+	[TestMethod]
+	public void GuessesAtPipelinesLinkedOptimisedAtOnceAreSkipped()
+	{
+		RequireLibraries();
+		var links = Device.LinksDiscardsOptimised;
+		Device.LinksDiscardsOptimised = true;
+		try
+		{
+			// Whether a shader discards is read as its module is made
+			var vs = Shader( "triangle.vs.spv" );
+			var discarding = NoDepth( Triangle( vs, Shader( "discard.ps.spv" ) ) );
+			var skipped = Device.GuessesSkipped;
+			var parts = Device.PartCount;
+			Device.QueuePipelineParts( discarding, PipelineParts.PreRasterization | PipelineParts.FragmentShader, speculative: true );
+			Assert.IsTrue( Device.WaitForPendingPipelines( TimeSpan.FromSeconds( 60 ) ) );
+			Assert.AreEqual( skipped + 1, Device.GuessesSkipped, "the discarding one's guess skipped" );
+			Assert.AreEqual( parts, Device.PartCount, "no part made for it" );
+
+			// Constants no other test's parts have, so its parts are made here
+			var plain = NoDepth( Triangle( vs, Shader( "triangle.ps.spv" ) ) );
+			plain.VertexConstants = [new SpecializationConstant( 4242, 7 )];
+			plain.FragmentConstants = [new SpecializationConstant( 4242, 7 )];
+			var guessed = Device.PartGuesses.Made;
+			Device.QueuePipelineParts( plain, PipelineParts.PreRasterization | PipelineParts.FragmentShader, speculative: true );
+			Assert.IsTrue( Device.WaitForPendingPipelines( TimeSpan.FromSeconds( 60 ) ) );
+			Assert.AreEqual( skipped + 1, Device.GuessesSkipped );
+			Assert.AreEqual( guessed + 2, Device.PartGuesses.Made, "the fast-linking one's parts made" );
+		}
+		finally
+		{
+			Device.LinksDiscardsOptimised = links;
+		}
+	}
+
+	/// <summary>
+	/// Optimised links wait while they're held (<c>Device.HoldOptimisedLinks</c>, set behind a loading screen), the fast link
+	/// drawing meanwhile, and are made once they're let go. Behind a cold Flatgrass load's screen they took 35 s of the
+	/// processors from the pipelines the load waited for.
+	/// </summary>
+	[TestMethod]
+	public void OptimisedLinksWaitWhileHeld()
+	{
+		RequireLibraries();
+		var info = NoDepth( Triangle( Shader( "triangle.vs.spv" ), Shader( "triangle.ps.spv" ) ) );
+		info.Name = "held optimised link";
+		info.CullMode = CullMode.Front;
+		Device.HoldOptimisedLinks = true;
+		try
+		{
+			var pipeline = Device.CreateGraphicsPipeline( info );
+			Assert.IsFalse( Device.WaitForOptimisedPipelines( TimeSpan.FromSeconds( 2 ) ), "held" );
+			Assert.IsFalse( Device.IsOptimised( pipeline ), "the fast link draws meanwhile" );
+			Device.HoldOptimisedLinks = false;
+			Assert.IsTrue( Device.WaitForOptimisedPipelines( TimeSpan.FromSeconds( 60 ) ), "made once let go" );
+			Assert.IsTrue( Device.IsOptimised( pipeline ) );
+		}
+		finally
+		{
+			Device.HoldOptimisedLinks = false;
 		}
 	}
 

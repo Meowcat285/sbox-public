@@ -93,6 +93,69 @@ public class SlangWorkerTests
 	}
 
 	/// <summary>
+	/// A compile thread takes the oldest urgent job first, then the oldest background one that leads (a map's stages as its
+	/// package mounts, <see cref="CompilePriority.Leading"/>), then the oldest. Before, background jobs went in turn, and a
+	/// map mounted after its game compiled its stages behind the game's until the load's end.
+	/// </summary>
+	[TestMethod]
+	public void LeadingBackgroundJobsGoBeforeOtherBackgroundOnes()
+	{
+		static (Action Job, Action Cancel, CompilePriority Priority) Job( CompilePriority priority ) => (() => { }, () => { }, priority);
+		var older = CompilePriority.Background();
+		var leading = CompilePriority.Leading();
+		var later = CompilePriority.Background();
+		var jobs = new List<(Action Job, Action Cancel, CompilePriority Priority)> { Job( older ), Job( leading ), Job( later ) };
+		Assert.AreEqual( 1, SlangWorkers.Next( jobs ), "the leading one before an older background one" );
+		later.Urgent = true;
+		Assert.AreEqual( 2, SlangWorkers.Next( jobs ), "an urgent one before both" );
+		Assert.AreEqual( 0, SlangWorkers.Next( [Job( CompilePriority.Background() ), Job( CompilePriority.Background() )] ), "else the oldest" );
+		Assert.AreEqual( 1, SlangWorkers.Next( [Job( leading ), Job( null )] ), "a job of no priority is urgent" );
+	}
+
+	/// <summary>
+	/// Behind a loading screen (<see cref="SlangWorkers.Yield"/> off) a background job nothing waits for yet (a mount's) still
+	/// runs below normal priority, so it takes no processor from what the load waits for; once something comes to wait for it
+	/// (<see cref="CompilePriority.Urgent"/>) its thread is raised to normal while it runs. Before, every compile behind a
+	/// loading screen ran at normal priority: a cold Flatgrass load's 34 mount stages, which no draw had asked for, took 84 s
+	/// of the processors from the pipelines the load waited for.
+	/// </summary>
+	[TestMethod]
+	public void BackgroundCompilesStayBelowNormalBehindALoadingScreenUntilWaitedFor()
+	{
+		if ( !OperatingSystem.IsWindows() ) Assert.Inconclusive( "A thread's priority only moves on Windows" );
+		var was = SlangWorkers.Yield;
+		try
+		{
+			SlangWorkers.Yield = false;
+			var background = CompilePriority.Background();
+			Assert.AreEqual( ThreadPriority.BelowNormal, SlangWorkers.Run( () => Thread.CurrentThread.Priority, background ).WaitAsync( TimeSpan.FromSeconds( 30 ) ).GetAwaiter().GetResult(), "a background job below normal" );
+			Assert.AreEqual( ThreadPriority.Normal, SlangWorkers.Run( () => Thread.CurrentThread.Priority, null ).WaitAsync( TimeSpan.FromSeconds( 30 ) ).GetAwaiter().GetResult(), "an urgent job at normal" );
+
+			// A background job running when something comes to wait for it: raised
+			using var started = new ManualResetEventSlim();
+			using var raised = new ManualResetEventSlim();
+			var waitedFor = CompilePriority.Background();
+			var job = SlangWorkers.Run( () =>
+			{
+				var before = Thread.CurrentThread.Priority;
+				started.Set();
+				raised.Wait( TimeSpan.FromSeconds( 30 ) );
+				return (before, after: Thread.CurrentThread.Priority);
+			}, waitedFor );
+			Assert.IsTrue( started.Wait( TimeSpan.FromSeconds( 30 ) ) );
+			waitedFor.Urgent = true;
+			raised.Set();
+			var (before, after) = job.WaitAsync( TimeSpan.FromSeconds( 30 ) ).GetAwaiter().GetResult();
+			Assert.AreEqual( ThreadPriority.BelowNormal, before, "below normal while nothing waited for it" );
+			Assert.AreEqual( ThreadPriority.Normal, after, "raised once something waits for it" );
+		}
+		finally
+		{
+			SlangWorkers.Yield = was;
+		}
+	}
+
+	/// <summary>
 	/// Compile bursts with the threads going idle between them, so threads end and destroy sessions while the one left keeps
 	/// compiling. Slang keeps the session a thread made as that thread's current one (its thread-local AST builder, which
 	/// reflection reads), so a session destroyed by any other thread left its maker reflecting through freed memory: the

@@ -131,6 +131,12 @@ internal struct PipelineRecord
 	/// <summary>Workers are making it (<see cref="GraphicsPipelineInfo.SkipUntilReady"/>): <see cref="Pipeline"/> is 0 until then.</summary>
 	public bool Pending;
 
+	/// <summary>
+	/// One more than the device frame a draw last skipped it in while it was pending (<see cref="Device.CountSkippedDraw"/>), 0
+	/// for none: the builders take the pending pipeline drawn most recently first.
+	/// </summary>
+	public long LastSkipped;
+
 	/// <summary>Its name (its shader and variant), for the device-loss report's pipelines in flight.</summary>
 	public string Name;
 }

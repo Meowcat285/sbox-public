@@ -54,6 +54,46 @@ public class PackageShaderWarmupTests
 		}
 	}
 
+	/// <summary>
+	/// A map's item hands its maps over with its shaders (<c>maps/*.vpk</c>), so the device also compiles the stages static
+	/// world geometry draws with; other archives stay behind.
+	/// </summary>
+	[TestMethod]
+	public void MapMountHandsItsMapsOver()
+	{
+		var folder = Directory.CreateTempSubdirectory( "sbox-workshop-map-" ).FullName;
+		Directory.CreateDirectory( Path.Combine( folder, "shaders" ) );
+		Directory.CreateDirectory( Path.Combine( folder, "maps" ) );
+		Directory.CreateDirectory( Path.Combine( folder, "sounds" ) );
+		File.WriteAllText( Path.Combine( folder, "metadata.json" ), Json.Serialize( new WorkshopItemMetaData { Title = "A map", TypeName = "map", Meta = "{}" } ) );
+		File.WriteAllText( Path.Combine( folder, "shaders", "tree.shader_c" ), "compiled" );
+		File.WriteAllText( Path.Combine( folder, "maps", "island.vpk" ), "map" );
+		File.WriteAllText( Path.Combine( folder, "sounds", "ambience.vpk" ), "sounds" );
+
+		var previous = PackageShaderWarmup.Handler;
+		var handed = new List<IReadOnlyList<string>>();
+		WorkshopFileSystem mount = null;
+		try
+		{
+			PackageShaderWarmup.Handler = ( _, files ) =>
+			{
+				handed.Add( files );
+				return true;
+			};
+
+			AsyncPump.RunSynchronously( async () => mount = await WorkshopFileSystem.OpenInstalledAsync( 7103, folder, default ) );
+			Assert.AreEqual( 1, handed.Count );
+			var files = handed[0].Select( f => Path.GetFullPath( f ) ).Order().ToList();
+			CollectionAssert.AreEqual( new[] { Path.Combine( folder, "maps", "island.vpk" ), Path.Combine( folder, "shaders", "tree.shader_c" ) }.Select( Path.GetFullPath ).Order().ToList(), files, string.Join( "\n", files ) );
+		}
+		finally
+		{
+			PackageShaderWarmup.Handler = previous;
+			mount?.Dispose();
+			Directory.Delete( folder, true );
+		}
+	}
+
 	/// <summary>An item with no compiled shaders hands nothing over; materials alone don't need a device.</summary>
 	[TestMethod]
 	public void WorkshopMountWithoutShadersHandsNothingOver()
