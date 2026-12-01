@@ -143,9 +143,10 @@ internal sealed partial class BorealisGpuRenderBackend
 	/// <summary>
 	/// A model's draw call at one LOD on this device: its material, what it draws (its buffers bound so that native's first
 	/// index and base vertex find its triangles), and <see cref="Slot"/>, its place in its mesh, which picks its indirect
-	/// arguments; <see cref="Uncompressed"/> when its normals and tangents are plain.
+	/// arguments; <see cref="Uncompressed"/> when its normals and tangents are plain. A compiled file's draw keeps the mesh's
+	/// draw it was made from (<see cref="MeshDraw"/>, <see cref="FromMesh"/>), which a GPU-driven batch of it names.
 	/// </summary>
-	internal readonly record struct ModelDraw( Material Material, int Slot, GeometryDraw Geometry, bool Uncompressed );
+	internal readonly record struct ModelDraw( Material Material, int Slot, GeometryDraw Geometry, bool Uncompressed, Borealis.RenderMesh.Draw MeshDraw = default, bool FromMesh = false );
 
 	/// <summary>
 	/// A model's geometry at one LOD on this device. A model with a compiled file draws from the mesh Borealis's scene loads
@@ -168,6 +169,9 @@ internal sealed partial class BorealisGpuRenderBackend
 		/// </summary>
 		public Borealis.RenderMesh Source;
 		public int Revision;
+
+		/// <summary>The mesh a compiled file's draws are taken from, streamed or not (what GPU-driven batches of them name); null for one read back.</summary>
+		public Borealis.RenderMesh Mesh;
 		public System.Collections.Concurrent.ConcurrentQueue<Borealis.RenderMesh> ReleaseQueue;
 		int released;
 
@@ -288,13 +292,13 @@ internal sealed partial class BorealisGpuRenderBackend
 				First = draw.StartIndex,
 				Count = draw.IndexCount,
 				BaseVertex = native.BaseVertex,
-			}, geometry.UncompressedTangentFrame ) );
+			}, geometry.UncompressedTangentFrame, draw, true ) );
 		}
 
 		// Held for as long as the draws naming its buffers are kept
-		if ( !streamed ) return new ModelGeometry { Draws = [.. draws] };
+		if ( !streamed ) return new ModelGeometry { Draws = [.. draws], Mesh = mesh };
 		services.HoldModel( mesh );
-		return new ModelGeometry { Draws = [.. draws], Source = mesh, Revision = model.Revision, ReleaseQueue = releasedModelMeshes };
+		return new ModelGeometry { Draws = [.. draws], Source = mesh, Mesh = mesh, Revision = model.Revision, ReleaseQueue = releasedModelMeshes };
 	}
 
 	/// <summary>A model made at run time, its draws at a LOD read back from Source 2's buffers.</summary>
@@ -405,24 +409,7 @@ internal sealed partial class BorealisGpuRenderBackend
 		var census = CensusContext;
 		try
 		{
-			foreach ( var draw in geometry.Draws )
-			{
-				if ( draw.Material is null ) continue;
-
-				var before = census?.CensusMark() ?? default;
-				var (shader, surface) = PrepareDraw( draw.Material );
-				var lowered = LoweredForModel( attributes, transforms, draw.Uncompressed );
-				var drawn = draw.Geometry with
-				{
-					Instances = instances,
-					Arguments = arguments,
-					ArgumentsOffset = argumentsOffset + draw.Slot * 20L,
-					DrawCount = 1,
-				};
-				if ( surface is not null ) context.DrawSurface( surface, lowered, drawn );
-				else context.Draw( shader, lowered, drawn );
-				census?.CensusGameDraw( before, GameDrawKind( geometry, arguments ), surface is not null ? $"{surface.Name} (surface)" : shader?.Name, draw.Material.Name, instances, (long)(draw.Geometry.Count / 3) * instances, arguments.IsValid );
-			}
+			foreach ( var draw in geometry.Draws ) DrawModelDraw( geometry, draw, attributes, instances, arguments, argumentsOffset, transforms, census, arguments.IsValid ? null : GameDrawClassic );
 		}
 		finally
 		{
@@ -430,9 +417,36 @@ internal sealed partial class BorealisGpuRenderBackend
 		}
 	}
 
-	/// <summary>What a draw census calls game code's model draw: all draw the classic way, through the graphics context.</summary>
-	static string GameDrawKind( ModelGeometry geometry, BufferHandle arguments ) => geometry.Source is null ? "game draw: a model made in code (read back)"
-		: arguments.IsValid ? "game draw: a model with indirect arguments" : "game draw: a model (custom object or command list)";
+	/// <summary>
+	/// One of a model's draws the classic way, through the graphics context, with the instance ids bound; counted in a census
+	/// as <paramref name="kind"/>, or by <see cref="GameDrawKind"/> without one.
+	/// </summary>
+	void DrawModelDraw( ModelGeometry geometry, in ModelDraw draw, RenderAttributes attributes, int instances, BufferHandle arguments, long argumentsOffset, BufferHandle transforms, BackendContext census, string kind )
+	{
+		if ( draw.Material is null ) return;
+
+		var before = census?.CensusMark() ?? default;
+		var (shader, surface) = PrepareDraw( draw.Material );
+		var lowered = LoweredForModel( attributes, transforms, draw.Uncompressed );
+		var drawn = draw.Geometry with
+		{
+			Instances = instances,
+			Arguments = arguments,
+			ArgumentsOffset = argumentsOffset + draw.Slot * 20L,
+			DrawCount = 1,
+		};
+		if ( surface is not null ) context.DrawSurface( surface, lowered, drawn );
+		else context.Draw( shader, lowered, drawn );
+		census?.CensusGameDraw( before, kind ?? GameDrawKind( geometry, arguments ), surface is not null ? $"{surface.Name} (surface)" : shader?.Name, draw.Material.Name, instances, (long)(draw.Geometry.Count / 3) * instances, arguments.IsValid );
+	}
+
+	/// <summary>
+	/// What a draw census calls game code's model draw drawn the classic way: one made in code, one with indirect arguments,
+	/// or one where the block can't draw it GPU-driven (<see cref="TryQueueGameDraw"/>: outside a custom object's block, onto
+	/// another target, with game code's values on the block, a material the scene doesn't draw).
+	/// </summary>
+	static string GameDrawKind( ModelGeometry geometry, BufferHandle arguments ) => geometry.Mesh is null ? "game draw: a model made in code (read back)"
+		: arguments.IsValid ? "game draw: a model with indirect arguments" : "game draw: a model (not GPU-driven here)";
 
 	static readonly int TransformBufferId = AttributeIds.Of( "g_TransformBuffer" );
 	static readonly int UncompressedTangentFrameId = AttributeIds.Of( UncompressedTangentFrame );

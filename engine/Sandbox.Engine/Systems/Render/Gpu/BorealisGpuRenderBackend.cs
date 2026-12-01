@@ -1048,6 +1048,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		reusedBlockAttributes = null;
 		drawer.ReleasePass();
 		ReleaseModelAttributes();
+		ReleaseGameDrawSets();
 		ReleaseSheets();
 		// The last few materials looked up hold them past the leak check at shutdown
 		Array.Clear( nameKeys );
@@ -1167,6 +1168,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	{
 		try
 		{
+			FlushGameDraws();
 			context.FinishReadable();
 			if ( blockTimer >= 0 ) services.PassTimer?.End( list, blockTimer );
 			blockTimer = -1;
@@ -3034,7 +3036,18 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		}
 	}
 
-	GpuCommandList Recording => list ?? throw new InvalidOperationException( "Borealis.Gpu draws need a render block (Graphics.Scope.CreateOn)." );
+	/// <summary>
+	/// The block's list, for work about to record into it: game draws queued to go GPU-driven (<see cref="FlushGameDraws"/>)
+	/// go first, so everything lands in the order game code asked for it.
+	/// </summary>
+	GpuCommandList Recording
+	{
+		get
+		{
+			if ( queuedCount > 0 ) FlushGameDraws();
+			return list ?? throw new InvalidOperationException( "Borealis.Gpu draws need a render block (Graphics.Scope.CreateOn)." );
+		}
+	}
 
 	//
 	// Targets and viewport
@@ -3260,10 +3273,13 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	/// </summary>
 	public override void DrawModel( Model model, ReadOnlySpan<Transform> transforms, int? lodLevel, RenderAttributes attributes )
 	{
-		_ = Recording;
+		if ( list is null ) _ = Recording;
 		if ( transforms.IsEmpty ) return;
 		var geometry = GeometryOf( model, lodLevel ?? 0 );
 		if ( geometry.Draws.Length == 0 ) return;
+
+		// GPU-driven in a block that draws game draws that way (a custom object's), queued with the draws around it
+		if ( TryQueueGameDraw( geometry, transforms, attributes ) ) return;
 
 		var (buffer, ids) = UploadTransforms( transforms );
 		if ( CullView is { } view && DrawCulled( model, geometry, attributes, view, buffer, (int)(ids.Offset / sizeof( uint )), transforms.Length ) ) return;

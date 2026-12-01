@@ -17,6 +17,7 @@ namespace Sandbox;
 internal static class BorealisGpuCustomDraw
 {
 	static readonly StringToken ViewConstantsName = new( "PerViewConstantBuffer_t" );
+	static readonly StringToken ForwardMode = new( "Forward" );
 	static BorealisGpuFrame frame;
 	static BorealisGpuView view;
 
@@ -84,6 +85,10 @@ internal static class BorealisGpuCustomDraw
 		backend.CullView = depthAlone ? camera : null;
 		backend.DrawMode = shaderMode.Value == 0 ? null : StringToken.GetValue( shaderMode.Value );
 		backend.DepthBias = depthAlone ? (depthBias, slopeScaledDepthBias) : default;
+
+		// Its model draws GPU-driven where they can, into the frame's context, as the layer's meshes draw
+		var mode = depthAlone ? shaderMode : ForwardMode;
+		backend.GameDraws = mode.Value == 0 ? null : new BorealisGpuRenderBackend.GameDrawSink( (BackendContext)context, target, mode, depthAlone, backend.DepthBias.Constant, backend.DepthBias.Slope );
 		// A debug view's tools pass (wireframe, overdraw, shader IDs) over the custom object's draws too
 		var drawer = backend.Context.Drawer;
 		drawer.ToolsPass = depthAlone ? ToolsPass.None : context.ToolsPass;
@@ -105,6 +110,7 @@ internal static class BorealisGpuCustomDraw
 			backend.LendInstances( default, default, 0 );
 			backend.CensusContext = null;
 			backend.CullView = null;
+			backend.GameDraws = null;
 			backend.DrawMode = null;
 			backend.DepthBias = default;
 		}

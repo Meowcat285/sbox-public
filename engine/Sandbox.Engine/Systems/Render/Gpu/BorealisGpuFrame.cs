@@ -526,6 +526,7 @@ internal sealed class BorealisGpuFrame : IDisposable, IDeferredFrameDepth
 
 			SetViewTextures( attributes );
 			attributes.Set( BloomInputName, bloom.Engine ?? Texture.Black );
+			backend.MarkBlockSetup();
 			using ( InFrameDrawTiming.Scope() )
 				draw();
 		}
@@ -587,6 +588,7 @@ internal sealed class BorealisGpuFrame : IDisposable, IDeferredFrameDepth
 				var attributes = Graphics.Attributes;
 				cameraAttributes?.MergeTo( attributes );
 				attributes.SetDataShared( ViewConstantsName, viewConstants );
+				backend.MarkBlockSetup();
 				draw();
 			}
 			finally
