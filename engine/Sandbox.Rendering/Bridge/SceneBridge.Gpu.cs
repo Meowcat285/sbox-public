@@ -183,8 +183,8 @@ internal sealed partial class SceneBridge
 	/// <summary>
 	/// Render a camera into an engine texture on Borealis.Gpu (a scene panel's), as native's texture render: its scene and stages
 	/// as into a window, without multisampling, then the frame copied into the texture (mirrored as the setup asks) and the
-	/// stages that draw into the output. An 8-bit texture is written through its sRGB view, as Source 2 writes one: encoded,
-	/// with the frame's alpha kept (a scene panel's transparent background).
+	/// stages that draw into the output. A non-float texture is written encoded, as Source 2 writes one: through its sRGB view,
+	/// keeping the frame's alpha (a scene panel's transparent background), or by the copy, opaque, for a format with none.
 	/// </summary>
 	bool RenderIntoTexture( BorealisGpuRenderBackend backend, SceneCamera camera, Texture target, Vector2 size, in ViewSetup setup, out ViewData viewData, object destination = null )
 	{
@@ -201,12 +201,16 @@ internal sealed partial class SceneBridge
 			copyMaterial ??= Material.FromShader( "shaders/passes/frame/copytexture.shader" );
 			uberMaterial ??= Material.FromShader( "shaders/postprocess/pp_uber.shader" );
 			gpuView.Target = OutputTarget( target );
-			gpuView.SrgbWrite = !Source2Formats.From( target.ImageFormat ).IsFloat();
+			// Source 2 writes a non-float texture encoded: through its sRGB view, or for a format with none (a game's RGBA32323232
+			// scene target, RUN IT AGAIN's) as the output copy encodes it
+			var encoded = !Source2Formats.From( target.ImageFormat ).IsFloat();
+			var encode = encoded && !BorealisGpuRenderBackend.HasSrgbView( target.ImageFormat );
+			gpuView.SrgbWrite = encoded && !encode;
 			using var _ = OutputTiming.Scope();
 			using ( Graphics.Scope.CreateOnView( backend, gpuView ) )
 			{
 				gpuView.Bind();
-				DrawOutput( camera, frame, setup.EnableUI ?? camera.RenderUI, encode: false, setup.FlipX == true, setup.FlipY == true, state.View );
+				DrawOutput( camera, frame, setup.EnableUI ?? camera.RenderUI, encode, setup.FlipX == true, setup.FlipY == true, state.View );
 			}
 
 			viewData = ViewDataFor( state, target, setup.FlipX, setup.FlipY );

@@ -2377,6 +2377,12 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	};
 
 	/// <summary>
+	/// Whether a colour render target made in <paramref name="format"/> has an sRGB view, so drawing into it can be encoded by the
+	/// hardware. One without (RGBA16161616, RGBA32323232) is encoded by what draws into it, where Source 2 writes it encoded.
+	/// </summary>
+	internal static bool HasSrgbView( ImageFormat format ) => DataFormatOf( format ).HasSrgb();
+
+	/// <summary>
 	/// A buffer's backing. One made while recording for another device starts with what that device's copy holds; one made in
 	/// a recording of a game's drawing (<see cref="Rendering.RecordingRenderBackend"/>, which holds nothing) starts empty, as
 	/// one of this device's does, so its first use can be in a block (the recording's replay on the render thread).
