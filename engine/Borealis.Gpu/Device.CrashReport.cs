@@ -67,6 +67,12 @@ public sealed unsafe partial class Device
 	/// <summary>Completions listed per queue leading up to the loss: a corrupting operation can kill the GPU well after it ran.</summary>
 	const int ReportedCompletions = 5;
 
+	/// <summary>
+	/// Lists listed whose markers were all written but whose queue wasn't seen to finish them, the newest: a host that hadn't
+	/// read the timeline for a frame or two has dozens.
+	/// </summary>
+	const int ReportedUnconfirmed = 8;
+
 	/// <summary>Matches listed per range kind (bound, taken back) for a fault address, as native's.</summary>
 	const int ReportedAddressMatches = 4;
 
@@ -76,8 +82,14 @@ public sealed unsafe partial class Device
 		/// <summary>No markers, or nothing recorded.</summary>
 		Unknown,
 
-		/// <summary>Everything submitted completed: not a loss in our GPU work.</summary>
+		/// <summary>Everything submitted completed, the queues seen to signal it: not a loss in our GPU work.</summary>
 		AllWorkDone,
+
+		/// <summary>
+		/// The GPU wrote every marker of the work it was given, but the queues weren't seen to signal some of it done: it went
+		/// past every command, which on some GPUs it does past one that faulted, so the work isn't proven complete.
+		/// </summary>
+		NotSignalled,
 
 		/// <summary>Work was submitted but the GPU started none of it.</summary>
 		StoppedDead,
@@ -186,6 +198,11 @@ public sealed unsafe partial class Device
 		{
 			conclusion.Append( "the GPU faulted on a memory address (see above). If no resource is named for it,\n"
 				+ "relaunch with -borealisgpu-bufferaddresses so buffers' address ranges are kept too.\n" );
+			if ( lastUnconfirmed > 0 && outcome != BreadcrumbOutcome.StalledInWork )
+			{
+				conclusion.Append( "The markers don't place it: the GPU wrote every marker in the lists marked UNCONFIRMED, as some\n"
+					+ "GPUs do past a faulting command, but the queue never signalled them done. Look at those first.\n" );
+			}
 		}
 		else if ( hadFaultAddress )
 		{
@@ -195,13 +212,20 @@ public sealed unsafe partial class Device
 		else if ( outcome == BreadcrumbOutcome.StoppedDead )
 		{
 			conclusion.Append( "the GPU started none of the work it was given, so it died between the newest\n"
-				+ "completion and the first QUEUED entry. Look at the recent completions rather than the\n"
-				+ "QUEUED list - a corrupting operation can take the GPU down some time after it ran.\n" );
+				+ "completion and the first QUEUED entry. Look at the recent completions (and any UNCONFIRMED\n"
+				+ "lists) rather than the QUEUED list - a corrupting operation can take the GPU down some time after it ran.\n" );
 		}
 		else if ( outcome == BreadcrumbOutcome.StalledInWork )
 		{
 			conclusion.Append( "no memory fault, but the GPU was part way through the work marked REACHED\n"
 				+ "and never finished it - that is where it hung.\n" );
+		}
+		else if ( outcome == BreadcrumbOutcome.NotSignalled )
+		{
+			conclusion.Append( "no memory fault reported. The GPU wrote every marker of the work it was given, but the queue\n"
+				+ "never signalled the lists marked UNCONFIRMED done. Some GPUs write markers past a command that faulted\n"
+				+ "or hung, so those lists aren't proven complete: look at them first, then at the presentation path or an\n"
+				+ "external GPU reset/TDR.\n" );
 		}
 		else if ( outcome == BreadcrumbOutcome.AllWorkDone )
 		{
@@ -295,11 +319,13 @@ public sealed unsafe partial class Device
 		if ( fault.Problem is not null )
 		{
 			text.Append( $"[device_faults] {fault.Problem}\n" );
+			if ( fault.Asked is not null ) text.Append( $"  {fault.Asked}\n" );
 			return "unavailable";
 		}
 
 		hadAddress = fault.Addresses.Length > 0;
 		text.Append( $"[device_faults] {fault.Description} ({fault.Addresses.Length} addresses, {fault.Vendors.Length} vendor infos)\n" );
+		if ( fault.Asked is not null ) text.Append( $"  {fault.Asked}\n" );
 		var faultType = "none";
 		for ( int i = 0; i < fault.Addresses.Length; i++ )
 		{
@@ -346,24 +372,28 @@ public sealed unsafe partial class Device
 		public (int Type, ulong Address, ulong Precision)[] Addresses = [];
 		public (string Description, ulong Code, ulong Data)[] Vendors = [];
 		public byte[] Binary;
+
+		// Read on the timeline's word (it jumped past what was submitted): what the driver said when asked, else null
+		public string Asked;
 	}
 
 	FaultReport faultReport;
 
 	/// <summary>
-	/// The driver's fault report, read the first time it's there (once a call has returned VK_ERROR_DEVICE_LOST); null while
-	/// the driver hasn't said the device is lost. Kept, so the loss report and Borealis.Gpu's own description read it once.
+	/// The driver's fault report, read the first time it's there: once a call has returned VK_ERROR_DEVICE_LOST, or a
+	/// timeline was read past what was submitted (<see cref="TimelinePastSubmitted"/>, the driver's loss). Null while the
+	/// driver hasn't lost the device (a host timeout). Kept, so the loss report and Borealis.Gpu's own description read it once.
 	/// </summary>
 	FaultReport ReadFault()
 	{
 		if ( faultReport is { } read ) return read;
 
-		// One that signalled everything pending has lost the device without saying so yet: waiting for the device then
-		// returns at once and says it
-		if ( driverLost && !lostReturned && Vk.vkDeviceWaitIdle( Vk.Device ) == VkResult.ErrorDeviceLost ) lostReturned = true;
-		if ( !lostReturned ) return null;
+		// One that signalled everything pending has lost the device without a call saying so yet: ask it, so the report
+		// follows a loss it has said where it can
+		var asked = timelinePast && !lostReturned ? AskDriverIfLost() : null;
+		if ( !lostReturned && !timelinePast ) return null;
 
-		var report = new FaultReport();
+		var report = new FaultReport { Asked = asked };
 		var counts = new VkDeviceFaultCountsEXT { sType = VkStructureType.DeviceFaultCountsExt };
 		var result = Vk.vkGetDeviceFaultInfoEXT( Vk.Device, &counts, null );
 		if ( result < 0 )
@@ -405,6 +435,44 @@ public sealed unsafe partial class Device
 
 		if ( counts.vendorBinarySize > 0 ) report.Binary = binary.AsSpan( 0, (int)counts.vendorBinarySize ).ToArray();
 		return faultReport = report;
+	}
+
+	/// <summary>
+	/// After a timeline read past what was submitted, ask the driver whether the device is lost, as Vulkan wants its fault
+	/// report read after a call said so: a wait for the device, then a submission of nothing on the graphics queue (AMD's
+	/// wait succeeds at once on the timelines it signalled; a submission goes to the kernel, which knows). Each queue's
+	/// handle is held for the calls, which Vulkan wants externally synchronised; one held elsewhere for long isn't waited
+	/// for. What each call returned, for the report: the report is read whatever they say, the jump was the driver's loss.
+	/// </summary>
+	string AskDriverIfLost()
+	{
+		var queues = computeQueue == graphicsQueue ? new[] { graphicsQueue } : new[] { graphicsQueue, computeQueue };
+		var held = 0;
+		try
+		{
+			foreach ( var queue in queues )
+			{
+				if ( !Monitor.TryEnter( queue.HandleLock, 250 ) ) return $"read on the timeline's word, the driver's loss (not asked: the {queue.Type} queue was busy)";
+				held++;
+			}
+
+			var said = new StringBuilder( "read on the timeline's word, the driver's loss (asked: vkDeviceWaitIdle -> " );
+			var result = Vk.vkDeviceWaitIdle( Vk.Device );
+			said.Append( VkName( result.ToString() ) );
+			if ( result != VkResult.ErrorDeviceLost )
+			{
+				var submit = new VkSubmitInfo2 { sType = VkStructureType.SubmitInfo2 };
+				result = Vk.vkQueueSubmit2( graphicsQueue.Handle, 1, &submit, 0 );
+				said.Append( $", vkQueueSubmit2 of nothing -> {VkName( result.ToString() )}" );
+			}
+
+			if ( result == VkResult.ErrorDeviceLost ) lostReturned = true;
+			return said.Append( ')' ).ToString();
+		}
+		finally
+		{
+			for ( int i = 0; i < held; i++ ) Monitor.Exit( queues[i].HandleLock );
+		}
 	}
 
 	/// <summary>
@@ -469,9 +537,11 @@ public sealed unsafe partial class Device
 	}
 
 	/// <summary>
-	/// The progress markers as native's breadcrumbs: each list is a breadcrumb that tracks completion (its markers all done),
-	/// on its queue's lane. The newest completions per queue, then what was submitted and not finished, oldest first: REACHED
-	/// where the GPU started it, QUEUED where it didn't. Lists still being recorded, never handed to the GPU, are counted, not
+	/// The progress markers as native's breadcrumbs: each list is a breadcrumb that tracks completion, on its queue's lane.
+	/// The newest completions per queue (every marker written and the queue seen to signal the list done before the loss),
+	/// then, oldest first, the lists not proven complete: UNCONFIRMED where the GPU wrote every marker but the queue never
+	/// signalled the list done (some GPUs write markers past a command that faulted), REACHED where it started the list and
+	/// didn't finish it, QUEUED where it didn't start it. Lists still being recorded, never handed to the GPU, are counted, not
 	/// listed. Each list's slot holds its own two words, so a queue finishing work can't look like it retired another's.
 	/// </summary>
 	internal BreadcrumbOutcome AppendBreadcrumbs( StringBuilder text )
@@ -494,9 +564,14 @@ public sealed unsafe partial class Device
 		var oldest = Math.Max( highest - MarkerSlots + 1, 1 );
 		var completed = new List<(long Id, string Name)>[2] { new(), new() };
 		var submittedOn = new bool[2];
+		var unconfirmedOn = new bool[2];
 		int reachedCount = 0, stalledCount = 0, neverSubmitted = 0;
-		var outstanding = new StringBuilder();
-		var outstandingSlots = new List<int>();
+		var incomplete = new List<(long Id, int Slot, string Label)>();
+		var unconfirmed = new List<(long Id, int Slot, string Label)>();
+
+		// Where each queue's timeline was last read before the loss (a read after it can't be trusted: the driver may signal
+		// everything pending, and those reads aren't kept)
+		Span<ulong> seen = [graphicsQueue.CompletedSeen, computeQueue.CompletedSeen];
 
 		for ( var id = oldest; id <= highest; id++ )
 		{
@@ -517,20 +592,25 @@ public sealed unsafe partial class Device
 			var reached = Volatile.Read( ref markerWords[slot * 2] );
 			if ( count > 0 && done >= count )
 			{
-				completed[lane].Add( (id, trail.List) );
+				// Every marker written proves the list complete only with its queue's signal: on a lost device the markers
+				// alone say the GPU went past its commands, not that they finished
+				if ( seen[lane] >= trail.Value ) completed[lane].Add( (id, trail.List) );
+				else
+				{
+					unconfirmedOn[lane] = true;
+					unconfirmed.Add( (id, slot, "UNCONFIRMED") );
+				}
+
 				continue;
 			}
 
 			if ( reached > 0 ) reachedCount++;
 			else stalledCount++;
-			if ( outstandingSlots.Count < ReportedBreadcrumbs ) outstandingSlots.Add( slot );
-			if ( reachedCount + stalledCount <= ReportedBreadcrumbs )
-				outstanding.Append( $"  {id}  {(reached > 0 ? "REACHED " : "QUEUED  ")}  frame {trail.Frame}  {trail.List ?? "(unnamed)"}{DescribeMarkers( slot )}  [{(lane == 1 ? "compute" : "graphics")}]\n" );
+			incomplete.Add( (id, slot, reached > 0 ? "REACHED " : "QUEUED  ") );
 		}
 
 		var total = reachedCount + stalledCount;
-		lastOutstanding = outstandingSlots;
-		text.Append( $"[breadcrumbs] {highest} recorded, {total} submitted and incomplete ({reachedCount} reached by the GPU), {neverSubmitted} never submitted\n" );
+		text.Append( $"[breadcrumbs] {highest} recorded, {total} submitted and incomplete ({reachedCount} reached by the GPU), {unconfirmed.Count} with every marker written but not signalled done, {neverSubmitted} never submitted\n" );
 		for ( int lane = 0; lane < 2; lane++ )
 		{
 			var name = lane == 1 ? "compute" : "graphics";
@@ -540,30 +620,54 @@ public sealed unsafe partial class Device
 					text.Append( $"  {completed[lane][i].Id}  completed  {completed[lane][i].Name ?? "(unnamed)"}  [{name}]\n" );
 			}
 			else if ( !submittedOn[lane] ) text.Append( $"  nothing was ever submitted on {name}\n" );
+			else if ( unconfirmedOn[lane] ) text.Append( $"  nothing on {name} was seen signalled done before the loss\n" );
 			else text.Append( $"  nothing completed on {name} despite work being submitted\n" );
 		}
 
-		text.Append( outstanding );
-		if ( total > ReportedBreadcrumbs ) text.Append( $"  ... {total - ReportedBreadcrumbs} more, newer than these, not shown\n" );
-		if ( total == 0 ) return BreadcrumbOutcome.AllWorkDone;
+		if ( unconfirmed.Count > 0 )
+		{
+			text.Append( "  UNCONFIRMED: the GPU wrote every marker in the list, but its queue wasn't seen to signal it done before the loss.\n"
+				+ "  Some GPUs write markers past a command that faulted (RDNA1 does), so it isn't proven complete: the fault can be in it\n" );
+		}
 
-		// Nothing outstanding was even started, so the GPU stopped at the last thing it completed rather than part way
-		// through the list above
-		return reachedCount == 0 ? BreadcrumbOutcome.StoppedDead : BreadcrumbOutcome.StalledInWork;
+		// The newest lists not signalled done (the GPU went through them last) and the oldest incomplete (where it stopped),
+		// in the order they were begun: a host that hadn't read the timeline for a while can't crowd out where the GPU stopped
+		var shownUnconfirmed = unconfirmed.Skip( Math.Max( unconfirmed.Count - ReportedUnconfirmed, 0 ) ).ToList();
+		var shownIncomplete = incomplete.Take( ReportedBreadcrumbs ).ToList();
+		if ( unconfirmed.Count > shownUnconfirmed.Count ) text.Append( $"  ... {unconfirmed.Count - shownUnconfirmed.Count} older UNCONFIRMED, not shown\n" );
+		var shown = shownUnconfirmed.Concat( shownIncomplete ).OrderBy( e => e.Id ).ToList();
+		foreach ( var (id, slot, label) in shown )
+		{
+			var trail = markerTrails[slot];
+			text.Append( $"  {id}  {label}  frame {trail.Frame}  {trail.List ?? "(unnamed)"}{DescribeMarkers( slot )}  [{(trail.Queue == QueueType.Compute ? "compute" : "graphics")}]\n" );
+		}
+
+		lastOutstanding = shown.Select( e => e.Slot ).ToList();
+		lastUnconfirmed = unconfirmed.Count;
+		if ( total > ReportedBreadcrumbs ) text.Append( $"  ... {total - ReportedBreadcrumbs} more, newer than these, not shown\n" );
+		if ( reachedCount > 0 ) return BreadcrumbOutcome.StalledInWork;
+		if ( total > 0 ) return BreadcrumbOutcome.StoppedDead;
+
+		// Nothing left incomplete: everything finished only when the queues said so too
+		return unconfirmed.Count > 0 ? BreadcrumbOutcome.NotSignalled : BreadcrumbOutcome.AllWorkDone;
 	}
 
-	// The slots of the lists the breadcrumbs listed outstanding, oldest first, for the pipelines bound in them
+	// The slots of the lists the breadcrumbs listed as not proven complete, oldest first, for the pipelines bound in them
 	List<int> lastOutstanding;
 
+	// How many lists the breadcrumbs found with every marker written but not signalled done (UNCONFIRMED)
+	int lastUnconfirmed;
+
 	/// <summary>
-	/// Native's <c>[recent_shaders]</c>: the pipelines bound in the lists the GPU hadn't finished, the last few of each list,
+	/// Native's <c>[recent_shaders]</c>: the pipelines bound in the lists the GPU hadn't finished or wasn't seen to finish
+	/// (UNCONFIRMED), the last few of each list,
 	/// where native listed every pipeline used in the last frames. They may include the faulting shader; inclusion alone
 	/// doesn't make it the cause.
 	/// </summary>
 	void AppendRecentShaders( StringBuilder text )
 	{
 		if ( lastOutstanding is not { Count: > 0 } slots ) return;
-		text.Append( "[recent_shaders] pipelines bound in the lists the GPU hadn't finished, oldest list first; may include the faulting shader, but inclusion does not confirm it caused the crash\n" );
+		text.Append( "[recent_shaders] pipelines bound in the lists the GPU hadn't finished or wasn't seen to finish, oldest list first; may include the faulting shader, but inclusion does not confirm it caused the crash\n" );
 		foreach ( var slot in slots )
 		{
 			if ( DescribePipelines( slot ) is { } bound ) text.Append( $"  {markerTrails[slot].List ?? "(unnamed)"}: {bound}\n" );
@@ -578,7 +682,7 @@ public sealed unsafe partial class Device
 		// The driver keeps them for a device it says is lost. A GPU stopped on a fault it never reports (NVIDIA's vGPU stalls
 		// on an MMU fault rather than losing the device) is a host timeout, and that's when they say most: read then too,
 		// except under validation, which holds the call to a lost device
-		var hung = !lostReturned;
+		var hung = !lostReturned && !timelinePast;
 		if ( hung && ValidationEnabled )
 		{
 			text.Append( "Checkpoints: not read, the driver hasn't said the device is lost (a host timeout, under validation)\n" );

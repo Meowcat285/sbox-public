@@ -11,8 +11,12 @@ public sealed partial class Device
 	// Whether the driver lost the device: a call returned VK_ERROR_DEVICE_LOST, or it signalled everything pending
 	volatile bool driverLost;
 
-	// Whether a call returned VK_ERROR_DEVICE_LOST: only then may the driver's fault report be read
+	// Whether a call returned VK_ERROR_DEVICE_LOST: the driver has said the device is lost, so its fault report may be read
 	volatile bool lostReturned;
+
+	// Whether a queue's timeline was read past everything submitted: the driver lost the device and signalled what was
+	// pending, before any call said so. Its fault report is read then too
+	volatile bool timelinePast;
 
 	/// <summary>
 	/// Whether the device is lost: a queue call returned <c>VK_ERROR_DEVICE_LOST</c>, or the GPU stopped reaching what was
@@ -120,6 +124,19 @@ public sealed partial class Device
 		message?.Invoke( new DeviceMessage( MessageSeverity.Error, "Borealis.Gpu.DeviceLost", $"Device lost: {reason}" ) );
 	}
 
+	/// <summary>
+	/// A queue's timeline read <paramref name="value"/>, past the <paramref name="submitted"/> submitted to it: the driver
+	/// lost the device and signalled everything pending before any call returned VK_ERROR_DEVICE_LOST (AMD's reads
+	/// UINT64_MAX then, and a wait for the device still succeeds). It's the driver's loss: the device is taken as lost by the
+	/// driver and its fault report read (<see cref="ReadFault"/>) as the loss's report is written.
+	/// </summary>
+	internal void TimelinePastSubmitted( QueueType queue, ulong value, ulong submitted )
+	{
+		timelinePast = true;
+		var max = value == ulong.MaxValue ? " (UINT64_MAX)" : "";
+		MarkLost( $"The {queue} timeline jumped to {value}{max} past the {submitted} submitted: the driver lost the device", byDriver: true, call: "vkGetSemaphoreCounterValue", result: $"the timeline signalled past what was submitted{max}", queue: queue );
+	}
+
 	/// <summary>A warning in the device's messages.</summary>
 	internal void Warn( string id, string text ) => message?.Invoke( new DeviceMessage( MessageSeverity.Warning, id, text ) );
 
@@ -144,7 +161,7 @@ public sealed partial class Device
 	/// <summary>
 	/// Wait on the CPU for a queue's timeline to reach <paramref name="value"/>, in slices: said once in the messages after
 	/// <see cref="SlowWaitSeconds"/>, and the device taken as lost after <see cref="HangSeconds"/>. Returns at once when the
-	/// device is lost.
+	/// device is lost. Once reached, the timeline is read (<see cref="DeviceQueue.Completed"/>).
 	/// </summary>
 	internal unsafe void WaitForTimeline( DeviceQueue queue, ulong value )
 	{
@@ -157,7 +174,13 @@ public sealed partial class Device
 		while ( !IsLost )
 		{
 			var result = Vk.vkWaitSemaphores( Vk.Device, &info, 500_000_000 );
-			if ( result == VkResult.Success ) return;
+			if ( result == VkResult.Success )
+			{
+				// Read what it reached: a driver that lost the device signalled everything, which the read finds (past what was
+				// submitted), and what's read before the loss is what a loss report takes as seen finished
+				queue.HasReached( value );
+				return;
+			}
 			if ( result != VkResult.Timeout )
 			{
 				Check( result, "vkWaitSemaphores" );

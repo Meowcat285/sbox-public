@@ -87,7 +87,7 @@ internal sealed unsafe class DeviceQueue : IDisposable
 			// returned VK_ERROR_DEVICE_LOST. Nothing may be submitted after it (a signal below the timeline's value is invalid)
 			if ( value > Submitted )
 			{
-				device.MarkLost( $"The {Type} timeline jumped to {value} past the {Submitted} submitted", byDriver: true, call: "vkGetSemaphoreCounterValue", result: "the timeline signalled past what was submitted", queue: Type );
+				device.TimelinePastSubmitted( Type, value, Submitted );
 				return Submitted;
 			}
 
@@ -1306,7 +1306,7 @@ public sealed unsafe partial class Device
 		lock ( recentSubmissions )
 		{
 			recentSubmissions[recentNext] = (queue.Type, value, list.Name, heldBefore, Stopwatch.GetTimestamp(), list.MarkerSlot);
-			MarkerListSubmitted( list.MarkerSlot, queue.Type );
+			MarkerListSubmitted( list.MarkerSlot, queue.Type, value );
 			recentNext = (recentNext + 1) % recentSubmissions.Length;
 			list.SubmitOrder = ++submitOrder;
 			Tally( list );

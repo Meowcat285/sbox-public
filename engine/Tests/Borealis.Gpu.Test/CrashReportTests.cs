@@ -239,6 +239,90 @@ public class CrashReportTests
 	}
 
 	/// <summary>
+	/// A list whose markers the GPU all wrote but whose queue wasn't seen to signal it done before the loss is UNCONFIRMED,
+	/// not completed (some GPUs write markers past a command that faulted: RDNA1 does), with the pipelines it bound; with
+	/// nothing else outstanding the conclusion says it isn't proven complete, rather than that everything finished.
+	/// </summary>
+	[TestMethod]
+	[Timeout( 60_000 )]
+	public void ListWithEveryMarkerButNoSignalIsUnconfirmed()
+	{
+		WithDevice( ( device, reporter ) =>
+		{
+			device.Wait( device.Submit( device.BeginCommandList( QueueType.Graphics, "Before the fault" ) ) );
+
+			// Held back by a compute value nothing signals, so its queue can't signal it done, as on a device lost first
+			if ( DeviceLostTests.Never( device ) is not { } never )
+			{
+				Assert.Inconclusive( "No separate compute queue" );
+				return;
+			}
+
+			using var stream = typeof( BorealisGpuSample.SampleScene ).Assembly.GetManifestResourceStream( "pattern.cs.spv" );
+			var spirv = new byte[stream.Length];
+			stream.ReadExactly( spirv );
+			var pipeline = device.CreateComputePipeline( new ComputePipelineInfo { Shader = device.CreateShader( spirv, "pattern" ), Entry = "MainCs", Name = "Pattern pipeline" } );
+
+			var past = device.BeginCommandList( QueueType.Graphics, "Went past the fault" );
+			past.SetPipeline( pipeline );
+			past.Marker( "Faulting dispatch" );
+			var point = device.Submit( past, [new SyncPoint( QueueType.Compute, never )] );
+			try
+			{
+				var markers = (uint)device.MarkerCount( past.MarkerSlot );
+				device.SetMarkerProgress( past.MarkerSlot, markers, markers );
+
+				device.MarkLost( "Lost on purpose", call: "vkQueueSubmit2", result: "VK_ERROR_DEVICE_LOST" );
+				var report = device.ReportLoss();
+				var crumb = reporter.Crumb( "gpu_crash" );
+				StringAssert.Matches( crumb, new System.Text.RegularExpressions.Regex( $@"\n  \d+  UNCONFIRMED  frame \d+  Went past the fault \[markers {markers}/{markers}\]  \[graphics\]\n" ) );
+				StringAssert.DoesNotMatch( crumb, new System.Text.RegularExpressions.Regex( "completed  Went past the fault" ) );
+				StringAssert.Matches( crumb, new System.Text.RegularExpressions.Regex( @"\n  \d+  completed  Before the fault  \[graphics\]\n" ) );
+				StringAssert.Contains( crumb, ", 1 with every marker written but not signalled done, " );
+				StringAssert.Contains( crumb, "\n  Went past the fault: Pattern pipeline\n" );
+				StringAssert.Contains( report.Conclusion, "never signalled the lists marked UNCONFIRMED done" );
+				Assert.IsFalse( report.Conclusion.Contains( "everything submitted finished", StringComparison.Ordinal ), report.Conclusion );
+			}
+			finally
+			{
+				DeviceLostTests.SignalStall( device, (never, point) );
+			}
+		}, markers: true );
+	}
+
+	/// <summary>
+	/// A timeline read past everything submitted (what AMD's driver gives after a loss, UINT64_MAX, before any call returns
+	/// VK_ERROR_DEVICE_LOST) is the driver's loss: the report reads its fault report, asking the driver first, rather than
+	/// taking it as a host timeout with no fault to read.
+	/// </summary>
+	[TestMethod]
+	[Timeout( 60_000 )]
+	public unsafe void TimelinePastSubmittedReadsTheDeviceFault()
+	{
+		WithDevice( ( device, reporter ) =>
+		{
+			device.Wait( device.Submit( device.BeginCommandList( QueueType.Graphics, "First" ) ) );
+
+			// A held list takes the next value without reaching the GPU, so the timeline is read again
+			var held = device.SubmitLater( device.BeginCommandList( QueueType.Graphics, "Held" ) );
+			var queue = device.QueueFor( QueueType.Graphics );
+			var info = new Borealis.Gpu.Vulkan.VkSemaphoreSignalInfo { sType = Borealis.Gpu.Vulkan.VkStructureType.SemaphoreSignalInfo, semaphore = queue.Timeline, value = queue.Submitted + 1000 };
+			Assert.AreEqual( 0, (int)device.Vk.vkSignalSemaphore( device.Vk.Device, &info ) );
+			Assert.IsTrue( device.IsComplete( held ) );
+			Assert.IsTrue( device.IsLost );
+			Assert.IsFalse( device.IsHung, "the driver's loss, not a host timeout" );
+
+			var report = device.ReportLoss();
+			Assert.AreEqual( "vkGetSemaphoreCounterValue", report.Summary.FailingCall );
+			StringAssert.Contains( report.Diagnostics, "the driver lost the device" );
+			StringAssert.Contains( report.Diagnostics, "[device_faults]" );
+			Assert.IsFalse( report.Diagnostics.Contains( "no report: the driver hasn't said the device is lost", StringComparison.Ordinal ), report.Diagnostics );
+			if ( report.Diagnostics.Contains( "device_fault=yes", StringComparison.Ordinal ) )
+				StringAssert.Contains( report.Diagnostics, "read on the timeline's word, the driver's loss (asked: vkDeviceWaitIdle -> " );
+		}, validation: false );
+	}
+
+	/// <summary>
 	/// A buffer and then a texture that can't have memory (video memory and the system memory retry both refused) set
 	/// native's <c>vk_alloc_*</c> tags with their pools and results and a <c>gpu_alloc</c> breadcrumb naming the resource;
 	/// the first is sent as a report of its own (the process goes on), later ones only tag.
@@ -429,15 +513,29 @@ public class CrashReportTests
 			var report = device.ReportLoss();
 			Console.WriteLine( report.Diagnostics );
 
-			// The breadcrumbs name the faulting dispatch: its list reached, the work after the marker before it never done
-			StringAssert.Matches( report.Diagnostics, new System.Text.RegularExpressions.Regex( @"REACHED   frame \d+  Forced GPU fault .*done to 'Faulting dispatch'" ) );
-			StringAssert.Contains( report.Diagnostics, "Forced GPU fault: borealis_gpu_forced_fault.cs" );
+			// The breadcrumbs name the faulting list, never as completed. A GPU that stops at the fault leaves it REACHED, done
+			// to the marker before the faulting dispatch and no further: that places the fault. One that goes on past it and
+			// writes the list's later markers (RDNA1 does) can't place it: the list is UNCONFIRMED, every marker written but
+			// never signalled done, and the conclusion says the markers don't place it
+			var diagnostics = report.Diagnostics;
+			StringAssert.DoesNotMatch( diagnostics, new System.Text.RegularExpressions.Regex( @"completed  Forced GPU fault" ) );
+			if ( System.Text.RegularExpressions.Regex.IsMatch( diagnostics, @"REACHED   frame \d+  Forced GPU fault " ) )
+				StringAssert.Matches( diagnostics, new System.Text.RegularExpressions.Regex( @"REACHED   frame \d+  Forced GPU fault .*done to 'Faulting dispatch', first not done " ) );
+			else
+			{
+				StringAssert.Matches( diagnostics, new System.Text.RegularExpressions.Regex( @"UNCONFIRMED  frame \d+  Forced GPU fault \[markers (\d+)/\1\]" ) );
+				StringAssert.Contains( report.Conclusion, "UNCONFIRMED" );
+			}
+
+			StringAssert.Contains( diagnostics, "Forced GPU fault: borealis_gpu_forced_fault.cs" );
 			Assert.AreEqual( 1, reporter.Sent.Count );
 
-			// A driver that loses the device for it (rather than stalling) says where it faulted
+			// A driver that loses the device for it (rather than stalling) says where it faulted, however the host first saw
+			// the loss (a call returning VK_ERROR_DEVICE_LOST, or a timeline signalled past what was submitted)
 			if ( device.IsHung ) return;
-			StringAssert.Contains( report.Diagnostics, "[device_faults]" );
-			Assert.AreNotEqual( "unavailable", reporter.Tag( "gpu_crash_fault" ) );
+			StringAssert.Contains( diagnostics, "[device_faults]" );
+			Assert.AreNotEqual( "unavailable", reporter.Tag( "gpu_crash_fault" ), diagnostics );
+			Assert.IsFalse( report.Conclusion.Contains( "everything submitted finished", StringComparison.Ordinal ), report.Conclusion );
 
 			// The vendor's own fault data, when the driver gives it, is written for the vendor to decode
 			if ( report.Diagnostics.Contains( "  Vendor binary: " ) ) StringAssert.Contains( report.Diagnostics, "written to " );

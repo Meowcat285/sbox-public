@@ -36,10 +36,11 @@ public sealed unsafe partial class Device
 		public int Count;
 
 		// Which list began in the slot (the slots' count when it took it: ids rise with every list), the frame it began in,
-		// and the queue it was submitted to once it was (set as it's submitted, read by a loss report)
+		// and the queue and timeline value it was submitted with once it was (set as it's submitted, read by a loss report)
 		public long Id;
 		public ulong Frame;
 		public QueueType Queue;
+		public ulong Value;
 		public bool Submitted;
 
 		// Pipelines bound in it, the last PipelinesKept in a ring of the slot's window (NotePipeline)
@@ -109,12 +110,17 @@ public sealed unsafe partial class Device
 
 	long markerListsSubmitted;
 
-	/// <summary>A list with a marker slot was submitted to <paramref name="queue"/>: the loss report tells it from one never handed to the GPU.</summary>
-	internal void MarkerListSubmitted( int slot, QueueType queue )
+	/// <summary>
+	/// A list with a marker slot was submitted to <paramref name="queue"/>, signalling <paramref name="value"/> on its
+	/// timeline once done: the loss report tells it from one never handed to the GPU, and one the queue was seen to finish
+	/// from one whose markers alone say so.
+	/// </summary>
+	internal void MarkerListSubmitted( int slot, QueueType queue, ulong value )
 	{
 		if ( slot < 0 ) return;
 		var trail = markerTrails[slot];
 		trail.Queue = queue;
+		trail.Value = value;
 		Volatile.Write( ref trail.Submitted, true );
 		Interlocked.Increment( ref markerListsSubmitted );
 	}
@@ -167,6 +173,9 @@ public sealed unsafe partial class Device
 		Volatile.Write( ref markerWords[slot * 2], reached );
 		Volatile.Write( ref markerWords[slot * 2 + 1], done );
 	}
+
+	/// <summary>How many markers a slot's list has recorded (tests).</summary>
+	internal int MarkerCount( int slot ) => Volatile.Read( ref markerTrails[slot].Count );
 
 	/// <summary>Whether the GPU started a slot's list but didn't finish it: past its first marker, short of its last.</summary>
 	internal bool MarkersPartway( int slot )
