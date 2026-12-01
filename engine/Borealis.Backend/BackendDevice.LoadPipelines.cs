@@ -146,11 +146,33 @@ public sealed partial class BackendDevice
 		("shaders/ui/ui_cssbox_batched.shader", [], Format.RGBA8Unorm, null),
 	];
 
+	// The engine's own .shader draws redrawn every frame whatever the game: the UI's, post processing's, sprites' and lines'.
+	// Their stand-ins (ShaderDrawer.StandIns) are made as the device starts, so their first draws draw with them while their
+	// own variants and pipelines are made
+	static readonly string[] standInShaders =
+	[
+		"shaders/ui/ui_cssbox_batched.shader",
+		"shaders/ui/ui_cssbox.shader",
+		"shaders/ui/ui_text.shader",
+		"shaders/ui/ui_basic.shader",
+		"shaders/ui/ui_filter.shader",
+		"shaders/ui/ui_backdropfilter.shader",
+		"shaders/ui/ui_borderwrap.shader",
+		"shaders/ui/ui_dropshadow.shader",
+		"shaders/postprocess/pp_uber.shader",
+		"shaders/postprocess/pp_vignette.shader",
+		"shaders/sprite/sprite_ps.shader",
+		"shaders/line.shader",
+	];
+
 	Task startupPipelines;
 
 	/// <summary>
 	/// As the device starts, the pipelines the menu's first frame makes whatever the game are made ahead on the device's
-	/// builders (<see cref="Device.WarmGraphicsPipeline"/>), their variants on a worker: the UI's. Once a run.
+	/// builders (<see cref="Device.WarmGraphicsPipeline"/>), their variants on a worker: the UI's. Then, for each mode of the
+	/// engine's own .shader draws (<see cref="standInShaders"/>), its stand-in and its variant with every dynamic combo at its
+	/// first value, their shader parts queued (<see cref="ShaderDrawer.QueueStandInParts"/>), so a first draw that finds its
+	/// own not made yet draws with the stand-in, linked at once. Once a run.
 	/// </summary>
 	public void QueueStartupPipelines()
 	{
@@ -158,12 +180,53 @@ public sealed partial class BackendDevice
 		var library = Shaders;
 		var gpu = Gpu;
 		var objects = MaterialCache;
+		var info = Passes.Info;
+		var passes = Passes;
 		startupPipelines = Task.Run( () =>
 		{
 			foreach ( var (path, combos, color, layout) in startupDraws )
 			{
 				if ( !stopLoadPipelines && library.Load( path ) is { } shader ) QueueParts( gpu, library, shader, combos, color, layout, objects, null );
 			}
+
+			if ( !ShaderDrawer.StandIns ) return;
+			var started = System.Diagnostics.Stopwatch.GetTimestamp();
+			var made = new List<string>();
+			foreach ( var path in standInShaders )
+			{
+				if ( stopLoadPipelines || library.Load( path ) is not { } shader ) continue;
+				try
+				{
+					var keyed = KeyedCombos( passes.ModuleOf( shader ) );
+					foreach ( var mode in shader.Modes )
+					{
+						// Every value of the combos the stand-in keys by, when there are few (a sprite's opaque and text); else their first
+						var standIns = 0;
+						foreach ( var combos in keyed )
+						{
+							if ( library.MakeStandIn( shader, mode.Name, name => Combo( combos, name ) ) is not { } standIn ) break;
+							ShaderDrawer.QueueStandInParts( gpu, standIn );
+							standIns++;
+						}
+
+						// Its own variant with the first values, made here so its draws find it where they're drawn; its parts, where it has
+						// no stand-in to draw meanwhile
+						ShaderVariant own;
+						using ( PassModules.WaitHere() ) own = library.Variant( shader, mode.Name, [], static _ => null, static _ => null, false, out _ );
+						if ( standIns == 0 ) ShaderDrawer.QueueStandInParts( gpu, own );
+						made.Add( $"{System.IO.Path.GetFileNameWithoutExtension( shader.Name )} {mode.Name} ({(standIns == 0 ? "own" : $"{standIns}")})" );
+					}
+
+					library.MadeAhead( shader );
+				}
+				catch ( Exception e ) when ( e is not OutOfMemoryException )
+				{
+					// Its draws make theirs where they're drawn, which reports what's wrong
+					made.Add( $"{System.IO.Path.GetFileNameWithoutExtension( shader.Name )}: {e.GetType().Name} {e.Message}" );
+				}
+			}
+
+			info?.Invoke( $"Borealis.Gpu: made {made.Count} stand-ins ahead in {System.Diagnostics.Stopwatch.GetElapsedTime( started ).TotalMilliseconds:F0} ms: {string.Join( "; ", made )}" );
 		} );
 	}
 
@@ -255,6 +318,25 @@ public sealed partial class BackendDevice
 			// Made where it's drawn instead, which reports what's wrong
 			said?.Add( $"{System.IO.Path.GetFileNameWithoutExtension( shader.Name )}: {e.GetType().Name} {e.Message}" );
 		}
+	}
+
+	/// <summary>
+	/// The values a module's stand-ins are made ahead with: every combination of the dynamic combos its generic forms still key
+	/// by (<see cref="Sandbox.ShaderCompiler.PassModule.Generic"/>) when there are at most four, else only their first values.
+	/// </summary>
+	static List<(string Name, int Value)[]> KeyedCombos( Sandbox.ShaderCompiler.PassModule module )
+	{
+		List<(string Name, int Value)[]> first = [[]];
+		if ( module is null ) return first;
+		var kinds = new[] { Sandbox.ShaderCompiler.StageKind.Vertex, Sandbox.ShaderCompiler.StageKind.Pixel };
+		var runtime = kinds.SelectMany( k => module.Generic( k )?.Runtime ?? [] ).ToHashSet( StringComparer.Ordinal );
+		var keyed = kinds.SelectMany( module.Combos ).Where( c => !c.Static && c.Name != Sandbox.ShaderCompiler.PassModule.GpuDrivenCombo && !runtime.Contains( c.Name ) )
+			.DistinctBy( c => c.Name ).ToList();
+		if ( keyed.Count == 0 || keyed.Aggregate( 1L, ( n, c ) => n * (c.Max - c.Min + 1) ) > 4 ) return first;
+
+		var all = new List<(string Name, int Value)[]> { Array.Empty<(string Name, int Value)>() };
+		foreach ( var combo in keyed ) all = all.SelectMany( set => Enumerable.Range( combo.Min, combo.Max - combo.Min + 1 ).Select( v => set.Append( (combo.Name, v) ).ToArray() ) ).ToList();
+		return all;
 	}
 
 	static int? Combo( (string Name, int Value)[] combos, string name )

@@ -719,7 +719,7 @@ public sealed class ShaderLibrary : IDisposable
 	/// shared by every value of those combos, so their pipeline parts are made once for all of them. Null when the shader has
 	/// no module or no generic form; with <paramref name="pending"/>, not yet: its stages are compiling.
 	/// </summary>
-	public ShaderVariant GenericVariant( ShaderFile shader, string mode, ReadOnlySpan<int> features, Func<string, int?> dynamicCombos, Func<string, int?> attributes, out bool pending )
+	public ShaderVariant GenericVariant( ShaderFile shader, string mode, ReadOnlySpan<int> features, Func<string, int?> dynamicCombos, Func<string, int?> attributes, out bool pending, bool wait = false )
 	{
 		pending = false;
 		if ( Modules is not { } modules || shader.Outdated is not null ) return null;
@@ -736,7 +736,7 @@ public sealed class ShaderLibrary : IDisposable
 		}
 
 		if ( (CompiledFirst && !shader.ModuleOnly) || !modules.Has( shader ) ) return null;
-		var compiled = modules.CompileGeneric( shader, drawMode, selectedFeatures, dynamicCombos, attributes );
+		var compiled = modules.CompileGeneric( shader, drawMode, selectedFeatures, dynamicCombos, attributes, wait );
 		if ( ReferenceEquals( compiled, ModuleProgram.Pending ) )
 		{
 			pending = true;
@@ -745,6 +745,25 @@ public sealed class ShaderLibrary : IDisposable
 
 		return compiled is null ? null : ModuleVariant( shader, drawMode, compiled );
 	}
+
+	/// <summary>
+	/// Make <paramref name="shader"/>'s stand-in (<see cref="GenericVariant"/>) for <paramref name="mode"/> with these dynamic
+	/// combos (null: each at its first value), waiting for its stages to compile: on a worker, ahead of its draws. Null when
+	/// it has none.
+	/// </summary>
+	public ShaderVariant MakeStandIn( ShaderFile shader, string mode, Func<string, int?> dynamicCombos = null ) => GenericVariant( shader, mode, [], dynamicCombos ?? (static _ => null), static _ => null, out _, wait: true );
+
+	/// <summary>
+	/// Note that <paramref name="shader"/>'s stand-ins and variants with its dynamic combos at their first values were made
+	/// ahead of its draws (<see cref="MakeStandIn"/>): its draws ask for theirs where they're drawn, quick with its stages
+	/// compiled, rather than on a worker a frame or more later.
+	/// </summary>
+	public void MadeAhead( ShaderFile shader ) => madeAhead.TryAdd( shader, 0 );
+
+	/// <summary>Whether <paramref name="shader"/>'s stand-ins and first variants were made ahead (<see cref="MadeAhead(ShaderFile)"/>).</summary>
+	public bool IsMadeAhead( ShaderFile shader ) => madeAhead.ContainsKey( shader );
+
+	readonly System.Collections.Concurrent.ConcurrentDictionary<ShaderFile, byte> madeAhead = new();
 
 	/// <summary>
 	/// A static and dynamic combo of one of <paramref name="shader"/>'s programs for a mode and feature values; with

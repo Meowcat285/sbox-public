@@ -98,6 +98,105 @@ public class RedrawnDrawTests : GpuTest
 	}
 
 	/// <summary>
+	/// A .shader draw redrawn every frame whose own variant is still being made on a worker, then whose own pipeline a builder
+	/// is still making, draws with its stand-in (<see cref="ShaderDrawer.StandIns"/>): the box shader's generic form, which reads
+	/// <c>D_PAINTER_SCREENPIXELS</c> at run time and drops what it discards by its coverage, linked at once from its parts. It
+	/// draws the same pixels as the box's own variant, with the combo off and on, once its stand-in's parts are made.
+	/// </summary>
+	[TestMethod]
+	public void RedrawnDrawsDrawWithTheirStandInWhileTheirOwnIsMade()
+	{
+		if ( !ShaderDrawer.MakeVariantsAside || !ShaderDrawer.StandIns ) Assert.Inconclusive( "Variants aren't made aside or stand-ins are off" );
+		if ( !Device.Capabilities.PipelineLibraries ) Assert.Inconclusive( "Stand-ins link from parts: the device has no pipeline libraries" );
+		using var backend = new BackendDevice( Device, ShaderFileTests.Files );
+		using var defaults = new ShaderDefaults( Device );
+		var shader = backend.Shaders.Load( "shaders/ui/ui_cssbox_batched.shader" );
+		if ( shader is null ) Missing.Content( "ui_cssbox_batched isn't built" );
+		using var drawer = new ShaderDrawer( Device, backend.Shaders, defaults );
+		Device.SkipDrawsUntilReady = true;
+
+		// A box rounded at its corners (the pixel stage discards outside them), in a painter viewport twice the target's: with
+		// D_PAINTER_SCREENPIXELS it's drawn at half its size
+		BoxInstance[] boxes = [new() { Rect = new Vector4( 0, 0, Size, Size ), Color = new Vector4( 1, 0, 0, 1 ), BorderRadius = new Vector4( 8 ), BorderRadiusV = new Vector4( 8 ), ScissorIndex = -1, InverseScissorIndex = -1, ShapeIndex = -1 }];
+		var instances = Buffer( MemoryMarshal.AsBytes<BoxInstance>( boxes ) );
+		var transforms = Buffer( MemoryMarshal.AsBytes<Matrix4x4>( [Matrix4x4.Identity] ) );
+		var indices = Device.CreateBuffer( new BufferInfo { Size = 6 * 4, Usage = BufferUsage.Index } );
+		Device.WriteBuffer<uint>( indices, [0, 1, 2, 0, 2, 3] );
+		var attributes = new ShaderAttributes();
+		attributes.Set( "BoxInstances", instances );
+		attributes.Set( "TransformBuffer", transforms );
+		attributes.Set( "LayerMat", ShaderDefaults.Floats( Matrix4x4.Identity ) );
+		attributes.Set( "UIGammaOutput", 1 );
+		attributes.Set( "PainterScreenViewport", 0, 0, Size * 2, Size * 2 );
+		attributes.SetCombo( "D_BLENDMODE", 0 );
+
+		var color = Device.CreateTexture( TextureInfo.RenderTarget( Size, Size, Format.RGBA8Unorm, name: "Stand-in" ) );
+		var layout = ImageLayout.Undefined;
+		byte[] Draw( int screenPixels, out int skipped )
+		{
+			attributes.SetCombo( "D_PAINTER_SCREENPIXELS", screenPixels );
+			var list = Device.BeginCommandList( QueueType.Graphics, "Stand-in" );
+			list.Barrier( TextureBarrier.Transition( color, layout, ImageLayout.ColorTarget, PipelineStage.ColorTargetOutput, MemoryAccess.None, PipelineStage.ColorTargetOutput, MemoryAccess.ColorTargetWrite ) );
+			layout = ImageLayout.ColorTarget;
+			list.BeginRendering( [ColorTarget.Of( color, Vector4.Zero )] );
+			using ( Borealis.RedrawnEveryFrame.Begin() ) drawer.DrawIndexedInstanced( list, shader, attributes, Format.RGBA8Unorm, 1, indices, 6, boxes.Length, new Vector4( 0, 0, Size, Size ) );
+			list.EndRendering();
+			skipped = list.SkippedDraws;
+			Device.Wait( Device.Submit( list ) );
+			var pixels = ReadBack( color, ImageLayout.ColorTarget );
+			layout = ImageLayout.CopySource;
+			return pixels;
+		}
+
+		static int Drawn( byte[] pixels ) => Enumerable.Range( 0, Size * Size ).Count( i => pixels[i * 4 + 3] != 0 );
+		using var gate = new System.Threading.ManualResetEventSlim( false );
+		ShaderDrawer.MakingAsideGate = gate;
+		try
+		{
+			// Its own variant held on its worker, its stand-in not made yet either: nothing drawn
+			Assert.AreEqual( 0, Drawn( Draw( 1, out _ ) ) );
+			Assert.AreEqual( 1, drawer.VariantsBeingMadeAside );
+			Assert.IsTrue( System.Threading.SpinWait.SpinUntil( () => drawer.StandInsBeingMade == 0, TimeSpan.FromSeconds( 120 ) ), "the stand-in is made" );
+			Assert.IsTrue( Device.WaitForPendingPipelines( TimeSpan.FromSeconds( 120 ) ), "its parts are made" );
+
+			// Then the stand-in draws while the variant is still held, with the combo on, and (its stand-in made at once from
+			// the same stages) off
+			var standInOn = Draw( 1, out var skippedOn );
+			Assert.AreEqual( 0, skippedOn, "drawn with the stand-in" );
+			Assert.AreEqual( 1, drawer.VariantsBeingMadeAside, "its own variant is still being made" );
+			var standInOff = Draw( 0, out _ );
+			Assert.IsTrue( System.Threading.SpinWait.SpinUntil( () => drawer.StandInsBeingMade == 0, TimeSpan.FromSeconds( 60 ) ) );
+			standInOff = Draw( 0, out var skippedOff );
+			Assert.AreEqual( 0, skippedOff, "drawn with the stand-in" );
+			Assert.IsTrue( drawer.StandInDraws >= 2 );
+			Assert.IsTrue( Drawn( standInOn ) > 0, "the stand-in drew the box" );
+			Assert.IsTrue( Drawn( standInOff ) > Drawn( standInOn ) * 3, $"the combo is read at run time: {Drawn( standInOff )} pixels off, {Drawn( standInOn )} on" );
+			Assert.AreEqual( 0, Pixel( standInOff, Size, 0, 0 ).A, "the rounded corner is dropped" );
+
+			// Its own variants made, their pipelines from the builders: then the box's own pixels are the stand-in's
+			gate.Set();
+			Assert.IsTrue( System.Threading.SpinWait.SpinUntil( () => drawer.VariantsBeingMadeAside == 0, TimeSpan.FromSeconds( 60 ) ) );
+			Draw( 1, out _ );
+			Draw( 0, out _ );
+			Assert.IsTrue( System.Threading.SpinWait.SpinUntil( () => drawer.VariantsBeingMadeAside == 0, TimeSpan.FromSeconds( 60 ) ) );
+			Draw( 1, out _ );
+			Draw( 0, out _ );
+			Assert.IsTrue( Device.WaitForPendingPipelines( TimeSpan.FromSeconds( 120 ) ) );
+			var draws = drawer.StandInDraws;
+			CollectionAssert.AreEqual( standInOn, Draw( 1, out var ownOn ), "the combo on" );
+			CollectionAssert.AreEqual( standInOff, Draw( 0, out var ownOff ), "the combo off" );
+			Assert.AreEqual( 0, ownOn + ownOff );
+			Assert.AreEqual( draws, drawer.StandInDraws, "drawn with its own" );
+			Assert.IsTrue( Device.WaitForOptimisedPipelines( TimeSpan.FromSeconds( 60 ) ) );
+		}
+		finally
+		{
+			gate.Set();
+			ShaderDrawer.MakingAsideGate = null;
+		}
+	}
+
+	/// <summary>
 	/// A dispatch redrawn every frame (a sprite batch's) whose variant is still made on a worker doesn't run and says so
 	/// (<see cref="ShaderDrawer.VariantPending"/>), so the backend skips it as it does such a draw rather than throwing; it runs
 	/// once the variant is made.

@@ -122,6 +122,20 @@ public sealed partial class SlangCompiler
 						jobs.Add( Report( offline.CompilePassAsync( module, stage, with, CompilePriority.Background() ), $"{Path.GetFileName( source )} {stage} {string.Join( ' ', with.Select( v => $"{v.Key}={v.Value}" ) )}", optional ) );
 					}
 				}
+
+				// Its generic form (PassModule.Generic), a draw's stand-in while its own variant or pipeline is made: once for every
+				// value of the combos it reads at run time, as a draw asks for it. One that doesn't compile leaves those draws
+				// skipped meanwhile, as before: the module still compiles
+				if ( module.Generic( stage ) is not { } form ) continue;
+				var asked = new HashSet<string>( StringComparer.Ordinal );
+				foreach ( var values in OfflineCombinations( module, stage ) )
+				{
+					if ( values.GetValueOrDefault( PassModule.GpuDrivenCombo ) == 1 ) continue;
+					var generic = values.Where( v => !form.Runtime.Contains( v.Key ) ).ToDictionary( v => v.Key, v => v.Value, StringComparer.Ordinal );
+					if ( !asked.Add( string.Join( ';', generic.OrderBy( v => v.Key, StringComparer.Ordinal ).Select( v => $"{v.Key}={v.Value}" ) ) ) ) continue;
+					foreach ( var with in stage == StageKind.Vertex ? vertexDefines.Select( d => new Dictionary<string, int>( generic ) { [d] = 1 } ).Prepend( generic ) : [generic] )
+						jobs.Add( Report( offline.CompilePassAsync( form.Module, stage, with, CompilePriority.Background() ), $"{Path.GetFileName( source )} {stage} generic {string.Join( ' ', with.Select( v => $"{v.Key}={v.Value}" ) )}", optional: true ) );
+				}
 			}
 		}
 		else
@@ -300,9 +314,10 @@ public sealed partial class SlangCompiler
 	/// <summary>
 	/// The kind a pass module's offline compile records in its identity: how its stages were found. <c>pass</c> before stages
 	/// only combinations between the combo extremes have were found, <c>pass+stages</c> while only vertex and pixel ones were
-	/// and the files deciding them weren't recorded; each of those is compiled again once.
+	/// and the files deciding them weren't recorded, <c>pass+stages2</c> before their generic forms were compiled too; each of
+	/// those is compiled again once.
 	/// </summary>
-	internal const string PassStages = "pass+stages2";
+	internal const string PassStages = "pass+stages2+generic1";
 
 	/// <summary>Whether more than one mode's combo (<c>S_MODE_*</c>) is set: no mode draws with two.</summary>
 	internal static bool OtherModes( IReadOnlyList<PassCombo> combos, Dictionary<string, int> values ) =>

@@ -985,7 +985,7 @@ public sealed partial class ShaderDrawer : IDisposable
 	public void Dispose()
 	{
 		// A variant being made aside makes device modules: done before what it makes them on goes, one let go of included
-		foreach ( var making in makingVariants.Values.Concat( retiredVariants ) )
+		foreach ( var making in makingVariants.Values.Concat( retiredVariants ).Cast<Task>().Concat( standIns.Values ).Concat( retiredStandIns ) )
 		{
 			try
 			{
@@ -999,6 +999,8 @@ public sealed partial class ShaderDrawer : IDisposable
 
 		makingVariants.Clear();
 		retiredVariants.Clear();
+		standIns.Clear();
+		retiredStandIns.Clear();
 		foreach ( var pipeline in pipelines.Values ) gpu.Destroy( pipeline );
 		pipelines.Clear();
 		foreach ( var pipeline in computePipelines.Values ) gpu.Destroy( pipeline );
@@ -1050,6 +1052,9 @@ public sealed partial class ShaderDrawer : IDisposable
 		makingVariants.Clear();
 		variantSkips.Clear();
 		waitedVariants.Clear();
+		retiredStandIns.RemoveAll( t => t.IsCompleted );
+		retiredStandIns.AddRange( standIns.Values.Where( t => !t.IsCompleted ) );
+		standIns.Clear();
 		Array.Clear( variantMemo );
 	}
 
@@ -1158,7 +1163,8 @@ public sealed partial class ShaderDrawer : IDisposable
 		var combos = attributes.ComboKey( shader );
 		var key = (shader, mode, combos, features, specialization);
 		if ( variants.TryGetValue( key, out var variant ) ) return variant;
-		if ( MakeVariantsAside && RedrawnEveryFrame.Active && !waitedVariants.Contains( key ) && MadeAside( key, shader, attributes, mode, features, out variant ) ) return variant;
+		// One made ahead (the engine's own shaders') is asked for here: its stages are compiled, or compile in the background
+		if ( MakeVariantsAside && RedrawnEveryFrame.Active && !waitedVariants.Contains( key ) && !shaders.IsMadeAhead( shader ) && MadeAside( key, shader, attributes, mode, features, out variant ) ) return variant;
 
 		// Not kept while its module compiles: its programs draw until then
 		variant = shaders.Variant( shader, mode, features?.Values ?? [], attributes.GetCombo, name => attributes.Get( name ) is float[] { Length: > 0 } f ? (int)f[0] : null, false, out var pending );
@@ -1243,6 +1249,127 @@ public sealed partial class ShaderDrawer : IDisposable
 	}
 
 	/// <summary>
+	/// Whether a draw redrawn every frame (<see cref="RedrawnEveryFrame"/>) draws with its stand-in while its own variant is
+	/// made or a builder makes its pipeline (on): the shader's generic form (<see cref="ShaderLibrary.GenericVariant"/>), which
+	/// reads the dynamic combos it can at run time and drops what it discards by its coverage, bound by reflection, its
+	/// pipeline linked at once from parts made ahead. A draw whose stand-in or its parts aren't made yet is skipped, as before.
+	/// Off (<c>BOREALIS_STAND_INS=0</c>), to compare.
+	/// </summary>
+	public static bool StandIns { get; set; } = Environment.GetEnvironmentVariable( "BOREALIS_STAND_INS" ) != "0";
+
+	// Stand-ins by the key of the variant they stand in for, made on a worker (null: none); and those made before the files
+	// last changed, still running, which Dispose waits for
+	readonly Dictionary<(ShaderFile, string, string, FeatureKey, ulong), Task<ShaderVariant>> standIns = new();
+	readonly List<Task<ShaderVariant>> retiredStandIns = new();
+
+	/// <summary>Stand-ins a worker is still making, for tests.</summary>
+	internal int StandInsBeingMade => standIns.Values.Concat( retiredStandIns ).Count( t => !t.IsCompleted );
+
+	/// <summary>Held at the start of each worker making a stand-in while set: for tests.</summary>
+	internal static System.Threading.ManualResetEventSlim StandInGate { get; set; }
+
+	/// <summary>Draws drawn with a stand-in (<see cref="StandIns"/>).</summary>
+	public long StandInDraws { get; private set; }
+
+	// Shaders and modes said to draw with a stand-in, once each, with what they stood in for (true: a variant)
+	readonly HashSet<(ShaderFile, string, bool)> standInsSaid = new();
+
+	/// <summary>
+	/// The stand-in for the variant a draw of <paramref name="shader"/> with these attributes asks for, or null while it's being
+	/// made or when there's none. One made ahead (<see cref="ShaderLibrary.MakeStandIn"/>: the engine's own) is asked for here,
+	/// its stages compiled; another is made on a worker, and its pipeline's shader parts queued.
+	/// </summary>
+	ShaderVariant StandIn( ShaderFile shader, ShaderAttributes attributes, string mode )
+	{
+		var features = MaterialOf( shader )?.Features ?? [];
+		var featureKey = features.Length == 0 ? null : featureKeys.GetValue( features, static f => new FeatureKey( f ) );
+		var key = (shader, mode, attributes.ComboKey( shader ), featureKey, SpecializationKey( shader, attributes ));
+		if ( standIns.TryGetValue( key, out var making ) ) return making.IsCompletedSuccessfully ? making.Result : null;
+		if ( standIns.Count >= MaxCachedVariants ) standIns.Clear();
+
+		var library = shaders;
+		var device = gpu;
+		if ( library.IsMadeAhead( shader ) )
+		{
+			var found = library.GenericVariant( shader, mode, features, attributes.GetCombo, name => attributes.Get( name ) is float[] { Length: > 0 } f ? (int)f[0] : null, out var pending );
+			if ( !pending )
+			{
+				QueueStandInParts( device, found );
+				standIns[key] = Task.FromResult( found );
+				return found;
+			}
+		}
+
+		var inputs = attributes.VariantInputs();
+		standIns[key] = Task.Run( () =>
+		{
+			StandInGate?.Wait();
+			var made = library.GenericVariant( shader, mode, features, inputs.GetCombo, name => inputs.Get( name ) is float[] { Length: > 0 } f ? (int)f[0] : null, out _, wait: true );
+			QueueStandInParts( device, made );
+			return made;
+		} );
+
+		return null;
+	}
+
+	/// <summary>
+	/// Queue a stand-in's pre-rasterisation and fragment parts on the builders (<see cref="Device.QueuePipelineParts"/>): they
+	/// don't depend on the formats, so any draw's pipeline of it then links at once (<see cref="StandInPipeline"/>).
+	/// </summary>
+	internal static void QueueStandInParts( Device gpu, ShaderVariant standIn )
+	{
+		if ( standIn?.Vertex?.Bytecode is null || standIn.Mesh is not null ) return;
+		var info = GraphicsInfo( standIn, Format.RGBA8Unorm, Format.Unknown, 1, null, PrimitiveTopology.TriangleList, null, false, OverlayStencil.None );
+		gpu.QueuePipelineParts( info, PipelineParts.PreRasterization | PipelineParts.FragmentShader, order: int.MinValue );
+	}
+
+	/// <summary>
+	/// A stand-in's pipeline for a draw, by reflection (<see cref="Pipeline"/>'s, kept with them), made now when it links at
+	/// once from its parts (<see cref="Device.LinksAtOnce"/>); invalid while they aren't made, and the draw is skipped.
+	/// </summary>
+	PipelineHandle StandInPipeline( ShaderVariant standIn, Format color, Format depth, int samples, VertexStreamLayout layout, PrimitiveTopology topology, OverlayStencil stencil )
+	{
+		var ids = ReadsInstanceIds( standIn );
+		var key = new PipelineKey( standIn, color, depth, samples, layout, topology, ids, ToolsPass.None, true, stencil );
+		if ( pipelines.TryGetValue( key, out var made ) ) return made;
+
+		var info = GraphicsInfo( standIn, color, depth, samples, layout, topology, null, ids, stencil );
+		if ( !gpu.LinksAtOnce( info ) ) return default;
+		info.Name = $"{info.Name} stand-in";
+		var started = System.Diagnostics.Stopwatch.GetTimestamp();
+		using ( Zones.PipelineCreate.Start() ) made = gpu.CreateGraphicsPipeline( info );
+		var ms = System.Diagnostics.Stopwatch.GetElapsedTime( started ).TotalMilliseconds;
+		if ( ms > SlowStandInLinkMs ) gpu.SayStandInLinked( info.Name, ms );
+		pipelines[key] = made;
+		return made;
+	}
+
+	/// <summary>
+	/// For a draw whose variant is still being made (<see cref="VariantPending"/>), redrawn every frame: its stand-in when it
+	/// can draw now (<see cref="StandIn"/>, <see cref="StandInPipeline"/>), else null and the draw is skipped.
+	/// </summary>
+	ShaderVariant PendingStandIn( ShaderFile shader, ShaderAttributes attributes, string mode, Format color, Format depth, int samples, VertexStreamLayout layout, PrimitiveTopology topology )
+	{
+		if ( !StandIns || !pendingVariant || !RedrawnEveryFrame.Active || color == Format.Unknown && depth == Format.Unknown ) return null;
+		mode ??= shader.Modes[0].Name;
+		if ( StandIn( shader, attributes, mode ) is not { Vertex.Bytecode: not null } standIn ) return null;
+		var stencil = depth.HasStencil() ? OverlayStencil : OverlayStencil.None;
+		if ( (color == Format.Unknown ? ToolsPass.None : ToolsViewStage.ReadyPass( shaders, ToolsPass )) != ToolsPass.None ) return null;
+		if ( !StandInPipeline( standIn, color, depth, samples, layout, topology, stencil ).IsValid ) return null;
+		SayStandIn( shader, mode, variant: true );
+		return standIn;
+	}
+
+	// A stand-in's link on the drawing thread longer than this is said (Borealis.Gpu.StandIn)
+	const double SlowStandInLinkMs = 4;
+
+	void SayStandIn( ShaderFile shader, string mode, bool variant )
+	{
+		StandInDraws++;
+		if ( standInsSaid.Add( (shader, mode, variant) ) ) gpu.SayStandIn( $"{shader.Name} {mode}", variant ? "variant" : "pipeline" );
+	}
+
+	/// <summary>
 	/// Draw <paramref name="instances"/> instances of <paramref name="indexCount"/> indices with
 	/// <paramref name="shader"/> inside the list's open rendering scope, into a colour target of
 	/// <paramref name="color"/>. <paramref name="viewport"/> is what the shader reads as <c>Source( Viewport )</c>
@@ -1258,9 +1385,10 @@ public sealed partial class ShaderDrawer : IDisposable
 	public bool DrawIndexedInstanced( CommandList list, ShaderFile shader, ShaderAttributes attributes, Format color, Format depth, int samples, BufferHandle indices, int indexCount, int instances, System.Numerics.Vector4 viewport, string mode = null )
 	{
 		var variant = Variant( shader, attributes, mode );
+		var standIn = variant is null && (variant = PendingStandIn( shader, attributes, mode, color, depth, samples, null, PrimitiveTopology.TriangleList )) is not null;
 		if ( variant?.Vertex?.Bytecode is null ) return false;
 
-		var ids = BindForDraw( list, variant, attributes, color, depth, samples, null, PrimitiveTopology.TriangleList, viewport );
+		var ids = BindForDraw( list, variant, attributes, color, depth, samples, null, PrimitiveTopology.TriangleList, viewport, shader, mode, standIn );
 		list.SetVertexBuffer( 0, defaults.VertexDefaults );
 		if ( ids ) list.SetVertexBuffer( 1, InstanceIds.Buffer, InstanceIds.Offset );
 		list.SetIndexBuffer( indices, IndexFormat.UInt32 );
@@ -1290,6 +1418,7 @@ public sealed partial class ShaderDrawer : IDisposable
 	public bool Draw( CommandList list, ShaderFile shader, ShaderAttributes attributes, Format color, Format depth, int samples, BufferHandle vertices, long offset, VertexStreamLayout layout, int vertexCount, PrimitiveTopology topology, System.Numerics.Vector4 viewport, string mode = null )
 	{
 		var variant = Variant( shader, attributes, mode );
+		var standIn = variant is null && (variant = PendingStandIn( shader, attributes, mode, color, depth, samples, layout, topology )) is not null;
 		if ( variant?.Vertex?.Bytecode is null ) return false;
 
 		// A vertex stage that expands primitives (where the .shader had a geometry stage) runs its vertices once per
@@ -1303,7 +1432,7 @@ public sealed partial class ShaderDrawer : IDisposable
 			if ( instances == 0 ) return true;
 		}
 
-		var ids = BindForDraw( list, variant, attributes, color, depth, samples, layout, topology, viewport );
+		var ids = BindForDraw( list, variant, attributes, color, depth, samples, layout, topology, viewport, shader, mode, standIn );
 		list.SetVertexBuffer( 0, vertices, offset );
 		list.SetVertexBuffer( 1, defaults.VertexDefaults );
 		if ( !expansion.Expands )
@@ -1330,9 +1459,10 @@ public sealed partial class ShaderDrawer : IDisposable
 	public bool DrawIndexed( CommandList list, ShaderFile shader, ShaderAttributes attributes, Format color, Format depth, int samples, BufferHandle vertices, VertexStreamLayout layout, BufferHandle indices, int firstIndex, int indexCount, int baseVertex, int instances, System.Numerics.Vector4 viewport, string mode = null )
 	{
 		var variant = Variant( shader, attributes, mode );
+		var standIn = variant is null && (variant = PendingStandIn( shader, attributes, mode, color, depth, samples, layout, PrimitiveTopology.TriangleList )) is not null;
 		if ( variant?.Vertex?.Bytecode is null || variant.Expansion.Expands ) return false;
 
-		var ids = BindForDraw( list, variant, attributes, color, depth, samples, layout, PrimitiveTopology.TriangleList, viewport );
+		var ids = BindForDraw( list, variant, attributes, color, depth, samples, layout, PrimitiveTopology.TriangleList, viewport, shader, mode, standIn );
 		list.SetVertexBuffer( 0, vertices );
 		list.SetVertexBuffer( 1, defaults.VertexDefaults );
 		if ( ids ) list.SetVertexBuffer( 2, InstanceIds.Buffer, InstanceIds.Offset );
@@ -1348,10 +1478,11 @@ public sealed partial class ShaderDrawer : IDisposable
 	/// </summary>
 	public bool Draw( CommandList list, ShaderFile shader, ShaderAttributes attributes, Format color, Format depth, int samples, in GeometryDraw draw, System.Numerics.Vector4 viewport, string mode = null )
 	{
+		var layout = draw.Vertices.IsValid ? draw.Layout : null;
 		var variant = Variant( shader, attributes, mode );
+		var standIn = variant is null && (variant = PendingStandIn( shader, attributes, mode, color, depth, samples, layout, draw.Topology )) is not null;
 		if ( variant?.Vertex?.Bytecode is null ) return false;
 
-		var layout = draw.Vertices.IsValid ? draw.Layout : null;
 		var indirect = draw.Arguments.IsValid;
 		var indexed = draw.Indices.IsValid;
 		if ( variant.Expansion.Expands )
@@ -1360,7 +1491,7 @@ public sealed partial class ShaderDrawer : IDisposable
 			return Draw( list, shader, attributes, color, depth, samples, draw.Vertices, draw.VertexOffset + (long)draw.First * layout.Stride, layout, draw.Count, draw.Topology, viewport, mode );
 		}
 
-		var ids = BindForDraw( list, variant, attributes, color, depth, samples, layout, draw.Topology, viewport );
+		var ids = BindForDraw( list, variant, attributes, color, depth, samples, layout, draw.Topology, viewport, shader, mode, standIn );
 		if ( layout is null )
 		{
 			list.SetVertexBuffer( 0, defaults.VertexDefaults );
@@ -1410,7 +1541,9 @@ public sealed partial class ShaderDrawer : IDisposable
 	}
 
 	// Bind a draw's pipeline and resources; true when it reads the lent instance ids, which the caller binds after its streams
-	bool BindForDraw( CommandList list, ShaderVariant variant, ShaderAttributes attributes, Format color, Format depth, int samples, VertexStreamLayout layout, PrimitiveTopology topology, System.Numerics.Vector4 viewport )
+	// With shader (a .shader's draw, by its mode), a draw redrawn every frame whose pipeline a builder is still making draws
+	// with its stand-in instead (StandIns), as one already standing in for its variant does (standIn)
+	bool BindForDraw( CommandList list, ShaderVariant variant, ShaderAttributes attributes, Format color, Format depth, int samples, VertexStreamLayout layout, PrimitiveTopology topology, System.Numerics.Vector4 viewport, ShaderFile shader = null, string mode = null, bool standIn = false )
 	{
 		if ( BackendDevice.DrawMarkers ) list.Marker( BackendDevice.DrawMarkerName( variant ) );
 		if ( CheckBindings ) Checks.Check( variant, attributes );
@@ -1418,8 +1551,44 @@ public sealed partial class ShaderDrawer : IDisposable
 		var redrawn = RedrawnEveryFrame.Active;
 		var tools = color == Format.Unknown ? ToolsPass.None : ToolsViewStage.ReadyPass( shaders, ToolsPass );
 		var stencil = depth.HasStencil() ? OverlayStencil : OverlayStencil.None;
+		if ( standIn )
+		{
+			// Linked already (PendingStandIn), by reflection: material objects don't write the combos it reads
+			list.SetPipeline( StandInPipeline( variant, color, depth, samples, layout, topology, stencil ) );
+			SetViewport( list, viewport );
+			Bind( list, variant, attributes, viewport );
+			return Finish( variant );
+		}
+
 		var materialObject = MaterialObjects ? RememberedObject( variant, layout, ids, color, depth, samples, topology, tools, redrawn, stencil ) : null;
-		if ( materialObject is not null ? HasPassSpace( materialObject.Layout ) : Objects( variant ) )
+		var objects = materialObject is not null ? HasPassSpace( materialObject.Layout ) : Objects( variant );
+		if ( objects && materialObject is null )
+		{
+			var key = new MaterialObjectCache.Key( null, variant, LayoutKey( layout, ids ), color, depth, samples, false, false, topology, Tools: tools, Redrawn: redrawn, Stencil: stencil );
+			materialObject = cache.Get( key, immediate: true, (Drawer: this, Variant: variant, Color: color, Depth: depth, Samples: samples, Layout: layout, Topology: topology, Tools: tools, Ids: ids, Redrawn: redrawn, Stencil: stencil),
+				static ( s, materialLayout ) => s.Drawer.Pipeline( s.Variant, s.Color, s.Depth, s.Samples, s.Layout, s.Topology, materialLayout.Sets, s.Tools, s.Ids, s.Redrawn, s.Stencil ), ownsPipeline: true );
+			objectMemo[ObjectSlot( variant, layout, color, depth, samples )] = new ObjectMemo { Variant = variant, Layout = layout, Ids = ids, Redrawn = redrawn, Color = color, Depth = depth, Samples = samples, Topology = topology, Tools = tools, Stencil = stencil, Found = materialObject };
+		}
+
+		var pipeline = objects ? materialObject.Pipeline : Pipeline( variant, color, depth, samples, layout, topology, null, tools, ids, redrawn, stencil );
+		if ( redrawn && !gpu.IsReady( pipeline ) )
+		{
+			// Its stand-in while a builder makes it, when that links at once; else skipped, said by name once it's made
+			mode ??= shader?.Modes[0].Name;
+			if ( StandIns && shader is not null && tools == ToolsPass.None && StandIn( shader, attributes, mode ) is { Vertex.Bytecode: not null } stand && !ReferenceEquals( stand, variant )
+				&& stand.Expansion.Equals( variant.Expansion ) && StandInPipeline( stand, color, depth, samples, layout, topology, stencil ) is { IsValid: true } standInPipeline )
+			{
+				SayStandIn( shader, mode, variant: false );
+				list.SetPipeline( standInPipeline );
+				SetViewport( list, viewport );
+				Bind( list, stand, attributes, viewport );
+				return Finish( stand );
+			}
+
+			gpu.NameSkippedDraws( pipeline );
+		}
+
+		if ( objects )
 		{
 			if ( materialObject is null )
 			{
@@ -1429,26 +1598,28 @@ public sealed partial class ShaderDrawer : IDisposable
 				objectMemo[ObjectSlot( variant, layout, color, depth, samples )] = new ObjectMemo { Variant = variant, Layout = layout, Ids = ids, Redrawn = redrawn, Color = color, Depth = depth, Samples = samples, Topology = topology, Tools = tools, Stencil = stencil, Found = materialObject };
 			}
 
-			// A .shader's draw has no stand-in while its pipeline is made: said by name once it is
-			if ( redrawn ) gpu.NameSkippedDraws( materialObject.Pipeline );
 			SetViewport( list, viewport );
 			BindObject( list, materialObject, attributes, viewport );
 		}
 		else
 		{
-			var pipeline = Pipeline( variant, color, depth, samples, layout, topology, null, tools, ids, redrawn, stencil );
-			if ( redrawn ) gpu.NameSkippedDraws( pipeline );
 			list.SetPipeline( pipeline );
 			SetViewport( list, viewport );
 			Bind( list, variant, attributes, viewport );
 		}
 
-		BackendDevice.SetStencilReference( list, depth, stencil, variant.State );
+		return Finish( variant );
 
-		// The depth bias drawing into depth alone (a shadow map's) is dynamic; with colour, the shader's own
-		if ( color == Format.Unknown && depth != Format.Unknown ) list.SetDepthBias( DepthBias.Constant, DepthBias.Slope );
-		else if ( variant.State.HasDepthBias ) list.SetDepthBias( variant.State.DepthBiasConstant, variant.State.DepthBiasSlope, variant.State.DepthBiasClamp );
-		return ids;
+		// The stencil reference and depth bias of what's drawn; whether it reads the lent instance ids
+		bool Finish( ShaderVariant drawn )
+		{
+			BackendDevice.SetStencilReference( list, depth, stencil, drawn.State );
+
+			// The depth bias drawing into depth alone (a shadow map's) is dynamic; with colour, the shader's own
+			if ( color == Format.Unknown && depth != Format.Unknown ) list.SetDepthBias( DepthBias.Constant, DepthBias.Slope );
+			else if ( drawn.State.HasDepthBias ) list.SetDepthBias( drawn.State.DepthBiasConstant, drawn.State.DepthBiasSlope, drawn.State.DepthBiasClamp );
+			return ReadsInstanceIds( drawn );
+		}
 	}
 
 	/// <summary>Whether this draw binds through material objects: they're on, and the frame's pass constants have room for it.</summary>

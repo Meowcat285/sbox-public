@@ -131,6 +131,17 @@ public sealed unsafe partial class Device
 		message?.Invoke( new DeviceMessage( MessageSeverity.Info, "Borealis.Gpu.DrawsSkipped", $"{name}: {draws} draws skipped over {frames} frames while a worker made its {what} ({ms:F0} ms)" ) );
 	}
 
+	/// <summary>
+	/// Say, once per shader and reason, that <paramref name="name"/>'s draws are drawn with its stand-in while its
+	/// <paramref name="what"/> (its variant, or its pipeline) is made, rather than skipped (<c>Borealis.Gpu.StandIn</c>).
+	/// </summary>
+	public void SayStandIn( string name, string what ) =>
+		message?.Invoke( new DeviceMessage( MessageSeverity.Info, "Borealis.Gpu.StandIn", $"{name}: drawn with its stand-in while its {what} is made, from frame {FrameNumber}" ) );
+
+	/// <summary>Say that a stand-in's pipeline (<see cref="LinksAtOnce"/>) took <paramref name="ms"/> to link where it was drawn (<c>Borealis.Gpu.StandIn</c>).</summary>
+	public void SayStandInLinked( string name, double ms ) =>
+		message?.Invoke( new DeviceMessage( MessageSeverity.Info, "Borealis.Gpu.StandIn", $"{name}: linked in {ms:F1} ms where it was drawn" ) );
+
 	/// <summary>Whether the parts a pipeline links are all made, so linking it is quick.</summary>
 	bool PartsReady( in GraphicsPipelineInfo info, ulong layout )
 	{
@@ -144,6 +155,25 @@ public sealed unsafe partial class Device
 		}
 
 		static bool Made( Dictionary<PartKey, PipelinePart> cache, PartKey key ) => cache.TryGetValue( key, out var part ) && part.Ready && part.Failed is null;
+	}
+
+	/// <summary>
+	/// Whether a pipeline made from <paramref name="info"/> now is a quick link of shader parts already made: its
+	/// pre-rasterisation and fragment parts are (<see cref="QueuePipelineParts"/>), and it isn't one linked optimised at once.
+	/// The vertex input and output parts compile no shader and are made as it links. What a stand-in drawn at once needs, the
+	/// formats it draws into known only then. False without pipeline libraries.
+	/// </summary>
+	public bool LinksAtOnce( in GraphicsPipelineInfo info )
+	{
+		if ( !UsesLibraries( info ) || info.MeshShader.IsValid || LinksOptimisedAtOnce( info ) ) return false;
+		var layout = PipelineLayout( info.Sets, graphics: true );
+		var preRasterization = PreRasterizationKey( info, layout, out _, out _ );
+		var fragment = FragmentKey( info, layout, out _ );
+		lock ( partLock )
+		{
+			return preRasterizationParts.TryGetValue( preRasterization, out var vertex ) && vertex.Ready && vertex.Failed is null
+				&& fragmentParts.TryGetValue( fragment, out var pixel ) && pixel.Ready && pixel.Failed is null;
+		}
 	}
 
 	/// <summary>

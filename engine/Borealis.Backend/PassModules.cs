@@ -168,7 +168,7 @@ public sealed partial class PassModules : IShaderModules
 	/// <summary>
 	/// Mark what's recorded until the scope is disposed as drawn unseen (a loading scene's view behind the loading screen): a
 	/// variant whose stages are still compiling starts them on the compile threads and draws nothing meanwhile, a module-only
-	/// shader's too, rather than waiting for them. Borealis's own passes are still waited for (<see cref="Compile(ShaderFile, ShaderMode, ReadOnlySpan{int}, Func{string, int?}, Func{string, int?}, bool, bool)"/>).
+	/// shader's too, rather than waiting for them. Borealis's own passes are still waited for (<see cref="Compile(ShaderFile, ShaderMode, ReadOnlySpan{int}, Func{string, int?}, Func{string, int?}, bool, bool, bool)"/>).
 	/// </summary>
 	public UnseenScope Unseen()
 	{
@@ -768,10 +768,10 @@ public sealed partial class PassModules : IShaderModules
 		Compile( shader, mode, features, dynamicCombos, attributes, gpuDriven: false );
 
 	/// <inheritdoc/>
-	public ModuleProgram CompileGeneric( ShaderFile shader, ShaderMode mode, ReadOnlySpan<int> features, Func<string, int?> dynamicCombos, Func<string, int?> attributes ) =>
-		Compile( shader, mode, features, dynamicCombos, attributes, gpuDriven: false, generic: true );
+	public ModuleProgram CompileGeneric( ShaderFile shader, ShaderMode mode, ReadOnlySpan<int> features, Func<string, int?> dynamicCombos, Func<string, int?> attributes, bool wait = false ) =>
+		Compile( shader, mode, features, dynamicCombos, attributes, gpuDriven: false, generic: true, waitGeneric: wait );
 
-	ModuleProgram Compile( ShaderFile shader, ShaderMode mode, ReadOnlySpan<int> features, Func<string, int?> dynamicCombos, Func<string, int?> attributes, bool gpuDriven, bool generic = false )
+	ModuleProgram Compile( ShaderFile shader, ShaderMode mode, ReadOnlySpan<int> features, Func<string, int?> dynamicCombos, Func<string, int?> attributes, bool gpuDriven, bool generic = false, bool waitGeneric = false )
 	{
 		var module = ModuleOf( shader );
 		if ( module is null ) return null;
@@ -845,8 +845,8 @@ public sealed partial class PassModules : IShaderModules
 
 			// A generic form only where a stage reads a combo at run time: otherwise it's the variant itself
 			if ( generic && !anyGeneric ) return null;
-			if ( generic && waiting ) return ModuleProgram.Pending;
-			if ( waiting && !Borealis( module ) && waitingHere == 0 && (System.Threading.Volatile.Read( ref unseen ) > 0 || (CompileInBackground && !shader.ModuleOnly)) )
+			if ( generic && waiting && !waitGeneric ) return ModuleProgram.Pending;
+			if ( waiting && !generic && !Borealis( module ) && waitingHere == 0 && (System.Threading.Volatile.Read( ref unseen ) > 0 || (CompileInBackground && !shader.ModuleOnly)) )
 			{
 				System.Threading.Interlocked.Increment( ref pendingAsks );
 				return ModuleProgram.Pending;
