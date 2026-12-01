@@ -32,6 +32,15 @@ public readonly record struct MemoryHeapBudget
 	/// <summary>Bytes of <see cref="Reserved"/> handed out to buffers and textures.</summary>
 	public long Used { get; init; }
 
+	/// <summary>
+	/// Bytes of <see cref="Reserved"/> in memory types the CPU can see. On a device-local heap that's video memory through
+	/// the PCI BAR (all of it with resizable BAR); on a host heap it's system memory, which counts toward the OS's commit.
+	/// </summary>
+	public long HostVisible { get; init; }
+
+	/// <summary>Bytes of <see cref="HostVisible"/> mapped into the process's address space.</summary>
+	public long Mapped { get; init; }
+
 	/// <summary>Bytes reserved but not handed out: free room in part-used blocks, and empty blocks kept as spares.</summary>
 	public long Stranded => Reserved - Used;
 }

@@ -92,6 +92,13 @@ internal sealed class GpuMemoryMap
 	public long DriverUsage;
 	public long DriverBudget;
 
+	/// <summary>
+	/// Per memory heap, what the allocator has in memory the CPU can see and what of it is mapped: "video 0 host-visible, 0
+	/// mapped; system 160 MiB host-visible, 160 MiB mapped". Host-visible video memory is reached through the PCI BAR;
+	/// host-visible system memory counts toward the OS's commit charge.
+	/// </summary>
+	public string HostVisible;
+
 	public double CapturedAt;
 
 	/// <summary>
@@ -105,12 +112,16 @@ internal sealed class GpuMemoryMap
 
 		Span<Borealis.Gpu.MemoryHeapBudget> heaps = stackalloc Borealis.Gpu.MemoryHeapBudget[16];
 		var count = Math.Min( device.GetMemoryHeaps( heaps ), heaps.Length );
+		var hostVisible = new List<string>();
 		foreach ( var heap in heaps[..count] )
 		{
+			hostVisible.Add( $"{(heap.DeviceLocal ? "video" : "system")} {DescribeBytes( heap.HostVisible )} host-visible, {DescribeBytes( heap.Mapped )} mapped" );
 			if ( !heap.DeviceLocal ) continue;
 			map.DriverUsage += heap.Usage;
 			map.DriverBudget += heap.Budget;
 		}
+
+		map.HostVisible = string.Join( "; ", hostVisible );
 
 		foreach ( var from in device.MemoryMap() )
 		{
@@ -159,6 +170,8 @@ internal sealed class GpuMemoryMap
 			block.Runs.Add( new Run( a.Offset, a.Size, a.Kind ) );
 		}
 	}
+
+	static string DescribeBytes( long bytes ) => bytes == 0 ? "0" : $"{bytes / (1024.0 * 1024):N0} MiB";
 
 	public static string Describe( Kind kind ) => kind switch
 	{

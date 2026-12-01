@@ -376,6 +376,37 @@ public class MemoryAllocatorTests : GpuTest
 	}
 
 	/// <summary>
+	/// Each heap counts its blocks in host-visible memory types and those mapped: an upload block is both, a device block
+	/// (video memory the host doesn't see) neither.
+	/// </summary>
+	[TestMethod]
+	public void HeapsCountHostVisibleAndMapped()
+	{
+		using var allocator = new MemoryAllocator( Device.Vk, Device.Allocator.MemoryProperties, false ) { QuietSeconds = 0, GrowBlocks = false, MakeBlocksAhead = false };
+		var requirements = new VkMemoryRequirements { size = allocator.BlockSize / 8, alignment = 256, memoryTypeBits = ~0u };
+		var device = allocator.Allocate( requirements, MemoryLocation.Device, image: false );
+		var upload = allocator.Allocate( requirements, MemoryLocation.Upload, image: false );
+
+		Span<MemoryHeapBudget> heaps = stackalloc MemoryHeapBudget[16];
+		allocator.GetHeaps( heaps );
+		var properties = Device.Allocator.MemoryProperties;
+		var uploadHeap = heaps[(int)properties.Type( upload.Block.TypeIndex ).heapIndex];
+		Assert.AreNotEqual( 0, upload.Mapped );
+		Assert.AreEqual( (long)upload.Block.Size, uploadHeap.HostVisible );
+		Assert.AreEqual( (long)upload.Block.Size, uploadHeap.Mapped );
+
+		var deviceHeap = heaps[(int)properties.Type( device.Block.TypeIndex ).heapIndex];
+		if ( (properties.Type( device.Block.TypeIndex ).propertyFlags & Vk.MemoryHostVisible) == 0 && deviceHeap.Index != uploadHeap.Index )
+		{
+			Assert.AreEqual( 0, deviceHeap.HostVisible, "video memory the host doesn't see" );
+			Assert.AreEqual( 0, deviceHeap.Mapped );
+		}
+
+		allocator.Free( device );
+		allocator.Free( upload );
+	}
+
+	/// <summary>
 	/// Past an artificial budget (<see cref="MemoryAllocator.BudgetLimit"/>), a device allocation that can live in system
 	/// memory goes there, in blocks of its own, as when the driver runs out of video memory, and a warning is said once; without a system memory
 	/// type to fall back to, it fails as the driver's would.

@@ -241,6 +241,7 @@ internal static partial class PerfTools
 			Available = true,
 			DriverUsageMiB = MiB( map.DriverUsage ),
 			DriverBudgetMiB = map.DriverBudget > 0 ? MiB( map.DriverBudget ) : (double?)null,
+			map.HostVisible,
 			BlockCount = map.Blocks.Count,
 			BlocksMiB = MiB( map.BlockBytes ),
 			AllocatedMiB = MiB( map.UsedBytes ),

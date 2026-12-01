@@ -119,6 +119,8 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		heapPeak = new long[heapCount];
 		heapFreeing = new long[heapCount];
 		freeingAtFetch = new long[heapCount];
+		heapHostVisible = new long[heapCount];
+		heapMapped = new long[heapCount];
 		for ( int i = 0; i < heapCount; i++ ) driverBudget[i] = (long)(properties.Heap( i ).size / 10 * 8);
 
 		// Small blocks: a part-used block holds back at most this much, and one emptied by a level or play mode goes back
@@ -195,6 +197,9 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	// Per heap: bytes of blocks and bytes handed out; the driver's usage and budget when last read, and our reserved then
 	readonly long[] heapReserved, heapUsed, driverUsage, driverBudget, reservedAtFetch, heapPeak, heapFreeing, freeingAtFetch;
 
+	// Per heap: bytes of blocks in host-visible memory types, and of blocks mapped on the CPU
+	readonly long[] heapHostVisible, heapMapped;
+
 	/// <summary>
 	/// An artificial budget in bytes for each device-local heap, or 0 for the driver's alone: device-local allocations that
 	/// would take the heap's usage past it fail as the driver's would when video memory is full, so out-of-memory handling
@@ -265,6 +270,8 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 					Usage = HeapUsage( i ),
 					Reserved = heapReserved[i],
 					Used = heapUsed[i],
+					HostVisible = heapHostVisible[i],
+					Mapped = heapMapped[i],
 				};
 			}
 
@@ -1688,6 +1695,8 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		Reserved += block.Size;
 		var heap = (int)properties.Type( block.TypeIndex ).heapIndex;
 		heapReserved[heap] += (long)block.Size;
+		if ( HostVisible( block.TypeIndex ) ) heapHostVisible[heap] += (long)block.Size;
+		if ( block.Mapped != 0 ) heapMapped[heap] += (long)block.Size;
 		lock ( allocationLock ) LatchPeak( heap );
 
 		// Only shared blocks: allocations of their own (big streamed textures, upload pages) come and go all the time and
@@ -1803,8 +1812,13 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		if ( AllocationTrace.Enabled ) AllocationTrace.Note( true, block.Size, block.TypeIndex, (byte)((block.Images ? AllocationTrace.Image : 0) | (block.Content ? AllocationTrace.Content : 0) | (block.Large ? AllocationTrace.Large : 0) | (block.Dedicated ? AllocationTrace.Dedicated : 0)), frame, System.Diagnostics.Stopwatch.GetTimestamp(), 0 );
 		if ( !counted ) return;
 		Reserved -= block.Size;
-		heapReserved[properties.Type( block.TypeIndex ).heapIndex] -= (long)block.Size;
+		var freedHeap = (int)properties.Type( block.TypeIndex ).heapIndex;
+		heapReserved[freedHeap] -= (long)block.Size;
+		if ( HostVisible( block.TypeIndex ) ) heapHostVisible[freedHeap] -= (long)block.Size;
+		if ( block.Mapped != 0 ) heapMapped[freedHeap] -= (long)block.Size;
 	}
+
+	bool HostVisible( int type ) => (properties.Type( type ).propertyFlags & Vk.MemoryHostVisible) != 0;
 
 	// A block's memory the worker frees: no longer the heap's once the driver has it back
 	void FreeQueued( (ulong Memory, int Heap, long Bytes, long Size) queued )
