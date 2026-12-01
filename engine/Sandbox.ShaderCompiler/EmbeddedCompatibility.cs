@@ -57,6 +57,7 @@ public static partial class EmbeddedCompatibility
 	public static string Apply( string body, Func<string, bool> found = null )
 	{
 		body = EngineCbuffersOnce( body );
+		body = PreprocessorBooleans( body );
 
 		// An include no package ships is its stand-in, unless this one ships it
 		body = IncludeLine().Replace( body, m =>
@@ -147,6 +148,35 @@ public static partial class EmbeddedCompatibility
 		end.Append( "#include \"sbox/embedded_end.slangh\"\n" );
 		return body + end;
 	}
+
+	/// <summary>
+	/// vfx compiled with DXC, whose preprocessor reads <c>true</c> and <c>false</c> in a condition as 1 and 0; Slang's reads them
+	/// as undefined names, so 0 (RUN IT AGAIN's <c>#define WORLD true</c> guards its AO markup). They become 1 and 0 in each
+	/// <c>#if</c> and <c>#elif</c>, and in a define of one of them that a condition tests.
+	/// </summary>
+	static string PreprocessorBooleans( string body )
+	{
+		var conditions = ConditionLine().Matches( body );
+		if ( conditions.Count == 0 ) return body;
+
+		body = ConditionLine().Replace( body, m => BooleanWord().Replace( m.Value, b => b.Value == "true" ? "1" : "0" ) );
+		return BooleanDefine().Replace( body, m =>
+		{
+			var name = m.Groups["name"].Value;
+			if ( !conditions.Any( c => Regex.IsMatch( c.Value, $@"\b{name}\b" ) ) ) return m.Value;
+			return m.Groups["lead"].Value + (m.Groups["value"].Value == "true" ? "1" : "0");
+		} );
+	}
+
+	[GeneratedRegex( @"(?<=^|\n)[ \t]*#[ \t]*(?:el)?if\b[^\n]*" )]
+	private static partial Regex ConditionLine();
+
+	[GeneratedRegex( @"\b(?:true|false)\b" )]
+	private static partial Regex BooleanWord();
+
+	// An object-like define whose whole value is true or false, on its own line
+	[GeneratedRegex( @"(?<=^|\n)(?<lead>[ \t]*#[ \t]*define[ \t]+(?<name>\w+)[ \t]+)(?<value>true|false)(?=[ \t]*(?:\r?\n|$))" )]
+	private static partial Regex BooleanDefine();
 
 	/// <summary>Material.CommonInputs.hlsl's declarations, which older engines' common/pixel.hlsl made for every shader.</summary>
 	static readonly string[] CommonInputs = ["g_tColor", "g_tNormal", "g_tRma", "g_flTintColor"];
