@@ -126,7 +126,7 @@ float2 g_vReflectanceRange < Default2( 0.0, 1.0 ); Range2( 0.0, 0.0, 1.0, 1.0 );
 
 // Color and translucency
 float3 g_vColorTint < UiType( Color ); Default3( 1.0, 1.0, 1.0 ); UiGroup( "Color,10/20" ); >;
-CreateInputTexture2D( TextureColor, Srgb, 8, "", "_color", "Color/10", DefaultFile( "materials/default/default_eyes_color.psd" ) );
+CreateInputTexture2D( TextureColor, Srgb, 8, "", "_color", "Color/10", Default3( 1.0, 1.0, 1.0 ) );
 CreateInputTexture2D( TextureTranslucency, Linear, 8, "", "_trans", "Translucent,15", Default3( 1.0, 1.0, 1.0 ) );
 
 Texture2D g_tColor < Channel( RGB, Box( TextureColor ), Srgb );
@@ -134,19 +134,19 @@ Texture2D g_tColor < Channel( RGB, Box( TextureColor ), Srgb );
 							  OutputFormat( BC7 ); SrgbRead( true ); >;
 
 // Outer eye, including cornea
-CreateInputTexture2D( TextureNormal, Linear, 8, "NormalizeNormals", "_normal", "Normal,20", Default3AndFile( 0.5, 0.5, 1.0, "materials/default/default_eyes_normal.psd" ) );
+CreateInputTexture2D( TextureNormal, Linear, 8, "NormalizeNormals", "_normal", "Normal,20", Default3( 0.5, 0.5, 1.0 ) );
 Texture2D g_tNormal < Channel( RGBA, HemiOctNormal( TextureNormal ), Linear ); OutputFormat( BC7 ); SrgbRead( false ); >;
 
 // Height
-//CreateInputTexture2D( TextureHeight, Linear, 8, "", "_height", "Height", Default3AndFile( 0.0, 0.0, 0.0, "materials/default/default_eyes_height.psd" ) );
+//CreateInputTexture2D( TextureHeight, Linear, 8, "", "_height", "Height", Default3( 0.0, 0.0, 0.0 ) );
 //Texture2D g_tHeight < Channel( RGB, Box( TextureHeight ), Linear ); OutputFormat( DXT1 ); SrgbRead( false ); > ;
 
 // Iris mask
-CreateInputTexture2D( TextureIrisMask, Linear, 8, "", "_mask", "Iris,30/Mask,10", Default3AndFile( 0.0, 0.0, 0.0, "materials/default/default_eyes_height.psd" ) );
+CreateInputTexture2D( TextureIrisMask, Linear, 8, "", "_mask", "Iris,30/Mask,10", Default3( 0.0, 0.0, 0.0 ) );
 Texture2D g_tIrisMask < Channel( R, Box( TextureIrisMask ), Linear ); OutputFormat( ATI1N ); SrgbRead( false ); >;
 
 // Iris
-CreateInputTexture2D( IrisNormal, Linear, 8, "NormalizeNormals", "_normal", "Iris,30/Normal", Default3AndFile( 0.5, 0.5, 1.0, "materials/default/default_eyes_normal.psd" ) );
+CreateInputTexture2D( IrisNormal, Linear, 8, "NormalizeNormals", "_normal", "Iris,30/Normal", Default3( 0.5, 0.5, 1.0 ) );
 CreateInputTexture2D( IrisRoughness, Linear, 8, "Inverse", "_rough", "Iris,30/Roughness", Default3( 0.1, 0.1, 0.1 ) );
 Texture2D g_tIris < Channel( RGBA, HemiOctAnisoRoughness( IrisNormal, IrisRoughness ), Linear ); OutputFormat( DXT5 ); SrgbRead( false ); > ;
 

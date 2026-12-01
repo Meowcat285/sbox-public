@@ -1,11 +1,16 @@
 using NativeEngine;
 using Sandbox.Engine;
 using Sandbox.Mounting;
+using Sandbox.Resources;
+using System.Runtime.CompilerServices;
 
 namespace Sandbox;
 
 public partial class Texture
 {
+	// The same image path can name different files in two caller-supplied filesystems.
+	static readonly ConditionalWeakTable<BaseFileSystem, WeakDictionary<string, Texture>> fileImages = new();
+
 	/// <summary>The material and parameter a texture with no path of its own came from (<see cref="Material.GetTexture"/>).</summary>
 	internal readonly record struct MaterialOrigin( string Material, string Parameter );
 
@@ -118,6 +123,20 @@ public partial class Texture
 
 		if ( filepath.StartsWith( '/' ) )
 			filepath = filepath[1..];
+
+		if ( filesystem is not null && filesystem != GlobalContext.Current.FileMount && !filepath.Contains( ':' ) && TextureLoader.Image.IsAppropriate( filepath ) )
+		{
+			var cache = fileImages.GetOrCreateValue( filesystem );
+			if ( cache.TryGetValue( filepath, out var cached ) && cached.IsValid() )
+				return cached;
+
+			var image = TryToLoad( filesystem, filepath, warnOnMissing );
+			if ( image is null ) return null;
+
+			image.SetResourceIdentity( filepath, image.SourceGuid );
+			cache.Set( filepath, image );
+			return image;
+		}
 
 		if ( Find( filepath ) is Texture existing )
 			return existing;
