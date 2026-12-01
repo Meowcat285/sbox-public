@@ -1185,7 +1185,7 @@ internal sealed partial class BackendContext : GpuContext
 		var depth = r.Depth is null ? Format.Unknown : BackendDevice.FormatOf( r.Depth );
 		var noColor = stripPixelShader || r.Color is null;
 		var depthOnly = StripsPixelShader( m, variant, noColor, stripPixelShader, LookupCombo( OpaqueFadeCombo ) is > 0 );
-		var geometry = DepthGeometry( GeometryFor( source, draw ), variant, depthOnly );
+		var geometry = GeometryFor( source, draw );
 		var pipeline = device.Pipeline( variant, geometry.Layout, noColor ? Format.Unknown : color, depth, (r.Color ?? r.Depth).Samples, depthOnly, normals: !noColor && r.Normals is not null, tools: noColor ? ToolsPass.None : ToolsPass, stencil: OverlayStencil, waits: waitsForPipelines );
 
 		if ( r.Pipeline != pipeline )
@@ -1215,17 +1215,6 @@ internal sealed partial class BackendContext : GpuContext
 	/// </summary>
 	internal static bool StripsPixelShader( BackendMaterial material, ShaderVariant variant, bool noColor, bool stripPixelShader, bool opaqueFade = false )
 		=> !material.IsAlphaTest && (stripPixelShader || (noColor && !material.IsTranslucent && !opaqueFade)) && variant.Pixel?.Reflection is not { Discards: true };
-
-	/// <summary>
-	/// A depth-only draw fetches its vertices from the positions-only copy, when the model has one, if that changes nothing
-	/// the vertex shader reads: every input but the position is one the mesh's own vertices don't have either (the instance
-	/// and vertex id streams, or the default stream).
-	/// </summary>
-	DrawGeometry DepthGeometry( in DrawGeometry geometry, ShaderVariant variant, bool depthOnly )
-	{
-		if ( !depthOnly || !device.PositionStreams || !geometry.Positions.IsValid || !ReadsOnlyPositions( variant, geometry.Layout ) ) return geometry;
-		return geometry.PositionsOnly;
-	}
 
 	/// <summary>Whether a vertex shader reads nothing of these vertices but their positions.</summary>
 	static bool ReadsOnlyPositions( ShaderVariant variant, VertexLayout layout )

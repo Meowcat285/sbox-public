@@ -588,9 +588,6 @@ internal sealed partial class BackendContext
 					var geometry = GeometryOf( batch );
 					var pooled = geometry.Pooled.Value;
 
-					// Depth only, from the positions-only copy when the vertex shader reads nothing else these vertices have
-					if ( bucket.Classic is not null && device.PositionStreams && pooled.PositionsRecord != 0 && ReadsOnlyPositions( bucket.Classic, geometry.Layout ) ) pooled = pooled with { GeometryRecord = pooled.PositionsRecord };
-
 					var (vertexMaterial, pixelMaterial) = Records( tables, bucket, material, geometry.UncompressedTangentFrame );
 					var flags = (geometry.UncompressedTangentFrame ? 1u : 0u) | batchLighting[index] << 8;
 
@@ -1068,8 +1065,9 @@ internal sealed partial class BackendContext
 					var pooled = geometry.Pooled.Value;
 					var flags = (geometry.UncompressedTangentFrame ? 1u : 0u) | (pooled.IndexFormat == IndexFormat.UInt32 ? 2u : 0u) | batchLighting[index] << 8;
 
-					// Depth only, from the positions-only copy when the vertex shader reads nothing else these vertices have
-					var positions = bucket.Classic is not null && (device.PositionStreams || bucket.IdsShader) && pooled.PositionsRecord != 0;
+					// The ids shader draws from a mesh's positions-only record (code-made meshes have one) when the vertex shader reads nothing
+					// else these vertices have
+					var positions = bucket.Classic is not null && bucket.IdsShader && pooled.PositionsRecord != 0;
 
 					if ( pooled.IndexPage != currentPage )
 					{
@@ -2067,7 +2065,7 @@ internal sealed partial class BackendContext
 	GpuDrivenPlan.CallKey PlanKey( StringToken shaderMode, in GpuDrivenCull cull, Format color, Format depth, int samples )
 	{
 		var (compact, _, visibility, ids, lists) = CullState( cull );
-		return new GpuDrivenPlan.CallKey( shaderMode.Value, color, depth, samples, recording.Color is null, ids, lists, visibility is not null, device.PositionStreams, cull.KeepsOrder, cull.Filter, MeshletsFor( cull, ids ), MeshTasksNow( cull, compact, ids, visibility ), depth.HasStencil() ? OverlayStencil : OverlayStencil.None );
+		return new GpuDrivenPlan.CallKey( shaderMode.Value, color, depth, samples, recording.Color is null, ids, lists, visibility is not null, cull.KeepsOrder, cull.Filter, MeshletsFor( cull, ids ), MeshTasksNow( cull, compact, ids, visibility ), depth.HasStencil() ? OverlayStencil : OverlayStencil.None );
 	}
 
 	/// <summary>

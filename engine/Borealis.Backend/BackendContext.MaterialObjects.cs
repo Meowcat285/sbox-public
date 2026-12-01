@@ -303,7 +303,7 @@ internal sealed partial class BackendContext
 		var stencil = depth.HasStencil() ? OverlayStencil : OverlayStencil.None;
 		var noColor = stripPixelShader || r.Color is null;
 		var depthOnly = StripsPixelShader( m, variant, noColor, stripPixelShader, LookupCombo( OpaqueFadeCombo ) is > 0 );
-		var geometry = DepthGeometry( GeometryFor( source, draw ), variant, depthOnly );
+		var geometry = GeometryFor( source, draw );
 		var key = new MaterialObjectCache.Key( m, variant, geometry.Layout, noColor ? Format.Unknown : color, depth, (r.Color ?? r.Depth).Samples, depthOnly, geometry.UncompressedTangentFrame, Normals: !noColor && r.Normals is not null, Tools: noColor ? ToolsPass.None : ToolsViewStage.ReadyPass( device.Shaders, ToolsPass ), Stencil: stencil, Waits: waitsForPipelines );
 
 		var materialObject = lastObject is not null && key.Same( lastKey ) && !lastObject.Stale ? lastObject : cache.Get( key, immediate: false, (device, geometry.Layout, key), static ( s, layout ) => s.device.Pipeline( s.key.Variant, s.Layout, s.key.Color, s.key.Depth, s.key.Samples, s.key.DepthOnly, layout.Sets, normals: s.key.Normals, tools: s.key.Tools, stencil: s.key.Stencil, waits: s.key.Waits ) );

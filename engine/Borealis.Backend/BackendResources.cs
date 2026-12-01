@@ -1562,7 +1562,7 @@ public sealed class BackendMesh : GpuMesh, IBackendGeometry
 		{
 			var (slot, offset) = tables.AddVertices( MemoryMarshal.AsBytes( data.AsSpan() ) );
 			var (page, pageSlot, first) = tables.AddIndices( MemoryMarshal.AsBytes( indices ), IndexFormat.UInt32 );
-			// And its positions alone, for depth-only draws
+			// And its positions alone, for the ids prepass's draws of it
 			var positions = new float[data.Length * 3];
 			for ( int i = 0; i < data.Length; i++ )
 			{

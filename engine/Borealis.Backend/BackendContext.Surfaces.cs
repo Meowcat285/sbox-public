@@ -108,8 +108,6 @@ internal sealed partial class BackendContext
 		var depth = r.Depth is null ? Format.Unknown : BackendDevice.FormatOf( r.Depth );
 		var geometry = GeometryFor( source, draw );
 
-		// Opaque depth reads the positions-only vertex copy, when its vertex stage reads nothing else of the mesh's
-		if ( !vertexCache && pass.Pass.Pixel is null && device.PositionStreams && geometry.Positions.IsValid && ReadsOnlyPositions( pass.Pass.Vertex, geometry.Layout ) ) geometry = geometry.PositionsOnly;
 		var vertexConstants = SurfaceConstants( pass.Pass.Vertex, out var vertexKey );
 		ulong pixelKey = 0;
 		var pixelConstants = pass.Pass.Pixel is { } pixel ? SurfaceConstants( pixel, out pixelKey ) : null;
@@ -153,17 +151,6 @@ internal sealed partial class BackendContext
 	{
 		var state = material.RenderState;
 		return noColor && TwoSided && !state.TwoSided ? state with { TwoSided = true } : state;
-	}
-
-	/// <summary>Whether a surface's vertex stage reads nothing of these vertices but their positions.</summary>
-	static bool ReadsOnlyPositions( CompiledStage stage, VertexLayout layout )
-	{
-		foreach ( var input in stage.Inputs )
-		{
-			if ( input.Semantic != "POSITION" && layout.Find( SurfaceProgram.Semantic( input.Semantic ), input.SemanticIndex ) is not null ) return false;
-		}
-
-		return true;
 	}
 
 	/// <summary>

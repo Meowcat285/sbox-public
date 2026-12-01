@@ -10,20 +10,7 @@ namespace Borealis.Backend;
 /// What a draw binds: its vertex and index buffers, where in them, and how its vertices are laid out; and where the
 /// same geometry is in <see cref="GpuDrivenTables"/>' pages, when it's there.
 /// </summary>
-internal readonly record struct DrawGeometry( BufferHandle Vertices, long VertexOffset, BufferHandle Indices, long IndexOffset, IndexFormat IndexFormat, int BaseVertex, VertexLayout Layout, bool UncompressedTangentFrame, PooledGeometry? Pooled = null )
-{
-	/// <summary>The same vertices' positions alone, when the model has them (<see cref="BackendDevice.PositionStreams"/>).</summary>
-	public BufferHandle Positions { get; init; }
-
-	/// <summary>Where the draw's vertex buffer offset lands in <see cref="Positions"/>.</summary>
-	public long PositionOffset { get; init; }
-
-	/// <summary>The positions' layout: one 12-byte float position.</summary>
-	public VertexLayout PositionLayout { get; init; }
-
-	/// <summary>This draw fetching only positions, or itself when there's no positions-only copy.</summary>
-	public DrawGeometry PositionsOnly => Positions.IsValid ? this with { Vertices = Positions, VertexOffset = PositionOffset, Layout = PositionLayout, Positions = default } : this;
-}
+internal readonly record struct DrawGeometry( BufferHandle Vertices, long VertexOffset, BufferHandle Indices, long IndexOffset, IndexFormat IndexFormat, int BaseVertex, VertexLayout Layout, bool UncompressedTangentFrame, PooledGeometry? Pooled = null );
 
 /// <summary>
 /// Geometry a <see cref="BackendContext"/> can draw: buffers per model mesh and draw call.
@@ -414,14 +401,6 @@ public sealed class BackendModel : GpuMesh, IBackendGeometry, ISkinnedGeometry
 				if ( skinned && indexTables is not null ) vertexBuffers[v].PageSlot = gpu.TryBindlessIndex( vertexBuffers[v].Buffer, out var slot, BackendDevice.RawBufferReserve ) ? Slotted( slot ) : device.NoteSkinnedWithoutSlot( file.Name );
 			}
 
-			// Positions alone, for depth-only draws that read nothing else (skinned meshes draw depth from the vertex cache)
-			var positions = new (BufferHandle Buffer, long Offset, int Slot)[vertexBuffers.Length];
-			for ( int v = 0; v < vertexBuffers.Length; v++ )
-			{
-				positions[v] = (default, 0, -1);
-				if ( device.PositionStreams && !skinned ) positions[v] = UploadPositions( gpu, mesh.VertexBuffers[v], $"{file.Name} {mesh.Name} positions {v}", tables );
-			}
-
 			// Compute skinning reads a skinned mesh's vertex buffers by byte address, and writes each into the mesh's block
 			// of the vertex cache after the ones before it (CRenderMesh's m_VBSizeOffsets)
 			skinnedBuffers[m] = [];
@@ -480,34 +459,19 @@ public sealed class BackendModel : GpuMesh, IBackendGeometry, ISkinnedGeometry
 				var (indexIndex, indexOffset) = call.IndexBuffer;
 				var indices = indexBuffers[indexIndex];
 
-				// The positions-only copy: in the GPU-driven pages when the model's there, so both paths read the same bytes
-				var position = positions[vertexIndex];
-				var positionOffset = position.Offset + vertexOffset / Math.Max( vertices.Layout.Stride, 1 ) * PositionStride;
-
 				// A skinned draw's record reads its blend indices, for one-weight skinning in the vertex shader; its draw from
-				// the vertex cache has a record of its own (below). Neither has a positions-only copy: its positions aren't
-				// where they're drawn
+				// the vertex cache has a record of its own (below)
 				PooledGeometry? pooled = null;
 				var vertexSource = mesh.VertexBuffers[vertexIndex];
 				var vertexCount = (int)(((long)vertexSource.Count * vertexSource.Stride - vertexOffset) / Math.Max( vertices.Layout.Stride, 1 ));
 				if ( indexTables is not null && indices.Page.IsValid && vertices.PageSlot >= 0 )
 				{
 					var record = indexTables.Geometry( vertices.PageSlot, vertices.Offset + vertexOffset, vertices.Layout, vertexCount );
-					var positionsRecord = position.Slot >= 0 ? indexTables.Geometry( position.Slot, positionOffset, device.Layout( PositionLayout ), vertexCount ) : 0u;
 					var indexSize = indices.Format == IndexFormat.UInt32 ? 4 : 2;
-					pooled = new PooledGeometry( record, indices.Page, indices.PageSlot, indices.PageFirst + (uint)(indexOffset / indexSize), indices.Format, positionsRecord, vertexCount );
+					pooled = new PooledGeometry( record, indices.Page, indices.PageSlot, indices.PageFirst + (uint)(indexOffset / indexSize), indices.Format, VertexCount: vertexCount );
 				}
 
 				draws[m][d] = new DrawGeometry( vertices.Buffer, vertices.Offset + vertexOffset, indices.Buffer, indices.Offset + indexOffset, indices.Format, call.BaseVertex, vertices.Layout, !vertices.Compressed, pooled );
-				if ( position.Buffer.IsValid )
-				{
-					draws[m][d] = draws[m][d] with
-					{
-						Positions = position.Buffer,
-						PositionOffset = positionOffset,
-						PositionLayout = device.Layout( PositionLayout ),
-					};
-				}
 
 				// From the cache: vertex ids from the draw's first vertex among the mesh's draws, and from its buffer's block
 				// GPU-driven, the same ids through its geometry record (GpuDrivenTables.VertexCacheGeometry)
@@ -584,57 +548,6 @@ public sealed class BackendModel : GpuMesh, IBackendGeometry, ISkinnedGeometry
 
 	internal const int PositionStride = 12;
 	internal static readonly VertexLayout PositionLayout = new( PositionStride, [new VertexLayout.Field( VertexSemantic.Position, 0, VertexFormat.Float3, 0 )] );
-
-	/// <summary>
-	/// A vertex buffer's positions as three floats each, or nothing when it has none: in a GPU-driven vertex page when
-	/// <paramref name="tables"/> is given (one copy for both paths, with its slot), else a buffer of its own.
-	/// </summary>
-	(BufferHandle Buffer, long Offset, int Slot) UploadPositions( Device gpu, MeshVertexBuffer source, string name, GpuDrivenTables tables )
-	{
-		if ( source.Find( "POSITION" ) is not { } field || source.Count == 0 ) return (default, 0, -1);
-
-		// Written into pooled scratch, copied to the GPU from there
-		var length = source.Count * PositionStride;
-		var scratch = device.Scratch.Rent<byte>( length );
-		try
-		{
-			var data = scratch.AsSpan( 0, length );
-			if ( field.Format == ColorFormat.R32G32B32_FLOAT && source.Stride >= field.Offset + PositionStride )
-			{
-				// Float3 positions (nearly every model): copied as they are, without decoding each vertex
-				var from = source.Data.AsSpan();
-				for ( int v = 0; v < source.Count; v++ ) from.Slice( v * source.Stride + field.Offset, PositionStride ).CopyTo( data[(v * PositionStride)..] );
-			}
-			else
-			{
-				var floats = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>( data );
-				for ( int v = 0; v < source.Count; v++ )
-				{
-					var p = source.Read( field, v );
-					floats[v * 3] = p.X;
-					floats[v * 3 + 1] = p.Y;
-					floats[v * 3 + 2] = p.Z;
-				}
-			}
-
-			System.Threading.Interlocked.Add( ref device.PositionStreamBytes, length );
-			if ( tables is not null )
-			{
-				var placed = tables.AddVertexStream( data );
-				pageRanges.Add( (placed.Slot, length) );
-				return placed;
-			}
-
-			var buffer = gpu.CreateBuffer( new BufferInfo { Size = length, Usage = BufferUsage.Vertex, Name = name } );
-			gpu.WriteBuffer( buffer, data );
-			buffers.Add( buffer );
-			return (buffer, 0, -1);
-		}
-		finally
-		{
-			device.Scratch.Return( scratch );
-		}
-	}
 
 	DrawGeometry IBackendGeometry.For( int mesh, int drawCall ) => draws[mesh][drawCall];
 

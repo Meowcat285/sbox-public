@@ -81,18 +81,6 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	/// </summary>
 	public bool MaterialObjects { get; set; } = true;
 
-	/// <summary>
-	/// Depth-only draws whose vertex shader reads nothing but positions fetch them from a positions-only copy of the mesh's
-	/// vertices (12 bytes a vertex) rather than the full vertices: on Construct the prepass reads 72 MB instead of 158 MB and
-	/// is 0.15 ms faster. Models loaded while it's on get the copy (<see cref="PositionStreamBytes"/>). Off unless
-	/// <c>-position-streams</c>: on Aftera the copies took 564 MiB of video memory, and drawing from them was no faster than
-	/// from the full vertices (GPU time within a millisecond's noise either way, at the same view).
-	/// </summary>
-	public bool PositionStreams { get; set; } = HasSwitch( "-position-streams" );
-
-	/// <summary>Bytes of positions-only vertex copies made (<see cref="PositionStreams"/>).</summary>
-	public long PositionStreamBytes;
-
 	/// <summary>The material objects drawn so far: the one material binding service of this device.</summary>
 	internal MaterialObjectCache MaterialCache
 	{

@@ -30,7 +30,7 @@ internal static class MapRealRun
 	/// A way of drawing it: recording on one thread or several, material objects or binding by reflection, whether static
 	/// geometry casts sun shadows, and whether aggregates draw GPU-driven (<c>-gpudriven</c>).
 	/// </summary>
-	sealed record Variant( string Name, bool Parallel, bool MaterialObjects, bool Shadows, bool GpuDriven = false, bool MaterialBuckets = false, bool CpuCulling = false, bool NoCompaction = false, bool FullVertices = false, bool Visibility = false, bool FreezeFar = false, bool? FarCache = null, bool NoTiles = false, bool NoFrameBufferMips = false, bool NoContactShadows = false, bool NoSkybox = false, bool NoSkyboxPrepass = false, bool NoLeftCull = false, bool NoHiZ = false, bool HiZAlways = false );
+	sealed record Variant( string Name, bool Parallel, bool MaterialObjects, bool Shadows, bool GpuDriven = false, bool MaterialBuckets = false, bool CpuCulling = false, bool NoCompaction = false, bool Visibility = false, bool FreezeFar = false, bool? FarCache = null, bool NoTiles = false, bool NoFrameBufferMips = false, bool NoContactShadows = false, bool NoSkybox = false, bool NoSkyboxPrepass = false, bool NoLeftCull = false, bool NoHiZ = false, bool HiZAlways = false );
 
 	static readonly Variant[] Variants =
 	[
@@ -49,7 +49,6 @@ internal static class MapRealRun
 		new( "real-parallel-gpudriven-cpucull", true, true, false, true, false, true ),
 		new( "real-serial-gpudriven-nocompact", false, true, false, true, false, false, true ),
 		new( "real-parallel-gpudriven-nocompact", true, true, false, true, false, false, true ),
-		new( "real-serial-gpudriven-fullvertices", false, true, false, true, FullVertices: true ),
 		new( "real-serial-gpudriven-visibility", false, true, false, true, Visibility: true ),
 		new( "real-parallel-gpudriven-visibility", true, true, false, true, Visibility: true ),
 		new( "real-serial-gpudriven-shadows", false, true, true, true, Visibility: true ),
@@ -70,9 +69,6 @@ internal static class MapRealRun
 		new( "real-parallel-gpudriven-visibility-nohiz", true, true, false, true, Visibility: true, NoHiZ: true ),
 		new( "real-parallel-gpudriven-visibility-hiz", true, true, false, true, Visibility: true, HiZAlways: true ),
 		new( "real-parallel-gpudriven-visibility-notiles", true, true, false, true, Visibility: true, NoTiles: true ),
-		new( "real-parallel-gpudriven-fullvertices", true, true, false, true, FullVertices: true ),
-		new( "real-serial-fullvertices", false, true, false, FullVertices: true ),
-		new( "real-parallel-fullvertices", true, true, false, FullVertices: true ),
 	];
 
 	struct Frame
@@ -319,7 +315,6 @@ internal static class MapRealRun
 				map.Backend.GpuDrivenMaterialBuckets = variant.MaterialBuckets;
 				map.Backend.GpuDrivenCulling = !variant.CpuCulling;
 				map.Backend.GpuDrivenCompaction = !variant.NoCompaction;
-				map.Backend.PositionStreams = !variant.FullVertices;
 				map.Backend.GpuDrivenVisibility = variant.Visibility;
 				map.Backend.FrameBufferCopyMips = !variant.NoFrameBufferMips;
 				map.World.Lighting.SunContactShadows = sunContactShadows && !variant.NoContactShadows;
@@ -614,7 +609,6 @@ internal static class MapRealRun
 					map.Backend.GpuDrivenMaterialBuckets = materialBuckets;
 					map.Backend.GpuDrivenCulling = true;
 					map.Backend.GpuDrivenCompaction = true;
-					map.Backend.PositionStreams = true;
 					map.Backend.GpuDrivenVisibility = visibility;
 					for ( int i = 0; i < 3; i++ ) RenderFrame( view );
 					gpu.WaitIdle();
