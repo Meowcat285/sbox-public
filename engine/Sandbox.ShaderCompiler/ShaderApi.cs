@@ -189,8 +189,13 @@ public static partial class ShaderApi
 	private static partial Regex Reference();
 
 	/// <summary>
-	/// Whether a module was made by the converters from a <c>.shader</c> (<see cref="PassConverter"/>): legacy code, which
-	/// includes the shims on purpose, so it isn't warned about.
+	/// Whether a module was made by the converters from a <c>.shader</c> (<see cref="PassConverter"/>), as a pass module or a
+	/// standalone one: legacy code, which includes the shims on purpose, so it isn't warned about.
 	/// </summary>
-	public static bool IsConverted( string text ) => text.StartsWith( "// ", StringComparison.Ordinal ) && text.AsSpan( 0, Math.Min( text.Length, 400 ) ).IndexOf( "as a pass module", StringComparison.Ordinal ) >= 0;
+	public static bool IsConverted( string text )
+	{
+		if ( !text.StartsWith( "// ", StringComparison.Ordinal ) ) return false;
+		var head = text.AsSpan( 0, Math.Min( text.Length, 400 ) );
+		return head.IndexOf( "as a pass module", StringComparison.Ordinal ) >= 0 || head.IndexOf( ": a standalone module, the whole shader", StringComparison.Ordinal ) >= 0;
+	}
 }
