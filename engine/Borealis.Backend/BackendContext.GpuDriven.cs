@@ -3393,9 +3393,8 @@ internal sealed partial class BackendContext
 		if ( tables.TryMaterial( key, out var known ) ) return known;
 
 		var size = Math.Max( stage.MaterialBuffer.Size, 4 );
-		// Indexed: a foreach over the IReadOnlyList boxes its enumerator, and a ringing stage makes records every frame
 		var textures = stage.RecordTextures;
-		for ( int i = 0; i < textures.Count; i++ ) size = Math.Max( size, textures[i].Offset + 4 );
+		for ( int i = 0; i < textures.Length; i++ ) size = Math.Max( size, textures[i].Offset + 4 );
 
 		return tables.Material( key, size, (Context: this, Material: material, Stage: stage, Uncompressed: uncompressedTangentFrame), static ( s, record ) => s.Context.WriteMaterialRecord( s.Material, s.Stage, s.Uncompressed, record ) );
 	}
@@ -3468,7 +3467,7 @@ internal sealed partial class BackendContext
 	{
 		List<StringToken> found = null;
 		var constants = stage.MaterialConstants;
-		for ( int i = 0; i < constants.Count; i++ )
+		for ( int i = 0; i < constants.Length; i++ )
 		{
 			var variable = constants[i].Variable;
 			if ( variable.Source != VariableSource.Attribute || variable.Attribute == "UncompressedTangentFrame" ) continue;
@@ -3485,7 +3484,7 @@ internal sealed partial class BackendContext
 			WriteMaterialConstants( material, stage, uncompressedTangentFrame, record[..constants] );
 
 		var textures = stage.RecordTextures;
-		for ( int i = 0; i < textures.Count; i++ )
+		for ( int i = 0; i < textures.Length; i++ )
 		{
 			var (variable, offset) = textures[i];
 			material.Textures.TryGetValue( variable.Name, out var texture );

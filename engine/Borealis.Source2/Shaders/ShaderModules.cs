@@ -130,7 +130,7 @@ public sealed class ModuleStage
 	public (int Set, int Binding, int Size) Globals { get; init; } = (-1, -1, 0);
 
 	/// <summary>The <c>$Globals</c> members and their byte offsets: attributes, engine-computed values or defaults.</summary>
-	public IReadOnlyList<(ShaderVariable Variable, int Offset)> GlobalMembers { get; init; } = [];
+	public (ShaderVariable Variable, int Offset)[] GlobalMembers { get; init; } = [];
 
 	/// <summary>Constant buffers the engine fills, with the sizes compiled.</summary>
 	public IReadOnlyList<ConstantBufferLayout> ConstantBuffers { get; init; } = [];
@@ -151,7 +151,7 @@ public sealed class ModuleStage
 	/// A GPU-driven form's material textures (one made from a package's embedded source): each one's bindless slot goes in the
 	/// material record at this byte offset, after its constants (<see cref="ShaderStage.RecordTextures"/>). Empty otherwise.
 	/// </summary>
-	public IReadOnlyList<(ShaderVariable Variable, int Offset)> RecordTextures { get; init; } = [];
+	public (ShaderVariable Variable, int Offset)[] RecordTextures { get; init; } = [];
 }
 
 /// <summary>What a vertex stage that expands primitives takes each instance of its draw from.</summary>

@@ -1424,7 +1424,7 @@ internal sealed partial class BackendContext : GpuContext
 	{
 		buffer.Clear();
 		var features = material.Features;
-		for ( int i = 0; i < stage.MaterialConstants.Count; i++ )
+		for ( int i = 0; i < stage.MaterialConstants.Length; i++ )
 		{
 			var variable = stage.MaterialConstants[i].Variable;
 			var value = variable.Source switch

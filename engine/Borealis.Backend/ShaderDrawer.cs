@@ -2088,7 +2088,7 @@ public sealed partial class ShaderDrawer : IDisposable
 		{
 			plan = new ConstantPlan { Base = new byte[stage.MaterialBuffer.Size] };
 			var perDraw = new List<int>();
-			for ( int i = 0; i < stage.MaterialConstants.Count; i++ )
+			for ( int i = 0; i < stage.MaterialConstants.Length; i++ )
 			{
 				if ( DrawnPerDraw( stage.MaterialConstants[i].Variable.Source ) ) perDraw.Add( i );
 			}
@@ -2099,7 +2099,7 @@ public sealed partial class ShaderDrawer : IDisposable
 		plan.Version = version;
 		plan.Features = features;
 		plan.Base.AsSpan().Clear();
-		for ( int i = 0; i < stage.MaterialConstants.Count; i++ )
+		for ( int i = 0; i < stage.MaterialConstants.Length; i++ )
 		{
 			var variable = stage.MaterialConstants[i].Variable;
 			float[] given = null;

@@ -334,7 +334,7 @@ public sealed class ShaderStage
 	public (int Set, int Binding, int Size) MaterialBuffer { get; }
 
 	/// <summary>The values in the material constant buffer, with their byte offsets.</summary>
-	public IReadOnlyList<(ShaderVariable Variable, int Offset)> MaterialConstants { get; }
+	public (ShaderVariable Variable, int Offset)[] MaterialConstants { get; }
 
 	/// <summary>Render-state values the stage sets (pixel shaders): (<c>VfxRenderState_t</c>, variable).</summary>
 	public IReadOnlyList<(int State, ShaderVariable Variable)> RenderStates { get; }
@@ -346,7 +346,7 @@ public sealed class ShaderStage
 	/// A GPU-driven variant's material textures (<c>sbox/gpu_driven.slangh</c>): each one's bindless slot goes in the material
 	/// record at this byte offset, after the constants (<see cref="ShaderLibrary.GpuDrivenTextureRegister"/>). Empty otherwise.
 	/// </summary>
-	public IReadOnlyList<(ShaderVariable Variable, int Offset)> RecordTextures { get; }
+	public (ShaderVariable Variable, int Offset)[] RecordTextures { get; }
 
 	/// <summary>Whether it's from a shader's GPU-driven file (<see cref="ShaderLibrary.GpuDriven"/>).</summary>
 	public bool GpuDriven => gpuDrivenModule || Program.Shader.Name.EndsWith( ".gpudriven.shader_c", StringComparison.OrdinalIgnoreCase );
@@ -466,9 +466,9 @@ public sealed class ShaderStage
 
 
 		Constants = [.. constants];
-		MaterialConstants = materialConstants;
+		MaterialConstants = [.. materialConstants];
 		RenderStates = renderStates;
-		RecordTextures = recordTextures;
+		RecordTextures = [.. recordTextures];
 		MaterialBuffer = dynamic.ConstantBuffer.Slot >= 0 && combo.ConstantBufferSize > 0
 			? (dynamic.ConstantBuffer.Set, ShaderAbi.ConstantBuffer( dynamic.ConstantBuffer.Slot ), combo.ConstantBufferSize)
 			: (-1, -1, 0);
@@ -533,7 +533,7 @@ public sealed class ShaderStage
 	public void WriteMaterialConstants( Span<byte> buffer, Func<ShaderVariable, float[]> values = null, ReadOnlySpan<int> features = default )
 	{
 		buffer.Clear();
-		for ( int index = 0; index < MaterialConstants.Count; index++ )
+		for ( int index = 0; index < MaterialConstants.Length; index++ )
 			WriteMaterialConstant( buffer, index, values?.Invoke( MaterialConstants[index].Variable ), features );
 	}
 
