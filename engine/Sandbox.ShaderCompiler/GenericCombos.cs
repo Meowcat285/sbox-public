@@ -30,9 +30,11 @@ public static partial class GenericCombos
 	/// <summary>
 	/// The generic form of <paramref name="text"/> for <paramref name="candidates"/> (the stage's dynamic combos the module
 	/// declares), given the text of every file it can include: the text (each line where it was, so diagnostics point at the
-	/// module's lines) and the combos it reads at run time. Null when none can be.
+	/// module's lines) and the combos it reads at run time. With <paramref name="coverage"/> (a pixel stage that discards), its
+	/// entry also drops a pixel by its coverage rather than discarding it (<see cref="Coverage"/>). Null when it would be the
+	/// module itself.
 	/// </summary>
-	public static (string Text, IReadOnlyList<string> Runtime)? Transform( string text, IEnumerable<string> candidates, IEnumerable<string> includeTexts )
+	public static (string Text, IReadOnlyList<string> Runtime)? Transform( string text, IEnumerable<string> candidates, IEnumerable<string> includeTexts, bool coverage = false )
 	{
 		var runtime = new HashSet<string>( candidates, StringComparer.Ordinal );
 		foreach ( var include in includeTexts ?? [] )
@@ -41,7 +43,9 @@ public static partial class GenericCombos
 			runtime.RemoveWhere( c => Regex.IsMatch( include, $@"\b{Regex.Escape( c )}\b" ) );
 		}
 
-		var lines = text.Replace( "\r\n", "\n" ).Split( '\n' );
+		var body = text.Replace( "\r\n", "\n" );
+		var lines = body.Split( '\n' );
+		List<string> read = [];
 		while ( runtime.Count > 0 )
 		{
 			var form = new Form( lines, runtime );
@@ -49,30 +53,88 @@ public static partial class GenericCombos
 			{
 				// Every combo left is read at run time, whether or not a block tests it: code may read its name, and a value only
 				// its render states read draws the same code
-				if ( done.Read.Count == 0 ) return null;
-				var all = runtime.OrderBy( c => c, StringComparer.Ordinal ).ToList();
-				return (Header( all ) + done.Text, all);
+				if ( done.Read.Count == 0 ) break;
+				read = runtime.OrderBy( c => c, StringComparer.Ordinal ).ToList();
+				body = done.Text;
+				break;
 			}
 
 			// A block that can't be read at run time: its combos stay defines, and the rest are tried again
 			runtime.ExceptWith( form.Refused );
-			if ( form.Refused.Count == 0 ) return null;
+			if ( form.Refused.Count == 0 ) break;
 		}
 
-		return null;
+		var covered = coverage ? Coverage( body ) : null;
+		if ( read.Count == 0 && covered is null ) return null;
+		return (Header( read, covered is not null ) + (covered ?? body), read);
 	}
 
 	/// <summary>
-	/// The members and the defines that read them, then the module's first line (<c>#line</c>), so its line numbers stay its own.
+	/// The members and the defines that read them, the coverage's discard (<see cref="Coverage"/>), then the module's first
+	/// line (<c>#line</c>), so its line numbers stay its own.
 	/// </summary>
-	static string Header( IReadOnlyList<string> runtime )
+	static string Header( IReadOnlyList<string> runtime, bool coverage )
 	{
 		var header = new StringBuilder();
 		foreach ( var combo in runtime ) header.Append( $"int {Member( combo )} < Attribute( \"{combo}\" ); Default( 0 ); >;\n" );
 		foreach ( var combo in runtime ) header.Append( $"#define {combo} {Member( combo )}\n" );
+		if ( coverage )
+		{
+			header.Append( $"static bool {Killed} = false;\n" );
+			foreach ( var type in (string[])["float", "float2", "float3", "float4"] ) header.Append( $"void __StandInClip( {type} x ) {{ if ( any( x < 0 ) ) {Killed} = true; }}\n" );
+			header.Append( "#define clip( x ) __StandInClip( x )\n" );
+			header.Append( $"#define discard {Killed} = true\n" );
+		}
+
 		header.Append( "#line 1\n" );
 		return header.ToString();
 	}
+
+	const string Killed = "__standInKilled";
+
+	/// <summary>
+	/// A pixel stage that drops the pixels it discards by writing no coverage (<c>SV_Coverage</c>) rather than discarding
+	/// them: its one entry is renamed and called from one that writes the coverage, and <c>discard</c> and <c>clip</c> only
+	/// note the pixel is dropped (the header's defines), so the shader runs on to its end. What it writes is the same, and
+	/// it has no kill or demote, which AMD's drivers ignore in a fast-linked pipeline. Null for a text with no entry, more
+	/// than one, or one that writes its coverage already.
+	/// </summary>
+	static string Coverage( string text )
+	{
+		var entries = PixelEntry().Matches( text );
+		if ( entries.Count != 1 || text.Contains( "SV_Coverage", StringComparison.Ordinal ) ) return null;
+		var entry = entries[0];
+		var parameters = entry.Groups["parameters"].Value.Trim();
+		var arguments = new List<string>();
+		foreach ( var parameter in parameters.Split( ',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries ) )
+		{
+			// "[in|out] Type name [: SEMANTIC]": the name is the last word before any semantic
+			var declaration = parameter.Split( ':' )[0].Trim();
+			var name = Regex.Match( declaration, @"(\w+)\s*$" );
+			if ( !name.Success || declaration.Contains( '=' ) ) return null;
+			arguments.Add( name.Groups[1].Value );
+		}
+
+		// The entry keeps its line (its attribute goes, its name gains a suffix); the one that calls it goes at the end
+		var type = entry.Groups["type"].Value;
+		var entryName = entry.Groups["name"].Value;
+		var renamed = text[..entry.Index] + $"{type} {entryName}StandIn" + text[(entry.Groups["name"].Index + entry.Groups["name"].Length)..];
+		var call = $"{entryName}StandIn( {string.Join( ", ", arguments )} )";
+		var with = parameters.Length == 0 ? "out uint standInCoverage : SV_Coverage" : $"{parameters}, out uint standInCoverage : SV_Coverage";
+		var result = type == "void" ? $"{call};" : $"{type} result = {call};";
+		var returned = type == "void" ? "" : " return result;";
+		return renamed + $"\n[shader( \"pixel\" )] {type} {entryName}( {with} ){entry.Groups["semantic"].Value} {{ {Killed} = false; {result} standInCoverage = {Killed} ? 0u : 0xFFFFFFFFu;{returned} }}\n";
+	}
+
+	// A pixel entry: its [shader] attribute, return type, name, parameters on any lines and return semantic
+	[GeneratedRegex( @"\[\s*shader\s*\(\s*""pixel""\s*\)\s*\]\s*(?<type>[A-Za-z_][\w:]*)\s+(?<name>[A-Za-z_]\w*)\s*\((?<parameters>[^()]*)\)(?<semantic>\s*:\s*\w+)?\s*(?=\{)" )]
+	private static partial Regex PixelEntry();
+
+	/// <summary>Whether a text discards a pixel (<c>discard</c>, <c>clip( ... )</c>).</summary>
+	public static bool Discards( string text ) => DiscardWord().IsMatch( text );
+
+	[GeneratedRegex( @"\bdiscard\b|\bclip\s*\(" )]
+	private static partial Regex DiscardWord();
 
 	[GeneratedRegex( @"^\s*#\s*(?<directive>if|ifdef|ifndef|elif|else|endif)\b(?<rest>.*)$" )]
 	private static partial Regex Directive();
@@ -88,6 +150,20 @@ public static partial class GenericCombos
 
 	[GeneratedRegex( @"\bdefined\s*(\(\s*(?<name>\w+)\s*\)|(?<name>\w+))" )]
 	private static partial Regex DefinedTest();
+
+	// A local's declaration starting a line: "Type name = ...", "const Type name;", "Ns::Type<T> name = ..."
+	[GeneratedRegex( @"^\s*(?<head>(?<static>static\s+)?(?:(?:const|precise|uniform)\s+)*(?<type>[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*(?:\s*<[^<>;=()]*>)?)\s+(?<name>[A-Za-z_]\w*))\s*(?<rest>[=;\[,].*)$" )]
+	private static partial Regex Declaration();
+
+	// Locals that can't be declared apart from their initializer
+	[GeneratedRegex( @"^(RW|RasterizerOrdered)?(Texture|Buffer|StructuredBuffer|ByteAddressBuffer|Sampler|ConstantBuffer|AppendStructuredBuffer|ConsumeStructuredBuffer|RaytracingAccelerationStructure)" )]
+	private static partial Regex Resource();
+
+	[GeneratedRegex( @"\belse$" )]
+	private static partial Regex ElseEnd();
+
+	// Words a declaration's type can't be: statements that look like one ("return x;")
+	static readonly HashSet<string> Statements = new( StringComparer.Ordinal ) { "return", "else", "if", "for", "while", "do", "switch", "case", "goto", "discard", "break", "continue", "default", "typedef", "struct", "class", "using", "namespace", "throw", "let", "var" };
 
 	sealed class Branch
 	{
@@ -194,6 +270,7 @@ public static partial class GenericCombos
 			}
 
 			var before = scopes.ToList();
+			var hoisted = new Dictionary<string, string>( StringComparer.Ordinal );
 			foreach ( var branch in branches )
 			{
 				scopes.Clear();
@@ -211,7 +288,9 @@ public static partial class GenericCombos
 					continue;
 				}
 
-				if ( Condition( branch ) is not { } condition )
+				// In a function, a branch becomes a block: what it declares at its own level is declared before the block, so
+				// code after the group still reads it, and a branch that ends a statement the group's end continues can't be one
+				if ( Condition( branch ) is not { } condition || !Hoist( branch, hoisted ) )
 				{
 					Refused.UnionWith( mentioned );
 					return;
@@ -225,10 +304,89 @@ public static partial class GenericCombos
 				};
 			}
 
+			// Declared on the group's first line, before its block, so its lines keep their numbers
+			if ( hoisted.Count > 0 ) output[branches[0].Line] = string.Concat( hoisted.Select( h => $"{h.Value} {h.Key}; " ) ) + output[branches[0].Line];
 			output[endif] = code ? "}" : "";
 			Read.UnionWith( mentioned );
 			scopes.Clear();
 			scopes.AddRange( before );
+		}
+
+		// A branch's declarations at its own level (not in a block of its own) as assignments, each name and type added to
+		// hoisted; false when one can't be moved before the block (several names, an array, a resource, an initializer list,
+		// a static, another type of the same name) or the branch ends in a statement the code after the group finishes
+		bool Hoist( Branch branch, Dictionary<string, string> hoisted )
+		{
+			var level = 0;
+			var comment = false;
+			string last = null;
+			for ( int l = branch.First; l < branch.End; l++ )
+			{
+				if ( Directive().IsMatch( lines[l] ) ) continue;
+				var text = Code( output[l], ref comment );
+				if ( text.Trim().Length > 0 ) last = text.Trim();
+				if ( level == 0 && Declaration().Match( text ) is { Success: true } declaration && !Statements.Contains( declaration.Groups["type"].Value ) )
+				{
+					var type = declaration.Groups["type"].Value;
+					var name = declaration.Groups["name"].Value;
+					var rest = declaration.Groups["rest"].Value;
+					if ( declaration.Groups["static"].Success || rest.StartsWith( ',' ) || rest.StartsWith( '[' ) || Resource().IsMatch( type ) || rest.TrimStart( '=', ' ', '\t' ).StartsWith( '{' ) ) return false;
+					if ( hoisted.TryGetValue( name, out var known ) && known != type ) return false;
+					hoisted[name] = type;
+
+					// The original line, from where the declaration starts: its initializer as an assignment, or nothing
+					var at = output[l].IndexOf( declaration.Groups["head"].Value, StringComparison.Ordinal );
+					if ( at < 0 ) return false;
+					output[l] = rest.StartsWith( '=' ) ? output[l][..at] + name + " " + output[l][(at + declaration.Groups["head"].Value.Length)..].TrimStart() : output[l][..at];
+				}
+
+				foreach ( var ch in text )
+				{
+					if ( ch == '{' ) level++;
+					else if ( ch == '}' ) level--;
+				}
+			}
+
+			// "if ( x ) { ... } else" closed by the block after the group
+			return last is null || !ElseEnd().IsMatch( last );
+		}
+
+		// A line's code without its comments and strings, following a block comment across lines
+		static string Code( string line, ref bool comment )
+		{
+			var code = new StringBuilder( line.Length );
+			for ( int c = 0; c < line.Length; c++ )
+			{
+				if ( comment )
+				{
+					if ( line[c] == '*' && c + 1 < line.Length && line[c + 1] == '/' )
+					{
+						comment = false;
+						c++;
+					}
+
+					continue;
+				}
+
+				if ( line[c] == '/' && c + 1 < line.Length && line[c + 1] == '/' ) break;
+				if ( line[c] == '/' && c + 1 < line.Length && line[c + 1] == '*' )
+				{
+					comment = true;
+					c++;
+					continue;
+				}
+
+				if ( line[c] == '"' )
+				{
+					var close = line.IndexOf( '"', c + 1 );
+					c = close < 0 ? line.Length : close;
+					continue;
+				}
+
+				code.Append( line[c] );
+			}
+
+			return code.ToString();
 		}
 
 		// A branch's condition as code: a test of whether a combo is defined holds (every combo is); one of another macro can't be read
