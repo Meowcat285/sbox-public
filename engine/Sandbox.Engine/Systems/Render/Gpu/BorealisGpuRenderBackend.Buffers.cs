@@ -27,6 +27,8 @@ internal sealed partial class BorealisGpuRenderBackend
 		var to = BufferOf( destination );
 		if ( list is not null )
 		{
+			// After the game draws queued before it, which may read it
+			FlushGameDraws();
 			context.CopyBuffer( from, sourceOffset, to, destinationOffset, size );
 			return;
 		}
@@ -48,6 +50,8 @@ internal sealed partial class BorealisGpuRenderBackend
 		FromMain();
 		if ( list is not null )
 		{
+			// After the game draws queued before it, which may read it
+			FlushGameDraws();
 			context.FillBuffer( buffer, value, offset, size );
 			return;
 		}
@@ -131,6 +135,8 @@ internal sealed partial class BorealisGpuRenderBackend
 		var to = BufferOf( destination );
 		if ( list is not null )
 		{
+			// After the game draws queued before it, which may read it
+			FlushGameDraws();
 			context.CopyBuffer( counter, 0, to, destinationOffset, sizeof( uint ) );
 			return;
 		}
@@ -210,6 +216,8 @@ internal sealed partial class BorealisGpuRenderBackend
 
 		if ( list is not null )
 		{
+			// After the game draws queued before it, which may read it
+			FlushGameDraws();
 			context.CopyToReadback( source, offset, readback.Buffer, size );
 			blockReadbacks.Add( readback );
 			return;

@@ -291,6 +291,7 @@ internal sealed class ManagedRenderAttributes
 	/// </summary>
 	Store Writing()
 	{
+		if ( QueuedRead ) WritingQueued?.Invoke();
 		if ( !Rendering.RenderSync.Overlapping || ThreadSafe.IsRenderThread || BetweenFrames ) return current;
 		var epoch = Rendering.RenderSync.Epoch;
 		if ( splitEpoch == epoch ) return current;
@@ -305,6 +306,15 @@ internal sealed class ManagedRenderAttributes
 		Rendering.RenderSync.CountAttributeSplit();
 		return fresh;
 	}
+
+	/// <summary>
+	/// A game draw queued to go GPU-driven reads this set (<c>BorealisGpuRenderBackend.GameDraws</c>): a write first draws the
+	/// queue (<see cref="WritingQueued"/>), so the draw reads what was set when it was made.
+	/// </summary>
+	internal bool QueuedRead;
+
+	/// <summary>Draws the queue a write to a <see cref="QueuedRead"/> set would change.</summary>
+	internal static Action WritingQueued;
 
 	/// <summary>Every value by token: <c>float[]</c>, <see cref="TextureValue"/>, <see cref="GpuBuffer"/>, <c>SamplerState</c>, <c>byte[]</c> or a string.</summary>
 	public Entries<object> Values => new( Reading.Values, int.MinValue );

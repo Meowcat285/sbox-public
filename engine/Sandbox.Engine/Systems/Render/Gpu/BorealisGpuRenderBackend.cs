@@ -1654,6 +1654,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 
 		// The view's texture is left where Borealis's frames expect it: readable
 		var layout = drawn.Layout;
+		FlushGameDraws();
 		context.Track( drawn.Handle, layout );
 		context.CopyTexture( drawn.Handle, TextureOf( texture ) );
 		context.PrepareNative( drawn.Handle, layout, false );
@@ -2375,6 +2376,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 
 		if ( list is not null )
 		{
+			FlushGameDraws();
 			context.ClearTexture( handle, value );
 			return;
 		}
@@ -3285,11 +3287,11 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		if ( geometry.Draws.Length == 0 ) return;
 
 		// GPU-driven in a block that draws game draws that way (a custom object's), queued with the draws around it
-		if ( TryQueueGameDraw( geometry, transforms, attributes ) ) return;
+		if ( TryQueueGameDraw( geometry, transforms, attributes, out var why ) ) return;
 
 		var (buffer, ids) = UploadTransforms( transforms );
-		if ( CullView is { } view && DrawCulled( model, geometry, attributes, view, buffer, (int)(ids.Offset / sizeof( uint )), transforms.Length ) ) return;
-		DrawModelGeometry( geometry, attributes, transforms.Length, transforms: buffer, ids: ids );
+		if ( CullView is { } view && DrawCulled( model, geometry, attributes, view, buffer, (int)(ids.Offset / sizeof( uint )), transforms.Length, why ) ) return;
+		DrawModelGeometry( geometry, attributes, transforms.Length, transforms: buffer, ids: ids, kind: why );
 	}
 
 	/// <summary>
@@ -3640,6 +3642,8 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 		// In a block, in order with its draws
 		if ( list is not null )
 		{
+			// After the game draws queued before it, which may read the old values
+			FlushGameDraws();
 			context.UpdateBuffer( handle, bytes, offset );
 			return;
 		}

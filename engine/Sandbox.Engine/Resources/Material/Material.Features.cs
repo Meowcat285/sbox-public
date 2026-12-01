@@ -25,6 +25,7 @@ public partial class Material
 
 	void RememberFeature( string name, int value )
 	{
+		BeforeSetInCode();
 		var features = FeaturesSetInCode is null ? new Dictionary<string, int>( StringComparer.OrdinalIgnoreCase ) : new Dictionary<string, int>( FeaturesSetInCode, StringComparer.OrdinalIgnoreCase );
 		features[name] = value;
 		FeaturesSetInCode = features;

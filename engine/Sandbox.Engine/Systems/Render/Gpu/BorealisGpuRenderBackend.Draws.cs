@@ -398,9 +398,10 @@ internal sealed partial class BorealisGpuRenderBackend
 	/// values each) gives each draw's counts from <paramref name="argumentsOffset"/> plus 20 bytes a place in its mesh;
 	/// otherwise each draws <paramref name="instances"/> instances of its own range. <paramref name="transforms"/> and
 	/// <paramref name="ids"/> stand for <c>g_TransformBuffer</c> and the instance ids its shaders read through
-	/// <c>TEXCOORD13</c>, where given.
+	/// <c>TEXCOORD13</c>, where given. A census counts them as <paramref name="kind"/> (why the draw isn't GPU-driven), else by
+	/// <see cref="GameDrawKind"/>.
 	/// </summary>
-	void DrawModelGeometry( ModelGeometry geometry, RenderAttributes attributes, int instances, BufferHandle arguments = default, long argumentsOffset = 0, BufferHandle transforms = default, (BufferHandle Buffer, long Offset) ids = default )
+	void DrawModelGeometry( ModelGeometry geometry, RenderAttributes attributes, int instances, BufferHandle arguments = default, long argumentsOffset = 0, BufferHandle transforms = default, (BufferHandle Buffer, long Offset) ids = default, string kind = null )
 	{
 		if ( geometry.Draws.Length == 0 ) return;
 
@@ -409,7 +410,7 @@ internal sealed partial class BorealisGpuRenderBackend
 		var census = CensusContext;
 		try
 		{
-			foreach ( var draw in geometry.Draws ) DrawModelDraw( geometry, draw, attributes, instances, arguments, argumentsOffset, transforms, census, arguments.IsValid ? null : GameDrawClassic );
+			foreach ( var draw in geometry.Draws ) DrawModelDraw( geometry, draw, attributes, instances, arguments, argumentsOffset, transforms, census, kind );
 		}
 		finally
 		{
@@ -677,7 +678,7 @@ internal sealed partial class BorealisGpuRenderBackend
 	/// about), and the kept ones draw in their order. False, drawing nothing, where it doesn't cull: too few instances, a draw
 	/// that isn't indexed, or one whose shader reads its instance's index, which leaving instances out would change.
 	/// </summary>
-	bool DrawCulled( Model model, ModelGeometry geometry, RenderAttributes attributes, Borealis.RenderView view, BufferHandle transforms, int first, int count )
+	bool DrawCulled( Model model, ModelGeometry geometry, RenderAttributes attributes, Borealis.RenderView view, BufferHandle transforms, int first, int count, string kind )
 	{
 		if ( !CullInstances || count < MinCulledInstances || view.Orthographic && view.OrthoSize.x <= 0 ) return false;
 
@@ -737,7 +738,7 @@ internal sealed partial class BorealisGpuRenderBackend
 		// Only the draws that read what it wrote wait for it, not the work before it
 		list.Barrier( PipelineStage.ComputeShader, MemoryAccess.ShaderWrite, PipelineStage.DrawIndirect | PipelineStage.VertexShader, MemoryAccess.IndirectRead | MemoryAccess.ShaderRead );
 
-		DrawModelGeometry( geometry, attributes, 1, arguments.Buffer, arguments.Offset, kept.Buffer, InstanceIds( keptFirst, count ) );
+		DrawModelGeometry( geometry, attributes, 1, arguments.Buffer, arguments.Offset, kept.Buffer, InstanceIds( keptFirst, count ), kind );
 		return true;
 	}
 

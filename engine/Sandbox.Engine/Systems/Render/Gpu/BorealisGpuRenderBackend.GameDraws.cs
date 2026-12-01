@@ -36,6 +36,9 @@ internal sealed partial class BorealisGpuRenderBackend
 	/// <summary>Game draws drawn GPU-driven, left classic by the device, and the calls they went in, since these were zeroed (tests, diagnostics).</summary>
 	internal int GameDrawsQueued, GameDrawsLeft, GameDrawFlushes;
 
+	/// <summary>Tests: the device leaves every queued batch, so each draws its classic way after the call.</summary>
+	internal static bool LeaveGameDrawsForTest;
+
 	// The block's attributes' version once the frame set it up: anything set on it after is the game's, which the GPU-driven
 	// draw wouldn't see, so such a block's draws stay classic
 	int blockSetupVersion = int.MinValue;
@@ -46,8 +49,9 @@ internal sealed partial class BorealisGpuRenderBackend
 	/// <summary>An engine set's attributes as the scene converts an object's (set by Sandbox.Rendering); null where it can't.</summary>
 	internal static Func<BorealisGpuRenderBackend, RenderAttributes, Borealis.ShaderParameters> ObjectParametersOf { get; set; }
 
-	// A queued draw's classic way, for what the device leaves
-	readonly record struct QueuedClassic( ModelGeometry Geometry, ModelDraw Draw, RenderAttributes Attributes, int Instances, BufferHandle Transforms, (BufferHandle Buffer, long Offset) Ids );
+	// A queued draw's classic way, for what the device leaves: its instance ids are made only then, from its first transform
+	// slot, so a later draw growing the ids (InstanceIds) can't leave it naming a buffer gone
+	readonly record struct QueuedClassic( ModelGeometry Geometry, ModelDraw Draw, RenderAttributes Attributes, int Instances, BufferHandle Transforms, int FirstSlot );
 
 	GpuContext.GpuDrivenBatch[] queuedBatches = new GpuContext.GpuDrivenBatch[16];
 	QueuedClassic[] queuedClassic = new QueuedClassic[16];
@@ -56,8 +60,18 @@ internal sealed partial class BorealisGpuRenderBackend
 	GameDrawSink queuedSink;
 	bool flushingGameDraws;
 
-	// The engine sets queued draws read, and their versions when queued: one set again since flushes first
-	readonly List<(ManagedRenderAttributes Set, int Version)> queuedSets = new();
+	// The engine sets and materials queued draws read, each once, marked QueuedRead: game code changing one draws the queue
+	// first (ManagedRenderAttributes.WritingQueued, Material.ChangingQueued), so each draw reads what was set when it was made
+	readonly List<ManagedRenderAttributes> queuedSets = new();
+	readonly List<Material> queuedMaterials = new();
+
+	// The backend whose queue a change to a marked set or material draws first (the main thread's, the one queuing)
+	static BorealisGpuRenderBackend queuing;
+
+	static void FlushQueuing()
+	{
+		if ( ThreadSafe.IsMainThread ) queuing?.FlushGameDraws();
+	}
 
 	// Upload chunks borrowed as buffers, and each own set with a chunk as its g_TransformBuffer, kept while used
 	readonly Dictionary<BufferHandle, Borealis.GpuBuffer> borrowedUploads = new();
@@ -70,18 +84,15 @@ internal sealed partial class BorealisGpuRenderBackend
 	/// Queue <paramref name="transforms"/> instances of <paramref name="geometry"/> as GPU-driven batches, when the block has a
 	/// sink and everything about the draw can go that way; false, queuing nothing, when it draws classic.
 	/// </summary>
-	bool TryQueueGameDraw( ModelGeometry geometry, ReadOnlySpan<Transform> transforms, RenderAttributes attributes )
+	bool TryQueueGameDraw( ModelGeometry geometry, ReadOnlySpan<Transform> transforms, RenderAttributes attributes, out string classicWhy )
 	{
-		GameDrawClassic = Classic( geometry, transforms, attributes );
-		if ( GameDrawClassic is not null ) CollectionsMarshal.GetValueRefOrAddDefault( GameDrawsClassic, GameDrawClassic, out _ )++;
-		return GameDrawClassic is null;
+		classicWhy = Classic( geometry, transforms, attributes );
+		if ( classicWhy is not null ) CollectionsMarshal.GetValueRefOrAddDefault( GameDrawsClassic, classicWhy, out _ )++;
+		return classicWhy is null;
 	}
 
 	/// <summary>Game model draws drawn classic since this was cleared, by why (tests, diagnostics).</summary>
 	internal readonly Dictionary<string, int> GameDrawsClassic = new();
-
-	/// <summary>Why the last game model draw went the classic way, for the census; null when it was queued GPU-driven.</summary>
-	internal string GameDrawClassic { get; private set; }
 
 	// Queue the draw, or say why it draws classic
 	string Classic( ModelGeometry geometry, ReadOnlySpan<Transform> transforms, RenderAttributes attributes )
@@ -96,7 +107,7 @@ internal sealed partial class BorealisGpuRenderBackend
 		var block = blockAttributes?.Managed;
 		if ( block is not null && block.Version != blockSetupVersion ) return "game draw: values set on the block";
 
-		var own = attributes?.ManagedValues;
+		var own = attributes?.Managed;
 		if ( own is null && attributes is not null ) return "game draw: native attributes";
 		if ( ReferenceEquals( own, block ) ) own = null;
 
@@ -112,9 +123,6 @@ internal sealed partial class BorealisGpuRenderBackend
 
 		if ( materials == 0 ) return null;
 
-		// A set queued draws read, set again since: they go first, with what they were queued with (converting it writes the
-		// new values into the parameters they hold)
-		if ( own is not null && QueuedVersionMoved( own ) ) FlushGameDraws();
 		if ( queuedCount > 0 && !SameSink( queuedSink, sink ) ) FlushGameDraws();
 		var ownParameters = own is null ? null : ObjectParametersOf?.Invoke( this, attributes );
 		if ( own is not null && ownParameters is null ) return "game draw: attributes the scene can't convert";
@@ -126,16 +134,26 @@ internal sealed partial class BorealisGpuRenderBackend
 		var set = TransformSet( ownParameters, upload.Buffer );
 
 		queuedSink = sink;
-		if ( own is not null ) queuedSets.Add( (own, own.Version) );
+		queuing = this;
+		ManagedRenderAttributes.WritingQueued ??= FlushQueuing;
+		Material.ChangingQueued ??= FlushQueuing;
+		MarkQueued( own );
+		MarkQueued( block );
 		foreach ( var draw in draws )
 		{
 			if ( draw.Material is null ) continue;
+			if ( !draw.Material.QueuedRead )
+			{
+				draw.Material.QueuedRead = true;
+				queuedMaterials.Add( draw.Material );
+			}
+
 			var material = SceneMaterial( this, draw.Material );
 			AskWhole( material );
 			var strip = sink.DepthOnly && !draw.MeshDraw.Translucent && !draw.MeshDraw.AlphaTest && !Borealis.RenderMesh.IsAlphaTest( material );
 			var batch = new GpuContext.GpuDrivenBatch( material, geometry.Mesh, draw.MeshDraw, null, strip, -1, transforms.Length, first, (long)(draw.Geometry.Count / 3) * transforms.Length, null,
 				Instances: true, OwnAttributes: set, DirectSlots: true );
-			Queue( batch, new QueuedClassic( geometry, draw, attributes, transforms.Length, upload.Buffer, InstanceIds( first, transforms.Length ) ) );
+			Queue( batch, new QueuedClassic( geometry, draw, attributes, transforms.Length, upload.Buffer, first ) );
 		}
 
 		return null;
@@ -166,15 +184,27 @@ internal sealed partial class BorealisGpuRenderBackend
 	static bool SameSink( in GameDrawSink a, in GameDrawSink b ) => ReferenceEquals( a.Context, b.Context ) && ReferenceEquals( a.Target.Color, b.Target.Color ) && ReferenceEquals( a.Target.Depth, b.Target.Depth )
 		&& a.Target.DepthSlice == b.Target.DepthSlice && a.Mode == b.Mode && a.DepthOnly == b.DepthOnly && a.DepthBias == b.DepthBias && a.SlopeScaledDepthBias == b.SlopeScaledDepthBias;
 
-	bool QueuedVersionMoved( ManagedRenderAttributes set )
+	void MarkQueued( ManagedRenderAttributes set )
 	{
-		foreach ( var (queued, version) in queuedSets )
-		{
-			if ( ReferenceEquals( queued, set ) && queued.Version != version ) return true;
-		}
-
-		return false;
+		if ( set is null || set.QueuedRead ) return;
+		set.QueuedRead = true;
+		queuedSets.Add( set );
 	}
+
+	// The queue's sets and materials no longer read by it
+	void UnmarkQueued()
+	{
+		foreach ( var set in queuedSets ) set.QueuedRead = false;
+		foreach ( var material in queuedMaterials ) material.QueuedRead = false;
+		queuedSets.Clear();
+		queuedMaterials.Clear();
+		if ( ReferenceEquals( queuing, this ) ) queuing = null;
+	}
+
+	// Colour and depth attachment writes before, attachment reads and writes after: two scopes drawing into the same
+	// attachments in a row (the graphics context's, then the frame's, and back) with no layout change between them
+	void AttachmentDependency() => list.Barrier( PipelineStage.ColorTargetOutput | PipelineStage.EarlyFragmentTests | PipelineStage.LateFragmentTests, MemoryAccess.ColorTargetWrite | MemoryAccess.DepthTargetWrite,
+		PipelineStage.ColorTargetOutput | PipelineStage.EarlyFragmentTests | PipelineStage.LateFragmentTests, MemoryAccess.ColorTargetRead | MemoryAccess.ColorTargetWrite | MemoryAccess.DepthTargetRead | MemoryAccess.DepthTargetWrite );
 
 	void Queue( in GpuContext.GpuDrivenBatch batch, in QueuedClassic classic )
 	{
@@ -247,43 +277,17 @@ internal sealed partial class BorealisGpuRenderBackend
 	/// work: its scope ended and the attachments' layouts handed over first, taken back after, and the list's bound state
 	/// forgotten so the graphics context binds again. What the device leaves draws classic after, in order.
 	/// </summary>
-	void FlushGameDraws()
+	internal void FlushGameDraws()
 	{
 		if ( queuedCount == 0 || flushingGameDraws ) return;
 		flushingGameDraws = true;
 		GameDrawFlushes++;
 		var count = queuedCount;
-		var sink = queuedSink;
-		var frameContext = sink.Context;
-		var target = sink.Target;
+		var drawn = queuedDrawn.AsSpan( 0, count );
+		drawn.Clear();
 		try
 		{
-			context.Finish();
-			HandLayout( target.Color, toFrame: true );
-			HandLayout( target.Depth, toFrame: true );
-			HandLayout( target.Normals, toFrame: true );
-			frameContext.Reclaim();
-			frameContext.RestoreBound();
-
-			var drawn = queuedDrawn.AsSpan( 0, count );
-			drawn.Clear();
-			var inOrder = frameContext.GpuDrivenInOrder;
-			frameContext.GpuDrivenInOrder = true;
-			try
-			{
-				frameContext.DrawGpuDriven( sink.Mode, queuedBatches.AsSpan( 0, count ), default, null, sink.DepthBias, sink.SlopeScaledDepthBias, drawn );
-			}
-			finally
-			{
-				frameContext.GpuDrivenInOrder = inOrder;
-			}
-
-			// Back to the graphics context: the frame's scope closed and its view set bound, as when it was lent
-			frameContext.Lend();
-			HandLayout( target.Color, toFrame: false );
-			HandLayout( target.Depth, toFrame: false );
-			HandLayout( target.Normals, toFrame: false );
-			list.EndNative();
+			if ( !LeaveGameDrawsForTest ) DrawQueuedGpuDriven( queuedSink, drawn );
 
 			// What the device left, in order, the classic way
 			var census = CensusContext;
@@ -293,7 +297,7 @@ internal sealed partial class BorealisGpuRenderBackend
 				GameDrawsLeft++;
 				var classic = queuedClassic[i];
 				var lent = drawer.InstanceIds;
-				drawer.InstanceIds = classic.Ids;
+				drawer.InstanceIds = InstanceIds( classic.FirstSlot, classic.Instances );
 				try
 				{
 					DrawModelDraw( classic.Geometry, classic.Draw, classic.Attributes, classic.Instances, default, 0, classic.Transforms, census, "game draw: a model the device left" );
@@ -309,9 +313,42 @@ internal sealed partial class BorealisGpuRenderBackend
 			Array.Clear( queuedBatches, 0, count );
 			Array.Clear( queuedClassic, 0, count );
 			queuedCount = 0;
-			queuedSets.Clear();
+			UnmarkQueued();
 			flushingGameDraws = false;
 		}
+	}
+
+	// The queue as one in-order GPU-driven call on the frame's context
+	void DrawQueuedGpuDriven( in GameDrawSink sink, Span<bool> drawn )
+	{
+		var frameContext = sink.Context;
+		var target = sink.Target;
+		context.Finish();
+		HandLayout( target.Color, toFrame: true );
+		HandLayout( target.Depth, toFrame: true );
+		HandLayout( target.Normals, toFrame: true );
+		AttachmentDependency();
+		frameContext.Reclaim();
+		frameContext.RestoreBound();
+
+		var inOrder = frameContext.GpuDrivenInOrder;
+		frameContext.GpuDrivenInOrder = true;
+		try
+		{
+			frameContext.DrawGpuDriven( sink.Mode, queuedBatches.AsSpan( 0, drawn.Length ), default, null, sink.DepthBias, sink.SlopeScaledDepthBias, drawn );
+		}
+		finally
+		{
+			frameContext.GpuDrivenInOrder = inOrder;
+		}
+
+		// Back to the graphics context: the frame's scope closed and its view set bound, as when it was lent
+		frameContext.Lend();
+		HandLayout( target.Color, toFrame: false );
+		HandLayout( target.Depth, toFrame: false );
+		HandLayout( target.Normals, toFrame: false );
+		AttachmentDependency();
+		list.EndNative();
 	}
 
 	/// <summary>Tell the frame's context where the graphics context left <paramref name="texture"/>, or the other way round.</summary>
@@ -331,7 +368,7 @@ internal sealed partial class BorealisGpuRenderBackend
 		Array.Clear( queuedBatches, 0, queuedCount );
 		Array.Clear( queuedClassic, 0, queuedCount );
 		queuedCount = 0;
-		queuedSets.Clear();
+		UnmarkQueued();
 	}
 
 	/// <summary>Forget the borrowed upload chunks and the sets made with them (the device's frame state let go).</summary>

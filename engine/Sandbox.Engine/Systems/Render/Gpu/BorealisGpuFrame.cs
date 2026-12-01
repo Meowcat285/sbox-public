@@ -593,6 +593,10 @@ internal sealed class BorealisGpuFrame : IDisposable, IDeferredFrameDepth
 			}
 			finally
 			{
+				// Game draws queued for this depth go now, while it's still borrowed: drawn at the block's end, they'd move it
+				// after it's decided below whether it's handed back writable
+				backend.FlushGameDraws();
+
 				// FinishReadable makes the engine's textures readable for bindless use. This attachment belongs to the
 				// frame, which transitions it at the pass that reads it. Hand back writable depth without the round trip.
 				// If the custom draw left it in another layout, let the block finish it as usual.

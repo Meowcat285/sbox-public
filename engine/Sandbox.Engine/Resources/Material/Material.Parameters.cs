@@ -82,6 +82,7 @@ public partial class Material
 			if ( value is { IsAnonymous: true } )
 				throw new InvalidOperationException( "An anonymous shader can't be set by name, make the material with Material.Create( name, shader )" );
 
+			BeforeSetInCode();
 			anonymousShader = null;
 			ShaderSetInCode = value?.ResourcePath ?? "invalid";
 			native.Set( "shader", ShaderSetInCode );
@@ -293,6 +294,7 @@ public partial class Material
 		if ( SetInCode is not null && SetInCode.TryGetValue( param, out var current ) && current is Vector4 was )
 		{
 			if ( was == value ) return;
+			BeforeSetInCode();
 			System.Runtime.CompilerServices.Unsafe.Unbox<Vector4>( current ) = value;
 			NoteSetInCode();
 			return;
@@ -317,6 +319,7 @@ public partial class Material
 	{
 		// The same value again (a component setting it every frame) changes nothing a device holds
 		if ( SetInCode is not null && SetInCode.TryGetValue( param, out var current ) && Equals( current, value ) ) return;
+		BeforeSetInCode();
 
 		var values = SetInCode is null ? new Dictionary<string, object>( StringComparer.OrdinalIgnoreCase ) : new Dictionary<string, object>( SetInCode, StringComparer.OrdinalIgnoreCase );
 		values[param] = value;
@@ -331,6 +334,7 @@ public partial class Material
 	bool ClearSet( string param )
 	{
 		if ( SetKey( param, true ) is not { } key ) return true;
+		BeforeSetInCode();
 		var values = new Dictionary<string, object>( SetInCode, StringComparer.OrdinalIgnoreCase );
 		values.Remove( key );
 		SetInCode = values.Count > 0 ? values : null;
@@ -347,12 +351,27 @@ public partial class Material
 		if ( SetInCode is not null && SetInCode.TryGetValue( param, out var current ) && current is int was )
 		{
 			if ( was == value ) return;
+			BeforeSetInCode();
 			System.Runtime.CompilerServices.Unsafe.Unbox<int>( current ) = value;
 			NoteSetInCode();
 			return;
 		}
 
 		RememberSet( param, value );
+	}
+
+	/// <summary>
+	/// A game draw queued to go GPU-driven draws with this material (<c>BorealisGpuRenderBackend.GameDraws</c>): code changing it
+	/// first draws the queue (<see cref="ChangingQueued"/>), so the draw has the values it was made with.
+	/// </summary>
+	internal bool QueuedRead;
+
+	/// <summary>Draws the queue a change to a <see cref="QueuedRead"/> material would change.</summary>
+	internal static Action ChangingQueued;
+
+	void BeforeSetInCode()
+	{
+		if ( QueuedRead ) ChangingQueued?.Invoke();
 	}
 
 	/// <summary>Moves <see cref="SetInCodeVersion"/> on and tells <see cref="SetInCodeChanged"/>.</summary>
