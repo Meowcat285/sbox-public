@@ -141,6 +141,13 @@ public sealed partial class RenderSystem : IDisposable
 	internal void BeginRenderNumber() => RenderNumber = System.Threading.Interlocked.Increment( ref renders );
 
 	/// <summary>
+	/// The host frame it renders in: its host's (<see cref="RenderHost.FrameCount"/>) on the thread rendering it. A 3D skybox's
+	/// is the frame of the view it's drawn for, as it may prepare on a job worker, whose count is the main thread's: a frame
+	/// ahead while the render thread draws.
+	/// </summary>
+	internal ulong HostFrame => skyboxFrame != 0 ? skyboxFrame : Host.FrameCount;
+
+	/// <summary>
 	/// Make the shaders render systems share now, on the main thread, before anything renders. Layers otherwise make them
 	/// as they first render, and the first frames can draw differently.
 	/// </summary>
@@ -716,7 +723,7 @@ public sealed partial class RenderSystem : IDisposable
 		report.Views = frame.DebugViews;
 		report.ViewName = view.Name;
 		report.Viewport = view.Viewport;
-		report.Frame = Host.FrameCount;
+		report.Frame = HostFrame;
 		report.Objects = world.Count;
 		report.Visible = stats.ObjectsVisible;
 		report.Culled[(int)CullReason.Frustum] = stats.ObjectsFrustumCulled;

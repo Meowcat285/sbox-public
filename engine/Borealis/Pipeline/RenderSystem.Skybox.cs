@@ -82,6 +82,9 @@ public sealed partial class RenderSystem
 		FinishSkybox( world, view );
 	}
 
+	// A 3D skybox system's frame (HostFrame): its view's, set on the thread drawing that view
+	ulong skyboxFrame;
+
 	// The skybox's collect and prepare on a worker, from BeginSkybox until EndSkybox
 	JobHandle skyboxJob;
 	bool skyboxBegun, skyboxStarted;
@@ -167,6 +170,7 @@ public sealed partial class RenderSystem
 
 		skybox.frame.Begin( sky.World, skyboxView, frame.Output, null );
 		skybox.RenderNumber = RenderNumber;
+		skybox.skyboxFrame = HostFrame;
 		skyboxWorld = sky.World;
 		return true;
 	}

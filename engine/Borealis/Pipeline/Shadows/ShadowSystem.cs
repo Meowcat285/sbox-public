@@ -149,7 +149,7 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 		mapper.HasLead = LeadCascades && lead is not null && lead != view && !lead.Reflection && !lead.Orthographic;
 		mapper.Lead = mapper.HasLead ? InfoOf( lead, false ) : default;
 		if ( mapper.HasLead ) mapper.Lead.Root = lead;
-		mapper.InitForView();
+		mapper.InitForView( system.HostFrame );
 
 		PrepareSun( world.Lighting, enabled || skybox );
 		if ( enabled ) PrepareLocalLights( lightBinner );
@@ -419,7 +419,7 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 	void Note( ShadowReportSlot slot, int resolution, int maps, ShadowDenial denied )
 	{
 		var report = new ShadowReport();
-		report.Note( mapper.Host.FrameCount, resolution, maps, denied );
+		report.Note( system.HostFrame, resolution, maps, denied );
 		reportNotes.Add( (slot, report) );
 	}
 
@@ -778,14 +778,14 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 	/// Reuse one persistent target per cascade: the shared set's (<see cref="Shared"/>) when this system may draw into it.
 	/// </summary>
 	public ShadowMap GetCascadeTarget( int cascade, int resolution ) => SharedNow() is { } shared
-		? KeepTarget( ref shared.Cascades[cascade], resolution, system.Host.FrameCount )
+		? KeepTarget( ref shared.Cascades[cascade], resolution, system.HostFrame )
 		: KeepTarget( ref cascadeTargets[cascade], resolution, setups );
 
 	/// <summary>
 	/// Reuse one persistent target per extra sun: the shared set's (<see cref="Shared"/>) when this system may draw into it.
 	/// </summary>
 	public ShadowMap GetExtraSunTarget( int sun, int resolution ) => SharedNow() is { } shared
-		? KeepTarget( ref shared.ExtraSuns[sun], resolution, system.Host.FrameCount )
+		? KeepTarget( ref shared.ExtraSuns[sun], resolution, system.HostFrame )
 		: KeepTarget( ref extraSunTargets[sun], resolution, setups );
 
 	/// <summary>
@@ -846,8 +846,8 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 		setups++;
 		if ( Shared is { } shared )
 		{
-			FreeIdle( shared.Cascades, system.Host.FrameCount );
-			FreeIdle( shared.ExtraSuns, system.Host.FrameCount );
+			FreeIdle( shared.Cascades, system.HostFrame );
+			FreeIdle( shared.ExtraSuns, system.HostFrame );
 		}
 	}
 
@@ -1053,7 +1053,7 @@ internal sealed class ShadowSystem : IShadowRenderer, IDisposable
 	/// </summary>
 	public void Describe( DebugViewReport report, Rect viewport )
 	{
-		var frame = system.Host.FrameCount;
+		var frame = system.HostFrame;
 		var size = MathF.Round( Math.Clamp( viewport.Height / 6, 96, 224 ) );
 		var layout = new ThumbnailLayout( viewport, size );
 

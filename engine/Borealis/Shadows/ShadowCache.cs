@@ -111,9 +111,19 @@ internal sealed class ShadowCache
 	internal GpuDevice Device { get; }
 
 	/// <summary>
-	/// The host frame <see cref="Update"/> last ran in.
+	/// The host frame <see cref="Update"/> last ran in, set once its update is done.
 	/// </summary>
-	internal ulong FrameStamp { get; private set; }
+	internal ulong FrameStamp => System.Threading.Volatile.Read( ref frameStamp );
+
+	ulong frameStamp;
+
+	/// <summary>
+	/// The frames <see cref="Update"/> has run in: one each, however many views ask.
+	/// </summary>
+	internal ulong Updates { get; private set; }
+
+	// Held by the view running a frame's update; the frame's other views wait on it until it's done
+	readonly System.Threading.Lock updating = new();
 
 	/// <summary>
 	/// Shadow maps by light: the first of its maps, each for views with different tags (<see cref="ShadowMapper.LightEntry.NextFilter"/>).
@@ -154,10 +164,10 @@ internal sealed class ShadowCache
 	/// Higher refreshes sooner. Screen size enters exponentially, so a light near enough to fill part of the
 	/// view outranks a distant one by orders of magnitude instead of by their size ratio.
 	/// </summary>
-	float Priority( ShadowMapper.LightEntry e )
+	static float Priority( ShadowMapper.LightEntry e, ulong frame )
 	{
 		// A map this stale goes before any other, stalest first, however big the others are on screen: every map gets a turn
-		var age = FrameStamp - e.RenderedFrame;
+		var age = frame - e.RenderedFrame;
 		return age >= StaleFrames ? 1e30f + age : age * MathF.Exp( 6f * e.ScreenSize );
 	}
 
@@ -273,6 +283,10 @@ internal sealed class ShadowCache
 	/// Once a host frame (<paramref name="frame"/>): evict shadow maps from lights that haven't been rendered recently,
 	/// dispose pooled textures that have sat idle for too long, and pick the <paramref name="maxUpdates"/> lights that
 	/// update this frame.
+	///
+	/// A frame's views may begin on several threads at once (a 3D skybox prepares on a job worker beside its view): the first
+	/// to ask runs the frame's update, the others wait for it, and none of them uses the cache before it's done. Once it's done,
+	/// asking again in the frame takes no lock.
 	/// </summary>
 	internal void Update( ulong frame, int maxUpdates, int maxResolution = 1024, long maxResidentBytes = 0 )
 	{
@@ -280,6 +294,19 @@ internal sealed class ShadowCache
 		if ( FrameStamp == frame )
 			return;
 
+		lock ( updating )
+		{
+			if ( frameStamp == frame )
+				return;
+
+			UpdateFrame( frame, maxUpdates, maxResolution, maxResidentBytes );
+			Updates++;
+			System.Threading.Volatile.Write( ref frameStamp, frame );
+		}
+	}
+
+	void UpdateFrame( ulong frame, int maxUpdates, int maxResolution, long maxResidentBytes )
+	{
 		// What the last frame drew past its budget is paid back from this one's, a few frames' worth at most. Texels go half as
 		// far as faces at the largest size: as many faces of maps half that size or less, half as many at full size
 		MaxResidentBytes = maxResidentBytes;
@@ -288,7 +315,6 @@ internal sealed class ShadowCache
 		Budget = budget;
 		Spent = default;
 
-		FrameStamp = frame;
 		float now = RealTime.Now;
 		SettledCasters.Tick( now );
 		EvictFarCascades( now );
@@ -331,8 +357,8 @@ internal sealed class ShadowCache
 		{
 			entry.Scheduled = false;
 			entry.Reserved = default;
-			if ( entry.UsedFrame != FrameStamp - 1 ) continue;
-			entry.Priority = Priority( entry );
+			if ( entry.UsedFrame != frame - 1 ) continue;
+			entry.Priority = Priority( entry, frame );
 			schedule.Add( entry );
 		}
 
@@ -394,7 +420,7 @@ internal sealed class ShadowCache
 
 		Entries.Clear();
 		schedule.Clear();
-		FrameStamp = 0;
+		System.Threading.Volatile.Write( ref frameStamp, 0 );
 		(Spent, Debt, Reserved) = (default, default, default);
 		ForgetCascades();
 		FrozenFarMap?.Dispose();

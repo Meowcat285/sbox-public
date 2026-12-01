@@ -27,7 +27,7 @@ internal partial class ShadowMapper
 	}
 
 	/// <summary>
-	/// The host's shadow settings as this view began (<see cref="InitForView"/>).
+	/// The host's shadow settings as this view began (<see cref="InitForView(ulong)"/>).
 	/// </summary>
 	internal ShadowLimits Limits { get; private set; }
 
@@ -68,7 +68,12 @@ internal partial class ShadowMapper
 	float ShadowSlopeScale => Settings.SlopeScale;
 	float SizeCullThreshold => Settings.SizeCullThreshold;
 
-	ulong FrameCount => Host.FrameCount;
+	/// <summary>
+	/// The host frame the view is in (<see cref="InitForView(ulong)"/>); the host's own count before the first.
+	/// </summary>
+	ulong FrameCount => frame != 0 ? frame : Host.FrameCount;
+
+	ulong frame;
 
 	internal const uint InvalidShadowIndex = 0xFFFFFFFF;
 
@@ -135,13 +140,21 @@ internal partial class ShadowMapper
 	internal List<LightEntry> PointShadows => PointEntries;
 
 	/// <summary>
-	/// Start a view: evict stale shadow maps, and clear the last view's shadows.
+	/// Start a view in the host's frame on this thread (<see cref="RenderHost.FrameCount"/>).
 	/// </summary>
-	internal void InitForView()
+	internal void InitForView() => InitForView( Host.FrameCount );
+
+	/// <summary>
+	/// Start a view in host frame <paramref name="frame"/>: evict stale shadow maps, and clear the last view's shadows. The
+	/// frame is the view's render system's (<see cref="RenderSystem.HostFrame"/>), which a 3D skybox prepared on a job worker
+	/// takes from the view it's drawn for.
+	/// </summary>
+	internal void InitForView( ulong frame )
 	{
 		// The settings this view goes by; evict stale shadow maps and clean the texture pool
+		this.frame = frame;
 		Limits = ShadowLimits.Of( Host.Shadows );
-		cache.Update( FrameCount, Limits.MaxUpdatesPerFrame, Limits.MaxResolution, Limits.MaxResidentMegabytes * 1024L * 1024 );
+		cache.Update( frame, Limits.MaxUpdatesPerFrame, Limits.MaxResolution, Limits.MaxResidentMegabytes * 1024L * 1024 );
 
 		// Reset all our lists
 		GPUProjectedShadows.Clear();
