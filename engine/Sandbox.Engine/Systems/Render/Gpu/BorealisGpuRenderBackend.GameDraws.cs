@@ -25,11 +25,16 @@ internal sealed partial class BorealisGpuRenderBackend
 	/// <summary>The block's sink, or null: game draws then draw classic.</summary>
 	internal GameDrawSink? GameDraws { get; set; }
 
-	/// <summary>Draw game code's model draws GPU-driven where they can (the default); off draws them classic, for comparisons and tests.</summary>
-	internal static bool GameDrawsGpuDriven { get; set; } = true;
+	/// <summary>
+	/// Draw game code's model draws GPU-driven where they can; off (the default) draws them classic. On with
+	/// <c>-gpudriven-gamedraws</c>: each queue goes as a GPU-driven call of its own, and a call of a few batches costs more
+	/// than the classic draws it replaces (Mow the Lawn: about 7 calls of 2 batches a frame, ~0.3 ms), so it waits for
+	/// queues that last across a run's blocks.
+	/// </summary>
+	internal static bool GameDrawsGpuDriven = Utility.CommandLine.HasSwitch( "-gpudriven-gamedraws" );
 
-	/// <summary>Game draws drawn GPU-driven and left classic by the device since this was zeroed (tests).</summary>
-	internal int GameDrawsQueued, GameDrawsLeft;
+	/// <summary>Game draws drawn GPU-driven, left classic by the device, and the calls they went in, since these were zeroed (tests, diagnostics).</summary>
+	internal int GameDrawsQueued, GameDrawsLeft, GameDrawFlushes;
 
 	// The block's attributes' version once the frame set it up: anything set on it after is the game's, which the GPU-driven
 	// draw wouldn't see, so such a block's draws stay classic
@@ -246,6 +251,7 @@ internal sealed partial class BorealisGpuRenderBackend
 	{
 		if ( queuedCount == 0 || flushingGameDraws ) return;
 		flushingGameDraws = true;
+		GameDrawFlushes++;
 		var count = queuedCount;
 		var sink = queuedSink;
 		var frameContext = sink.Context;

@@ -3082,10 +3082,16 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 	/// </summary>
 	internal void BindRenderTarget( RenderTarget target, bool srgbWrite, int depthSlice )
 	{
-		_ = Recording;
+		var color = target.ColorTarget is { } colorTarget ? TextureOf( colorTarget ) : default;
+		var depth = target.DepthTarget is { } depthTarget ? TextureOf( depthTarget ) : default;
+
+		// The target bound already (a run's objects each bind their view's) records nothing: game draws queued stay queued
+		if ( queuedCount == 0 || context.Target != color || context.Depth != depth || context.DepthSlice != depthSlice || (color.IsValid && context.SrgbWrite != srgbWrite) ) _ = Recording;
+		else if ( list is null ) _ = Recording;
+
 		EngineWrites( target.ColorTarget );
 		EngineWrites( target.DepthTarget );
-		context.SetTarget( target.ColorTarget is { } color ? TextureOf( color ) : default, target.DepthTarget is { } depth ? TextureOf( depth ) : default, srgbWrite, depthSlice );
+		context.SetTarget( color, depth, srgbWrite, depthSlice );
 	}
 
 	public override void Clear( Color color, bool clearColor, bool clearDepth, bool clearStencil )
