@@ -167,7 +167,7 @@ public struct SurfaceInput
 	public float3 TangentU;          // world
 	public float3 TangentV;          // world
 	public float2 Uv;
-	public float2 Uv2;               // the second uv set, where the mesh has one
+	public float2 Uv2;               // the second uv set, with an unconditional "SecondaryUv" in [Vertex]; else zero
 	public float4 Color;             // vertex colour
 	public float3 Camera;            // the camera's world position
 	public float Time;               // the view's time, in seconds

@@ -112,9 +112,30 @@ internal sealed class LightModulatorSystem : GameObjectSystem<LightModulatorSyst
 
 			Scene.RenderAttributes.Set( "LightModulatorRectangleCount", rectangles.Count );
 			Scene.RenderAttributes.Set( "LightModulators_Enabled", rectangles.Count > 0 ? 1 : 0 ); // Specialization constant: lit shaders leave modulators out when 0
+			Scene.RenderAttributes.Set( "LightModulatorSunCeiling", SunCeiling( rectangles ) );
 			previousRectangles.Clear();
 			previousRectangles.AddRange( rectangles );
 		}
+	}
+
+	/// <summary>
+	/// The height at and above which the sun's ray from a receiver can't cross any rectangle, so the sun's shader can skip
+	/// them all: when every rectangle lies level, the highest one's plane (a ray toward a sun above the horizon only meets
+	/// a plane above its start). Anything tilted has no such height, and the shader gets one it never reaches.
+	/// </summary>
+	static float SunCeiling( List<LightModulatorData> rectangles )
+	{
+		float ceiling = float.MinValue;
+		foreach ( var rectangle in rectangles )
+		{
+			var normal = rectangle.Normal;
+			if ( rectangle.Strength > 0 && MathF.Abs( normal.z ) < 0.99999f * normal.Length )
+				return float.MaxValue;
+
+			ceiling = MathF.Max( ceiling, rectangle.Origin.z );
+		}
+
+		return ceiling;
 	}
 
 	/// <summary>
@@ -234,6 +255,7 @@ internal sealed class LightModulatorSystem : GameObjectSystem<LightModulatorSyst
 		}
 
 		Scene.RenderAttributes.Set( "LightModulatorRectangleCount", 0 );
+		Scene.RenderAttributes.Set( "LightModulatorSunCeiling", float.MaxValue );
 		Scene.RenderAttributes.Set( "LightModulators_Enabled", 0 );
 		Scene.RenderAttributes.Set( "LightModulatorCandidateCount", 0 );
 		Scene.RenderAttributes.Set( "LightModulatorRectangles", (GpuBuffer)null );

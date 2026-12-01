@@ -299,7 +299,7 @@ public class DrawConstantsTests : GpuTest
 			var shader = library.Load( path );
 			if ( shader is null ) continue;
 			var variant = drawer.Variant( shader, new ShaderAttributes() );
-			foreach ( var stage in new[] { variant?.Vertex, variant?.Pixel }.Where( s => s?.MaterialBuffer.Size > 0 && s.MaterialConstants.Count > 0 ) )
+			foreach ( var stage in new[] { variant?.Vertex, variant?.Pixel }.Where( s => s?.MaterialBuffer.Size > 0 && s.MaterialConstants.Length > 0 ) )
 			{
 				var attributeVariables = stage.MaterialConstants.Select( c => c.Variable ).Where( v => v.Source == VariableSource.Attribute && !string.IsNullOrEmpty( v.Attribute ) ).ToArray();
 				for ( int draw = 0; draw < 3; draw++ )

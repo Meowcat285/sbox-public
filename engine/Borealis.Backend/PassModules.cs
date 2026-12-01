@@ -1320,10 +1320,10 @@ public sealed partial class PassModules : IShaderModules
 			GenericConstants = stage.HasGenericForm ? [.. stage.Specializations.Select( s => new SpecializationConstant( (uint)(s.Id + CompiledStage.BakedSwitchOffset), 0 ) )] : null,
 			Resources = resources,
 			Globals = globals,
-			GlobalMembers = members,
+			GlobalMembers = [.. members],
 			ConstantBuffers = buffers,
 			GpuDriven = gpuDriven,
-			RecordTextures = recordTextures,
+			RecordTextures = [.. recordTextures],
 		};
 	}
 

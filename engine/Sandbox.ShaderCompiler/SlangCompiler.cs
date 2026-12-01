@@ -647,6 +647,9 @@ public sealed partial class SlangCompiler
 			var defines = declaration.CombinerDefines.ToList();
 			if ( defines.Count > 0 && !combiner ) throw new ShaderCompileException( path, $"{material.Name}: [Combiner( ... )] is for an ICombinerSurface or IInterpolatedCombinerSurface" );
 			defines.AddRange( declaration.LightingDefines );
+			// A [Vertex] that lists SecondaryUv without a condition: the vertex stage hands on the mesh's second uv set (Uv2).
+			// Conditions are over the material's fields, which a compile can't know, so a conditional one reads zero
+			if ( layout.Attributes.Any( a => a.Name == "Vertex" && a[0]?.Split( ',', StringSplitOptions.TrimEntries ).Contains( "SecondaryUv" ) == true ) ) defines.Add( ("SURFACE_SECONDARY_UV", "1") );
 			var clipDistances = declaration.ClipDistances;
 			if ( clipDistances is < 0 or > 4 ) throw new ShaderCompileException( path, $"{material.Name}: [ClipDistances( n )] takes 1 to 4" );
 			if ( clipDistances > 0 && !stage ) throw new ShaderCompileException( path, $"{material.Name}: [ClipDistances( n )] is for an IVertexStageSurface" );

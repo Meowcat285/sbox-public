@@ -41,6 +41,9 @@ StructuredBuffer<uint> LightModulatorCandidates EXTERNAL_DESC_SET( t, g_viewSet,
 uint LightModulatorRectangleCount < Attribute( "LightModulatorRectangleCount" ); Default( 0 ); >;
 uint LightModulatorCandidateCount < Attribute( "LightModulatorCandidateCount" ); Default( 0 ); >;
 bool LightModulatorsDisabled < Attribute( "LightModulatorsDisabled" ); Default( 0 ); >;
+// The height at and above which the sun's ray crosses no rectangle (LightModulatorSystem.SunCeiling); never reached when
+// a rectangle is tilted
+float LightModulatorSunCeiling < Attribute( "LightModulatorSunCeiling" ); Default( 1.0e30 ); >;
 
 // Whether the scene has any rectangles (LightModulatorSystem). A specialization constant, so lit shaders leave the
 // modulator code out of scenes without them: it costs registers and instruction cache even when it never runs
@@ -209,6 +212,11 @@ struct LightModulators
     static float3 EvaluateSun( float3 position, float3 toLight )
     {
         if ( LightModulatorsDisabled )
+            return 1.0f;
+
+        // Level rectangles only meet a ray toward a sun above the horizon from below their plane: a receiver at or above the
+        // highest of them (most of the scene, for water) leaves every rectangle behind at the first distance test
+        if ( toLight.z > 0.0001f && position.z >= LightModulatorSunCeiling )
             return 1.0f;
 
         float3 transmission = 1.0f;

@@ -57,6 +57,7 @@ public static partial class EmbeddedCompatibility
 	public static string Apply( string body, Func<string, bool> found = null )
 	{
 		body = EngineCbuffersOnce( body );
+		body = PreprocessorBooleans( body );
 
 		// An include no package ships is its stand-in, unless this one ships it
 		body = IncludeLine().Replace( body, m =>
@@ -112,6 +113,10 @@ public static partial class EmbeddedCompatibility
 		// The view's lights buffer before it was BinnedLightBufferV2 (cs2water's own light loop)
 		if ( BinnedLightBufferUse().IsMatch( body ) && !BinnedLightBufferDeclaration().IsMatch( body ) ) body = "#define BinnedLightBuffer BinnedLightBufferV2\n" + body;
 
+		// The view's light lists before the cluster lists were merged (RUN IT AGAIN's own light loop): the lights are the merged
+		// buffers' first section, laid out as those were, so a buffer bound by the older name binds the merged one
+		body = ClusterLightListAttribute().Replace( body, m => $"Attribute( \"ClusterItem{m.Groups["list"].Value}\" )" );
+
 		// terrain/TerrainClipmap.hlsl's one mesh of rings around the camera, before the clipmap was instanced blocks: the mesh
 		// the engine draws now is a block per instance, so the vertex input takes the instance and the call places the vertex
 		// in its block (sbox/embedded_end.slangh)
@@ -143,6 +148,35 @@ public static partial class EmbeddedCompatibility
 		end.Append( "#include \"sbox/embedded_end.slangh\"\n" );
 		return body + end;
 	}
+
+	/// <summary>
+	/// vfx compiled with DXC, whose preprocessor reads <c>true</c> and <c>false</c> in a condition as 1 and 0; Slang's reads them
+	/// as undefined names, so 0 (RUN IT AGAIN's <c>#define WORLD true</c> guards its AO markup). They become 1 and 0 in each
+	/// <c>#if</c> and <c>#elif</c>, and in a define of one of them that a condition tests.
+	/// </summary>
+	static string PreprocessorBooleans( string body )
+	{
+		var conditions = ConditionLine().Matches( body );
+		if ( conditions.Count == 0 ) return body;
+
+		body = ConditionLine().Replace( body, m => BooleanWord().Replace( m.Value, b => b.Value == "true" ? "1" : "0" ) );
+		return BooleanDefine().Replace( body, m =>
+		{
+			var name = m.Groups["name"].Value;
+			if ( !conditions.Any( c => Regex.IsMatch( c.Value, $@"\b{name}\b" ) ) ) return m.Value;
+			return m.Groups["lead"].Value + (m.Groups["value"].Value == "true" ? "1" : "0");
+		} );
+	}
+
+	[GeneratedRegex( @"(?<=^|\n)[ \t]*#[ \t]*(?:el)?if\b[^\n]*" )]
+	private static partial Regex ConditionLine();
+
+	[GeneratedRegex( @"\b(?:true|false)\b" )]
+	private static partial Regex BooleanWord();
+
+	// An object-like define whose whole value is true or false, on its own line
+	[GeneratedRegex( @"(?<=^|\n)(?<lead>[ \t]*#[ \t]*define[ \t]+(?<name>\w+)[ \t]+)(?<value>true|false)(?=[ \t]*(?:\r?\n|$))" )]
+	private static partial Regex BooleanDefine();
 
 	/// <summary>Material.CommonInputs.hlsl's declarations, which older engines' common/pixel.hlsl made for every shader.</summary>
 	static readonly string[] CommonInputs = ["g_tColor", "g_tNormal", "g_tRma", "g_flTintColor"];
@@ -299,6 +333,9 @@ public static partial class EmbeddedCompatibility
 
 	[GeneratedRegex( @"\bStructuredBuffer\s*<[^>]*>\s*BinnedLightBuffer\b|#define\s+BinnedLightBuffer\b" )]
 	private static partial Regex BinnedLightBufferDeclaration();
+
+	[GeneratedRegex( @"\bAttribute\s*\(\s*""ClusterLight(?<list>Counts|Indices)""\s*\)" )]
+	private static partial Regex ClusterLightListAttribute();
 
 	/// <summary>An older BinnedLight's shadow frusta, each light with its own.</summary>
 	[GeneratedRegex( @"\.\s*NumShadowFrusta\s*\(" )]

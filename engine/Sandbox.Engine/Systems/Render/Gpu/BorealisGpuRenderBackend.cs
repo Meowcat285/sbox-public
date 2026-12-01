@@ -1503,8 +1503,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 				ForgetCounter( buffer );
 				buffers.Remove( buffer );
 				backing.Collected = null;
-				ownedBuffers.Remove( backing.Handle );
-				gpu.Destroy( backing.Handle );
+				if ( ownedBuffers.Remove( backing.Handle ) ) gpu.Destroy( backing.Handle );
 				break;
 
 			case GpuBuffer buffer:
@@ -2376,6 +2375,12 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 			? mapped
 			: throw new NotSupportedException( $"Render target format {format} on Borealis.Gpu" ),
 	};
+
+	/// <summary>
+	/// Whether a colour render target made in <paramref name="format"/> has an sRGB view, so drawing into it can be encoded by the
+	/// hardware. One without (RGBA16161616, RGBA32323232) is encoded by what draws into it, where Source 2 writes it encoded.
+	/// </summary>
+	internal static bool HasSrgbView( ImageFormat format ) => DataFormatOf( format ).HasSrgb();
 
 	/// <summary>
 	/// A buffer's backing. One made while recording for another device starts with what that device's copy holds; one made in
