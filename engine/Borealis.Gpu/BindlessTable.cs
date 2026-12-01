@@ -3,16 +3,8 @@ using Borealis.Gpu.Vulkan;
 namespace Borealis.Gpu;
 
 /// <summary>
-/// The bindless descriptor set every pipeline has at set 4, laid out as s&amp;box's shaders declare
-/// <c>g_globalLateBoundBindlessSet</c> (<see cref="ShaderAbi"/>): samplers at 29, the vertex cache at 49, pipeline
-/// texture indices at 60, sampled textures at 62 and storage textures at 190. Textures take linear/sRGB pairs of slots.
-/// Every binding is partially bound and update-after-bind; a freed slot is reused only once the device has finished
-/// the frames that could read it (the device defers removals). Texture slots 0 and 1 are never handed out: s&amp;box's
-/// shaders read a texture index of 0 as none (an image-less UI box, a disabled pipeline texture), as native's table does.
-/// Once <see cref="SetDefaults"/> has run, a slot that holds nothing (slots 0 and 1, every slot not yet handed out, and
-/// every slot once it's freed) points at the device's default of its kind, as native points freed slots at its error
-/// texture: a draw that reads an index it was never given reads zeros, never a descriptor that was never written or whose
-/// resource is gone. No slot of any array is left unwritten, so nothing relies on robustness or null descriptors.
+/// Global descriptor set at <see cref="ShaderAbi.BindlessSet"/>. Textures occupy linear/sRGB slot pairs, with 0 and 1 reserved for missing textures.
+/// Unused slots point to default resources after <see cref="SetDefaults"/>, and released slots are reused only after in-flight readers finish.
 /// </summary>
 internal sealed unsafe class BindlessTable : IDisposable
 {
@@ -43,18 +35,15 @@ internal sealed unsafe class BindlessTable : IDisposable
 	public ulong SetLayout { get; }
 	public ulong Set { get; }
 
-	readonly bool buffersUpdateAfterBind;
-
 	/// <summary>Whether the storage buffer bindings update after bind (the device has it), or only while unused (the fallback).</summary>
-	public bool BuffersUpdateAfterBind => buffersUpdateAfterBind;
+	public bool BuffersUpdateAfterBind { get; }
 
 	// What a slot that holds nothing points at (SetDefaults), or 0 before it's run
 	ulong defaultTexture, defaultStorage, defaultSampler, defaultBuffer, defaultBufferSize;
 
 	/// <summary>
-	/// Hands out slots from <paramref name="first"/>: never-used ones first, then freed ones. With a <paramref name="split"/>
-	/// below the capacity, the slots from it up are a high range that asks for high slots take first, and the rest take
-	/// last: so the low slots stay for what has to name its slot in few bits, which asks for low ones.
+	/// Reuse released slots within each range before allocating new indices. Prefer the high range for callers
+	/// that can address it so low indices remain available to callers with fewer index bits.
 	/// </summary>
 	sealed class SlotAllocator( int capacity, int stride, string kind, int first = 0, int split = int.MaxValue )
 	{
@@ -150,7 +139,7 @@ internal sealed unsafe class BindlessTable : IDisposable
 		this.device = device;
 		BufferCount = bufferCount;
 		vk = device.Vk;
-		buffersUpdateAfterBind = storageBufferUpdateAfterBind;
+		BuffersUpdateAfterBind = storageBufferUpdateAfterBind;
 		textures = new SlotAllocator( textureCount, 2, "texture", first: 2 );
 		samplers = new SlotAllocator( samplerCount, 1, "sampler" );
 		storage = new SlotAllocator( storageCount, 1, "storage texture" );
@@ -164,11 +153,8 @@ internal sealed unsafe class BindlessTable : IDisposable
 		bindings[4] = new VkDescriptorSetLayoutBinding { binding = ShaderAbi.BindlessStorageTextures, descriptorType = VkDescriptorType.StorageImage, descriptorCount = (uint)storageCount, stageFlags = Vulkan.Vk.StageCompute };
 		bindings[5] = new VkDescriptorSetLayoutBinding { binding = ShaderAbi.BindlessBuffers, descriptorType = VkDescriptorType.StorageBuffer, descriptorCount = (uint)BufferCount, stageFlags = all };
 
-		// Picked as the device is made: without update-after-bind for storage buffers (the device admits none it lacks the
-		// rest for), the buffer bindings still update while unused, which descriptorBindingUpdateUnusedWhilePending (required)
-		// allows: a raw buffer slot handed out is one no recorded or pending work reads, so it can be written while earlier
-		// work runs and after the table is bound. A partially bound binding with neither flag invalidated every command
-		// buffer that had the table bound, and made the write illegal while one was pending
+		// Storage buffers without update-after-bind support require update-unused-while-pending. New slots are safe to
+		// write while the set is bound because recorded and pending commands cannot reference them yet.
 		var updatable = Vulkan.Vk.BindingPartiallyBound | Vulkan.Vk.BindingUpdateAfterBind | Vulkan.Vk.BindingUpdateUnusedWhilePending;
 		var bufferFlags = storageBufferUpdateAfterBind ? updatable : Vulkan.Vk.BindingPartiallyBound | Vulkan.Vk.BindingUpdateUnusedWhilePending;
 		var flags = stackalloc uint[6] { updatable, bufferFlags, bufferFlags, updatable, updatable, bufferFlags };
@@ -183,8 +169,7 @@ internal sealed unsafe class BindlessTable : IDisposable
 			pBindings = bindings,
 		};
 
-		// The whole set must fit the device, not only each binding its limit (maxPerSetDescriptors and the like): the most raw
-		// buffers it says fit, down to the fewest; a device that can't make it with those isn't one Borealis.Gpu can draw on
+		// Probe the complete layout because per-binding limits alone do not guarantee that the set fits.
 		var (bindingsAt, infoAt) = ((nint)bindings, (nint)(&layoutInfo));
 		var count = LargestSupported( BufferCount, Math.Min( BufferCount, Device.MinRawBuffers ), n =>
 		{
@@ -257,14 +242,11 @@ internal sealed unsafe class BindlessTable : IDisposable
 			throw;
 		}
 
-		var info = new VkDescriptorImageInfo { imageView = linear, imageLayout = VkImageLayout.ReadOnlyOptimal };
-		Write( ShaderAbi.BindlessTextures, (uint)slot, VkDescriptorType.SampledImage, &info, null );
-		info.imageView = srgb;
-		Write( ShaderAbi.BindlessTextures, (uint)slot + 1, VkDescriptorType.SampledImage, &info, null );
+		SetTexture( slot, linear, srgb );
 		return slot;
 	}
 
-	/// <summary>Point a texture slot pair at other views: the same texture moved in place. Only while no work that uses the table is pending.</summary>
+	/// <summary>Writes the linear and sRGB views for a slot pair. For relocation, wait for pending work using the table.</summary>
 	public void SetTexture( int slot, ulong linear, ulong srgb )
 	{
 		var info = new VkDescriptorImageInfo { imageView = linear, imageLayout = VkImageLayout.ReadOnlyOptimal };
@@ -291,8 +273,7 @@ internal sealed unsafe class BindlessTable : IDisposable
 	public int AddStorage( ulong view )
 	{
 		var slot = storage.Allocate();
-		var info = new VkDescriptorImageInfo { imageView = view, imageLayout = VkImageLayout.General };
-		Write( ShaderAbi.BindlessStorageTextures, (uint)slot, VkDescriptorType.StorageImage, &info, null );
+		SetStorage( slot, view );
 		return slot;
 	}
 
@@ -305,11 +286,7 @@ internal sealed unsafe class BindlessTable : IDisposable
 
 	public void RemoveStorage( int slot )
 	{
-		if ( defaultStorage != 0 )
-		{
-			var info = new VkDescriptorImageInfo { imageView = defaultStorage, imageLayout = VkImageLayout.General };
-			Write( ShaderAbi.BindlessStorageTextures, (uint)slot, VkDescriptorType.StorageImage, &info, null );
-		}
+		if ( defaultStorage != 0 ) SetStorage( slot, defaultStorage );
 
 		storage.Release( slot );
 	}
@@ -317,8 +294,7 @@ internal sealed unsafe class BindlessTable : IDisposable
 	public int AddSampler( ulong sampler )
 	{
 		var slot = samplers.Allocate();
-		var info = new VkDescriptorImageInfo { sampler = sampler };
-		Write( ShaderAbi.BindlessSamplers, (uint)slot, VkDescriptorType.Sampler, &info, null );
+		SetSampler( slot, sampler );
 		return slot;
 	}
 
@@ -331,11 +307,7 @@ internal sealed unsafe class BindlessTable : IDisposable
 
 	public void RemoveSampler( int slot )
 	{
-		if ( defaultSampler != 0 )
-		{
-			var info = new VkDescriptorImageInfo { sampler = defaultSampler };
-			Write( ShaderAbi.BindlessSamplers, (uint)slot, VkDescriptorType.Sampler, &info, null );
-		}
+		if ( defaultSampler != 0 ) SetSampler( slot, defaultSampler );
 
 		samplers.Release( slot );
 	}
@@ -376,17 +348,15 @@ internal sealed unsafe class BindlessTable : IDisposable
 
 			// A list that bound the table before this (recording across the frame that retired the buffer) binds it again
 			// before it next draws or dispatches, so a stale index reads the default, not a descriptor captured at its bind
-			if ( !buffersUpdateAfterBind ) System.Threading.Interlocked.Increment( ref device.BindlessEpoch );
+			if ( !BuffersUpdateAfterBind ) System.Threading.Interlocked.Increment( ref device.BindlessEpoch );
 		}
 
 		buffers.Release( slot );
 	}
 
 	/// <summary>
-	/// What slots that hold nothing point at from now on: a sampled view (in <see cref="ImageLayout.ShaderRead"/>), a
-	/// storage view (in <see cref="ImageLayout.General"/>), a sampler and a storage buffer. Texture slots 0 and 1, every
-	/// slot of each array not yet handed out, and the vertex cache and pipeline texture buffers are pointed at them now.
-	/// Before any work that uses the table is submitted.
+	/// Fills unused slots, the vertex cache and the pipeline texture buffer with defaults before the first submission.
+	/// The sampled view must be in <see cref="ImageLayout.ShaderRead"/> and the storage view in <see cref="ImageLayout.General"/>.
 	/// </summary>
 	public void SetDefaults( ulong texture, ulong storageView, ulong sampler, ulong buffer, ulong bufferSize )
 	{

@@ -89,21 +89,13 @@ public sealed unsafe class SwapChain : IDisposable
 
 	internal bool HasImage => Current.IsValid;
 
-	/// <summary>
-	/// Submissions naming this swap chain since its image was acquired (<see cref="Device.Submit"/>): the first waits for the
-	/// acquire and signals the present; a present must follow exactly one.
-	/// </summary>
+	/// <summary>Submissions for the current acquired image. Only the first waits on the acquire semaphore and signals the present semaphore.</summary>
 	internal int SubmitsForImage;
 
-	/// <summary>
-	/// Images presented with no submission for them since they were acquired (a frame whose last block never submitted),
-	/// and submissions naming the swap chain again for the same image. Each would leave the queue waiting on a semaphore
-	/// nothing signals, which the GPU's watchdog takes as a hang and resets the device for: <see cref="Present"/> and
-	/// <see cref="Device.Submit"/> now cover both, and count them here.
-	/// </summary>
+	/// <summary>Calls to <see cref="Present"/> that require a fallback clear because no work was submitted for the image.</summary>
 	public int PresentsWithoutSubmit { get; private set; }
 
-	/// <inheritdoc cref="PresentsWithoutSubmit"/>
+	/// <summary>Number of submissions that name the same acquired image again.</summary>
 	public int RepeatedSubmits { get; internal set; }
 	internal ulong AcquireSemaphoreHandle => acquireSemaphores[acquireSlot].Handle;
 
@@ -127,10 +119,7 @@ public sealed unsafe class SwapChain : IDisposable
 		semaphore.Pending = false;
 	}
 
-	// A semaphore no acquire signalled that nothing waits for yet, else a new one. Acquires aren't tied to frames: one per
-	// device frame or several in a frame (a window presenting its last frame again while the game is busy, a resize) alike.
-	// Past one per frame in flight and image, the oldest submission is waited for instead: AMD's driver (RX 580) hands images
-	// back long before their acquires signal, so presents running ahead of the GPU would queue work, and semaphores, without end
+	// Drivers can return an image before its acquire semaphore signals. Cap outstanding semaphores by waiting for the oldest submission.
 	int FreeAcquireSemaphore()
 	{
 		var oldest = -1;
@@ -176,7 +165,7 @@ public sealed unsafe class SwapChain : IDisposable
 		}
 		catch
 		{
-			// What was made before the failure: a window that can't be presented to yet is tried again
+			// Release partially created resources so presentation can be retried.
 			foreach ( var semaphore in acquireSemaphores ) DestroyAcquireSemaphore( semaphore );
 			acquireSemaphores.Clear();
 			device.Instance.vkDestroySurfaceKHR( device.Instance.Instance, surface, null );
@@ -533,9 +522,7 @@ public sealed unsafe class SwapChain : IDisposable
 
 	System.Threading.Thread presentThread;
 
-	/// <summary>
-	/// Whether the present thread hasn't queued the last present handed to it yet: an <see cref="Acquire"/> now waits for it.
-	/// </summary>
+	/// <summary>Whether the present thread still has a request to queue. <see cref="Acquire"/> waits for it.</summary>
 	public bool Presenting
 	{
 		get
@@ -621,13 +608,8 @@ public sealed unsafe class SwapChain : IDisposable
 	}
 
 	/// <summary>
-	/// Whether the driver's present waits on the CPU for the image's submission to finish: a present the window system takes
-	/// from the CPU (an X server without DRI3, Xvfb) can only start once the image is drawn, and NVIDIA's driver waits for it
-	/// by polling the clock, a core busy for the whole GPU frame. Seen as the submission not done before the call and done
-	/// when it returns, <see cref="PresentWaitsAfter"/> presents in a row; the present then waits for the submission itself
-	/// first, asleep in <c>vkWaitSemaphores</c>, and the driver's wait finds it done. That costs nothing the frame had: the
-	/// call already returned only once the GPU was done. Every <see cref="PresentWaitProbe"/>th present goes without the wait
-	/// to see whether the driver still waits (the window moved to a display that presents on the GPU).
+	/// Wait on the submission before presenting when the driver repeatedly busy-waits for drawing to finish, as with Xvfb.
+	/// Skip the wait periodically to detect changes in presentation behaviour.
 	/// </summary>
 	internal bool PresentWaitsForGpu { get; private set; }
 
@@ -666,7 +648,6 @@ public sealed unsafe class SwapChain : IDisposable
 			var presentEnd = System.Diagnostics.Stopwatch.GetTimestamp();
 			if ( Memory.AllocationTrace.Enabled ) Memory.AllocationTrace.Note( false, 0, -1, Memory.AllocationTrace.Present, 0, presentStart, presentEnd - presentStart );
 
-			// The image wasn't drawn yet when the present was queued: whether the call waited for it decides the next presents
 			if ( !drawnBefore ) NotePresentWait( device.IsComplete( drawn ) && System.Diagnostics.Stopwatch.GetElapsedTime( presentStart, presentEnd ).Ticks >= PresentWaitMinTicks );
 		}
 
@@ -708,11 +689,8 @@ public sealed unsafe class SwapChain : IDisposable
 	}
 
 	/// <summary>
-	/// Whether the submission for an acquired image (<see cref="Device.Submit"/>) first waits on the CPU until the window
-	/// system has given the image back, so the GPU never waits for it (an acquire on Windows can return an image the window
-	/// system still holds). Off by default: it costs a menu's thousands of frames a second about a tenth, and the machine-wide
-	/// GPU resets after a game's close came with it on as well (the window system stops giving images back because the whole
-	/// GPU stopped). <c>BOREALIS_ACQUIRE_WAIT=1</c> turns it on.
+	/// Wait on the CPU for the window system to release an acquired image before submitting work for it.
+	/// Windows can return an image from acquire while still holding it. Enable with <c>BOREALIS_ACQUIRE_WAIT=1</c>.
 	/// </summary>
 	public bool WaitsForImages { get; set; } = WaitsForImagesDefault;
 
@@ -787,7 +765,7 @@ public sealed unsafe class SwapChain : IDisposable
 		if ( disposed ) return;
 		disposed = true;
 
-		// The present thread stops once its last present is queued; what it met no longer matters
+		// Let the last present reach the queue before stopping the thread.
 		if ( presentThread is not null )
 		{
 			lock ( presentGate )

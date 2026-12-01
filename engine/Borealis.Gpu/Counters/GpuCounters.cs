@@ -129,9 +129,8 @@ public sealed unsafe class GpuCounters
 	/// <summary>The composites: VALU and SALU work, waves and occupancy, LDS bank conflicts.</summary>
 	internal static readonly Composite[] Composites =
 	[
-		// GPUBusyCycles is summed over the shader engines (checked on RDNA3: over one engine's share it gives the 2.1-2.6 GHz
-		// clock at peak), so a SIMD's busy cycles are it over the engines. VALU issue cycles over every SIMD's busy cycles (4
-		// SIMD32s per WGP); scalar instructions at one a cycle
+		// GPUBusyCycles sums busy cycles across shader engines. Normalize by engine count before scaling to all SIMDs.
+		// Scalar instructions are counted at one per cycle.
 		new( "VALUBusy", GpuCounterUnit.Percentage, "Share of the busy time the SIMDs spent issuing vector ALU instructions (all WGPs' SQ_PERF_SEL_INST_CYCLES_VALU over busy cycles x SIMDs)",
 			["SQ_PERF_SEL_INST_CYCLES_VALU"], ( e, busy, g ) => 100 * Ratio( e[0], busy / g.ShaderEngines * g.Simds ) ),
 		new( "SALUBusy", GpuCounterUnit.Percentage, "Share of the busy time the SIMDs spent issuing scalar ALU instructions, at one a cycle (SQ_PERF_SEL_INSTS_SALU over busy cycles x SIMDs)",
@@ -663,9 +662,7 @@ public sealed unsafe class GpuCounters
 	/// <summary>Open a context on a device made with GPA's extensions; null and a note if it can't.</summary>
 	internal static GpuCounters Open( Device device, string selection, nint instance, nint physicalDevice, nint vkDevice, Action<string> note )
 	{
-		// Peak clocks: left alone, the GPU drops its clocks in the idle moments around each sample and sampled work runs two
-		// to three times slower than the timeline's; pinned at peak, sampled times match it. BOREALIS_GPU_COUNTERS_CLOCKS=none
-		// leaves clocks alone, =stable uses GPA's sustainable clocks
+		// Peak clocks prevent idle gaps between samples from changing the measured execution time.
 		var clocks = Environment.GetEnvironmentVariable( "BOREALIS_GPU_COUNTERS_CLOCKS" );
 		var flags = Gpa.OpenEnableHardwareCounters | (clocks?.ToLowerInvariant() switch { "stable" => 0u, "none" => Gpa.OpenClockModeNone, _ => Gpa.OpenClockModePeak });
 		var info = new Gpa.VkContextOpenInfo { Instance = instance, PhysicalDevice = physicalDevice, Device = vkDevice };

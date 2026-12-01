@@ -5,11 +5,8 @@ using System.Threading;
 namespace Borealis.Gpu;
 
 /// <summary>
-/// NVIDIA Nsight Aftermath GPU crash dumps, as native's renderer had them (aftermathvulkan.cpp): turned on before the
-/// device is made, a dump of the GPU's state written when it crashes (<c>aftermath_dumps/&lt;app&gt;_N.nv-gpudmp</c> and its
-/// decoded JSON beside it, under <see cref="DeviceOptions.CrashDumpFolder"/>), and the shaders it blames named from the
-/// modules the device made: the faulted warp's first. On NVIDIA GPUs where the Aftermath library loads
-/// (<c>GFSDK_Aftermath_Lib.x64</c>, shipped on Windows). One per process: Aftermath watches every Vulkan device.
+/// Enables NVIDIA Aftermath before device creation and writes GPU crash dumps and decoded JSON under
+/// <see cref="DeviceOptions.CrashDumpFolder"/>. Aftermath watches all Vulkan devices in the process.
 /// </summary>
 internal sealed unsafe class Aftermath
 {

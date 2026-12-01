@@ -14,12 +14,8 @@ internal readonly record struct Allocation( MemoryBlock Block, ulong Offset, ulo
 }
 
 /// <summary>
-/// Suballocates device memory: blocks per memory type, separately for buffers and images so
-/// <c>bufferImageGranularity</c> never matters, large blocks for big allocations (<see cref="LargeBlockSize"/>), dedicated
-/// allocations for the biggest, and a spare block of a kind made ahead on a worker once the last is taken. An allocation goes into the
-/// fullest block it fits in, so lightly used blocks drain and go back to the driver once empty: at once while another
-/// empty block of their kind is kept, the last one after <see cref="SpareFrames"/> frames (<see cref="Trim"/>). The driver's
-/// free of a block (0.3 ms, up to 7 ms for a big one) is made on a worker: a map's unload freed 85 blocks in one frame.
+/// Suballocates buffers and images from separate blocks per memory type to satisfy <c>bufferImageGranularity</c>.
+/// Allocations prefer the fullest block that fits so emptier blocks can return to the driver.
 /// </summary>
 internal sealed unsafe class MemoryAllocator : IDisposable
 {
@@ -29,8 +25,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	readonly ulong blockSize;
 	readonly List<MemoryBlock> blocks = new();
 
-	// Shared blocks by kind, so a lookup goes over its own kind's only: going over every block, each a cache miss, took
-	// most of an allocation's time once a map had a few hundred
+	// Index shared blocks by kind to keep allocation searches local.
 	readonly Dictionary<(int Type, bool Images, bool Large, bool Content, bool Fallback), Kind> kinds = new();
 
 	sealed class Kind
@@ -77,9 +72,8 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	public const ulong SpareFrames = 300;
 
 	/// <summary>
-	/// Seconds an empty block, a free upload page or a spare command list is kept as well as <see cref="SpareFrames"/> frames:
-	/// at a menu's thousands of frames a second, 300 frames are a fraction of a second, and blocks were freed and made again a
-	/// few times a second. 0 (a standalone allocator's) goes by frames only; a device's takes <see cref="DeviceSpareSeconds"/>.
+	/// Minimum age in seconds for spare blocks, upload pages and command lists, in addition to <see cref="SpareFrames"/>.
+	/// This prevents churn at high frame rates. Zero uses only the frame limit.
 	/// </summary>
 	public double SpareSeconds { get; set; }
 
@@ -161,9 +155,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 
 				case MemoryLocation.Upload:
 					if ( !hostVisible || !coherent ) continue;
-					// Write-combined system memory on discrete GPUs keeps the small device-local window free. An integrated
-					// GPU's device-local memory is system memory, unless its driver shows it to the host only through such a
-					// window too (a Ryzen's, 256 MiB): uploads filled that and ran out
+					// Prefer system memory for uploads on discrete GPUs. Even integrated GPUs can expose only a small host-visible window.
 					var window = deviceLocal && properties.Heap( (int)properties.Type( i ).heapIndex ).size <= SmallWindowBytes;
 					score = integrated && !window ? (deviceLocal ? 100 : 50) : (deviceLocal ? 10 : 100);
 					score -= cached ? 5 : 0;
@@ -280,10 +272,8 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	}
 
 	/// <summary>
-	/// The most a heap's usage (<see cref="GetHeaps"/>'s: the driver's figure as of its last sample, adjusted for what this
-	/// allocator reserved since) has reached since <see cref="ResetPeaks"/>, latched as blocks are made, as each driver sample
-	/// comes and when asked, with blocks queued for the driver's free counted until they're freed: a load's peak, which
-	/// sampling at frames' starts misses when what it took was freed before the next.
+	/// Peak estimated heap usage since <see cref="ResetPeaks"/>, including blocks awaiting a driver free.
+	/// Updating on allocation and driver samples captures peaks between frames.
 	/// </summary>
 	public long PeakUsage( int heap )
 	{
@@ -337,11 +327,8 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	}
 
 	/// <summary>
-	/// Before asking the driver for <paramref name="size"/> bytes of <paramref name="type"/>: fail as the driver would when
-	/// video memory is full if it would take the heap past the artificial budget (<see cref="BudgetLimit"/>), or past the
-	/// driver's for <paramref name="content"/>, which can live in system memory while streaming drops detail. Only when
-	/// the allocation can go to system memory instead (<paramref name="refusable"/>); others (and other allocations past
-	/// the driver's budget: targets, tables) are left for the driver to place.
+	/// Enforces the device-local budget for allocations that can fall back to system memory. The driver budget applies
+	/// to content allocations, and an explicit <see cref="BudgetLimit"/> also covers other eligible allocations.
 	/// </summary>
 	void CheckBudget( int type, ulong size, bool content, bool refusable )
 	{
@@ -385,12 +372,8 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	}
 
 	/// <summary>
-	/// Memory for a buffer or an image. A <paramref name="target"/> (an image the GPU draws or writes into: a view's colour,
-	/// depth and storage targets) over a quarter of a small block gets its own allocation rather than room in a large block:
-	/// targets come and go with views and their sizes, and the holes they left kept large blocks reserved but mostly empty.
-	/// <paramref name="content"/> allocations (what a map loads and frees as a whole: its textures and geometry) share blocks
-	/// only with each other: mixed with long-lived resources made meanwhile (a game's targets, tables that grew), those kept
-	/// most blocks of an unloaded map's memory from going back.
+	/// Allocates memory for a buffer or image. Large render targets get dedicated allocations, and content uses separate
+	/// blocks so long-lived resources cannot keep an unloaded map's memory reserved.
 	/// </summary>
 	public Allocation Allocate( in VkMemoryRequirements requirements, MemoryLocation location, bool image, bool target = false, bool content = false )
 	{
@@ -472,22 +455,15 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	/// <summary><see cref="MakeBlocksAhead"/> for every allocator, for comparisons.</summary>
 	public static bool BlocksAhead { get; set; } = true;
 
-	/// <summary>
-	/// Whether images over a quarter of a small block share large blocks (the default), or each is its own allocation
-	/// (<c>BOREALIS_LARGE_BLOCKS=0</c>, for comparisons). Their own made about 35 of a Construct reload's 250 driver
-	/// allocations; with draining, large blocks reserve no more video memory once a map is loaded.
-	/// </summary>
+	/// <summary>Whether eligible images larger than a quarter of a small block share large blocks. Set <c>BOREALIS_LARGE_BLOCKS=0</c> to disable sharing.</summary>
 	public static bool LargeBlocks { get; set; } = Environment.GetEnvironmentVariable( "BOREALIS_LARGE_BLOCKS" ) != "0";
 
 	/// <summary><see cref="LargeBlocks"/> for this allocator.</summary>
 	public bool ShareLargeBlocks { get; init; } = LargeBlocks;
 
 	/// <summary>
-	/// Whether content images over a quarter of a small block (a map's 2048 textures, 5.4 MiB each) are allocations of their
-	/// own rather than sharing large blocks: a loaded Construct left 25-136 MiB free in its large content blocks, ~4.4 MiB
-	/// at the end of each and most of the last one a load filled until it drained. About 150 more of the driver's
-	/// allocations per Construct load, made where the textures are. A device's allocator takes <see cref="BigContentImagesOwn"/>;
-	/// a standalone one shares them, as the tests of large blocks need.
+	/// Whether content images larger than a quarter of a small block get dedicated allocations.
+	/// Device allocators use <see cref="BigContentImagesOwn"/>. Standalone allocators default to sharing.
 	/// </summary>
 	public bool OwnBigContentImages { get; init; }
 
@@ -516,9 +492,6 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	readonly HashSet<(int Type, bool Images, bool Large, bool Content, bool Fallback)> makingAhead = new();
 	bool disposed;
 
-	// The driver's allocations (vkAllocateMemory, which needs no external lock) are made outside the allocator's lock: a big
-	// one takes milliseconds while the driver clears it, and every other thread's allocation waited behind it. A map's
-	// first seconds made hundreds, about 2 ms each, nearly 0.5 s of them on the main thread
 	/// <summary>
 	/// While set on a thread, its allocations only take room in shared blocks that exist: one that would need a new block,
 	/// or an allocation of its own, fails with <c>VK_ERROR_FRAGMENTED_POOL</c>. For moving out of a block being drained
@@ -529,10 +502,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	// The one block moves out of a large block being drained made (ChooseDraining), which they may fill though it starts empty
 	MemoryBlock movesInto;
 
-	/// <summary>
-	/// While set on a thread, its buffers are allocations of their own (<see cref="OwnBuffer"/>) whatever their size: upload
-	/// pages, whose number rises and falls with how many lists a frame records, left 4 MiB holes through shared blocks.
-	/// </summary>
+	/// <summary>Forces dedicated buffer allocations on the calling thread to keep upload pages from fragmenting shared blocks.</summary>
 	[ThreadStatic] internal static bool OwnAllocation;
 
 	/// <summary>While set on a thread, its allocations that fit a large block share large blocks: upload pages (<see cref="CommandList.SharedPages"/>).</summary>
@@ -548,12 +518,8 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		if ( ExistingBlocksOnly && (fallback || (!image && OwnsBuffer( size, content )) || size > ownAbove) ) throw NoRoom();
 		ownAllocation = OwnsAllocation( size, image, target, content );
 
-		// A buffer over a quarter of a small block is its own (a map's vertex and index pages, views' visibility buffers,
-		// tables that grow): one still used after what was made beside it has gone doesn't hold a large block
 		if ( !image && (OwnAllocation || OwnsBuffer( size, content )) ) return OwnBuffer( type, size, alignment, content, refusable, fallback, ahead: content || OwnAllocation );
 
-		// Anything over a quarter of a large block gets its own allocation, and so does a target too big for a small block: an
-		// empty one kept from an image of about its size when there is one (KeepsImageSpare)
 		if ( size > ownAbove )
 		{
 			if ( image && !fallback && ReuseImageAllocations )
@@ -596,10 +562,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 			{
 				if ( TryShared( type, image, large, content, fallback, size, alignment ) is { } shared ) return shared;
 
-				// One new block of a kind at a time: a thread that finds no room while another thread is making one waits for it
-				// and tries again, rather than each making its own. Sixteen recording threads once made sixteen 16 MiB blocks in
-				// the same moment, 70-170 ms each in the driver, for room one block had. Never for a block queued ahead on a
-				// worker: the thread pool threads waiting for it kept that work item from ever running
+				// Wait only for another synchronous allocation of this kind. Waiting on queued allocations can starve the worker pool.
 				if ( ExistingBlocksOnly || !OneNewBlock || !makingNow.Contains( key ) ) break;
 				System.Threading.Monitor.Wait( allocationLock, 50 );
 			}
@@ -640,11 +603,8 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	static GpuException NotYet() => new( "vkAllocateMemory (the block a drain makes is being made)", DrainBlockComing );
 
 	/// <summary>
-	/// Whether the one block a drain may make is made on a worker (on), so the move that needs it (between frames on the
-	/// device's frame thread, or the texture streamer's on the main thread) waits a frame or two for it, not for the driver:
-	/// one such <c>vkAllocateMemory</c> took 1.2 s on the frame thread 20 s after a Construct load. Off makes it in place. A
-	/// device's allocator takes <see cref="DrainBlocksAheadDefault"/>; a standalone one makes it in place, as the tests of
-	/// draining need.
+	/// Allocates a drain's destination block on a worker so the move can retry without blocking the frame thread.
+	/// Device allocators use <see cref="DrainBlocksAheadDefault"/>. Standalone allocators allocate synchronously by default.
 	/// </summary>
 	public bool MakeDrainBlocksAhead { get; init; }
 
@@ -676,8 +636,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 			}
 		}
 
-		// A new block, made without the lock; another thread (or the one made ahead) may have added one meanwhile, which is
-		// tried first, and then this one stays as a spare
+		// Driver allocation needs no external lock. Recheck for space under the lock because another thread may have added a block.
 		var fresh = NewBlock( type, freshSize, image, content, refusable, large ? AllocationTrace.Large : (byte)0 );
 		fresh.Large = large;
 		fresh.Content = content;
@@ -794,12 +753,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	/// </summary>
 	public bool GrowBlocks { get; init; } = true;
 
-	/// <summary>
-	/// The most a block of upload pages grows to (<see cref="GrowBlocks"/>; buffers that are content in memory the host sees,
-	/// <see cref="CommandList.CreatePage"/>): a 16 MiB one held the few pages steady frames take at the menu after a load had
-	/// made it, with no other block of pages to move them into, 14 MiB of it unused. Smaller, the spares in the emptiest go
-	/// at a trim (<see cref="Device"/>'s <c>FreeLonePages</c>) and the blocks a load added drain one by one.
-	/// </summary>
+	/// <summary>Growth limit for shared upload-page blocks. Smaller blocks can drain as demand for pages falls.</summary>
 	public const ulong PageBlockSize = 4ul << 20;
 
 	/// <summary>The first small block of a kind (<see cref="GrowBlocks"/>).</summary>
@@ -817,10 +771,8 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	}
 
 	/// <summary>
-	/// Whether a new block of images that aren't content (targets, cube captures) is cut to a whole number of the
-	/// allocation that last took an empty one of its kind (on): a map's 128 px cube captures, 1056 KiB each, left 0.53 MiB
-	/// of every 16 MiB block they filled unused. Only for allocations of at least a 64th of a block. <c>BOREALIS_WHOLE_UNITS=0</c>
-	/// turns it off, for comparisons.
+	/// Sizes new non-content image blocks in multiples of the last allocation to take an empty block of that kind,
+	/// when its aligned size is at least a sixty-fourth of a block. Set <c>BOREALIS_WHOLE_UNITS=0</c> to disable.
 	/// </summary>
 	public static bool WholeUnits { get; set; } = Environment.GetEnvironmentVariable( "BOREALIS_WHOLE_UNITS" ) != "0";
 
@@ -843,27 +795,18 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		return Math.Max( Math.Min( next, most ), Math.Min( fits, blockSize ) );
 	}
 
-	/// <summary>
-	/// Buffers bigger than this (a quarter of a small block) are allocations of their own (<see cref="OwnBuffer"/>). After a
-	/// map was unloaded, large blocks were kept by one long-lived buffer each (a growing table, a view's buffer) that had
-	/// been placed among the map's.
-	/// </summary>
+	/// <summary>Buffer size threshold for dedicated allocations (<see cref="OwnBuffer"/>).</summary>
 	public ulong OwnBufferSize => blockSize / 4;
 
 	/// <summary>
-	/// Whether a buffer of <paramref name="size"/> is an allocation of its own: over <see cref="OwnBufferSize"/> (content's,
-	/// and with <see cref="OwnBigBuffers"/> the rest), and one that isn't content at exactly that size too. The GPU-driven
-	/// frame's three 4 MiB upload buffers, long-lived, shared, held two 16 MiB blocks that upload pages came and went around,
-	/// 19 MiB of them unused with Construct loaded. Upload pages asked into large blocks (<see cref="InLargeBlocks"/>,
-	/// <see cref="CommandList.SharedPages"/>) still share at exactly that size.
+	/// At the threshold, non-content buffers can also get dedicated allocations. Upload pages requesting
+	/// <see cref="InLargeBlocks"/> still share at that size.
 	/// </summary>
 	bool OwnsBuffer( ulong size, bool content ) => size > OwnBufferSize ? content || OwnBigBuffers : size == OwnBufferSize && !content && OwnBigBuffers && !InLargeBlocks;
 
 	/// <summary>
-	/// Whether every buffer over <see cref="OwnBufferSize"/> is its own (the default), or only content's (geometry pages)
-	/// while the rest share large blocks. Shared, a 4 MiB table held a 128 MiB block at the menu, and views' buffers and
-	/// grown tables left 100 MiB free in the two a loaded map had. For comparisons: <c>BOREALIS_SHARED_BIG_BUFFERS=1</c>
-	/// shares them.
+	/// Whether non-content buffers over <see cref="OwnBufferSize"/> get dedicated allocations, as content buffers do.
+	/// Set <c>BOREALIS_SHARED_BIG_BUFFERS=1</c> to share non-content buffers.
 	/// </summary>
 	public static bool OwnBigBuffers { get; set; } = Environment.GetEnvironmentVariable( "BOREALIS_SHARED_BIG_BUFFERS" ) != "1";
 
@@ -871,20 +814,12 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	readonly Dictionary<(int Type, ulong Size), int> makingPagesAhead = new();
 	readonly Dictionary<(int Type, ulong Size), int> pageTakes = new();
 
-	/// <summary>
-	/// Spares of an own buffer size made ahead after a take found none ready (<see cref="OwnBuffer"/>): a map's loads take
-	/// upload and geometry pages in bursts, and one made ahead at a time left most of them to the driver on the thread that
-	/// asked (about 350 in the seconds after a load, 0.7-3 ms each). They're spares like any other, freed once unused.
-	/// </summary>
+	/// <summary>Number of spares to prepare when a recurring page size has no spare ready.</summary>
 	public const int PagesAheadInBurst = 3;
 
 	/// <summary>
-	/// A big buffer's own allocation: an empty one of its size kept as a spare (made ahead, or freed and not yet trimmed)
-	/// when there is one, else the driver's. With <paramref name="ahead"/> (pages: upload and geometry pages come in
-	/// bursts at a few sizes), once a size has been taken before, spares of it are made ahead on a worker: one while takes
-	/// find one ready, <see cref="PagesAheadInBurst"/> once one didn't, so a map loading doesn't wait for the driver on the
-	/// thread that makes them. Not for other buffers (tables, views' buffers): made once each, two of a size made three
-	/// spares that held their memory until trimmed.
+	/// Reuses a spare dedicated buffer of the same size and type, or allocates one.
+	/// With <paramref name="ahead"/>, repeated requests for upload or geometry pages trigger worker allocations.
 	/// </summary>
 	Allocation OwnBuffer( int type, ulong size, ulong alignment, bool content, bool refusable, bool fallback, bool ahead )
 	{
@@ -996,12 +931,8 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	}
 
 	/// <summary>
-	/// Whether an image's own allocation that empties is kept as a spare for a while (on), for the next image of about its
-	/// size, rather than given back to the driver at once: the texture streamer swaps a map's big textures for copies with
-	/// more or fewer mips in the seconds after a load, each its own allocation, and every swap freed one and asked the
-	/// driver for another. Kept up to <see cref="ImageSparesPerSize"/> of a size and <see cref="ImageSpareBytes"/> in all;
-	/// <see cref="Trim"/> frees them like any spare. A device's allocator takes <see cref="ImageAllocationReuse"/>; a standalone
-	/// one gives them back at once.
+	/// Caches dedicated image allocations for reuse during texture streaming, up to <see cref="ImageSparesPerSize"/> per size
+	/// and <see cref="ImageSpareBytes"/> overall. Device allocators use <see cref="ImageAllocationReuse"/>.
 	/// </summary>
 	public bool ReuseImageAllocations { get; init; }
 
@@ -1104,9 +1035,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		CountUsed( type, (long)size );
 		if ( empty && image && !content ) kind.Unit = AlignUp( size, alignment );
 
-		// Only when an empty block was taken: made ahead whenever a kind had no spare, each allocation into a part-used block
-		// made one again once the last had been trimmed, and a loaded map kept an empty block of every kind it allocated in
-		// (up to 330 MiB of video memory)
+		// Replenish a spare only when an allocation takes an empty block, so trimming a spare can reclaim memory.
 		if ( empty ) MakeAhead( best );
 		return new Allocation( best, offset, size, node );
 	}
@@ -1138,12 +1067,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		}
 	}
 
-	/// <summary>
-	/// The most spares one <see cref="Trim"/> frees (a device's: <see cref="DeviceSparesFreedPerTrim"/>; a standalone one's, all
-	/// that are due); the rest wait for the next frames. Spares a load left expired together,
-	/// and the driver's frees of them (on a worker, but serialized in the driver with presents and other allocations) went
-	/// in one burst.
-	/// </summary>
+	/// <summary>Maximum expired spares to free per trim. Drivers can serialize worker frees with presentation and allocation.</summary>
 	public int SparesFreedPerTrim { get; init; } = int.MaxValue;
 
 	/// <summary><see cref="SparesFreedPerTrim"/> for a device's allocator.</summary>
@@ -1174,11 +1098,8 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	}
 
 	/// <summary>
-	/// Whether part-empty blocks of content images are drained (on), once no block has been made for <see cref="QuietFrames"/>:
-	/// one block of a kind at a time, the emptiest under
-	/// <see cref="DrainBelow"/> full whose contents fit in the free room of the kind's other blocks, takes nothing new while
-	/// what's in it that can be made again elsewhere is (the texture streamer moves its textures,
-	/// <see cref="Device.InDrainingBlock"/>), so it empties and goes back to the driver.
+	/// Enables draining after a kind has gone both <see cref="QuietFrames"/> and <see cref="QuietSeconds"/> without a new shared block.
+	/// The texture streamer moves content images out of the selected block while new allocations skip it.
 	/// </summary>
 	public bool Defragment { get; set; } = Environment.GetEnvironmentVariable( "BOREALIS_DEFRAGMENT" ) != "0";
 
@@ -1186,12 +1107,8 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	public const double DrainBelow = 0.5;
 
 	/// <summary>
-	/// Whether content image blocks over <see cref="DrainBelow"/> full are compacted (on): once their kind has a block and a
-	/// quarter free in all, the emptiest is drained into the others' room and one new block of its size, which the next ones
-	/// drained fill. Streaming leaves each block of a loaded map's textures a few holes the size of the mips it gave up, too
-	/// small for the textures there are (Construct: 30-42 MiB over 52 blocks); moved, the textures pack tight, and every few
-	/// blocks drained one goes back. A move is a copy on the GPU (the texture streamer's). <c>BOREALIS_COMPACT_CONTENT=0</c>
-	/// turns it off, for comparisons.
+	/// Allows compaction of content image blocks above <see cref="DrainBelow"/> occupancy when the kind has at least
+	/// one and a quarter blocks free in total. Subsequent drains can fill the new destination block.
 	/// </summary>
 	public bool CompactContent { get; set; } = Environment.GetEnvironmentVariable( "BOREALIS_COMPACT_CONTENT" ) != "0";
 
@@ -1202,11 +1119,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	/// </summary>
 	public const double MoveBelow = 1.0;
 
-	/// <summary>
-	/// The size of the one block moves out of a large block being drained may make (<see cref="ChooseDraining"/>), or twice it
-	/// when that holds what doesn't fit the others' room and this doesn't: the last large block a map's load filled was left a
-	/// third full (85 MiB free in Construct's) with no room elsewhere but for a 64 MiB block.
-	/// </summary>
+	/// <summary>Minimum size of a new destination block for a large-block drain (<see cref="SmallerBlockFor"/>).</summary>
 	public const ulong DrainBlockSize = 32ul << 20;
 
 	/// <summary>Frames a block is drained for before it's left as it is (what's left in it can't move), and not tried again for <see cref="DrainRetryFrames"/>.</summary>
@@ -1249,8 +1162,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 
 			if ( !mayBegin ) continue;
 
-			// Per kind: upload memory makes and frees blocks all the time, which says nothing about images or device buffers
-			// In frames and in time: the menu runs at a thousand frames a second, where 120 frames is a blink of a load
+			// Track activity per kind so frequent upload allocations do not delay unrelated drains.
 			var quiet = frame - kind.LastNewBlock >= QuietFrames && System.Diagnostics.Stopwatch.GetElapsedTime( kind.LastNewBlockTicks ).TotalSeconds >= QuietSeconds;
 			if ( !quiet || !Movable( key.Type, key.Images, key.Content ) || key.Fallback || kind.Blocks.Count == 0 ) continue;
 
@@ -1299,10 +1211,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 				continue;
 			}
 
-			// Only when the rest of the kind has room for what it holds (moves never make a block), and the kind has a block's
-			// worth free in all, so emptying one leaves fewer. A block whose contents fit in the others' room and one smaller
-			// block (with a quarter to spare for what doesn't pack) is worth it too: 128 MiB back for 32, or for 64, and a
-			// small block a load grew to 16 MiB that's left holding a menu's 3 for one of 4
+			// Prefer existing space. If the allocations cannot pack there, check the allowed destination block size.
 			var elsewhere = free - (emptiest.Size - emptiest.Used);
 			var mayMake = false;
 			if ( !emptiestPacks || elsewhere < emptiest.Used || free < emptiest.Size )
@@ -1337,12 +1246,8 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	}
 
 	/// <summary>
-	/// Whether a kind's part-used small block that no other drain takes may be drained into one new block just the size of
-	/// what it holds (on), when that gives back at least <see cref="TailGain"/> or an eighth of it. A kind's blocks fill one
-	/// after another, and what a loaded map had left was each kind's last block part-used with less than a block free in
-	/// all, which nothing drained: Construct's views and cube captures 4.4 MiB short of a 16 MiB block, the GPU-driven
-	/// tables 5-7 MiB, content images 2-4 MiB in each of a few. Each such drain gives back more than it makes, so they
-	/// end. <c>BOREALIS_TAIL_DRAIN=0</c> turns it off, for comparisons.
+	/// Allows a partially occupied small block to drain into a new block sized for its contents.
+	/// The drain must reclaim at least <see cref="TailGain"/> and at least an eighth of the original block.
 	/// </summary>
 	public bool TailDrain { get; set; } = Environment.GetEnvironmentVariable( "BOREALIS_TAIL_DRAIN" ) != "0";
 
@@ -1580,10 +1485,7 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 			var couldMake = KindOf( block ).DrainMayMake;
 			StopDrain( block );
 
-			// One drained into the others' room that had none for what's in it is tried at the next look as a drain into a
-			// block of its own (TailDrain), not the same again later: a content block under half full is taken to pack into
-			// the others' room, and Construct's 14 MiB one holding 4.7 MiB of 1 MiB textures was given up every 3600 frames
-			// while their holes were all smaller
+			// If existing blocks cannot fit the allocations, let the next drain check consider a new destination block.
 			block.NoRoom = true;
 			block.DrainFrame = frame + (couldMake ? DrainRetryFrames : DrainCheckFrames);
 			DrainsAbandoned++;
@@ -1699,9 +1601,8 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		if ( block.Mapped != 0 ) heapMapped[heap] += (long)block.Size;
 		lock ( allocationLock ) LatchPeak( heap );
 
-		// Only shared blocks: allocations of their own (big streamed textures, upload pages) come and go all the time and
-		// leave no holes, and counting them kept blocks from ever draining while textures streamed. Nor the one block moves
-		// out of a block being drained make: that's draining, not a load, and the next drain waits for no quiet after it
+		// Only ordinary shared-block growth restarts the quiet period. Dedicated allocations leave no holes,
+		// and a drain allocating its destination should not delay the next drain.
 		if ( !block.Dedicated && !ExistingBlocksOnly && !drainMade )
 		{
 			var kind = KindOf( block );
@@ -1728,13 +1629,9 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		DrainsEmptied++;
 	}
 
-	/// <summary>The shared blocks of a block's kind; under the lock.</summary>
 	/// <summary>
-	/// Whether the spare upload pages in <paramref name="block"/> (<paramref name="spare"/> bytes, the largest
-	/// <paramref name="largest"/>) may go, to be made again in the room the other part-used blocks of its kind have: when it
-	/// holds nothing but pages (<paramref name="pages"/> bytes of them, spare or in use), is at most a quarter full, and the
-	/// others' largest free ranges hold the spares. Its used bytes when they may, else null (<see cref="Device"/>'s
-	/// FreeLonePages takes the emptiest). Allocates nothing.
+	/// Returns the occupancy of a lightly used page-only block if other blocks can accommodate its spare pages.
+	/// The caller uses this to select the emptiest eligible block.
 	/// </summary>
 	internal ulong? PagesMayMove( MemoryBlock block, ulong pages, ulong spare, ulong largest )
 	{
@@ -1788,14 +1685,11 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 		System.Threading.Interlocked.Increment( ref driverFrees );
 		Owner?.Breadcrumb( block.Images ? "driver block for images let go, KiB:" : "driver block let go, KiB:", (long)(block.Size >> 10) );
 
-		// Freeing memory unmaps it. The block is in no list any more, so nothing reads or maps it: the driver's free (slow, and
-		// made under the lock on whichever thread let the block go, the frame thread's frame start mostly) goes to a worker,
-		// but while disposing, which frees the rest at once
+		// Removing the block from the allocator makes it safe for the worker to free and implicitly unmap its memory.
 		if ( disposed ) FreeMemory( block.Memory );
 		else
 		{
-			// Still the driver's until it's freed: the heap's peak counts it until then (PeakUsage), so a new block made meanwhile
-			// is seen on top of it
+			// Include queued frees in peak heap usage until the driver releases the memory.
 			var heap = (int)properties.Type( block.TypeIndex ).heapIndex;
 			var bytes = counted ? (long)block.Size : 0;
 			if ( bytes > 0 ) System.Threading.Interlocked.Add( ref heapFreeing[heap], bytes );
@@ -1820,7 +1714,6 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 
 	bool HostVisible( int type ) => (properties.Type( type ).propertyFlags & Vk.MemoryHostVisible) != 0;
 
-	// A block's memory the worker frees: no longer the heap's once the driver has it back
 	void FreeQueued( (ulong Memory, int Heap, long Bytes, long Size) queued )
 	{
 		FreeMemory( queued.Memory );
@@ -1847,14 +1740,8 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	}
 
 	/// <summary>
-	/// Whether the driver's frees are paced (a device's: <see cref="DevicePacesFrees"/>; a standalone allocator's, off): a block
-	/// let go waits in a queue that <see cref="Trim"/> hands to the worker a few at a time, at most
-	/// <see cref="PacedFreesPerFrame"/> a frame, <see cref="PacedFreesPerSecond"/> a second and
-	/// <see cref="PacedBytesPerSecond"/>, but faster when one has waited near <see cref="PaceSeconds"/>. A game's
-	/// close let go of ~20 blocks and 400 MB within 50 ms; on an RX 7900 XTX the whole GPU then hung ~2 s later, now and
-	/// then, when another process's GPU work ran beside it. Running out of memory, or an allocation refused for the heap's
-	/// budget, frees what's waiting at once. Drains (<see cref="Defragment"/>) wait for it too: none begins while paced frees
-	/// wait, nor within <see cref="PacedDrainSeconds"/> of the last, so a close's moves come one block at a time.
+	/// Spreads driver frees across frames because freeing many large blocks at once can stall the GPU.
+	/// Memory pressure flushes the queue immediately, and new drains wait until pending frees clear.
 	/// </summary>
 	public bool PaceFrees { get; init; }
 

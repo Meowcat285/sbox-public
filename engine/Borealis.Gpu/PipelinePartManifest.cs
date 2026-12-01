@@ -6,15 +6,8 @@ using System.Text;
 namespace Borealis.Gpu;
 
 /// <summary>
-/// The pipeline parts a device linked pipelines from (<see cref="PipelineParts"/>), kept beside its pipeline cache
-/// (<c>pipeline-parts.txt</c>), each by the values that feed it: a shader part by its SPIR-V's hash, entry, specialization
-/// constants, binding layouts' slots (and wireframe and depth clamp for pre-rasterisation); vertex input by its buffers,
-/// attributes and topology; output by its formats, blending, samples and alpha to coverage. The next run makes them on the
-/// builder threads as soon as they can be made: vertex input and output parts when the device is made, shader parts when a
-/// module with that SPIR-V is made; in the order the last run first linked them, so a first frame's parts come first.
-/// Lines are kept in that order: this run's first links first, then the rest as they were. The file outlives the driver's cache, which a driver update empties. A part is recorded
-/// the first time a pipeline links it in a run (never per frame); a line that doesn't read, or whose part fails to make,
-/// is dropped, as is one no run has used in <see cref="MaxAge"/> runs; nothing about the file can fail a load.
+/// Records pipeline creation inputs in first-link order so the next run can build parts ahead of use.
+/// The manifest survives driver cache invalidation and drops unreadable, failed or expired entries.
 /// </summary>
 internal sealed class PipelinePartManifest
 {
@@ -161,20 +154,13 @@ internal sealed class PipelinePartManifest
 	{
 		lock ( gate )
 		{
-			if ( lines.TryGetValue( line, out var used ) )
-			{
-				if ( used == run ) return;
-				lines[line] = run;
-				linked.Add( line );
-				dirty = true;
-				return;
-			}
+			var known = lines.TryGetValue( line, out var used );
+			if ( known ? used == run : lines.Count >= MaxEntries ) return;
 
-			if ( lines.Count >= MaxEntries ) return;
 			lines[line] = run;
 			linked.Add( line );
 			dirty = true;
-			Recorded++;
+			if ( !known ) Recorded++;
 		}
 	}
 
@@ -190,7 +176,7 @@ internal sealed class PipelinePartManifest
 		}
 	}
 
-	/// <summary>Write the file if anything changed since it was read or last written; false when nothing was written.</summary>
+	/// <summary>Writes pending changes and returns true on success.</summary>
 	public bool Save()
 	{
 		List<string> snapshot;

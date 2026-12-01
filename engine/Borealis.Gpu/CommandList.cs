@@ -30,10 +30,7 @@ public sealed unsafe class CommandList
 {
 	const long PageSize = 4 << 20;
 
-	/// <summary>
-	/// Upload page sizes: a list starts with the smallest and takes the next size up each time it fills one, so the many
-	/// lists that upload a little don't each hold 4 MiB (Construct's frames took about 50 lists, 200 MiB of pages).
-	/// </summary>
+	/// <summary>Upload pages grow as the list fills them, keeping small uploads on small pages.</summary>
 	internal static readonly long[] PageSizes = [256 << 10, 1 << 20, PageSize];
 
 	readonly Device device;
@@ -75,7 +72,7 @@ public sealed unsafe class CommandList
 
 	int draws, pipelines, setBinds, scopes, barriers, fullBarriers, resumed;
 
-	/// <summary>Lists submitted before it since the device was made, plus one, once submitted: its place in submission order.</summary>
+	/// <summary>One-based submission order on this device, assigned at submission.</summary>
 	public long SubmitOrder { get; internal set; }
 
 	/// <summary>What its barrier calls held since it began, for profiling (<see cref="BarrierCounts"/>).</summary>
@@ -83,8 +80,7 @@ public sealed unsafe class CommandList
 
 	BarrierCounts barrierDetail;
 
-	// Whether a command that does work (a scope, dispatch, copy or clear) has been recorded since the last barrier call: one
-	// after none is at the same gap as the call before it
+	// Consecutive barriers with no intervening work count as the same gap.
 	bool workSinceBarrier;
 
 	bool recording;
@@ -240,7 +236,6 @@ public sealed unsafe class CommandList
 		LayoutChangeCount = 0;
 		ClearPendingBarriers();
 
-		// Begun already where it was reset ahead (ResetAhead): only what this recording records is left
 		if ( Volatile.Read( ref resetState ) == BegunAhead ) Volatile.Write( ref resetState, ResetDone );
 		else BeginBuffer();
 
@@ -276,13 +271,10 @@ public sealed unsafe class CommandList
 		device.Counters?.ListBegan( this );
 	}
 
-	// Ended by End and not submitted since: a submission takes it as it is
+	// True after End succeeds, until submission or discard.
 	bool endedUnsubmitted;
 
-	/// <summary>
-	/// End it for a submission: now, or not at all where it was ended already (ended where it was recorded) and not submitted
-	/// since. A list submitted or discarded throws, as before.
-	/// </summary>
+	/// <summary>Ends an open recording or accepts a closed recording awaiting submission.</summary>
 	internal void EndForSubmit()
 	{
 		if ( recording ) End();
@@ -291,9 +283,8 @@ public sealed unsafe class CommandList
 	}
 
 	/// <summary>
-	/// End its recording now, on the thread that recorded it, for a <see cref="Device.Submit"/> or
-	/// <see cref="Device.SubmitLater"/> later, which take it as it is: the driver's end of the command buffer is done here
-	/// rather than in turn with the queue's other submissions.
+	/// Ends recording on the calling thread so <see cref="Device.Submit"/> or <see cref="Device.SubmitLater"/>
+	/// can submit the list without ending its command buffer on the queue thread.
 	/// </summary>
 	public void Close() => End();
 
@@ -328,7 +319,6 @@ public sealed unsafe class CommandList
 	{
 		lock ( device.QueueFor( Queue ).SubmitLock )
 		{
-			// Ended already (closed where it was recorded, BackendContext.FinishRecording): only the gate is left to leave
 			if ( !recording )
 			{
 				endedUnsubmitted = false;
@@ -367,10 +357,8 @@ public sealed unsafe class CommandList
 	}
 
 	/// <summary>
-	/// Its frame has finished: reset it for reuse. Its upload pages and any descriptor pools past its first go back to the
-	/// device now; with <paramref name="resetOnBegin"/> the driver's resets of its own command pool and first descriptor pool
-	/// wait: for <see cref="ResetAhead"/> on a worker (the frame switch hands it every list it recycles), else for its next
-	/// <see cref="Begin"/>, on whichever thread takes it.
+	/// Returns upload pages and extra descriptor pools after the frame finishes. With <paramref name="resetOnBegin"/>,
+	/// <see cref="ResetAhead"/> or the next <see cref="Begin"/> resets the retained pools.
 	/// </summary>
 	internal void Recycle( bool resetOnBegin = false )
 	{
@@ -424,10 +412,8 @@ public sealed unsafe class CommandList
 	internal bool BegunAheadForTests => Volatile.Read( ref resetState ) == BegunAhead;
 
 	/// <summary>
-	/// The driver's resets of its pools and the begin of its command buffer, if the resets are pending and no other thread has
-	/// claimed them: what the frame switch's worker does for the lists it recycled, before a recorder takes them. On AMD's
-	/// driver a reset cost 18-20 us and a begin 6-10 us in <see cref="Begin"/>, on the recorders and the frame thread; Vulkan
-	/// asks only that a command buffer's pool isn't used by two threads at once, not that one thread records it all.
+	/// Claims a recycled list's pending reset and begins its command buffer on the worker.
+	/// Vulkan permits recording on a different thread as long as pool access is exclusive.
 	/// </summary>
 	internal void ResetAhead()
 	{
@@ -450,7 +436,6 @@ public sealed unsafe class CommandList
 				return;
 			}
 
-			// Another thread's reset: one list's, well under a millisecond
 			spin.SpinOnce( sleep1Threshold: -1 );
 		}
 	}
@@ -500,7 +485,7 @@ public sealed unsafe class CommandList
 		using ( device.Enter( "release command memory" ) )
 			vk.vkResetCommandPool( vk.Device, pool, Vulkan.Vk.CommandPoolResetReleaseResources ).Check( "vkResetCommandPool" );
 
-		// Its command buffer isn't begun any more, if it was ahead
+		// Resetting the pool also resets a command buffer begun by the worker.
 		Volatile.Write( ref resetState, ResetDone );
 	}
 
@@ -509,8 +494,6 @@ public sealed unsafe class CommandList
 		if ( !recording ) NotRecording();
 	}
 
-	// Used after it was submitted or discarded (back in the pool, or recording for someone else): in the crash reports as
-	// native's command buffer canary was
 	void NotRecording()
 	{
 		device.CommandListMisused( Name, Submitted.Value != 0 ? "submitted" : "freed" );
@@ -831,12 +814,8 @@ public sealed unsafe class CommandList
 	}
 
 	/// <summary>
-	/// Fold <paramref name="barrier"/> into pending move <paramref name="index"/> when it continues that move over the same
-	/// layers and overlapping mips (a mip chain reading one mip of a texture it has just moved whole, or moving the whole
-	/// texture again after reading its last mip). With nothing recorded between them the two moves are one: the mips both
-	/// cover move once, from where the pending move started to where this one ends, and the mips only one of them covers
-	/// keep that move, all in the same call, rather than a call each. False, changing nothing, when they don't line up so or
-	/// another pending move of the image overlaps this one.
+	/// Merges consecutive layout transitions over overlapping mips of the same layers. Mips outside the overlap keep
+	/// their original transition. Returns false if the transitions cannot be combined safely.
 	/// </summary>
 	bool FoldAlongMips( int index, in TextureBarrier barrier, ulong image, uint aspect, uint totalMips, uint totalLayers, uint baseMip, uint mips, uint baseLayer, uint layers )
 	{
@@ -1149,7 +1128,7 @@ public sealed unsafe class CommandList
 			{
 				ref var resolve = ref device.Get( color.ResolveTarget );
 				(width, height) = (Math.Min( width, (uint)Math.Max( resolve.Info.Width, 1 ) ), Math.Min( height, (uint)Math.Max( resolve.Info.Height, 1 ) ));
-				attachments[i].resolveMode = IsIntegerFormat( record.Info.Format ) ? Vulkan.Vk.ResolveModeSampleZero : Vulkan.Vk.ResolveModeAverage;
+				attachments[i].resolveMode = record.Info.Format.IsInteger() ? Vulkan.Vk.ResolveModeSampleZero : Vulkan.Vk.ResolveModeAverage;
 				attachments[i].resolveImageView = device.AttachmentView( color.ResolveTarget, 0, 0, color.Srgb );
 				attachments[i].resolveImageLayout = VkImageLayout.ColorAttachmentOptimal;
 			}
@@ -1163,8 +1142,7 @@ public sealed unsafe class CommandList
 			ref var record = ref device.Get( depth.Texture );
 			hasStencil = record.Info.Format.HasStencil();
 
-			// The render area is the smallest attachment's, resolve targets included: a depth target left a size behind its
-			// colour target (a view being resized) mustn't be drawn past its end
+			// During resize, color and depth targets can differ in size. The render area must fit every attachment.
 			var (depthWidth, depthHeight) = ((uint)Math.Max( record.Info.Width >> depth.Mip, 1 ), (uint)Math.Max( record.Info.Height >> depth.Mip, 1 ));
 			(width, height) = colors.Length == 0 ? (depthWidth, depthHeight) : (Math.Min( width, depthWidth ), Math.Min( height, depthHeight ));
 
@@ -1266,8 +1244,6 @@ public sealed unsafe class CommandList
 
 	/// <summary>Whether a rendering scope is open.</summary>
 	public bool IsRendering => rendering;
-
-	static bool IsIntegerFormat( Format format ) => format.IsInteger();
 
 	/// <summary>Clear depth to zero in a render-area rectangle of the current depth attachment, without clearing stencil.</summary>
 	public void ClearDepthRegion( int x, int y, int width, int height )
@@ -1410,18 +1386,17 @@ public sealed unsafe class CommandList
 		renderState = state;
 		renderStateSet = true;
 
-		static int Field( ulong state, int shift, int bits ) => RenderStateBits.Field( state, shift, bits );
-		if ( (changed & RenderStateBits.CullMask) != 0 ) vk.vkCmdSetCullMode( Handle, (uint)Field( state, RenderStateBits.Cull, 2 ) );
-		if ( (changed & RenderStateBits.FrontFaceMask) != 0 ) vk.vkCmdSetFrontFace( Handle, Field( state, RenderStateBits.FrontFace, 1 ) );
-		if ( (changed & RenderStateBits.DepthBiasMask) != 0 ) vk.vkCmdSetDepthBiasEnable( Handle, (uint)Field( state, RenderStateBits.DepthBias, 1 ) );
-		if ( (changed & RenderStateBits.DepthTestMask) != 0 ) vk.vkCmdSetDepthTestEnable( Handle, (uint)Field( state, RenderStateBits.DepthTest, 1 ) );
-		if ( (changed & RenderStateBits.DepthWriteMask) != 0 ) vk.vkCmdSetDepthWriteEnable( Handle, (uint)Field( state, RenderStateBits.DepthWrite, 1 ) );
-		if ( (changed & RenderStateBits.DepthCompareMask) != 0 ) vk.vkCmdSetDepthCompareOp( Handle, Field( state, RenderStateBits.DepthCompare, 3 ) );
-		if ( (changed & RenderStateBits.StencilTestMask) != 0 ) vk.vkCmdSetStencilTestEnable( Handle, (uint)Field( state, RenderStateBits.StencilTest, 1 ) );
-		if ( (changed & RenderStateBits.ReadMaskMask) != 0 ) vk.vkCmdSetStencilCompareMask( Handle, 3, (uint)Field( state, RenderStateBits.ReadMask, 8 ) );
-		if ( (changed & RenderStateBits.WriteMaskMask) != 0 ) vk.vkCmdSetStencilWriteMask( Handle, 3, (uint)Field( state, RenderStateBits.WriteMask, 8 ) );
-		if ( (changed & RenderStateBits.StencilFrontMask) != 0 ) StencilOp( 1, Field( state, RenderStateBits.StencilFront, 12 ) );
-		if ( (changed & RenderStateBits.StencilBackMask) != 0 ) StencilOp( 2, Field( state, RenderStateBits.StencilBack, 12 ) );
+		if ( (changed & RenderStateBits.CullMask) != 0 ) vk.vkCmdSetCullMode( Handle, (uint)RenderStateBits.Field( state, RenderStateBits.Cull, 2 ) );
+		if ( (changed & RenderStateBits.FrontFaceMask) != 0 ) vk.vkCmdSetFrontFace( Handle, RenderStateBits.Field( state, RenderStateBits.FrontFace, 1 ) );
+		if ( (changed & RenderStateBits.DepthBiasMask) != 0 ) vk.vkCmdSetDepthBiasEnable( Handle, (uint)RenderStateBits.Field( state, RenderStateBits.DepthBias, 1 ) );
+		if ( (changed & RenderStateBits.DepthTestMask) != 0 ) vk.vkCmdSetDepthTestEnable( Handle, (uint)RenderStateBits.Field( state, RenderStateBits.DepthTest, 1 ) );
+		if ( (changed & RenderStateBits.DepthWriteMask) != 0 ) vk.vkCmdSetDepthWriteEnable( Handle, (uint)RenderStateBits.Field( state, RenderStateBits.DepthWrite, 1 ) );
+		if ( (changed & RenderStateBits.DepthCompareMask) != 0 ) vk.vkCmdSetDepthCompareOp( Handle, RenderStateBits.Field( state, RenderStateBits.DepthCompare, 3 ) );
+		if ( (changed & RenderStateBits.StencilTestMask) != 0 ) vk.vkCmdSetStencilTestEnable( Handle, (uint)RenderStateBits.Field( state, RenderStateBits.StencilTest, 1 ) );
+		if ( (changed & RenderStateBits.ReadMaskMask) != 0 ) vk.vkCmdSetStencilCompareMask( Handle, 3, (uint)RenderStateBits.Field( state, RenderStateBits.ReadMask, 8 ) );
+		if ( (changed & RenderStateBits.WriteMaskMask) != 0 ) vk.vkCmdSetStencilWriteMask( Handle, 3, (uint)RenderStateBits.Field( state, RenderStateBits.WriteMask, 8 ) );
+		if ( (changed & RenderStateBits.StencilFrontMask) != 0 ) StencilOp( 1, RenderStateBits.Field( state, RenderStateBits.StencilFront, 12 ) );
+		if ( (changed & RenderStateBits.StencilBackMask) != 0 ) StencilOp( 2, RenderStateBits.Field( state, RenderStateBits.StencilBack, 12 ) );
 	}
 
 	void StencilOp( uint face, int ops ) => vk.vkCmdSetStencilOp( Handle, face, ops & 7, (ops >> 3) & 7, (ops >> 6) & 7, (ops >> 9) & 7 );
@@ -1463,7 +1438,6 @@ public sealed unsafe class CommandList
 		ulong descriptorSet;
 		if ( device.ReusesTransientSets && writtenSets[set] != 0 && writtenLayouts[set] == setLayout && Same( bindings, writtenBindings[set].AsSpan( 0, writtenCounts[set] ) ) )
 		{
-			// Bound already, as it was: nothing to do
 			descriptorSet = writtenSets[set];
 			if ( sets[set] == descriptorSet && setOffsetCounts[set] == 0 ) return;
 		}
@@ -1472,7 +1446,6 @@ public sealed unsafe class CommandList
 			var hash = device.ReusesTransientSets ? ContentHash( setLayout, bindings ) : 0;
 			if ( device.ReusesTransientSets && writtenByContent.TryGetValue( hash, out var at ) && writtenList[at].Layout == setLayout && Same( bindings, writtenStore.AsSpan( writtenList[at].Start, writtenList[at].Count ) ) )
 			{
-				// Written earlier in this list
 				descriptorSet = writtenList[at].Set;
 			}
 			else
@@ -1612,8 +1585,7 @@ public sealed unsafe class CommandList
 			BindlessBinds++;
 		}
 
-		// Each stretch of consecutive sets to bind goes in one call, their dynamic offsets in set order: a pipeline change
-		// dirties sets 0 to 5 together, and every call costs the driver as much as a set more in it
+		// Bind each consecutive run in one call, with dynamic offsets in set order.
 		var expected = layoutSets[bindPoint];
 		Span<ulong> run = stackalloc ulong[ShaderAbi.ViewSet + 1];
 		Span<uint> runOffsets = stackalloc uint[4 * MaxDynamicOffsets];
@@ -1915,11 +1887,8 @@ public sealed unsafe class CommandList
 	internal static bool SharedPages { get; set; } = Environment.GetEnvironmentVariable( "BOREALIS_UPLOAD_PAGES_SHARED" ) == "1";
 
 	/// <summary>
-	/// A new upload page of <paramref name="pageSize"/> bytes (of <see cref="PageSizes"/> class <paramref name="pageClass"/>,
-	/// or -1 for one big request), on any thread. The biggest are each their own allocation, so pages freed as fewer are
-	/// needed leave no holes in shared blocks, or share large blocks (<see cref="SharedPages"/>). Pages are kept apart from
-	/// long-lived buffers (as content is): a small table made among a load's pages (the meshlet runs) kept a 16 MiB upload
-	/// block each at the menu after the pages around it had gone, 29 MiB in all after Construct.
+	/// Allocates an upload page on any thread. Pages use separate blocks from long-lived buffers, and
+	/// <paramref name="pageClass"/> is -1 for an oversized request.
 	/// </summary>
 	internal static UploadPage CreatePage( Device device, long pageSize, int pageClass )
 	{

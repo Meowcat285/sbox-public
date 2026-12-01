@@ -4,10 +4,8 @@ using System.IO;
 namespace Borealis.Gpu;
 
 /// <summary>
-/// The device's pipeline cache on disk (<see cref="DeviceOptions.PipelineCacheFolder"/>): a file per GPU, driver and
-/// pipeline cache UUID, so data from another GPU or driver is never offered; a header with the payload's length and
-/// checksum, so a torn or corrupt file loads as nothing; written to a temporary file and renamed over the old one, so a
-/// crash mid-write leaves the last good file.
+/// Stores a pipeline cache per GPU, driver and cache UUID. The payload length and checksum detect corruption,
+/// and replacing the file by rename preserves the previous cache if writing fails.
 /// </summary>
 internal static class PipelineCacheFile
 {
@@ -15,7 +13,7 @@ internal static class PipelineCacheFile
 	const uint Version = 1;
 	const int HeaderSize = 20;
 
-	/// <summary>The most it writes: a cache grown past this isn't saved. A big map's cache runs to a few hundred MiB.</summary>
+	/// <summary>Maximum cache payload size in bytes.</summary>
 	public const int MaxBytes = 1 << 30;
 
 	/// <summary>The file for a device: <c>vendor-device-driver-uuid.bin</c> in <paramref name="folder"/>.</summary>
@@ -28,7 +26,6 @@ internal static class PipelineCacheFile
 		{
 			if ( !File.Exists( path ) ) return null;
 
-			// The payload is read straight into the array handed back, not the whole file then a copy of its payload
 			using var stream = File.OpenRead( path );
 			Span<byte> header = stackalloc byte[HeaderSize];
 			if ( stream.ReadAtLeast( header, HeaderSize, throwOnEndOfStream: false ) != HeaderSize ) return null;
