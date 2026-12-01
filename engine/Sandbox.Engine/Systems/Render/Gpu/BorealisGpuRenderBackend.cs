@@ -1503,8 +1503,7 @@ internal sealed partial class BorealisGpuRenderBackend : RenderBackend, IDisposa
 				ForgetCounter( buffer );
 				buffers.Remove( buffer );
 				backing.Collected = null;
-				ownedBuffers.Remove( backing.Handle );
-				gpu.Destroy( backing.Handle );
+				if ( ownedBuffers.Remove( backing.Handle ) ) gpu.Destroy( backing.Handle );
 				break;
 
 			case GpuBuffer buffer:

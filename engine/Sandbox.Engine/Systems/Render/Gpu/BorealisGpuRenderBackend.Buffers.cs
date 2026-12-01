@@ -115,8 +115,7 @@ internal sealed partial class BorealisGpuRenderBackend
 		counters.Remove( buffer );
 		backingsVersion++;
 		backing.Collected = null;
-		ownedBuffers.Remove( backing.Handle );
-		gpu.Destroy( backing.Handle );
+		if ( ownedBuffers.Remove( backing.Handle ) ) gpu.Destroy( backing.Handle );
 	}
 
 	public override void SetStructureCount( GpuBuffer buffer, uint value )
