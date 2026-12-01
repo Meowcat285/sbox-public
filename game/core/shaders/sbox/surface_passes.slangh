@@ -213,10 +213,23 @@ SurfaceVertexOutput SurfaceOutput( PixelInput pixel )
 	return o;
 }
 
+/// The second uv set in zw: the mesh's when the surface's [Vertex] lists SecondaryUv without a condition
+/// (SURFACE_SECONDARY_UV), else zero, so SurfaceInput.Uv2 never reads an interpolant the vertex stage left unwritten.
+/// S_UV2 (a [Combiner] define) has the engine's processing write it already.
+void SurfaceSecondaryUv( inout PixelInput o, VertexInput i )
+{
+#if defined( SURFACE_SECONDARY_UV )
+	o.vTextureCoords.zw = i.vTexCoord2.xy;
+#elif !( S_UV2 )
+	o.vTextureCoords.zw = 0;
+#endif
+}
+
 /// The vertex stage: the engine's, as common/vertex.hlsl's shaders do it.
 PixelInput SurfaceVertex( VertexInput i )
 {
 	PixelInput o = ProcessVertex( i );
+	SurfaceSecondaryUv( o, i );
 	return FinalizeVertex( o );
 }
 
@@ -238,6 +251,7 @@ PixelInput SurfaceVertexDisplaced<S : IVertexSurface>( VertexInput i )
 
 	i.vPositionOs = SurfaceRecord<S>( SurfaceDrawRecord() ).Displace( v );
 	PixelInput o = ProcessVertex( i );
+	SurfaceSecondaryUv( o, i );
 	return FinalizeVertex( o );
 }
 
@@ -246,6 +260,7 @@ PixelInput SurfaceVertexDisplaced<S : IVertexSurface>( VertexInput i )
 SurfaceVertexOutputWith<S.Varyings> SurfaceOutputDisplacedWith<S : IInterpolatedVertexSurface>( VertexInput i, S.Varyings varyings )
 {
 	PixelInput o = ProcessVertex( i );
+	SurfaceSecondaryUv( o, i );
 	S surface = SurfaceRecord<S>( SurfaceDrawRecord() );
 
 	WorldVertexInput v;

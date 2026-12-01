@@ -302,7 +302,8 @@ public struct AttributeIfAttribute { string Name; string Condition; };
 
 // The vertex input signature the model compiler lays meshes out by: a base ("Common", "Standard" or "Sbox": the engine's
 // vertex inputs) and extra streams ("Color", "VertexPaintBlend", "VertexPaintTint", "SecondaryUv"), each with an
-// optional condition ("Color if Animation == 1"), separated by ','
+// optional condition ("Color if Animation == 1"), separated by ','. An unconditional "SecondaryUv" also hands the surface
+// the mesh's second uv set (SurfaceInput.Uv2); without it, or with a condition, Uv2 reads zero
 [__AttributeUsage( _AttributeTargets.Struct )]
 public struct VertexAttribute { string Inputs; };
 
