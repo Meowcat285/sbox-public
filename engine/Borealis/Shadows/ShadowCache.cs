@@ -122,7 +122,8 @@ internal sealed class ShadowCache
 	/// </summary>
 	internal ulong Updates { get; private set; }
 
-	// Held by the view running a frame's update; the frame's other views wait on it until it's done
+	// Held by the view running a frame's update, which the frame's other views wait on until it's done, and while render systems
+	// join and leave or the cache is cleared, so the maps let go of there and in an update are never the same ones at once
 	readonly System.Threading.Lock updating = new();
 
 	/// <summary>
@@ -179,7 +180,10 @@ internal sealed class ShadowCache
 	/// </summary>
 	internal void Join( object user )
 	{
-		if ( !users.Contains( user ) ) users.Add( user );
+		lock ( updating )
+		{
+			if ( !users.Contains( user ) ) users.Add( user );
+		}
 	}
 
 	/// <summary>
@@ -188,10 +192,15 @@ internal sealed class ShadowCache
 	/// </summary>
 	internal void Leave( object user )
 	{
+		lock ( updating ) LeaveLocked( user );
+	}
+
+	void LeaveLocked( object user )
+	{
 		if ( !users.Remove( user ) ) return;
 		if ( users.Count == 0 )
 		{
-			Clear();
+			ClearLocked();
 			return;
 		}
 
@@ -405,6 +414,11 @@ internal sealed class ShadowCache
 	/// </summary>
 	internal void Clear()
 	{
+		lock ( updating ) ClearLocked();
+	}
+
+	void ClearLocked()
+	{
 		foreach ( var entry in Entries )
 		{
 			entry.ShadowMap?.Dispose();
@@ -434,6 +448,11 @@ internal sealed class ShadowCache
 	/// Called when a light is removed from the scene. Returns its shadow map to the pool.
 	/// </summary>
 	internal void OnLightRemoved( object light )
+	{
+		lock ( updating ) OnLightRemovedLocked( light );
+	}
+
+	void OnLightRemovedLocked( object light )
 	{
 		if ( !Lights.TryGetValue( light, out var first ) )
 			return;

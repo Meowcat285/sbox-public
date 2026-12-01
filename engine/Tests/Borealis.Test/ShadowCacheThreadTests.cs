@@ -53,6 +53,7 @@ public class ShadowCacheThreadTests
 				{
 					// Every view starts the frame at once: spin rather than wait, so they're in the update within a few cycles
 					while ( Interlocked.Read( ref start ) < (long)frame ) Thread.SpinWait( 1 );
+					if ( Interlocked.Read( ref start ) == long.MaxValue ) return;
 					try
 					{
 						cache.Update( frame, 8, 1024 );
@@ -92,13 +93,90 @@ public class ShadowCacheThreadTests
 		}
 		finally
 		{
-			// Let the views run out their frames, however the test ends
+			// Stop the views, however the test ends
 			Interlocked.Exchange( ref start, long.MaxValue );
 			foreach ( var thread in threads ) thread.Join();
 		}
 
 		Assert.AreEqual( 0, failures.Count, string.Join( "\n", failures ) );
 		Assert.AreEqual( (ulong)Frames, cache.Updates, "once a frame" );
+		GC.KeepAlive( keys );
+	}
+
+	/// <summary>
+	/// A render system leaving the cache (its maps let go of) at the moment another view runs the frame's update (stale maps let
+	/// go of): each map goes once, and the cache's list keeps every other.
+	/// </summary>
+	[TestMethod]
+	public void ARenderSystemLeavingDuringAnUpdateLetsGoOfItsOwnMapsOnly()
+	{
+		const int Rounds = 300, Maps = 300;
+		var cache = new ShadowCache( new HeadlessDevice() );
+		var staying = new object();
+		cache.Join( staying );
+		var kept = new ShadowMapper.LightEntry { Light = new WeakReference<object>( cache ), LastFrame = float.MaxValue, CurrentResolution = 128 };
+		kept.Users.Add( staying );
+		cache.Entries.Add( kept );
+
+		long start = 0;
+		var leaver = new object();
+		var keys = new List<object>();
+		var failures = new List<string>();
+		using var done = new CountdownEvent( 0 );
+		void Run( Action<ulong> act )
+		{
+			for ( ulong round = 1; round <= Rounds; round++ )
+			{
+				while ( Interlocked.Read( ref start ) < (long)round ) Thread.SpinWait( 1 );
+				if ( Interlocked.Read( ref start ) == long.MaxValue ) return;
+				try
+				{
+					act( round );
+				}
+				catch ( Exception e )
+				{
+					lock ( failures ) failures.Add( $"round {round}: {e.GetType().Name} {e.Message}" );
+				}
+
+				done.Signal();
+			}
+		}
+
+		var updater = new Thread( () => Run( round => cache.Update( round, 8, 1024 ) ) ) { IsBackground = true };
+		var leaving = new Thread( () => Run( _ => cache.Leave( leaver ) ) ) { IsBackground = true };
+		updater.Start();
+		leaving.Start();
+		try
+		{
+			for ( ulong round = 1; round <= Rounds; round++ )
+			{
+				// Maps only the leaving system used, in use now, and maps nobody has used for longer than the cache keeps them
+				cache.Join( leaver );
+				for ( int i = 0; i < Maps; i++ )
+				{
+					var key = new object();
+					keys.Add( key );
+					var own = new ShadowMapper.LightEntry { Light = new WeakReference<object>( key ), LastFrame = float.MaxValue, CurrentResolution = 128 };
+					own.Users.Add( leaver );
+					cache.Entries.Add( own );
+					cache.Entries.Add( new ShadowMapper.LightEntry { Light = new WeakReference<object>( key ), LastFrame = -100, CurrentResolution = 128 } );
+				}
+
+				done.Reset( 2 );
+				Interlocked.Exchange( ref start, (long)round );
+				Assert.IsTrue( done.Wait( TimeSpan.FromSeconds( 30 ) ), $"round {round}: both finished" );
+				Assert.AreEqual( 1, cache.Entries.Count, $"round {round}: only the staying system's map is left" );
+				Assert.AreSame( kept, cache.Entries[0] );
+			}
+		}
+		finally
+		{
+			Interlocked.Exchange( ref start, long.MaxValue );
+			updater.Join();
+			leaving.Join();
+		}
+
+		Assert.AreEqual( 0, failures.Count, string.Join( "\n", failures ) );
 		GC.KeepAlive( keys );
 	}
 
