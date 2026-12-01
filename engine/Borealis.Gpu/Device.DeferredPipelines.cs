@@ -911,7 +911,10 @@ public sealed unsafe partial class Device
 		return true;
 
 		// One destroyed meanwhile goes first: its builder only drops it
-		long LastSkipped( PipelineHandle handle ) => Pipelines.IsAlive( handle.Index, handle.Generation ) ? Volatile.Read( ref Pipelines.Get( handle.Index, handle.Generation ).LastSkipped ) : long.MaxValue;
+		long LastSkipped( PipelineHandle handle )
+		{
+			lock ( partLock ) return Pipelines.IsAlive( handle.Index, handle.Generation ) ? Volatile.Read( ref Pipelines.Get( handle.Index, handle.Generation ).LastSkipped ) : long.MaxValue;
+		}
 	}
 
 	// Counted, one a draw skipped for (DeferredPipelines; true when it's made, which the caller counts as it stops counting it
