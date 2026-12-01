@@ -136,13 +136,15 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 			if ( WaitsForScreen( scene ) ) return;
 
 			// Loaded and waiting behind the screen for its first frames and these captures (BorealisGpuRenderBackend.Revealing):
-			// as many as fit RevealBudgetMs, the screen's frames having nothing else to do; those the camera about to be shown
-			// sees first (Next), as the screen waits only for them
+			// as many as fit RevealBudgetMs, the screen's frames having nothing else to do; only those the camera about to be
+			// shown sees (Pick), as the screen waits only for them. The rest are captured once it's gone: captured behind it, each
+			// asked for pipelines of its own faces' targets that the screen then waited for as well (cold Construct on an
+			// RX 5700 XT: 130 pipelines asked for behind the screen, which went after its waits' caps with 124 still pending)
 			var revealing = Enabled && BorealisGpuRenderBackend.Revealing == scene;
 			var start = System.Diagnostics.Stopwatch.GetTimestamp();
 			if ( revealing && camera is { IsValid: true } )
 			{
-				while ( System.Diagnostics.Stopwatch.GetElapsedTime( start ).TotalMilliseconds < RevealBudgetMs && Next( scene, camera ) is { } next ) Capture( next );
+				while ( System.Diagnostics.Stopwatch.GetElapsedTime( start ).TotalMilliseconds < RevealBudgetMs && RevealNext( scene, camera ) is { } next ) Capture( next );
 				return;
 			}
 
@@ -211,6 +213,14 @@ internal sealed class EnvmapScheduler( SceneBridge bridge )
 		if ( seen is not null && !captured.TryGetValue( seen, out _ ) ) return seen;
 		return NearestFirstCapture( scene, camera.WorldPosition ) ?? seen ?? NearestQuick( scene, camera.WorldPosition );
 	}
+
+	/// <summary>
+	/// The probe to capture next behind a loaded scene's screen (<see cref="BorealisGpuRenderBackend.Revealing"/>): only one
+	/// the camera about to be shown sees (<see cref="Pick"/>), what the screen waits for
+	/// (<see cref="BorealisGpuRenderBackend.EnvmapsUncaptured"/>); null once none is dirty. Never one it doesn't see, as
+	/// <see cref="Next"/> gives after the seen ones' first captures.
+	/// </summary>
+	internal EnvmapProbe RevealNext( Scene scene, CameraComponent camera ) => Pick( scene, camera );
 
 	/// <summary>Whether any of <paramref name="scene"/>'s probes is dirty.</summary>
 	static bool AnyDirty( Scene scene )

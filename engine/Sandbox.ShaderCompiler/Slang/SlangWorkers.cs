@@ -30,8 +30,12 @@ internal static class SlangWorkers
 	/// first. A host turns it off while a loading screen hides the frames, as it does the pipeline builders'
 	/// (<c>Device.BuildersYield</c>): a load waits for the compiles its draws asked for (a package's shaders made from their
 	/// embedded source), and below normal they lost their processors to the load's own threads and the builders (Construct
-	/// with no shader cache on 12 threads: its package's 8 stages took 34 s of the load, 3.6 s alone). Outside Windows a
-	/// thread's lowered priority can't be raised again, so it stays lowered.
+	/// with no shader cache on 12 threads: its package's 8 stages took 34 s of the load, 3.6 s alone). Background jobs nothing
+	/// waits for yet (<see cref="CompilePriority"/>: a package's stages compiled as it mounts, before any draw asks) stay below
+	/// normal even then, so they take no processor from what the load waits for (cold Flatgrass on 12 threads: a mount's 34
+	/// stages no draw had asked for took 84 s of the processors, at normal priority, while the load waited for its pipelines);
+	/// one that something comes to wait for raises its thread (<see cref="Raised"/>). Outside Windows a thread's lowered
+	/// priority can't be raised again, so it stays lowered.
 	/// </summary>
 	internal static bool Yield
 	{
@@ -45,12 +49,33 @@ internal static class SlangWorkers
 			{
 				if ( yields == value ) return;
 				yields = value;
-				foreach ( var thread in live ) thread.Priority = Priority;
+				foreach ( var thread in live ) thread.Priority = runningJobs.TryGetValue( thread, out var job ) ? PriorityFor( job ) : Priority;
 			}
 		}
 	}
 
 	static ThreadPriority Priority => yields ? ThreadPriority.BelowNormal : ThreadPriority.Normal;
+
+	/// <summary>A thread's priority while it runs a job of <paramref name="job"/>'s: below normal for a background one, else <see cref="Priority"/>. Under the queue's lock.</summary>
+	static ThreadPriority PriorityFor( CompilePriority job ) => job is { Urgent: false } ? ThreadPriority.BelowNormal : Priority;
+
+	// The priority of the job each compile thread is running, by thread (null: urgent). Under the queue's lock
+	static readonly Dictionary<Thread, CompilePriority> runningJobs = new();
+
+	/// <summary>
+	/// <paramref name="priority"/> became urgent (<see cref="CompilePriority.Urgent"/>): a thread running one of its jobs as a
+	/// background one is raised to <see cref="Priority"/>. Its jobs still queued already go first.
+	/// </summary>
+	internal static void Raised( CompilePriority priority )
+	{
+		lock ( queue )
+		{
+			foreach ( var (thread, job) in runningJobs )
+			{
+				if ( ReferenceEquals( job, priority ) ) thread.Priority = Priority;
+			}
+		}
+	}
 
 	/// <summary>Whether this is a compile thread: only these make, use and destroy Slang sessions (<see cref="SlangApi.Rent"/>).</summary>
 	[ThreadStatic] static bool compileThread;
@@ -176,11 +201,14 @@ internal static class SlangWorkers
 					}
 				}
 
-				var next = queue.FindIndex( q => q.Priority is null || q.Priority.Urgent );
-				if ( next < 0 ) next = 0;
+				var next = Next( queue );
 				job = queue[next].Job;
+				var priority = queue[next].Priority;
 				queue.RemoveAt( next );
 				running++;
+				runningJobs[Thread.CurrentThread] = priority;
+				var wanted = PriorityFor( priority );
+				if ( Thread.CurrentThread.Priority != wanted ) Thread.CurrentThread.Priority = wanted;
 			}
 
 			try
@@ -192,10 +220,27 @@ internal static class SlangWorkers
 				lock ( queue )
 				{
 					running--;
+					runningJobs.Remove( Thread.CurrentThread );
 					if ( closed ) Monitor.PulseAll( queue );
 				}
 			}
 		}
+	}
+
+	/// <summary>
+	/// Which of the jobs queued (at least one) a thread takes next: the oldest urgent one, else the oldest background one that
+	/// leads (<see cref="CompilePriority.Leads"/>), else the oldest.
+	/// </summary>
+	internal static int Next( IReadOnlyList<(Action Job, Action Cancel, CompilePriority Priority)> jobs )
+	{
+		var leading = -1;
+		for ( int i = 0; i < jobs.Count; i++ )
+		{
+			if ( jobs[i].Priority is not { } priority || priority.Urgent ) return i;
+			if ( leading < 0 && priority.Leads ) leading = i;
+		}
+
+		return Math.Max( leading, 0 );
 	}
 
 	/// <summary>

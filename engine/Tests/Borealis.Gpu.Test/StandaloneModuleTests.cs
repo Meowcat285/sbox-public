@@ -75,6 +75,35 @@ public class StandaloneModuleTests : GpuTest
 	}
 
 	/// <summary>
+	/// A map's package mounts its shaders' stages for static world geometry too (<see cref="PassModules.MountStages"/> with
+	/// world): the GPU-driven form a module has, ahead of the classic stages of its mode, so a map's first frame finds them
+	/// compiled. Another package's mount plans the classic stages alone, as before. Before, a cold Construct load compiled its
+	/// map's GPU-driven and lightmapped stages only once its first frame asked for them, 4-14 s each while the load waited.
+	/// </summary>
+	[TestMethod]
+	public void MapPackagesMountTheirWorldStages()
+	{
+		using var backend = new BackendDevice( Device );
+		var shader = backend.Shaders.Load( DepthOnly );
+		var module = backend.Passes.ModuleOf( shader );
+		Assert.IsTrue( module.HasGpuDriven( StageKind.Vertex ) );
+		var features = new int[shader.Features.StaticCombos.Length];
+
+		static bool Driven( Dictionary<string, int> values ) => values.GetValueOrDefault( PassModule.GpuDrivenCombo ) == 1;
+		var classic = PassModules.MountStages( module, shader, true, features ).ToList();
+		Assert.IsFalse( classic.Any( s => Driven( s.Values ) ), "another package's mount plans no GPU-driven stage" );
+
+		var world = PassModules.MountStages( module, shader, true, features, world: true ).ToList();
+		var first = world.FindIndex( s => s.Kind == StageKind.Vertex && Driven( s.Values ) );
+		Assert.IsTrue( first >= 0, "the GPU-driven vertex stage" );
+		Assert.IsTrue( first < world.FindIndex( s => s.Kind == StageKind.Vertex && !Driven( s.Values ) ), "ahead of the classic one of its mode" );
+		foreach ( var stage in classic ) Assert.IsTrue( world.Any( s => s.Kind == stage.Kind && s.Values.Count == stage.Values.Count && !s.Values.Except( stage.Values ).Any() ), "the classic stages as well" );
+
+		Assert.IsTrue( PassModules.IsMap( "C:/workshop/3819060209/maps/construct_25.vpk" ) );
+		Assert.IsFalse( PassModules.IsMap( "C:/workshop/3819060209/sounds/ambience.vpk" ) );
+	}
+
+	/// <summary>
 	/// Every depth_only variant (opaque, alpha-tested, translucent; each dynamic combo) draws from the module; the opaque
 	/// ones (fading included) have GPU-driven forms, marked GPU-driven, reading no vertex inputs and binding the GPU-driven
 	/// tables; the alpha-tested and translucent ones have none.

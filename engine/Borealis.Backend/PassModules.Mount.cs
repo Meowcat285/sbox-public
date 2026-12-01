@@ -23,8 +23,10 @@ public sealed partial class PassModules
 
 	/// <summary>
 	/// Start compiling, on the compile threads, what a package's outdated shaders (<see cref="ShaderFile.Outdated"/>, compiled by
-	/// an older engine) draw first. <paramref name="files"/> are the package's <c>.shader_c</c> files and its <c>.vmat_c</c>
-	/// materials: for each shader, the module made from its embedded source, and its stages for each feature combination
+	/// an older engine) draw first. <paramref name="files"/> are the package's <c>.shader_c</c> files, its <c>.vmat_c</c>
+	/// materials and its maps (<c>maps/*.vpk</c>), if it has any: a map's package also has its shaders' stages for static
+	/// world geometry compiled (<see cref="MountStages"/> with world), which its first frames draw. For each shader, the
+	/// module made from its embedded source, and its stages for each feature combination
 	/// the package's materials give it (the most used first; features at their first values when none does), every game mode's
 	/// (the default mode first, then depth, then the rest; never the tools' modes) with dynamic combos at their first values,
 	/// at most <see cref="MaxMountStages"/> in all. They queue behind compiles a draw is waiting for, and a draw that asks for
@@ -38,10 +40,13 @@ public sealed partial class PassModules
 	{
 		var all = files.ToList();
 		var materials = all.Where( IsMaterial ).Take( MaxMountMaterials ).ToList();
-		return CompileMounted( package, all.Where( f => !IsMaterial( f ) ).ToList(), () => ReadMaterials( materials ) );
+		return CompileMounted( package, all.Where( f => !IsMaterial( f ) && !IsMap( f ) ).ToList(), () => ReadMaterials( materials ), world: all.Any( IsMap ) );
 	}
 
 	static bool IsMaterial( string file ) => file.EndsWith( ".vmat_c", StringComparison.OrdinalIgnoreCase );
+
+	/// <summary>A package's map (<c>maps/construct_25.vpk</c>), by its path.</summary>
+	internal static bool IsMap( string file ) => file.EndsWith( ".vpk", StringComparison.OrdinalIgnoreCase ) && file.Replace( '\\', '/' ).Contains( "maps/", StringComparison.OrdinalIgnoreCase );
 
 	static IEnumerable<MaterialFile> ReadMaterials( IEnumerable<string> files )
 	{
@@ -63,9 +68,9 @@ public sealed partial class PassModules
 
 	/// <summary>
 	/// <see cref="CompileMounted(string, IEnumerable{string})"/> with the package's materials given (read on the worker, by
-	/// <paramref name="materials"/>).
+	/// <paramref name="materials"/>); <paramref name="world"/> when it's a map's package.
 	/// </summary>
-	internal Task<MountedShaders> CompileMounted( string package, IReadOnlyList<string> compiledFiles, Func<IEnumerable<MaterialFile>> materials )
+	internal Task<MountedShaders> CompileMounted( string package, IReadOnlyList<string> compiledFiles, Func<IEnumerable<MaterialFile>> materials, bool world = false )
 	{
 		var start = System.Diagnostics.Stopwatch.GetTimestamp();
 		var generation = FilesGeneration;
@@ -109,7 +114,7 @@ public sealed partial class PassModules
 				var offset = materialsOf is { Count: > 0 } ? 0 : MaxMountFeatureSets;
 				for ( int set = 0; set < sets.Count; set++ )
 				{
-					foreach ( var (rank, kind, values) in MountStages( module, shader, VertexWaves, sets[set] ) )
+					foreach ( var (rank, kind, values) in MountStages( module, shader, VertexWaves, sets[set], world ) )
 					{
 						// A stage two combinations or modes share keeps the earliest place either gives it
 						var key = StageKey( module, kind, values );
@@ -129,7 +134,7 @@ public sealed partial class PassModules
 			foreach ( var (_, _, module, shader, kind, values) in planned.OrderBy( Order ).Take( MaxMountStages ) )
 			{
 				var key = StageKey( module, kind, values );
-				if ( StartForMount( module, kind, values ) is { } task ) started.Add( (module, shader, key, task) );
+				if ( StartForMount( module, kind, values, leads: world ) is { } task ) started.Add( (module, shader, key, task) );
 			}
 
 			var failedStages = 0;
@@ -196,36 +201,52 @@ public sealed partial class PassModules
 	/// A module's stages for one feature combination (<paramref name="features"/>, by the shader's feature index; missing ones
 	/// at their first values) in each game mode, with dynamic combos at their first values, and each mode's rank: 0 for the
 	/// default mode, 1 for depth, 2 for the rest. The tools' modes (<c>Tools*</c>: wireframe, visualisers) aren't drawn by a
-	/// game and are left to their first draw.
+	/// game and are left to their first draw. With <paramref name="world"/> (a map's package) also each mode's stages as static
+	/// world geometry draws them, ahead of the rest of the mode: GPU-driven (<see cref="PassModule.GpuDrivenCombo"/>, where the
+	/// module has that form) and lightmapped (<c>D_BAKED_LIGHTING_FROM_LIGHTMAP</c>), each with and without the other. Without
+	/// them a cold Construct load compiled its map's 12 GPU-driven and lightmapped stages (4-14 s each on an RX 5700 XT) only
+	/// once its first frame asked for them, while the load waited.
 	/// </summary>
-	internal static IEnumerable<(int Rank, StageKind Kind, Dictionary<string, int> Values)> MountStages( PassModule module, ShaderFile shader, bool vertexWaves, int[] features )
+	internal static IEnumerable<(int Rank, StageKind Kind, Dictionary<string, int> Values)> MountStages( PassModule module, ShaderFile shader, bool vertexWaves, int[] features, bool world = false )
 	{
 		var featureValues = FeatureValues( module, shader, features );
 		// A stage two modes share (a vertex stage of Depth and Default) is given once, with the better mode's rank
 		var found = new List<(int Rank, StageKind Kind, Dictionary<string, int> Values)>();
 		var at = new Dictionary<string, int>( StringComparer.Ordinal );
+		var gpuDriven = world && module.HasGpuDriven( StageKind.Vertex );
+		(bool GpuDriven, bool Lightmapped)[] forms = world ? [(gpuDriven, true), (gpuDriven, false), (false, true), (false, false)] : [(false, false)];
 		foreach ( var mode in shader.Modes.Count > 0 ? shader.Modes : [new ShaderMode { Name = "Default", Fallback = "", Settings = [] }] )
 		{
 			if ( ModeRank( mode ) is not { } rank ) continue;
 			var settings = Settings( mode );
-			foreach ( var kind in new[] { StageKind.Vertex, StageKind.Pixel, StageKind.Compute } )
+			foreach ( var (driven, lightmapped) in forms )
 			{
-				if ( !module.Has( kind ) ) continue;
-				var values = StageValues( module, kind, settings, featureValues, null );
-				if ( !module.Has( kind, values ) ) continue;
-				if ( kind == StageKind.Vertex && !vertexWaves ) values[NoVertexWaves] = 1;
-				var key = StageKey( module, kind, values );
-				if ( !at.TryGetValue( key, out var i ) )
+				// As a draw of that form asks (Compile): the GPU-driven define and the lightmap combo set, the rest at their first values
+				Func<string, int?> combos = world ? name => name == PassModule.GpuDrivenCombo ? (driven ? 1 : 0) : name == LightmapCombo ? (lightmapped ? 1 : 0) : null : null;
+				foreach ( var kind in new[] { StageKind.Vertex, StageKind.Pixel, StageKind.Compute } )
 				{
-					at[key] = found.Count;
-					found.Add( (rank, kind, values) );
+					if ( !module.Has( kind ) || driven && kind == StageKind.Compute ) continue;
+					if ( driven && module.HasGpuDriven( kind ) && !module.GpuDrivenAllows( kind, AskedValues( module, kind, settings, featureValues, combos ) ) ) continue;
+					var values = StageValues( module, kind, settings, featureValues, combos );
+					if ( driven && module.HasGpuDriven( kind ) && !module.Allows( kind, values ) ) continue;
+					if ( !module.Has( kind, values ) ) continue;
+					if ( kind == StageKind.Vertex && !vertexWaves ) values[NoVertexWaves] = 1;
+					var key = StageKey( module, kind, values );
+					if ( !at.TryGetValue( key, out var i ) )
+					{
+						at[key] = found.Count;
+						found.Add( (rank, kind, values) );
+					}
+					else if ( rank < found[i].Rank ) found[i] = (rank, kind, values);
 				}
-				else if ( rank < found[i].Rank ) found[i] = (rank, kind, values);
 			}
 		}
 
 		return found;
 	}
+
+	/// <summary>The dynamic combo a lightmapped draw sets (<see cref="MountStages"/>).</summary>
+	const string LightmapCombo = "D_BAKED_LIGHTING_FROM_LIGHTMAP";
 
 	/// <summary>When a mount compiles a mode's stages (<see cref="MountStages"/>): 0 first; null not at all.</summary>
 	static int? ModeRank( ShaderMode mode ) => mode.Name switch

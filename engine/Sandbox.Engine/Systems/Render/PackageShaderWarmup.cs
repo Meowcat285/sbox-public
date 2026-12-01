@@ -15,9 +15,10 @@ internal static class PackageShaderWarmup
 	internal static Func<string, IReadOnlyList<string>, bool> Handler { get; set; } = RenderBackend.CompilePackageShadersOnDefault;
 
 	/// <summary>
-	/// Hand a mounting package's compiled shaders and materials (<paramref name="files"/>, its local paths to their files on
-	/// disk) to <see cref="Handler"/>; shaders the core content has too are left out, since the core's win. False when there's
-	/// nothing to hand over or the device doesn't compile them.
+	/// Hand a mounting package's compiled shaders, materials and maps (<paramref name="files"/>, its local paths to their files
+	/// on disk) to <see cref="Handler"/>; shaders the core content has too are left out, since the core's win. A map tells the
+	/// device that the package's shaders draw static world geometry. False when there's nothing to hand over or the device
+	/// doesn't compile them.
 	/// </summary>
 	internal static bool Start( RedirectFileSystem files, string package )
 	{
@@ -29,7 +30,8 @@ internal static class PackageShaderWarmup
 		{
 			var name = local.FullName;
 			var shader = name.EndsWith( ".shader_c", StringComparison.OrdinalIgnoreCase );
-			if ( !shader && !name.EndsWith( ".vmat_c", StringComparison.OrdinalIgnoreCase ) ) continue;
+			var map = name.EndsWith( ".vpk", StringComparison.OrdinalIgnoreCase ) && name.Replace( '\\', '/' ).Contains( "maps/", StringComparison.OrdinalIgnoreCase );
+			if ( !shader && !map && !name.EndsWith( ".vmat_c", StringComparison.OrdinalIgnoreCase ) ) continue;
 			if ( shader && EngineFileSystem.CoreContent?.FileExists( name ) == true ) continue;
 
 			paths.Add( files.ConvertPathToInternal( local ) );

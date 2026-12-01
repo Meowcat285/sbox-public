@@ -18,7 +18,7 @@ public sealed unsafe partial class Device
 {
 	// What a draw is waiting for goes first, then parts a run linked before (the part manifest), then guesses; all are made
 	// by the builder threads. A part queued from the manifest carries its line, dropped if the part fails to make
-	readonly Queue<(PipelineHandle Handle, GraphicsPipelineInfo Info, ulong Layout, ulong Frame, long Requested)> buildQueue = new();
+	readonly List<(PipelineHandle Handle, GraphicsPipelineInfo Info, ulong Layout, ulong Frame, long Requested)> buildQueue = new();
 	readonly PriorityQueue<(GraphicsPipelineInfo Info, PipelineParts Parts, string Line), int> prepareQueue = new();
 	readonly PriorityQueue<(GraphicsPipelineInfo Info, PipelineParts Parts, string Line), int> speculativeQueue = new();
 
@@ -83,6 +83,7 @@ public sealed unsafe partial class Device
 	{
 		Interlocked.Increment( ref skippedDraws );
 		var frame = (long)FrameNumber;
+		if ( Pipelines.IsAlive( pipeline.Index, pipeline.Generation ) ) Volatile.Write( ref Pipelines.Get( pipeline.Index, pipeline.Generation ).LastSkipped, frame + 1 );
 		if ( Interlocked.Exchange( ref lastSkipFrame, frame ) != frame ) Interlocked.Increment( ref framesWithSkips );
 		if ( Volatile.Read( ref namedSkips ) == 0 ) return;
 		lock ( skippedByPipeline )
@@ -260,7 +261,7 @@ public sealed unsafe partial class Device
 			// Its fragment part, the slowest, on another builder while this one makes the others; the link waits for it. None
 			// for one made whole (MakesWholeAtOnce)
 			if ( splitParts && UsesLibraries( info ) && info.FragmentShader.IsValid && !MakesWholeAtOnce( info, layout ) ) urgentQueue.Enqueue( (info, PipelineParts.FragmentShader, null) );
-			buildQueue.Enqueue( (handle, info, layout, FrameNumber, System.Diagnostics.Stopwatch.GetTimestamp()) );
+			buildQueue.Add( (handle, info, layout, FrameNumber, System.Diagnostics.Stopwatch.GetTimestamp()) );
 			StartBuilders();
 			Monitor.Pulse( buildQueue );
 		}
@@ -280,6 +281,16 @@ public sealed unsafe partial class Device
 	void Queue( in GraphicsPipelineInfo info, PipelineParts parts, string line, bool speculative, int rank )
 	{
 		if ( !UsesLibraries( info ) ) return;
+
+		// A guess at a pipeline linked optimised at once (a pixel stage that discards, on AMD's drivers): it's made whole, or
+		// compiled again in its optimised link, so no part made ahead for it is linked. On a cold load of Flatgrass on an
+		// RX 5700 XT such guesses were 55 s of the builders' processor time, made alongside the pipelines the load waited for
+		if ( speculative && LinksOptimisedAtOnce( info ) )
+		{
+			Interlocked.Increment( ref guessesSkipped );
+			return;
+		}
+
 		lock ( buildQueue )
 		{
 			if ( stopBuilding ) return;
@@ -739,6 +750,9 @@ public sealed unsafe partial class Device
 		}
 	}
 
+	/// <summary>Called as a builder takes a pipeline draws skip (<see cref="TakeDeferred"/>), under the queues' lock. For tests.</summary>
+	internal Action<PipelineHandle> DeferredTaken { get; set; }
+
 	/// <summary>Called as a builder takes work, under the queues' lock: true for a pipeline a draw skips, false for a part. For tests.</summary>
 	internal Action<bool> BuilderTook { get; set; }
 
@@ -839,7 +853,8 @@ public sealed unsafe partial class Device
 				// (Defer) only by a builder with no pipeline to start, so it shortens one being made. Taken first, a backlog's
 				// split parts (each a compile of seconds with empty caches) all went before any pipeline: none of a hundred was
 				// made in the 10 s after a cold Construct load
-				isJob = buildQueue.TryDequeue( out job );
+				isJob = TakeDeferred( out job );
+				if ( isJob ) DeferredTaken?.Invoke( job.Handle );
 				var urgent = !isJob && urgentQueue.TryDequeue( out prepare );
 				BuilderTook?.Invoke( isJob );
 				ahead = !urgent && !isJob;
@@ -906,6 +921,39 @@ public sealed unsafe partial class Device
 				}
 			}
 		}
+	}
+
+	/// <summary>
+	/// The next pipeline draws skip for a builder to make (under the build queue's lock): the one a draw skipped in the latest
+	/// frame (<see cref="PipelineRecord.LastSkipped"/>), the oldest asked for of those; the oldest when none was skipped later
+	/// than the rest. A view drawn every frame (the camera shown, its HUD and sprites) goes before what one capture's face or one
+	/// unseen render asked for: behind a cold Construct load's screen the HUD's pipeline waited 20 s behind 130 an envmap
+	/// probe's capture had asked for, and the HUD was missing for 15 s after the screen went. Taken in turn they were FIFO.
+	/// </summary>
+	bool TakeDeferred( out (PipelineHandle Handle, GraphicsPipelineInfo Info, ulong Layout, ulong Frame, long Requested) job )
+	{
+		if ( buildQueue.Count == 0 )
+		{
+			job = default;
+			return false;
+		}
+
+		var best = 0;
+		var bestSkipped = LastSkipped( buildQueue[0].Handle );
+		for ( int i = 1; i < buildQueue.Count; i++ )
+		{
+			var skipped = LastSkipped( buildQueue[i].Handle );
+			if ( skipped <= bestSkipped ) continue;
+			best = i;
+			bestSkipped = skipped;
+		}
+
+		job = buildQueue[best];
+		buildQueue.RemoveAt( best );
+		return true;
+
+		// One destroyed meanwhile goes first: its builder only drops it
+		long LastSkipped( PipelineHandle handle ) => Pipelines.IsAlive( handle.Index, handle.Generation ) ? Volatile.Read( ref Pipelines.Get( handle.Index, handle.Generation ).LastSkipped ) : long.MaxValue;
 	}
 
 	// Counted, one a draw skipped for (DeferredPipelines; true when it's made, which the caller counts as it stops counting it

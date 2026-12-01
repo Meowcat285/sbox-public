@@ -338,6 +338,33 @@ public class SurfaceTests : GpuTest
 	}
 
 	/// <summary>
+	/// Behind a loading screen a surface with features guesses no fragment parts
+	/// (<see cref="SurfaceProgram.GuessesFragmentParts"/>): its passes draw with pipelines specialised for their materials'
+	/// features then, whose fragment parts a guess without them never matches. Outside a load, and for a surface with no
+	/// features, it guesses them. Before, a cold Flatgrass load's 28 fragment guesses were 44 s of the builders' processor
+	/// time on an RX 5700 XT, none linked.
+	/// </summary>
+	[TestMethod]
+	public void NoFragmentGuessesForSpecialisedPipelinesBehindALoadingScreen()
+	{
+		var standard = FreshCompiler().CompileSurface( Path.Combine( Core, "shaders", "standard.shader" ) );
+		Assert.IsTrue( standard.Material.Features.Count > 0, "standard has features" );
+		using var backend = new BackendDevice( Device );
+		if ( !backend.Surfaces.SpecializeFeatures ) Assert.Inconclusive( "The device doesn't specialise surfaces' features" );
+		using var program = new SurfaceProgram( backend, standard );
+		try
+		{
+			Assert.IsTrue( program.GuessesFragmentParts, "outside a load" );
+			backend.Loading = true;
+			Assert.IsFalse( program.GuessesFragmentParts, "behind a loading screen" );
+		}
+		finally
+		{
+			backend.Loading = false;
+		}
+	}
+
+	/// <summary>
 	/// An interpolated surface (blendable.shader) reads its Varyings from the mesh by semantic and passes them to the pixel
 	/// stage; its fields say which .vmat value they take.
 	/// </summary>

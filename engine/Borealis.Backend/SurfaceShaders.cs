@@ -1499,6 +1499,8 @@ internal sealed class SurfaceProgram : IDisposable
 			guessedNotes |= fresh;
 			var chosen = SurfacePassNotes.Resolve( fresh, this, device.GpuDriven );
 			if ( chosen.Count == 0 ) return;
+
+			var fragments = GuessesFragmentParts;
 			builds.RemoveAll( b => b.IsCompleted );
 			builds.Add( System.Threading.Tasks.Task.Run( () =>
 			{
@@ -1509,7 +1511,7 @@ internal sealed class SurfaceProgram : IDisposable
 					var perPixel = pass.Pass.Name.Contains( ShaderPasses.GpuDriven, StringComparison.Ordinal ) || device.Surfaces.MaterialOffsetPerPixel;
 					var pixel = pass.Pixel.IsValid;
 					var parts = (device.Gpu.PartsRecorded( pass.Vertex ) ? PipelineParts.None : PipelineParts.PreRasterization)
-						| (pixel && !device.Gpu.PartsRecorded( pass.Pixel ) ? PipelineParts.FragmentShader : PipelineParts.None);
+						| (pixel && fragments && !device.Gpu.PartsRecorded( pass.Pixel ) ? PipelineParts.FragmentShader : PipelineParts.None);
 					if ( parts == PipelineParts.None ) continue;
 					var info = new GraphicsPipelineInfo
 					{
@@ -1538,6 +1540,14 @@ internal sealed class SurfaceProgram : IDisposable
 			} ) );
 		}
 	}
+
+	/// <summary>
+	/// Whether <see cref="PrepareParts"/> guesses its passes' fragment parts now. Not behind a loading screen for a shader with
+	/// features: its passes with a pixel stage draw with the pipeline specialised for their material's features then
+	/// (<see cref="MakePipeline"/>), whose fragment part has their values, so a guess without them is never linked. Their
+	/// pre-rasterisation parts are the same either way.
+	/// </summary>
+	internal bool GuessesFragmentParts => !(device.Loading && device.Surfaces.SpecializeFeatures && Compiled.Material.Features.Count > 0);
 
 	// The passes (SurfacePassNotes) PrepareParts has queued guesses for, under the pipelines' lock
 	uint guessedNotes;

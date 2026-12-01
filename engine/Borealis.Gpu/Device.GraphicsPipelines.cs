@@ -219,6 +219,14 @@ public sealed unsafe partial class Device
 	public PartGuessStats PartGuesses => new( Volatile.Read( ref guessesMade ), Volatile.Read( ref guessesUsed ) );
 
 	/// <summary>
+	/// Guesses not queued: their pipeline is linked optimised at once (<see cref="LinksDiscardsOptimised"/>), so no part made
+	/// ahead for it would be linked. For the tests and reports.
+	/// </summary>
+	internal int GuessesSkipped => Volatile.Read( ref guessesSkipped );
+
+	int guessesSkipped;
+
+	/// <summary>
 	/// What pipeline libraries made so far (<see cref="DeviceCapabilities.PipelineLibraries"/>): parts and the
 	/// milliseconds making them, fast links, optimised links made on the background threads, and links still waiting to be
 	/// optimised. All zero without pipeline libraries.
@@ -974,7 +982,6 @@ public sealed unsafe partial class Device
 			next = &libraryParts;
 			flags |= Vulkan.Vk.PipelineCreateLibrary | Vulkan.Vk.PipelineCreateRetainLinkTimeOptimizationInfo;
 		}
-
 		if ( libraryCount > 0 )
 		{
 			linked.pNext = next;
@@ -1072,6 +1079,28 @@ public sealed unsafe partial class Device
 	/// </summary>
 	internal bool OptimisesLinks { get; set; } = optimiseLinksByDefault;
 
+	/// <summary>
+	/// Keep the optimised links (<see cref="OptimisesLinks"/>) from starting while it's set: the host sets it behind a loading
+	/// screen, where they're for the frames after it and take processors from the pipelines and shaders the load waits for
+	/// (a cold load of Flatgrass on an RX 5700 XT made 28 of them in its last 10 s, 35 s of processor time). A fast link draws
+	/// the same meanwhile. One already being made finishes. Set every frame; the lock only when it changes.
+	/// </summary>
+	public bool HoldOptimisedLinks
+	{
+		get => Volatile.Read( ref holdOptimising );
+		set
+		{
+			if ( Volatile.Read( ref holdOptimising ) == value ) return;
+			lock ( optimiseQueue )
+			{
+				holdOptimising = value;
+				Monitor.PulseAll( optimiseQueue );
+			}
+		}
+	}
+
+	bool holdOptimising;
+
 	void QueueOptimise( PipelineHandle handle, LinkedParts parts, ulong layout )
 	{
 		if ( !OptimisesLinks ) return;
@@ -1111,7 +1140,7 @@ public sealed unsafe partial class Device
 			(PipelineHandle Handle, LinkedParts Parts, ulong Layout) job;
 			lock ( optimiseQueue )
 			{
-				while ( optimiseQueue.Count == 0 && !stopOptimising ) Monitor.Wait( optimiseQueue );
+				while ( (optimiseQueue.Count == 0 || holdOptimising) && !stopOptimising ) Monitor.Wait( optimiseQueue );
 				if ( stopOptimising ) return;
 				job = optimiseQueue.Dequeue();
 				optimising++;

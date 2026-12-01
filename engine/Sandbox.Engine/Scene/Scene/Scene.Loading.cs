@@ -89,8 +89,28 @@ public partial class Scene : GameObject
 
 			if ( !IsValid ) return;
 
+			// generated after everything is loaded; it reads the physics world alone, so it's generated while the renderer
+			// finishes what it makes below rather than after it (a cold Construct load on an RX 5700 XT: 6 s of navmesh
+			// after 19 s of pipelines, the builders' last seconds leaving most processors idle)
+			Task navMesh = null;
+			if ( NavMesh.IsEnabled && this is not PrefabScene )
+			{
+				LoadingScreen.Subtitle = "Generating NavMesh..";
+				navMesh = NavMesh.Load( PhysicsWorld );
+			}
+
 			// The models and textures the renderer still loads in the background for what's loaded
 			if ( this is not PrefabScene ) await BorealisGpuRenderBackend.WaitForContent( this );
+
+			if ( navMesh is not null )
+			{
+				await navMesh;
+
+				if ( IsStale() )
+					return;
+
+				LoadingScreen.Subtitle = "Loading Finished..";
+			}
 
 			if ( !IsValid ) return;
 
@@ -103,19 +123,6 @@ public partial class Scene : GameObject
 			//	LoadingScreen.Subtitle = "Loading Resources..";
 			//	await Task.DelayRealtime( 100 );
 			//}
-
-			// generated after everything is loaded
-			if ( NavMesh.IsEnabled && this is not PrefabScene )
-			{
-				LoadingScreen.Subtitle = "Generating NavMesh..";
-
-				await NavMesh.Load( PhysicsWorld );
-
-				if ( IsStale() )
-					return;
-
-				LoadingScreen.Subtitle = "Loading Finished..";
-			}
 
 			// While the loading screen is still up, give back the free space the load left in the managed heap
 			if ( this is not PrefabScene ) await ClosedGameMemory.CompactAfterLoad( this, contentLoaded: true );

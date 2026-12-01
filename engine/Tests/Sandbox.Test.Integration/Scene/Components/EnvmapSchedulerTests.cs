@@ -96,6 +96,34 @@ public class EnvmapSchedulerTests
 	}
 
 	/// <summary>
+	/// Behind a loaded scene's screen only the probes the camera about to be shown sees are captured
+	/// (<see cref="EnvmapScheduler.RevealNext"/>), what the screen waits for; one it doesn't see is left for after the screen,
+	/// though <see cref="EnvmapScheduler.Next"/> gives it then. Before, the screen's frames went on to the unseen probes'
+	/// first captures, and the screen waited for the pipelines those asked for too.
+	/// </summary>
+	[TestMethod]
+	public void BehindTheScreenOnlyProbesTheCameraSeesAreCaptured()
+	{
+		var scene = new Scene();
+		using var sceneScope = scene.Push();
+
+		var camera = scene.CreateObject().Components.Create<CameraComponent>();
+		camera.FieldOfView = 90;
+		camera.CustomSize = new Vector2( 800, 600 );
+
+		var seen = Probe( scene, new Vector3( 1100, 0, 0 ) );
+		var behind = Probe( scene, new Vector3( -2000, 0, 0 ) );
+		var scheduler = new EnvmapScheduler( null );
+
+		Assert.AreSame( seen, scheduler.RevealNext( scene, camera ), "the one the camera sees" );
+		seen.Dirty = false;
+		scheduler.MarkCaptured( seen );
+		Assert.IsNull( scheduler.RevealNext( scene, camera ), "not the one behind the camera" );
+		Assert.AreSame( behind, scheduler.Next( scene, camera ), "which is captured once the screen goes" );
+		Assert.IsTrue( behind.Dirty );
+	}
+
+	/// <summary>
 	/// The loading screen waits for the first captures of the probes the scene's camera sees
 	/// (<see cref="BorealisGpuRenderBackend.EnvmapsUncaptured"/>, by default: <see cref="BorealisGpuRenderBackend.RevealCaptureSeconds"/>),
 	/// not for those behind it. Before, it didn't wait for any, and Construct's view changed for 3.5-4.5 s after the screen went.

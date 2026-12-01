@@ -1055,11 +1055,13 @@ public sealed partial class PassModules : IShaderModules
 
 	/// <summary>
 	/// <see cref="Start"/> for a mount: at background priority, and not counted in <see cref="Compiling"/> until a draw asks
-	/// for it, so stages no draw needs don't hold a load's screen.
+	/// for it, so stages no draw needs don't hold a load's screen. With <paramref name="leads"/> (a map's package) ahead of the
+	/// other background compiles (<see cref="CompilePriority.Leading"/>): a map's first frames draw its stages, where another
+	/// package's are guesses; mounted after the game's, Construct's stages compiled behind its 34 until the load's end.
 	/// </summary>
-	internal Task<CompiledPassStage> StartForMount( PassModule module, StageKind kind, Dictionary<string, int> values )
+	internal Task<CompiledPassStage> StartForMount( PassModule module, StageKind kind, Dictionary<string, int> values, bool leads = false )
 	{
-		return Start( module, kind, values, asked: false, priority: CompilePriority.Background(), forMount: true );
+		return Start( module, kind, values, asked: false, priority: leads ? CompilePriority.Leading() : CompilePriority.Background(), forMount: true );
 	}
 
 	// Mount compiles no draw has asked for yet (their priority still background)
