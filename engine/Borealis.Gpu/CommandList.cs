@@ -271,7 +271,7 @@ public sealed unsafe class CommandList
 		device.Counters?.ListBegan( this );
 	}
 
-	// True after End succeeds, until submission or discard.
+	// End sets this flag. EndForSubmit clears it before the submission attempt, and Discard clears it too.
 	bool endedUnsubmitted;
 
 	/// <summary>Ends an open recording or accepts a closed recording awaiting submission.</summary>

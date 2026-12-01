@@ -476,21 +476,27 @@ public sealed unsafe partial class Device
 		var recycle = recycling;
 		lock ( frame.Lists )
 		{
+			var kept = 0;
 			for ( int i = 0; i < frame.Lists.Count; i++ )
 			{
-				if ( frame.Lists[i].Frame == FrameNumber || !slotDone ) continue;
-
-				// A late submission is outside this slot's wait. Carry it forward until its timeline completes.
-				if ( frame.Lists[i].Submitted.IsValid && !IsComplete( frame.Lists[i].Submitted ) )
+				var list = frame.Lists[i];
+				if ( list.Frame != FrameNumber && slotDone )
 				{
-					frame.Lists[i].Frame = FrameNumber;
-					continue;
+					if ( !list.Submitted.IsValid || IsComplete( list.Submitted ) )
+					{
+						recycle.Add( list );
+						continue;
+					}
+
+					// A late submission is outside this slot's wait. Carry it forward until its timeline completes.
+					list.Frame = FrameNumber;
 				}
 
-				recycle.Add( frame.Lists[i] );
-				frame.Lists.RemoveAt( i-- );
+				if ( kept != i ) frame.Lists[kept] = list;
+				kept++;
 			}
 
+			frame.Lists.RemoveRange( kept, frame.Lists.Count - kept );
 			frame.Lists.AddRange( carried );
 		}
 		carried.Clear();
@@ -573,14 +579,22 @@ public sealed unsafe partial class Device
 	{
 		lock ( frame.Lists )
 		{
+			var kept = 0;
 			for ( int i = 0; i < frame.Lists.Count; i++ )
 			{
 				var list = frame.Lists[i];
-				if ( !list.IsRecording ) continue;
-				if ( list.Frame == FrameNumber ) ListsCarried++;
-				carried.Add( list );
-				frame.Lists.RemoveAt( i-- );
+				if ( list.IsRecording )
+				{
+					if ( list.Frame == FrameNumber ) ListsCarried++;
+					carried.Add( list );
+					continue;
+				}
+
+				if ( kept != i ) frame.Lists[kept] = list;
+				kept++;
 			}
+
+			frame.Lists.RemoveRange( kept, frame.Lists.Count - kept );
 		}
 
 		if ( carried.Count > 0 && !warnedCarried )
@@ -1044,7 +1058,8 @@ public sealed unsafe partial class Device
 				}
 
 				submits[submitCount++] = submit;
-				using ( Enter( "vkQueueSubmit2" ) ) using ( InCall( "vkQueueSubmit2"u8 ) ) Check( QueueSubmit( queue, submitCount, submits ), "vkQueueSubmit2" );
+				using var submitting = Enter( "vkQueueSubmit2" );
+				using ( InCall( "vkQueueSubmit2"u8 ) ) Check( QueueSubmit( queue, submitCount, submits ), "vkQueueSubmit2" );
 				accepted = true;
 
 				// Mark the list submitted immediately after Vulkan accepts it so later failures cannot free in-flight resources.
@@ -1215,10 +1230,10 @@ public sealed unsafe partial class Device
 			VkResult result;
 			using ( InCall( "vkQueueSubmit2"u8 ) ) lock ( queue.HandleLock ) result = Vk.vkQueueSubmit2( queue.Handle, 1, &submit, 0 );
 			Check( result, "vkQueueSubmit2" );
+			Interlocked.Increment( ref submissions );
+			queue.Pending.Clear();
+			Volatile.Write( ref queue.Flushed, value );
 		}
-		Interlocked.Increment( ref submissions );
-		queue.Pending.Clear();
-		Volatile.Write( ref queue.Flushed, value );
 	}
 
 	// The last lists submitted, for what was in flight when the device is lost (DescribeRecentSubmissions)

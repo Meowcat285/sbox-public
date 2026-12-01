@@ -89,7 +89,7 @@ public sealed unsafe class SwapChain : IDisposable
 
 	internal bool HasImage => Current.IsValid;
 
-	/// <summary>Submissions for the current acquired image. Only the first waits on the acquire semaphore and signals the present semaphore.</summary>
+	/// <summary>Zero when the image is acquired and one after its first accepted submission.</summary>
 	internal int SubmitsForImage;
 
 	/// <summary>Calls to <see cref="Present"/> that require a fallback clear because no work was submitted for the image.</summary>

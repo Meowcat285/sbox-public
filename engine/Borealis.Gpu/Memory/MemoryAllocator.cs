@@ -72,8 +72,8 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	public const ulong SpareFrames = 300;
 
 	/// <summary>
-	/// Minimum age in seconds for spare blocks, upload pages and command lists, in addition to <see cref="SpareFrames"/>.
-	/// This prevents churn at high frame rates. Zero uses only the frame limit.
+	/// Sets the minimum time in seconds before trimming spare blocks and standard upload pages.
+	/// A positive value also enables the separate <see cref="Device.CommandListSpareSeconds"/> threshold for command lists.
 	/// </summary>
 	public double SpareSeconds { get; set; }
 
@@ -771,8 +771,8 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	}
 
 	/// <summary>
-	/// Sizes new non-content image blocks in multiples of the last allocation to take an empty block of that kind,
-	/// when its aligned size is at least a sixty-fourth of a block. Set <c>BOREALIS_WHOLE_UNITS=0</c> to disable.
+	/// Rounds eligible non-content image block sizes down to a multiple of the current request's aligned size.
+	/// Blocks allocated ahead of time use the aligned size of the last allocation that took an empty block of that kind.
 	/// </summary>
 	public static bool WholeUnits { get; set; } = Environment.GetEnvironmentVariable( "BOREALIS_WHOLE_UNITS" ) != "0";
 
@@ -1630,8 +1630,8 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	}
 
 	/// <summary>
-	/// Returns the occupancy of a lightly used page-only block if other blocks can accommodate its spare pages.
-	/// The caller uses this to select the emptiest eligible block.
+	/// Returns the used bytes of a lightly used page-only block if other blocks have enough estimated room for its spare pages.
+	/// The estimate sums the largest free range per eligible block and checks that one range can hold the largest spare page.
 	/// </summary>
 	internal ulong? PagesMayMove( MemoryBlock block, ulong pages, ulong spare, ulong largest )
 	{
@@ -1740,8 +1740,8 @@ internal sealed unsafe class MemoryAllocator : IDisposable
 	}
 
 	/// <summary>
-	/// Spreads driver frees across frames because freeing many large blocks at once can stall the GPU.
-	/// Memory pressure flushes the queue immediately, and new drains wait until pending frees clear.
+	/// Spreads frees across frames by pacing when blocks go to the worker.
+	/// Memory pressure flushes the pacing queue, and new drains require an empty queue and the minimum interval between drains.
 	/// </summary>
 	public bool PaceFrees { get; init; }
 

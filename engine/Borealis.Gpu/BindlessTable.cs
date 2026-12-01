@@ -355,7 +355,7 @@ internal sealed unsafe class BindlessTable : IDisposable
 	}
 
 	/// <summary>
-	/// Fills unused slots, the vertex cache and the pipeline texture buffer with defaults before the first submission.
+	/// Fills unused slots, the vertex cache and the pipeline texture buffer with defaults before the first submission that uses this table.
 	/// The sampled view must be in <see cref="ImageLayout.ShaderRead"/> and the storage view in <see cref="ImageLayout.General"/>.
 	/// </summary>
 	public void SetDefaults( ulong texture, ulong storageView, ulong sampler, ulong buffer, ulong bufferSize )

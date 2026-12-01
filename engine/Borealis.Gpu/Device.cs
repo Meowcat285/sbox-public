@@ -239,13 +239,6 @@ public sealed unsafe partial class Device : IDisposable
 				HostHiddenMemory = hostHidden,
 			};
 
-			if ( Limits.maxBoundDescriptorSets < ShaderAbi.SetCount )
-				throw new GpuException( $"{Adapter.Name} binds {Limits.maxBoundDescriptorSets} descriptor sets; s&box's shaders use {ShaderAbi.SetCount}" )
-				{
-					Stage = "adapter",
-					Adapters = [new GpuAdapterProblem( Adapter.Name, Adapter.VendorId, Adapter.DeviceId, Adapter.DriverVersion, Adapter.ApiVersion, $"maxBoundDescriptorSets {Limits.maxBoundDescriptorSets} < {ShaderAbi.SetCount}" )],
-				};
-
 			deviceExtensions = DeviceExtensions( PhysicalDevice );
 			crashReporter?.SetTag( "gpu_vendor", VendorTag( Adapter.VendorId ) );
 
@@ -477,7 +470,10 @@ public sealed unsafe partial class Device : IDisposable
 			var indexing = new VkPhysicalDeviceDescriptorIndexingProperties { sType = VkStructureType.PhysicalDeviceDescriptorIndexingProperties };
 			var properties2 = new VkPhysicalDeviceProperties2 { sType = VkStructureType.PhysicalDeviceProperties2, pNext = &indexing };
 			Instance.vkGetPhysicalDeviceProperties2( device, &properties2 );
-			if ( BindlessLimitProblem( indexing ) is { } limit )
+			var limit = properties.limits.maxBoundDescriptorSets < ShaderAbi.SetCount
+				? $"maxBoundDescriptorSets {properties.limits.maxBoundDescriptorSets} < {ShaderAbi.SetCount}"
+				: BindlessLimitProblem( indexing );
+			if ( limit is not null )
 			{
 				rejected.Append( $" {name}: {limit}." );
 				problems.Add( Problem( limit ) );
