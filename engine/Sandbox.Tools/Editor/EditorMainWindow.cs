@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Runtime.InteropServices;
 using NativeEngine;
 using Sandbox.Helpers;
 
@@ -348,6 +349,8 @@ public class EditorMainWindow : DockWindow, IUndoSystemProvider
 
 		SetVisible( true );
 
+		if ( OperatingSystem.IsWindows() ) UseExeIconForWindowClass( _widget.winId() );
+
 		// Register the main editor window as an SDL window and tell the input system it's the main window,
 		// needed for relative mouse capture mode. SDL adopts it as its keyboard focus window only if it
 		// holds OS focus when wrapped, so register right after showing - before the layout restore below
@@ -371,6 +374,23 @@ public class EditorMainWindow : DockWindow, IUndoSystemProvider
 
 		RebuildApps();
 	}
+
+	/// <summary>
+	/// Qt's window class looks for an "IDI_ICON1" resource and otherwise falls back to Windows' generic application icon.
+	/// The taskbar shows that class icon whenever the main thread is too busy to answer its WM_GETICON in time.
+	/// </summary>
+	static void UseExeIconForWindowClass( IntPtr hwnd )
+	{
+		const int GCLP_HICON = -14;
+		const int IDI_APPLICATION = 32512; // where .NET puts the launcher's ApplicationIcon
+
+		var icon = LoadIconW( GetModuleHandleW( IntPtr.Zero ), IDI_APPLICATION );
+		if ( icon != IntPtr.Zero ) SetClassLongPtrW( hwnd, GCLP_HICON, icon );
+	}
+
+	[DllImport( "kernel32.dll" )] static extern IntPtr GetModuleHandleW( IntPtr name );
+	[DllImport( "user32.dll" )] static extern IntPtr LoadIconW( IntPtr instance, nint name );
+	[DllImport( "user32.dll" )] static extern IntPtr SetClassLongPtrW( IntPtr hwnd, int index, IntPtr value );
 
 	public override void SaveToStateCookie()
 	{
