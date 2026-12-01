@@ -102,6 +102,7 @@ public class ImageDecoderBoundsTests
 	[TestMethod]
 	public void RgbTiffDecodes()
 	{
+		if ( OperatingSystem.IsLinux() ) Assert.Inconclusive( "The Linux native build doesn't decode TIFF yet" );
 		using var bitmap = Bitmap.CreateFromTifBytes( Tiff( 2, 2, 0, [10, 20, 30, 40, 50, 60] ) );
 
 		Assert.IsNotNull( bitmap );

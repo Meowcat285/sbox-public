@@ -188,7 +188,9 @@ public class ModelFileTests
 		var failures = new System.Collections.Concurrent.ConcurrentBag<string>();
 
 		// Each model on a core of its own: they share nothing, and one after another took 24 s
-		var paths = files.Roots.SelectMany( root => Directory.EnumerateFiles( root, "*.vmdl_c", SearchOption.AllDirectories ).Select( path => (Root: root, Path: path) ) ).ToList();
+		// Not the malformed models the compiled model bounds tests write under core/compiled_model_* while they run
+		var paths = files.Roots.SelectMany( root => Directory.EnumerateFiles( root, "*.vmdl_c", SearchOption.AllDirectories ).Select( path => (Root: root, Path: path) ) )
+			.Where( entry => !Path.GetRelativePath( entry.Root, entry.Path ).Split( Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar ).Any( part => part.StartsWith( "compiled_model_", StringComparison.Ordinal ) ) ).ToList();
 		System.Threading.Tasks.Parallel.ForEach( paths, entry =>
 		{
 			try
