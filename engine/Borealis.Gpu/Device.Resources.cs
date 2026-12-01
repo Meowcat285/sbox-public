@@ -898,6 +898,14 @@ public sealed unsafe partial class Device
 			var limitChanged = !limit.Equals( AnisotropyLimit );
 			if ( !limitChanged && bias == GlobalMipBias ) return;
 
+			foreach ( var handle in anisotropicSamplers )
+			{
+				if ( !limitChanged && !TakesGlobalMipBias( Get( handle ).Info ) ) continue;
+				Flush();
+				if ( !WaitSubmitted( QueueWaitReason.Drain ) ) return;
+				break;
+			}
+
 			AnisotropyLimit = limit;
 			GlobalMipBias = bias;
 			RemakeAnisotropicSamplers( biasedOnly: !limitChanged );
@@ -922,7 +930,6 @@ public sealed unsafe partial class Device
 		{
 			ref var record = ref Get( handle );
 			if ( biasedOnly && !TakesGlobalMipBias( record.Info ) ) continue;
-			if ( remade.Count == 0 ) WaitIdle();
 			remade.Add( handle );
 			old.Add( record.Sampler );
 			record.Sampler = MakeSampler( record.Info, out record.Anisotropy, out record.MipBias );
