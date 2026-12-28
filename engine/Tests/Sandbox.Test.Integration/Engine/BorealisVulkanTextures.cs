@@ -1002,6 +1002,45 @@ public class BorealisVulkanTexturesTest
 	}
 
 	/// <summary>
+	/// A square storage volume or array of six slices isn't a realtime probe's cube: it keeps the pixels it was made with.
+	/// A storage cube still is one.
+	/// </summary>
+	[TestMethod]
+	public void SixSlicesArentACaptureCube()
+	{
+		RequireVulkan();
+		using var borealis = BorealisVulkanRenderBackend.Create( validation: true );
+
+		var host = Borealis.RenderHost.Current;
+		var renderedInto = BorealisVulkanRenderBackend.RenderedInto;
+		Borealis.RenderHost.Current = new DeviceHost( borealis.Services );
+		BorealisVulkanRenderBackend.RenderedInto = Sandbox.Rendering.Bridge.MirrorContent.RenderedInto;
+		try
+		{
+			const int size = 4, slices = 6;
+			var data = new byte[size * size * 4 * slices];
+			for ( int i = 0; i < data.Length; i++ ) data[i] = (byte)(i + 1);
+
+			using var volume = Texture.CreateVolume( size, size, slices ).WithUAVBinding().WithData( data ).Finish();
+			Assert.AreEqual( Borealis.Vulkan.TextureDimension.Texture3D, borealis.Device.InfoOf( borealis.TextureOf( volume ) ).Dimension );
+			CollectionAssert.AreEqual( data, borealis.ReadBytes( volume ), "the volume's pixels" );
+
+			using var array = Texture.CreateArray( size, size, slices ).WithUAVBinding().WithData( data ).Finish();
+			Assert.AreEqual( Borealis.Vulkan.TextureDimension.Texture2DArray, borealis.Device.InfoOf( borealis.TextureOf( array ) ).Dimension );
+
+			using var cube = Texture.CreateCube( size, size ).WithUAVBinding().Finish();
+			Assert.IsTrue( Sandbox.Rendering.Bridge.MirrorContent.IsCaptureCube( cube ), "a storage cube is captured into" );
+		}
+		finally
+		{
+			Borealis.RenderHost.Current = host;
+			BorealisVulkanRenderBackend.RenderedInto = renderedInto;
+		}
+
+		Assert.AreEqual( 0, borealis.ValidationErrors );
+	}
+
+	/// <summary>
 	/// A compute shader dispatched with its own attributes outside any render block (gizmo text rendered while it lays out)
 	/// is recorded with the update's uploads, not submitted in a block of its own, and a readback after it sees what it wrote,
 	/// with what was set on its attributes, as on Source 2's device, which runs one at once.

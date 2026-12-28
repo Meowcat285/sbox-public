@@ -1652,7 +1652,7 @@ internal sealed partial class BorealisVulkanRenderBackend : RenderBackend, IDisp
 		texture.UsedOnDevice();
 
 		// A realtime probe's cube is captured into a cube of Borealis's: read that, not a copy nothing writes
-		if ( texture.Depth == 6 && RenderedInto?.Invoke( this, texture ) is BackendTexture rendered ) return rendered.Handle;
+		if ( texture.IsCube && RenderedInto?.Invoke( this, texture ) is BackendTexture rendered ) return rendered.Handle;
 
 		// One made already is looked up on any thread without waiting (a panel painting on the main thread asks for its
 		// textures' indices while the render thread draws). What workers made is tracked before the main thread records with
@@ -1707,7 +1707,7 @@ internal sealed partial class BorealisVulkanRenderBackend : RenderBackend, IDisp
 	/// </summary>
 	(TextureHandle Handle, ImageLayout? ViewLayout) ReadSourceOf( Texture texture )
 	{
-		if ( (texture.DrawnByView || texture.Depth == 6) && RenderedInto?.Invoke( this, texture ) is BackendTexture rendered )
+		if ( (texture.DrawnByView || texture.IsCube) && RenderedInto?.Invoke( this, texture ) is BackendTexture rendered )
 			return (rendered.Handle, rendered.Layout);
 
 		return (TextureOf( texture ), null);

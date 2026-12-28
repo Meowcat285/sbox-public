@@ -536,7 +536,7 @@ internal static class MirrorContent
 	}
 
 	/// <summary>Whether an engine texture is a cube made at run time for compute to write (a realtime probe's), which <see cref="CaptureCube"/> captures into.</summary>
-	public static bool IsCaptureCube( Texture texture ) => texture is not null && texture.Depth == 6 && texture.UAVAccess;
+	public static bool IsCaptureCube( Texture texture ) => texture is { IsCube: true, UAVAccess: true };
 
 	/// <summary>Read a realtime cube or subscribe the probe to this exact texture's first allocation.</summary>
 	public static GpuTexture CaptureForProbe( Texture texture, SceneCubemap probe )
@@ -567,7 +567,7 @@ internal static class MirrorContent
 	/// </summary>
 	public static GpuTexture CaptureCube( Texture texture )
 	{
-		if ( Gpu is not { } gpu || texture is null || texture.Depth != 6 || texture.Width != texture.Height || texture.Width < 1 ) return null;
+		if ( Gpu is not { } gpu || texture is not { IsCube: true } || texture.Width != texture.Height || texture.Width < 1 ) return null;
 
 		var format = Source2Formats.From( texture.ImageFormat );
 		var mips = Math.Max( texture.Mips, 1 );
