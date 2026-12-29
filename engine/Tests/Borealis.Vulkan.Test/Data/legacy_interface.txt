@@ -1535,6 +1535,7 @@ struct DDGI{
   static float ComputeVisibility(float distanceToSample,float2 meanVariance,bool corrected){...}
   static bool IsEnabled(){...}
   static float3 Evaluate(DDGIVolume volume,float3 positionWs,float3 normalWs,float3 cameraDirection=float3(0,0,0)){...}
+  static float3 Evaluate(DDGIVolume volume,float3 positionWs,float3 normalWs,float3 cameraDirection,out float coverage){...}
   static float4 EvaluateVolumes(float3 positionWs,float3 normalWs,float3 cameraDirection=float3(0,0,0)){...}
 };
 #endif

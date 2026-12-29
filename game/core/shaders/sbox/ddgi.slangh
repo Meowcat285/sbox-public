@@ -231,9 +231,20 @@ struct DDGI
 
     static float3 Evaluate( DDGIVolume volume, float3 positionWs, float3 normalWs, float3 cameraDirection = float3(0,0,0) )
     {
+        float coverage;
+        return Evaluate( volume, positionWs, normalWs, cameraDirection, coverage );
+    }
+
+    // Coverage is 0 in the blend region where no probe can light the surface: those at the face are inactive, or were
+    // relocated behind a surface facing away from the volume.
+    static float3 Evaluate( DDGIVolume volume, float3 positionWs, float3 normalWs, float3 cameraDirection, out float coverage )
+    {
+        coverage = 1.0f;
+
         // Extend the boundary lighting through the outward blend region.
         float3 positionPs = volume.ToProbeSpace( positionWs );
-        if ( volume.BlendDistance > 0.0f && (any( positionPs < volume.BBoxMin ) || any( positionPs > volume.BBoxMax )) )
+        bool inBlendRegion = volume.BlendDistance > 0.0f && (any( positionPs < volume.BBoxMin ) || any( positionPs > volume.BBoxMax ));
+        if ( inBlendRegion )
         {
             positionPs = clamp( positionPs, volume.BBoxMin, volume.BBoxMax );
             positionWs = mul( volume.ProbeToWorldTransform, float4( positionPs, 1.0f ) ).xyz;
@@ -339,7 +350,11 @@ struct DDGI
         }
 
         if ( accumulatedWeight <= (volume.BakeVersion == 1 ? 0.0f : 1e-5f) )
+        {
+            // Outside the bounds, leave the surface to the next volume or the fallback lighting instead of blending in black.
+            coverage = inBlendRegion ? 0.0f : 1.0f;
             return 0;
+        }
 
         // Version 1 stores irradiance divided by pi. Other bakes need their original gain.
         float3 irradiance = volume.BakeVersion == 1
@@ -373,7 +388,11 @@ struct DDGI
             if ( weight <= 0.0f )
                 continue;
 
-            result.rgb += Evaluate( volume, positionWs, normalWs, cameraDirection ) * weight;
+            float coverage;
+            float3 irradiance = Evaluate( volume, positionWs, normalWs, cameraDirection, coverage );
+            weight *= coverage;
+
+            result.rgb += irradiance * weight;
             result.a += weight;
             if ( result.a >= 1.0f )
                 break;
